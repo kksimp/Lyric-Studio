@@ -3,7 +3,7 @@
 _Research pass 2026-10-17. Sources are Amuse's own help center where possible (linked below); points that only third-party blogs make are marked **(unconfirmed)**. Amuse changes its rules, so the app should show a "check before you upload" note, and we re-check this file before the first real release._
 
 ## The short version
-The app gets a **Export for Amuse** button. It makes one folder per song (a "release package") with:
+The app gets a **Ready to release** button (Kaleb, 2026-10-17). All the Amuse rules below are built into the app, so pressing it makes one folder per song (a "release package") with:
 
 1. `audio/` the song as a **WAV, stereo, 44.1 kHz, 16-bit** file (plus an optional 24-bit hi-res copy).
 2. `cover.jpg` a **square 3000 × 3000** cover image whose only text is the song title and artist name.
