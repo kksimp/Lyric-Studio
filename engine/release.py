@@ -1,12 +1,14 @@
-"""Getting a finished take out of the app: streaming WAVs, clean versions, instrumentals, album art
+"""Getting a finished take out of the app: streaming WAVs, instrumentals, album art
 and a release folder with everything a distributor (Amuse) asks for.
 
   release.py export       <take> --out X.wav [--bits 16|24] [--lufs -14]   (44.1 kHz, loudness-matched)
-  release.py clean        <take> --out X.wav [--mode mute|reverse]          (radio edit: swears removed)
   release.py instrumental <take> --out X.wav                                (the beat: mix minus the vocal)
   release.py art          --prompt P --out cover.jpg [--size 3000] [--width W --height H] [--seed N]
   release.py release      <take> --meta meta.json --out-dir D [--cover img] [--bits 16|24]
-                          [--clean] [--instrumental] [--lyric song.lyric]
+                          [--instrumental] [--lyric song.lyric]
+
+Lyrics are never censored: no swear is ever muted, removed or starred (Kaleb, 2026-10-18). Swears are
+only *detected*, so the release checklist can say to mark the track Explicit.
 
 A take is any of its files (.wav/.mp3); the lossless .wav next to it is always the source, and its
 .words.json (word timing + vocal stem) is found next to it. Every command prints JSON lines
@@ -32,8 +34,7 @@ IMG_PY = os.path.join(HERE, ".venv-img", "bin", "python")
 IMG_MODEL = os.path.join(HERE, "models", "image", "flux2-klein-4b-q4")
 ESRGAN = os.path.join(HERE, "tools", "realesrgan", "realesrgan-ncnn-vulkan")
 
-# Radio-edit words: any sung word containing one of these is removed in the clean version.
-# ("damn", "hell", "ass" are left alone: they're generally allowed on clean versions.)
+# Words that make a track Explicit on the stores (detection only: nothing is ever removed).
 PROFANE = ["fuck", "shit", "bitch", "nigga", "nigger", "pussy", "dick", "cock", "cunt", "whore",
            "motherfuck", "hoe", "ho"]
 EXACT_ONLY = {"ho", "hoe", "dick", "cock"}   # only as whole words ("hold", "Hollywood", "dickens" stay)
@@ -124,7 +125,7 @@ def image_info(path):
 
 def export(take, out, bits=16, lufs=-14.0, tp=-1.0, audio=None):
     """Streaming master: 44.1 kHz, loudness-normalized to `lufs` (two-pass EBU R128, true peak `tp`).
-    `audio` (float, 44.1k) replaces the take's own audio (used for clean/instrumental versions)."""
+    `audio` (float, 44.1k) replaces the take's own audio (used for the instrumental)."""
     src, _ = sources(take)
     tmp = tempfile.mkdtemp()
     if audio is not None:
@@ -150,7 +151,7 @@ def export(take, out, bits=16, lufs=-14.0, tp=-1.0, audio=None):
     return {"file": out, "lufs_before": float(meas["input_i"]), "lufs": i, "true_peak": p, **wav_info(out)}
 
 
-# ---------------------------------------------------------------- clean version / instrumental
+# ---------------------------------------------------------------- instrumental
 
 def _vocal(timing_path, n):
     t = json.load(open(timing_path))
@@ -176,31 +177,6 @@ def is_profane(word):
 
 def swears(timing):
     return [w for w in timing["words"] if is_profane(w["word"])]
-
-
-def clean(take, mode="mute"):
-    """The take with every swear removed from the vocal (beat untouched): muted, or played backwards
-    (the classic radio edit). Returns (audio, [removed words])."""
-    src, timing = sources(take)
-    if not timing:
-        raise RuntimeError("This take has no word timing yet: open it in Edit mix once to listen for the words.")
-    mix = _float(src)
-    voc, t = _vocal(timing, len(mix))
-    out = mix.copy()
-    hits = swears(t)
-    f = int(0.012 * SR)
-    for w in hits:
-        a = max(0, int((w["start"] - 0.03) * SR))
-        b = min(len(mix), int((w["end"] + 0.06) * SR))
-        if b - a < 2 * f:
-            continue
-        env = np.ones(b - a, np.float32)
-        env[:f] = np.linspace(0, 1, f)
-        env[-f:] = np.linspace(1, 0, f)
-        seg = voc[a:b]
-        repl = seg[::-1] if mode == "reverse" else 0 * seg
-        out[a:b] += (repl - seg) * env[:, None]
-    return out, hits
 
 
 def instrumental(take):
@@ -351,7 +327,7 @@ def _safe(s):
     return re.sub(r"[/:\\]", "-", s).strip() or "Untitled"
 
 
-def release(take, meta, out_dir, cover=None, bits=16, with_clean=False, with_instrumental=False, lyric=None):
+def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, lyric=None):
     """Everything for an Amuse upload in one folder, plus a checklist of what's done and what's left."""
     title = meta.get("title") or "Untitled"
     artist = meta.get("artist") or ""
@@ -361,7 +337,7 @@ def release(take, meta, out_dir, cover=None, bits=16, with_clean=False, with_ins
     def check(name, ok, detail, todo=False):
         checks.append({"name": name, "ok": bool(ok), "detail": detail, "todo": todo})
 
-    steps = 2 + with_clean + with_instrumental
+    steps = 2 + with_instrumental
     done = 0
 
     def progress(msg):
@@ -387,14 +363,7 @@ def release(take, meta, out_dir, cover=None, bits=16, with_clean=False, with_ins
         explicit = bool(hits)
         found = sorted({re.sub(r'[^a-z]', '', h['word'].lower()) for h in hits})
         check("Explicit", True, ("Mark the track EXPLICIT in Amuse (heard: " + ", ".join(found) + ")") if hits
-              else "No swears heard: you can mark it clean")
-    if with_clean and timing:
-        progress("Making the clean version")
-        audio, hits = clean(take, meta.get("clean_mode", "mute"))
-        c = export(take, os.path.join(out_dir, f"{_safe(title)} (Clean).wav"), bits=bits, audio=audio)
-        files["clean"] = os.path.basename(c["file"])
-        check("Clean version", True, f"{len(hits)} swears removed: upload it as a separate release/track marked Clean")
-        done += 1
+              else "No swears heard: you can leave Explicit off")
     if with_instrumental and timing:
         progress("Making the instrumental")
         c = export(take, os.path.join(out_dir, f"{_safe(title)} (Instrumental).wav"), bits=bits,
@@ -487,13 +456,7 @@ def main():
     e.add_argument("--out", required=True)
     e.add_argument("--bits", type=int, choices=(16, 24), default=16)
     e.add_argument("--lufs", type=float, default=-14.0)
-    e.add_argument("--version", choices=("main", "clean", "instrumental"), default="main")
-    e.add_argument("--clean-mode", choices=("mute", "reverse"), default="mute")
-    c = sub.add_parser("clean")
-    c.add_argument("take")
-    c.add_argument("--out", required=True)
-    c.add_argument("--mode", choices=("mute", "reverse"), default="mute")
-    c.add_argument("--bits", type=int, choices=(16, 24), default=16)
+    e.add_argument("--version", choices=("main", "instrumental"), default="main")
     i = sub.add_parser("instrumental")
     i.add_argument("take")
     i.add_argument("--out", required=True)
@@ -520,7 +483,6 @@ def main():
     r.add_argument("--out-dir", required=True)
     r.add_argument("--cover")
     r.add_argument("--bits", type=int, choices=(16, 24), default=16)
-    r.add_argument("--clean", action="store_true")
     r.add_argument("--instrumental", action="store_true")
     r.add_argument("--lyric")
     s = sub.add_parser("swears", help="the swears heard in a take")
@@ -529,14 +491,9 @@ def main():
     try:
         if a_.cmd == "export":
             audio = None
-            if a_.version == "clean":
-                audio, _ = clean(a_.take, a_.clean_mode)
-            elif a_.version == "instrumental":
+            if a_.version == "instrumental":
                 audio = instrumental(a_.take)
             say(event="done", **export(a_.take, a_.out, a_.bits, a_.lufs, audio=audio))
-        elif a_.cmd == "clean":
-            audio, hits = clean(a_.take, a_.mode)
-            say(event="done", removed=len(hits), **export(a_.take, a_.out, a_.bits, audio=audio))
         elif a_.cmd == "instrumental":
             say(event="done", **export(a_.take, a_.out, a_.bits, audio=instrumental(a_.take)))
         elif a_.cmd in ("art", "prompt"):
@@ -562,7 +519,7 @@ def main():
             say(event="done", file=a_.image)
         elif a_.cmd == "release":
             meta = json.load(open(a_.meta))
-            say(event="done", **release(a_.take, meta, a_.out_dir, a_.cover, a_.bits, a_.clean,
+            say(event="done", **release(a_.take, meta, a_.out_dir, a_.cover, a_.bits,
                                         a_.instrumental, a_.lyric))
         elif a_.cmd == "swears":
             _, timing = sources(a_.take)

@@ -80,24 +80,26 @@ vocalfx adds radio (telephone voice) and vocal_gain. Echo takes tempo divisions 
 `master <take> --out x.mp3 [--lufs -14]`: two-pass EBU R128 loudness normalization (true peak −1 dB) for streaming.
 
 ## Release, album art, TikTok (`release.py`, `tiktok.py`)
-In the app: a take's "Export & release…" button.
-- `release export <take> --out x.wav [--bits 16|24] [--version main|clean|instrumental]`: streaming WAV,
+In the app: a take's "Export & release…" button. The release folder ("Artist - Title") is made first; the WAVs,
+art and TikToks are saved straight into it.
+- `release export <take> --out x.wav [--bits 16|24] [--version main|instrumental]`: streaming WAV,
   44.1 kHz, −14 LUFS, true peak −1 dB (16-bit dithered; 24-bit counts as Hi-Res on Amuse).
-- `release release <take> --meta m.json --out-dir D [--cover c.jpg] [--clean] [--instrumental] [--lyric L]`:
-  an Amuse folder: master WAV, clean + instrumental WAVs, 3000×3000 sRGB Cover.jpg, Lyrics.txt (for
+- `release release <take> --meta m.json --out-dir D [--cover c.jpg] [--instrumental] [--lyric L]`:
+  fills the release folder: master WAV, instrumental WAV, 3000×3000 sRGB Cover.jpg, Lyrics.txt (for
   Musixmatch), release.json, and "Release info.txt" with the fields to type in and a checklist (explicit flag
   from the swears heard, legal songwriter names, Apple credits, Amuse's AI rules).
-- Clean version: every sung swear (`PROFANE`) is removed from the vocal stem only (muted or `reverse`d); the beat stays.
-  Instrumental = mix − vocal stem.
+- Lyrics are never censored (Kaleb's rule): swears are only detected, for the Explicit flag. Instrumental = mix − vocal stem.
 - `release art --prompt P --out cover.jpg [--letter ARTIST TITLE]`: FLUX.2 klein 4B (mflux, 4-bit, 4 steps,
   `--low-ram`, under the guard) at 1024², Real-ESRGAN ×4, then 3000² sRGB JPG. About 2.5 min. The prompt asks for
   no text (the model misspells it, and Amuse only allows exact artist/title text); `--letter` writes the exact
   names on it and keeps a "(no text)" copy. `release prompt song.lyric` suggests a prompt (drops words stores reject
   on covers).
-- `tiktok <take> --out-dir D [--count 3] [--clean] [--bg img | --prompt P] [--hook-text T]`: picks hooks
-  (each different chorus once, at its loudest, then the loudest other sections; 15–30 s), masters them, and draws
+- `tiktok <take> --out-dir D [--count 3] [--bg img | --prompt P] [--hook-text T]`: picks hooks
+  (each different chorus once, at its loudest, then the loudest other sections; 15–30 s). A clip starts on the
+  section's first beat and ends on the bar line after a whole lyric line (plus a faded beat, never into the next
+  words); word highlights are snapped to the vocal's attacks and lead by 70 ms. It masters them, and draws
   1080×1920 30 fps H.264 High/AAC videos: the background slowly zooms, the current line sits mid-screen (clear of
-  TikTok's UI), sung words white, the current word yellow, ad-libs in small italics. `--clean` mutes and stars swears.
+  TikTok's UI), sung words white, the current word yellow, ad-libs in small italics.
   Writes "Post captions.txt" too. About 35 s per 25 s video.
 
 Tests (run after changes):
