@@ -34,6 +34,8 @@ struct EditView: View {
     @State private var future: [LayerStack] = []
     @State private var restoring = false
     @State private var lastChange = Date.distantPast
+    @State private var userScrolling = false
+    @State private var autoMixTask: Task<Void, Never>?
 
     private let peakStep = 0.02
 
@@ -62,7 +64,8 @@ struct EditView: View {
             LayersPanel(stack: $stack, timing: timing,
                         onAdd: { addingLayer = true },
                         onEdit: { editingLayer = $0 },
-                        onToggleWord: toggleWordLayer,
+                        onToggleWord: { g in toggleWordLayer(g); autoMix(focus: edits?.spans[g].start) },
+                        onToggleSound: { l in autoMix(focus: l.kind == "riser" ? max(0, l.at - l.length) : l.at) },
                         onDeleteWord: deleteWordLayer,
                         onSelectWord: { select($0) })
                 .frame(width: 300)
@@ -227,9 +230,23 @@ struct EditView: View {
             }
             .frame(height: 185)
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            // Scrolling the timeline yourself moves the playhead to the middle of the view (and the
+            // scrubber below follows); the app's own follow-the-playhead scrolling doesn't.
+            .onScrollGeometryChange(for: Double.self) { g in g.contentOffset.x + g.containerSize.width / 2 } action: { _, centerX in
+                guard userScrolling, player.url != nil else { return }
+                player.isScrubbing = true
+                player.currentTime = min(max(0, centerX / pps), player.duration)
+            }
+            .onScrollPhaseChange { _, phase in
+                userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+                if phase == .idle && player.isScrubbing {
+                    player.isScrubbing = false
+                    player.seek(to: player.currentTime)
+                }
+            }
             // follow the playhead (playing or scrubbing), and start where the take is cued
             .onChange(of: Int(player.currentTime)) { _, s in
-                if player.isScrubbing { return }  // don't yank the view while you drag
+                if player.isScrubbing || userScrolling { return }  // don't yank the view while you drag/scroll
                 withAnimation(.linear(duration: 0.3)) { proxy.scrollTo("t\(s)", anchor: .center) }
             }
             .onAppear { proxy.scrollTo("t\(Int(player.currentTime))", anchor: .center) }
@@ -508,6 +525,37 @@ struct EditView: View {
         return spec
     }
 
+    /// After a layer is shown or hidden: rebuild the mix and keep listening. If it was playing,
+    /// carry on from the same moment in the new mix; otherwise play from just before the change.
+    private func autoMix(focus: Double?) {
+        autoMixTask?.cancel()
+        let wasPlaying = player.isPlaying
+        let resumeAt = player.currentTime
+        autoMixTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))  // several quick clicks = one rebuild
+            guard !Task.isCancelled, let take else { return }
+            let from = wasPlaying ? resumeAt : max(0, (focus ?? resumeAt) - 1.5)
+            if !stack.hasActiveChanges {                    // everything hidden: just the take
+                preview = nil
+                player.play(take, from: from)
+                return
+            }
+            busy = "Updating the mix…"
+            defer { busy = nil }
+            do {
+                let spec = try specFile()
+                let out = spec.deletingLastPathComponent().appendingPathComponent("mix.wav")
+                let r = try await Engine.quick(["compose", spec.path, "--out", out.path])
+                guard !Task.isCancelled else { return }
+                let starts = (r["regions"] as? [[Double]])?.compactMap(\.first) ?? []
+                preview = (url: out, start: starts.min() ?? 0)
+                player.play(out, from: from)
+            } catch {
+                note = error.localizedDescription
+            }
+        }
+    }
+
     /// `engine.py compose`: the take plus every visible layer, no AI (a few seconds).
     private func hearMix() async {
         if let p = preview { player.play(p.url, from: max(0, p.start - 1.5)); return }
@@ -584,6 +632,7 @@ private struct LayersPanel: View {
     var onAdd: () -> Void
     var onEdit: (SoundLayer) -> Void
     var onToggleWord: (Int) -> Void
+    var onToggleSound: (SoundLayer) -> Void
     var onDeleteWord: (Int) -> Void
     var onSelectWord: (Int) -> Void
 
@@ -597,7 +646,7 @@ private struct LayersPanel: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach($stack.sounds) { $l in
-                        row(enabled: $l.enabled, title: l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
+                        row(enabled: Binding(get: { l.enabled }, set: { v in l.enabled = v; onToggleSound(l) }), title: l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
                             icon: SoundEditorView.Kind.drums.contains(where: { $0.rawValue == l.kind }) ? "drum" : "waveform",
                             onTitle: { onEdit(l) }, onEdit: { onEdit(l) },
                             onDelete: { stack.sounds.removeAll { $0.id == l.id } })
