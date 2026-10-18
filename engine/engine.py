@@ -9,6 +9,8 @@
   engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
   engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
   engine.py voice prepare|convert|list ...                      (voice copier: your voice; voice.py)
+  engine.py reference <song.mp3>                                (tempo, key and feel of a song you like, as style words)
+  engine.py polish <song.lyric|-> [--fix N | --rhymes WORD]     (flow and rhyme notes; rewrite ideas only when asked)
 
 `render` prints one JSON object per line on stdout, e.g.
   {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "Writing the song plan"}
@@ -29,6 +31,8 @@ from common import (MODES, Guarded, _duration, _ff, _mix_add, _to_sr, _wav_read,
                     emit, find_ffmpeg)
 from compose import _compose, _fx_defaults, _merge_regions, bake_cmd, compose_cmd  # noqa: E402,F401
 from harmony import harmonize_cmd  # noqa: E402
+from polish import polish_cmd  # noqa: E402
+from reference import reference_cmd  # noqa: E402
 from render import render  # noqa: E402
 from suggest import heuristic_suggestions, merge_suggestions, suggest  # noqa: E402,F401
 from tools import bassnote_cmd, check, master_cmd  # noqa: E402
@@ -128,13 +132,23 @@ def main():
     hz.add_argument("--seed", type=int, default=11)
     hz.add_argument("--out", required=True)
     hz.add_argument("--limit-gb", type=float, default=7.0)
+    rf = sub.add_parser("reference", help="describe a song you like as style words (tempo, key, feel)")
+    rf.add_argument("song")
+    po = sub.add_parser("polish", help="flow and rhyme notes for the lyrics; --fix/--rhymes ask the local AI")
+    po.add_argument("song", help=".lyric file, or - for stdin")
+    po.add_argument("--bpm", type=float)
+    po.add_argument("--fix", type=int, help="lyric line (from 0) to suggest rewrites for")
+    po.add_argument("--goal", choices=["fit", "rhyme"], default="fit")
+    po.add_argument("--rhymes", help="a word to find rhymes for")
+    po.add_argument("--line", type=int, help="the line that word is on (context for --rhymes)")
+    po.add_argument("--limit-gb", type=float, default=7.0)
     a = ap.parse_args()
     if a.cmd == "render" and a.seed < 0:
         a.seed = int(time.time()) % 100000
     cmd = {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
            "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
-           "bassnote": bassnote_cmd, "master": master_cmd}[a.cmd]
+           "bassnote": bassnote_cmd, "master": master_cmd, "reference": reference_cmd, "polish": polish_cmd}[a.cmd]
     try:
         return cmd(a)
     except Exception as ex:  # noqa: BLE001 - a crash becomes a plain message, never a stuck progress bar

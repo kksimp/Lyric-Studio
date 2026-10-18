@@ -1,8 +1,8 @@
 """`engine.py suggest`: section suggestions (repeat finder, then the local Qwen3.5 4B)."""
-import json, os, re, sys, tempfile
+import json, os, re, sys
 
 import lyric2req
-from common import Guarded, HERE, LLM_DIR
+from common import LLM_DIR, ask_llm
 
 SECTION_NAMES = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Hook", "Bridge", "Outro"]
 
@@ -42,25 +42,9 @@ def llm_suggestions(lines, limit_gb):
         "Repeated blocks are usually the Chorus or Hook. Do not change any words. "
         'Answer with only a JSON array like [{"start":0,"end":3,"section":"Intro","reason":"short reason"}].\n\n'
         + numbered)
-    code = (
-        "import json,sys\n"
-        "from mlx_lm import load, generate\n"
-        f"m,t=load({LLM_DIR!r})\n"
-        "msgs=[{'role':'user','content':sys.stdin.read()}]\n"
-        "p=t.apply_chat_template(msgs,add_generation_prompt=True,tokenize=False,enable_thinking=False)\n"
-        "print(generate(m,t,p,max_tokens=900))\n")
-    py = os.path.join(HERE, ".venv-llm", "bin", "python")
-    g = Guarded(limit_gb)
-    out_lines = []
-    proc_in = tempfile.NamedTemporaryFile("w", delete=False)
-    proc_in.write(prompt)
-    proc_in.close()
-    # stdin via shell redirect keeps Guarded's single pipe for output
-    rc = g.run(["/bin/sh", "-c", f'"{py}" -c "$0" < "{proc_in.name}"', code], out_lines.append)
-    os.unlink(proc_in.name)
-    if rc:
+    text = ask_llm(prompt, limit_gb, max_tokens=900)
+    if text is None:
         return []
-    text = "\n".join(out_lines)
     m = re.search(r"\[\s*\{.*\}\s*\]", text, re.S)
     if not m:
         return []

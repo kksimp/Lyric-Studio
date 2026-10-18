@@ -1,6 +1,6 @@
 """Shared engine plumbing: paths and model choices, JSON events, the memory-guarded child
 process runner, ffmpeg and plain WAV helpers. Every feature module builds on these."""
-import json, os, re, shutil, signal, subprocess, sys, threading, time
+import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 import numpy as np
 
@@ -62,6 +62,29 @@ def run_lighter(g, make_cmd, on_line, log=None, env=None, on_retry=None):
             on_retry()
         rc = g.run(make_cmd(LIGHT_VAE_ARGS), on_line, env=env, log=log)
     return rc
+
+
+def ask_llm(prompt, limit_gb=7.0, max_tokens=900):
+    """One answer from the local Qwen3.5 4B (~25 s, ~3 GB), in a memory-guarded child process.
+    Returns the text, or None when the model isn't installed or the run failed."""
+    if not os.path.isdir(LLM_DIR):
+        return None
+    code = (
+        "import sys\n"
+        "from mlx_lm import load, generate\n"
+        f"m,t=load({LLM_DIR!r})\n"
+        "msgs=[{'role':'user','content':sys.stdin.read()}]\n"
+        "p=t.apply_chat_template(msgs,add_generation_prompt=True,tokenize=False,enable_thinking=False)\n"
+        f"print(generate(m,t,p,max_tokens={int(max_tokens)}))\n")
+    py = os.path.join(HERE, ".venv-llm", "bin", "python")
+    g = Guarded(limit_gb)
+    out_lines = []
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(prompt)
+    # stdin via shell redirect keeps Guarded's single pipe for output
+    rc = g.run(["/bin/sh", "-c", f'"{py}" -c "$0" < "{f.name}"', code], out_lines.append)
+    os.unlink(f.name)
+    return None if rc else "\n".join(out_lines)
 
 
 def find_ffmpeg():
