@@ -310,6 +310,7 @@ struct EditView: View {
                     .help("Blend every visible layer with the fast model (about 45 s per changed spot)")
                 Button("Bake: Best quality (SFT)") { Task { await save(bake: true, quality: "best") } }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
                     .help("Blend with the Final-quality SFT model (about 55 s per changed spot)")
             }
@@ -588,7 +589,7 @@ struct EditView: View {
         if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url)) }
     }
 
-    private func save(bake: Bool, quality: String = "fast") async {
+    private func save(bake: Bool, quality: String = "best") async {
         guard let take else { return }
         let folder = library.rendersFolder(for: song)
         let base = take.deletingPathExtension().lastPathComponent

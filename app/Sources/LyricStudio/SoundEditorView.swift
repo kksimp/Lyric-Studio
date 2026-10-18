@@ -384,7 +384,7 @@ struct SoundEditorView: View {
 
     private var blendEstimate: String {
         let span = (mode == .pattern ? patternSeconds : length) + 12
-        let s = Int(25 + 1.75 * span)  // measured: 14.5 s window → 44 s, 24 s → 67 s
+        let s = Int(32 + 1.75 * span)  // measured (best/SFT blend is the default): 14.5 s window → ~55 s
         return s < 90 ? "\(s) s" : "\(Int((Double(s) / 60).rounded())) min"
     }
 
