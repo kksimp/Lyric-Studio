@@ -394,11 +394,28 @@ def sound_cmd(args):
     import sounds
     params = {k: v for k, v in dict(pitch=args.pitch, length=args.length, drop=args.drop,
                                     punch=args.punch, drive=args.drive).items() if v is not None}
-    if args.kind != "bassdrop":
+    if args.kind not in ("bassdrop", "808"):
         params.pop("drop", None)
-    sounds.write_wav(args.out, sounds.render(args.kind, **params))
+    if args.rhythm != "one":
+        params.update(bpm=args.bpm, bars=args.bars, swing=args.swing, humanize=args.humanize)
+    sounds.write_wav(args.out, sounds.render(args.kind, args.rhythm, **params))
     print(json.dumps({"event": "done", "wav": args.out, "seconds": round(_duration(args.out), 3),
-                      "ends_at_point": args.kind in sounds.ENDS_AT_POINT}))
+                      "ends_at_point": args.kind in sounds.ENDS_AT_POINT and args.rhythm == "one"}))
+    return 0
+
+
+def beatgrid_cmd(args):
+    """Where the beats fall in a take: grid phase, plus --at snapped to the nearest grid point."""
+    import sounds
+    src = args.take
+    if not src.endswith(".wav"):
+        src = os.path.join(tempfile.mkdtemp(), "take.wav")
+        _ff("-i", args.take, "-ac", "1", "-ar", "24000", src)
+    phase = sounds.beat_phase(src, args.bpm)
+    res = {"bpm": args.bpm, "phase": round(phase, 4), "beat": round(60.0 / args.bpm, 4)}
+    if args.at is not None:
+        res["snapped"] = round(sounds.snap(args.at, args.bpm, phase, args.division), 4)
+    print(json.dumps(res))
     return 0
 
 
@@ -532,10 +549,22 @@ def main():
     s.add_argument("--limit-gb", type=float, default=7.0)
     sub.add_parser("check")
     so = sub.add_parser("sound", help="synthesize a tunable effect")
-    so.add_argument("--kind", choices=["bassdrop", "impact", "riser"], default="bassdrop")
+    so.add_argument("--kind", default="bassdrop",
+                    choices=["kick", "snare", "clap", "hihat", "openhat", "crash", "808", "bassdrop", "impact", "riser"])
     for name in ("pitch", "length", "drop", "punch", "drive"):
         so.add_argument(f"--{name}", type=float)
+    so.add_argument("--rhythm", default="one",
+                    choices=["one", "every-beat", "8ths", "16ths", "triplets", "backbeat", "offbeat", "trap-rolls"])
+    so.add_argument("--bpm", type=float, default=90.0)
+    so.add_argument("--bars", type=int, default=4)
+    so.add_argument("--swing", type=float, default=0.0, help="0..0.5")
+    so.add_argument("--humanize", type=float, default=0.3, help="0..1")
     so.add_argument("--out", required=True)
+    bg = sub.add_parser("beatgrid", help="find the beat grid of a take (and snap a time to it)")
+    bg.add_argument("take")
+    bg.add_argument("--bpm", type=float, required=True)
+    bg.add_argument("--at", type=float)
+    bg.add_argument("--division", type=int, default=4, help="grid steps per beat for --at")
     la = sub.add_parser("layer", help="mix a sound into a take (instant, no AI)")
     la.add_argument("take")
     la.add_argument("--sound", required=True)
@@ -560,7 +589,7 @@ def main():
     if a.cmd == "render" and a.seed < 0:
         a.seed = int(time.time()) % 100000
     return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
-            "layer": layer_cmd, "blend": blend_cmd}[a.cmd](a)
+            "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":

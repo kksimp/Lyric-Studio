@@ -20,12 +20,15 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 .venv-llm/bin/python engine.py render song.lyric --mode draft|final --out DIR [--style TEXT]
 .venv-llm/bin/python engine.py suggest song.lyric|-        # section suggestions, JSON
 .venv-llm/bin/python engine.py check                       # binaries + models present?
-.venv-llm/bin/python engine.py sound --kind bassdrop|impact|riser [--pitch --length --drop --punch --drive] --out s.wav
+.venv-llm/bin/python engine.py sound --kind kick|snare|clap|hihat|openhat|crash|808|bassdrop|impact|riser [--pitch --length --drop --punch --drive]
+        [--rhythm one|every-beat|8ths|16ths|triplets|trap-rolls|backbeat|offbeat --bpm BPM --bars N --swing 0..0.5] --out s.wav
+.venv-llm/bin/python engine.py beatgrid take.wav --bpm BPM [--at SEC]   # where the beats fall; snap a time
 .venv-llm/bin/python engine.py layer take.wav --sound s.wav --at SEC [--gain dB] [--ends-at-point] --out L.wav [--preview clip.wav]
 .venv-llm/bin/python engine.py blend L.wav --start SEC --end SEC --strength light|medium|strong --describe TEXT --name NAME --out DIR [--plan take.plan.json]
 ```
 **Add a sound, then AI-blend it** (the app's "Add sound…" on a take):
-1. `sounds.py` synthesizes a tunable effect locally: no samples, so no licenses.
+1. `sounds.py` synthesizes a tunable drum or effect locally: no samples, so no licenses. It plays as one hit, or as a pattern on the song's beat grid for N bars.
+   `beatgrid` finds the grid phase from onset strength. A 0.300 s synthetic offset was found at 0.301 s, and the Von take locks 13× above the noise floor at its planned 81 BPM.
 2. `layer` mixes it in instantly so you can tune it by ear.
 3. `blend` re-renders only a window of [sound − 6 s, sound + 6 s] with ACE-Step `cover-nofsq` on the turbo model, which stays close to the source. `cover_noise_strength` is 0.7, 0.4 or 0.0 for light, medium or strong. The result is spliced back with 0.75 s crossfades.
    - Outside the window the song is bit-identical (−91 dB difference).
