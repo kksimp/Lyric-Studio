@@ -79,3 +79,25 @@ final class KaraokeShortGapTests: XCTestCase {
         XCTAssertNil(f.pause)
     }
 }
+
+final class LayerStackTests: XCTestCase {
+    func testWordEditsBecomeOneLayerPerDraggedWord() {
+        var st = LayerStack()
+        st.words = [.init(i: 5, start: 1, end: 2, group: 5), .init(i: 6, start: 2, end: 3, group: 5),
+                    .init(i: 20, start: 9, end: 10, group: 20)]
+        st.hiddenWords = [.init(i: 30, start: 12, end: 13, group: 30)]
+        let layers = st.wordLayers
+        XCTAssertEqual(layers.map(\.group), [5, 20, 30])
+        XCTAssertEqual(layers[0].changes.count, 2)       // the dragged word + the one it pushed
+        XCTAssertFalse(layers[2].visible)
+    }
+
+    func testOlderLayerFilesStillLoad() throws {
+        let old = #"{"words":[{"i":2,"start":2.7,"end":3.3}],"wordsEnabled":true,"sounds":[]}"#
+        let st = try JSONDecoder().decode(LayerStack.self, from: Data(old.utf8))
+        XCTAssertEqual(st.words.count, 1)
+        XCTAssertNil(st.words[0].group)
+        XCTAssertEqual(st.wordLayers.first?.group, 2)
+        XCTAssertTrue(st.hiddenWords.isEmpty)
+    }
+}

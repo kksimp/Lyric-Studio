@@ -28,6 +28,8 @@ struct EditView: View {
     @State private var editingLayer: SoundLayer?
     @State private var addingLayer = false
     @State private var loadedTake: URL?
+    /// word index -> the word you dragged that moved it (each dragged word is its own layer)
+    @State private var groupOf: [Int: Int] = [:]
     @State private var history: [LayerStack] = []
     @State private var future: [LayerStack] = []
     @State private var restoring = false
@@ -57,18 +59,20 @@ struct EditView: View {
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
             }
-            LayersPanel(stack: $stack, hasTiming: timing != nil, wordCount: edits?.changedIndices.count ?? 0,
+            LayersPanel(stack: $stack, timing: timing,
                         onAdd: { addingLayer = true },
                         onEdit: { editingLayer = $0 },
-                        onClearWords: { edits?.reset() })
-                .frame(width: 270)
+                        onToggleWord: toggleWordLayer,
+                        onDeleteWord: deleteWordLayer,
+                        onSelectWord: { select($0) })
+                .frame(width: 300)
         }
         .padding(20)
         .onAppear { loadRenders(); loadTake() }
         .onChange(of: take) { _, _ in loadTake() }
         .onChange(of: edits) { _, e in
             guard let e, loadedTake == take else { return }
-            stack.words = e.layerChanges
+            stack.words = e.layerChanges(groupOf: groupOf)
         }
         .onChange(of: stack) { old, st in
             guard let take, loadedTake == take else { return }
@@ -208,7 +212,7 @@ struct EditView: View {
                                   pps: pps,
                                   isCurrent: currentWord == i,
                                   isSelected: selected == i,
-                                  isChanged: edits.spans[i] != edits.original[i] && stack.wordsEnabled,
+                                  isChanged: edits.spans[i] != edits.original[i],
                                   isGuess: !timing.words[i].matched,
                                   onTap: { select(i) },
                                   onResize: { edge, t in resize(i, edge: edge, to: t) })
@@ -298,6 +302,32 @@ struct EditView: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    /// Switch one word-edit layer off (its words go back to where they were sung) or on again.
+    private func toggleWordLayer(_ group: Int) {
+        guard var e = edits else { return }
+        if let changes = Optional(stack.words.filter { ($0.group ?? $0.i) == group }), !changes.isEmpty {
+            e.revert(changes.map(\.i))
+            changes.forEach { groupOf[$0.i] = nil }
+            edits = e                                   // syncs stack.words without these
+            stack.hiddenWords += changes
+        } else {
+            let changes = stack.hiddenWords.filter { ($0.group ?? $0.i) == group }
+            stack.hiddenWords.removeAll { ($0.group ?? $0.i) == group }
+            changes.forEach { groupOf[$0.i] = group }
+            e.apply(changes)
+            edits = e
+        }
+    }
+
+    private func deleteWordLayer(_ group: Int) {
+        stack.hiddenWords.removeAll { ($0.group ?? $0.i) == group }
+        guard var e = edits else { return }
+        let changes = stack.words.filter { ($0.group ?? $0.i) == group }
+        e.revert(changes.map(\.i))
+        changes.forEach { groupOf[$0.i] = nil }
+        edits = e
+    }
+
     private func undo() {
         guard let prev = history.popLast() else { return }
         future.append(stack)
@@ -317,6 +347,7 @@ struct EditView: View {
             var e = WordEdits(timing)
             e.apply(st.words)
             edits = e
+            groupOf = Dictionary(st.words.map { ($0.i, $0.group ?? $0.i) }, uniquingKeysWith: { a, _ in a })
         }
         lastChange = .distantPast
         DispatchQueue.main.async { restoring = false }
@@ -349,8 +380,11 @@ struct EditView: View {
 
     private func resize(_ i: Int, edge: WordBlock.Edge, to t: Double) {
         guard var e = edits else { return }
+        let before = e.spans
         let ok = edge == .end ? e.setEnd(i, to: t) : e.setStart(i, to: t)
         if ok {
+            for j in e.spans.indices where e.spans[j] != before[j] { groupOf[j] = i }
+            groupOf[i] = i
             edits = e
             preview = nil
             selected = i
@@ -406,6 +440,7 @@ struct EditView: View {
             var e = WordEdits(t)
             e.apply(stack.words)
             edits = e
+            groupOf = Dictionary(stack.words.map { ($0.i, $0.group ?? $0.i) }, uniquingKeysWith: { a, _ in a })
             let rate = Int((t.match_rate * 100).rounded())
             note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours."
             loadPeaks(t)
@@ -541,14 +576,16 @@ struct EditView: View {
     }
 }
 
-/// The take's layers: word edits and sounds, each with an eye toggle, like Photoshop.
+/// The take's layers: one per word you edited, plus one per sound, each with an eye toggle like
+/// Photoshop.
 private struct LayersPanel: View {
     @Binding var stack: LayerStack
-    let hasTiming: Bool
-    let wordCount: Int
+    let timing: WordTiming?
     var onAdd: () -> Void
     var onEdit: (SoundLayer) -> Void
-    var onClearWords: () -> Void
+    var onToggleWord: (Int) -> Void
+    var onDeleteWord: (Int) -> Void
+    var onSelectWord: (Int) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -562,15 +599,29 @@ private struct LayersPanel: View {
                     ForEach($stack.sounds) { $l in
                         row(enabled: $l.enabled, title: l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
                             icon: SoundEditorView.Kind.drums.contains(where: { $0.rawValue == l.kind }) ? "drum" : "waveform",
-                            onEdit: { onEdit(l) },
+                            onTitle: { onEdit(l) }, onEdit: { onEdit(l) },
                             onDelete: { stack.sounds.removeAll { $0.id == l.id } })
                     }
-                    if hasTiming {
-                        row(enabled: $stack.wordsEnabled, title: "Word edits",
-                            subtitle: wordCount == 0 ? "Drag words on the timeline" : "\(wordCount) word\(wordCount == 1 ? "" : "s") changed",
-                            icon: "textformat", onEdit: nil, onDelete: wordCount == 0 ? nil : onClearWords)
-                    }
-                    if stack.sounds.isEmpty && !hasTiming {
+                    if let timing {
+                        let layers = stack.wordLayers
+                        if !layers.isEmpty {
+                            Text("Word edits").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        }
+                        ForEach(layers, id: \.group) { layer in
+                            let w = timing.words[min(layer.group, timing.words.count - 1)]
+                            row(enabled: Binding(get: { layer.visible }, set: { _ in onToggleWord(layer.group) }),
+                                title: "“\(w.word)”  ·  L\(w.line + 1)",
+                                subtitle: describe(layer, timing),
+                                icon: "textformat",
+                                onTitle: { onSelectWord(layer.group) }, onEdit: nil,
+                                onDelete: { onDeleteWord(layer.group) })
+                        }
+                        if layers.isEmpty {
+                            Text("Drag a word's edge on the timeline: each word you change becomes its own layer here.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if stack.sounds.isEmpty {
                         Text("Add a sound, or find the words to stretch them.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -582,8 +633,21 @@ private struct LayersPanel: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    /// "0.25 s longer · moves 3 words"
+    private func describe(_ layer: (group: Int, changes: [LayerStack.WordChange], visible: Bool), _ t: WordTiming) -> String {
+        guard let main = layer.changes.first(where: { $0.i == layer.group }) ?? layer.changes.first else { return "" }
+        let o = t.words[main.i]
+        let d = (main.end - main.start) - (o.end - o.start)
+        var parts: [String] = []
+        if abs(d) >= 0.005 { parts.append(String(format: "%.2f s %@", abs(d), d > 0 ? "longer" : "shorter")) }
+        if abs(main.start - o.start) >= 0.005 { parts.append(String(format: "starts %.2f s %@", abs(main.start - o.start), main.start < o.start ? "earlier" : "later")) }
+        let pushed = layer.changes.count - 1
+        if pushed > 0 { parts.append("moves \(pushed) word\(pushed == 1 ? "" : "s")") }
+        return parts.isEmpty ? "changed" : parts.joined(separator: " · ")
+    }
+
     private func row(enabled: Binding<Bool>, title: String, subtitle: String, icon: String,
-                     onEdit: (() -> Void)?, onDelete: (() -> Void)?) -> some View {
+                     onTitle: (() -> Void)?, onEdit: (() -> Void)?, onDelete: (() -> Void)?) -> some View {
         HStack(spacing: 8) {
             Button { enabled.wrappedValue.toggle() } label: {
                 Image(systemName: enabled.wrappedValue ? "eye" : "eye.slash").frame(width: 18)
@@ -592,9 +656,11 @@ private struct LayersPanel: View {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.callout).lineLimit(1)
-                Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
             }
             .opacity(enabled.wrappedValue ? 1 : 0.45)
+            .contentShape(Rectangle())
+            .onTapGesture { onTitle?() }
             Spacer()
             if let onEdit { Button(action: onEdit) { Image(systemName: "slider.horizontal.3") }.buttonStyle(.borderless).help("Tune") }
             if let onDelete { Button(action: onDelete) { Image(systemName: "trash") }.buttonStyle(.borderless).help("Remove") }

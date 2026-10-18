@@ -38,11 +38,35 @@ struct LayerStack: Codable, Equatable {
         var i: Int
         var start: Double
         var end: Double
+        /// The word you dragged that caused this change (words it pushed share its group).
+        var group: Int?
     }
 
+    /// Word changes that are switched on (in the mix and on the timeline).
     var words: [WordChange] = []
+    /// Word-edit layers that are switched off, kept so they can come back.
+    var hiddenWords: [WordChange] = []
     var wordsEnabled = true
     var sounds: [SoundLayer] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {  // tolerate older files without newer keys
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        words = try c.decodeIfPresent([WordChange].self, forKey: .words) ?? []
+        hiddenWords = try c.decodeIfPresent([WordChange].self, forKey: .hiddenWords) ?? []
+        wordsEnabled = try c.decodeIfPresent(Bool.self, forKey: .wordsEnabled) ?? true
+        sounds = try c.decodeIfPresent([SoundLayer].self, forKey: .sounds) ?? []
+    }
+
+    /// One layer per word you edited: (group word index, its changes, visible?), in song order.
+    var wordLayers: [(group: Int, changes: [WordChange], visible: Bool)] {
+        func groups(_ list: [WordChange], visible: Bool) -> [(Int, [WordChange], Bool)] {
+            Dictionary(grouping: list) { $0.group ?? $0.i }.map { ($0.key, $0.value.sorted { $0.i < $1.i }, visible) }
+        }
+        return (groups(words, visible: true) + groups(hiddenWords, visible: false)).sorted { $0.0 < $1.0 }
+            .map { (group: $0.0, changes: $0.1, visible: $0.2) }
+    }
 
     static func url(for take: URL) -> URL {
         take.deletingPathExtension().appendingPathExtension("layers.json")
@@ -60,7 +84,7 @@ struct LayerStack: Codable, Equatable {
         if let d = try? JSONEncoder().encode(self) { try? d.write(to: u) }
     }
 
-    var isEmpty: Bool { words.isEmpty && sounds.isEmpty }
+    var isEmpty: Bool { words.isEmpty && hiddenWords.isEmpty && sounds.isEmpty }
 
     /// Something audible would change if we composed now.
     var hasActiveChanges: Bool { (wordsEnabled && !words.isEmpty) || sounds.contains { $0.enabled } }
@@ -80,9 +104,14 @@ struct LayerStack: Codable, Equatable {
 }
 
 extension WordEdits {
-    /// Changed words as a word-edit layer.
-    var layerChanges: [LayerStack.WordChange] {
-        changedIndices.map { .init(i: $0, start: spans[$0].start, end: spans[$0].end) }
+    /// Changed words as word-edit layers; `groupOf` says which dragged word caused each change.
+    func layerChanges(groupOf: [Int: Int]) -> [LayerStack.WordChange] {
+        changedIndices.map { .init(i: $0, start: spans[$0].start, end: spans[$0].end, group: groupOf[$0] ?? $0) }
+    }
+
+    /// Put words back to where they were sung originally.
+    mutating func revert(_ indices: [Int]) {
+        for i in indices where i < spans.count { setSpan(i, start: original[i].start, end: original[i].end) }
     }
 
     /// Re-apply a saved word-edit layer.
