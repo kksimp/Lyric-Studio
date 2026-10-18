@@ -349,7 +349,10 @@ struct EditView: View {
     private func lineEnd(_ n: Int) -> Double? { wordIndices(line: n).last.flatMap { edits?.spans[$0].end } }
 
     private var layerNames: [(name: String, visible: Bool)] {
-        stack.sounds.map { ($0.title.replacingOccurrences(of: " · ", with: " "), $0.enabled) }
+        stack.sounds.map { l in
+            let tone = ["808", "kick", "bassdrop", "impact"].contains(l.kind) ? String(format: ", %.0f Hz", l.pitch) : ""
+            return ("\(l.title.replacingOccurrences(of: " · ", with: " ")) at \(time(l.at))\(tone), \(String(format: "%+.0f", l.gain)) dB", l.enabled)
+        }
             + stack.vocalFX.map { ("\($0.title) \(time($0.start))", $0.enabled) }
             + stack.wordLayers.map { w in (timing.map { t in "word edit “\(t.words[w.group].word)”" } ?? "word edit", w.visible) }
     }
@@ -518,13 +521,24 @@ struct EditView: View {
 
     private enum LayerRef { case sound(UUID), fx(UUID), word(Int) }
 
-    private func findLayer(_ name: String) -> LayerRef? {
-        let q = norm(name)
-        guard !q.isEmpty else { return nil }
-        for l in stack.sounds.reversed() {
-            let names = [l.title, l.kind, SoundEditorView.Kind(rawValue: l.kind)?.title ?? ""].map(norm)
-            if names.contains(where: { !$0.isEmpty && ($0.contains(q) || q.contains($0)) }) { return .sound(l.id) }
+    /// "1:16" or "76.4" mentioned in a layer name -> seconds.
+    private func mentionedTime(_ name: String) -> Double? {
+        if let m = name.range(of: #"(\d+):(\d{1,2}(?:\.\d+)?)"#, options: .regularExpression) {
+            let parts = name[m].split(separator: ":")
+            if parts.count == 2, let mi = Double(parts[0]), let se = Double(parts[1]) { return mi * 60 + se }
         }
+        return nil
+    }
+
+    private func findLayer(_ name: String) -> LayerRef? {
+        let q = norm(name.replacingOccurrences(of: #"\bat\s+\d+:\d+(\.\d+)?"#, with: "", options: .regularExpression))
+        guard !q.isEmpty else { return nil }
+        let matches = stack.sounds.filter { l in
+            let names = [l.title, l.kind, SoundEditorView.Kind(rawValue: l.kind)?.title ?? ""].map(norm)
+            return names.contains(where: { !$0.isEmpty && ($0.contains(q) || q.contains($0)) })
+        }
+        if let t = mentionedTime(name), let best = matches.min(by: { abs($0.at - t) < abs($1.at - t) }) { return .sound(best.id) }
+        if let l = matches.last { return .sound(l.id) }
         for f in stack.vocalFX.reversed() where norm(f.title).contains(q) || q.contains(norm(f.title)) || q.contains(norm(f.kind.rawValue)) {
             return .fx(f.id)
         }
@@ -571,7 +585,10 @@ struct EditView: View {
             var pitch = kind.defaultPitch
             var length = kind.defaultLength
             var noteText = ""
-            if let hz = a["_pitch"] as? Double, [.eight08, .kick, .bassdrop].contains(kind) {
+            if let hz = num(a["pitch_hz"]), hz > 0 {
+                pitch = hz
+                noteText = String(format: " at %.0f Hz", hz)
+            } else if let hz = a["_pitch"] as? Double, [.eight08, .kick, .bassdrop].contains(kind) {
                 pitch = hz
                 noteText = " in \(a["_note"] as? String ?? "the same note") (matched to the bass at that spot)"
             }
@@ -621,18 +638,21 @@ struct EditView: View {
             }
         case "adjust_layer":
             guard let name = a["layer"] as? String, let ref = findLayer(name) else { return nil }
-            let dv = (a["volume_change_db"] as? Double) ?? (a["volume_change_db"] as? Int).map(Double.init) ?? 0
-            let mv = (a["move_seconds"] as? Double) ?? (a["move_seconds"] as? Int).map(Double.init) ?? 0
+            let dv = num(a["volume_change_db"]) ?? 0
+            let mv = num(a["move_seconds"]) ?? 0
             var parts: [String] = []
             if dv != 0 { parts.append(String(format: "%@ %.0f dB", dv > 0 ? "up" : "down", abs(dv))) }
             if mv != 0 { parts.append(String(format: "%.1f s %@", abs(mv), mv > 0 ? "later" : "earlier")) }
             switch ref {
             case .sound(let id):
                 guard let l = stack.sounds.first(where: { $0.id == id }) else { return nil }
-                return .init(text: "Turn \(l.title) \(parts.joined(separator: ", "))") {
+                let newPitch = pitch(for: l, a)
+                if let p = newPitch { parts.append(String(format: "to %.0f Hz", p)) }
+                return .init(text: "Change \(l.title) at \(time(l.at)): \(parts.joined(separator: ", "))") {
                     if let k = stack.sounds.firstIndex(where: { $0.id == id }) {
                         stack.sounds[k].gain = min(12, max(-30, stack.sounds[k].gain + dv))
                         stack.sounds[k].at = max(0, stack.sounds[k].at + mv)
+                        if let p = newPitch { stack.sounds[k].pitch = p }
                         autoMix(focus: stack.sounds[k].at)
                     }
                 }
@@ -646,6 +666,23 @@ struct EditView: View {
                     }
                 }
             case .word: return nil
+            }
+        case "duplicate_layer":
+            guard let name = a["layer"] as? String, case .sound(let id)? = findLayer(name),
+                  let src = stack.sounds.first(where: { $0.id == id }) else { return nil }
+            var copy = src
+            copy.id = UUID()
+            copy.enabled = true
+            if let p = pitch(for: src, a) { copy.pitch = p }
+            copy.gain = min(12, max(-30, src.gain + (num(a["volume_change_db"]) ?? 0)))
+            copy.at = max(0, src.at + (num(a["move_seconds"]) ?? 0))
+            var diff: [String] = []
+            if copy.pitch != src.pitch { diff.append(String(format: "at %.0f Hz", copy.pitch)) }
+            if copy.gain != src.gain { diff.append(String(format: "%+.0f dB", copy.gain - src.gain)) }
+            if copy.at != src.at { diff.append("moved to \(time(copy.at))") }
+            return .init(text: "Duplicate \(src.title) at \(time(src.at))\(diff.isEmpty ? "" : ", " + diff.joined(separator: ", "))") {
+                stack.sounds.append(copy)
+                autoMix(focus: copy.at)
             }
         case "hide_layer", "show_layer", "remove_layer":
             guard let name = a["layer"] as? String, let ref = findLayer(name), let type = a["type"] as? String else { return nil }
@@ -685,6 +722,18 @@ struct EditView: View {
         default:
             return nil
         }
+    }
+
+    private func num(_ v: Any?) -> Double? { (v as? Double) ?? (v as? Int).map(Double.init) }
+
+    /// New tone for a layer from "pitch_hz" or "pitch_change_semitones" (nil = unchanged).
+    private func pitch(for l: SoundLayer, _ a: [String: Any]) -> Double? {
+        if let hz = num(a["pitch_hz"]), hz > 0 {
+            let r = SoundEditorView.Kind(rawValue: l.kind)?.pitchRange ?? 20...20000
+            return min(max(hz, min(r.lowerBound, 20)), r.upperBound)
+        }
+        if let st = num(a["pitch_change_semitones"]), st != 0 { return l.pitch * pow(2, st / 12) }
+        return nil
     }
 
     /// Chat asked for AI harmonies: generate them, then add the layer and play it.

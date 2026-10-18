@@ -34,7 +34,11 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
    A word RANGE puts the effect on just that word (an echo then repeats only that word).
    size only for reverb; interval for backup: third-up, fifth-up, octave-up, third-down, octave-down.
 3. {"type": "stretch_word", "word": "rising", "line": 24, "seconds": 0.3}   (negative = shorter)
-4. {"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3, "move_seconds": 0.5}
+   An explicit tone: add "pitch_hz": 30 (the note's frequency; for 808/kick/bassdrop/impact).
+4. {"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3, "move_seconds": 0.5,
+    "pitch_hz": 30, "pitch_change_semitones": -12}   (use only the fields that change)
+4b. {"type": "duplicate_layer", "layer": "808", "pitch_hz": 30, "volume_change_db": 0, "move_seconds": 0}
+    = an exact copy of a layer, with only the given fields changed (e.g. a second 808 an octave lower).
 5. {"type": "hide_layer" | "show_layer" | "remove_layer", "layer": "hi-hat"}
 6. {"type": "hear_mix"}
 7. {"type": "bake", "quality": "best" | "fast"}
@@ -68,6 +72,9 @@ EXAMPLES = [
      {"reply": "I'll have the AI sing a backing vocal on every \"damn\" and add an echo on just that word.",
       "actions": [{"type": "add_vocal_effect", "effect": "ai_harmonies", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -6},
                   {"type": "add_vocal_effect", "effect": "echo", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -8}]}),
+    ("for the 808 you added around 1:16, layer an exact duplicate but at 30 hz",
+     {"reply": "I'll copy the 1:16 808 layer and tune the copy to 30 Hz.",
+      "actions": [{"type": "duplicate_layer", "layer": "808 at 1:16", "pitch_hz": 30}]}),
     ("make that drop louder",
      {"reply": "Turning the bass drop up 3 dB.",
       "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}),
