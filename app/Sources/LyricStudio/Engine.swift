@@ -174,10 +174,17 @@ final class RenderJob {
 
     @MainActor
     func start(song: URL, style: String, out: URL, onDone: @escaping @MainActor (RenderJob) -> Void) {
-        message = "Waiting for the AI to finish…"
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        run(args: ["render", song.path, "--mode", mode.rawValue, "--out", out.path, "--style", style], onDone: onDone)
+    }
+
+    /// Run any streaming engine command (render, blend). Waits its turn: one model job at a time.
+    @MainActor
+    func run(args: [String], onDone: @escaping @MainActor (RenderJob) -> Void) {
+        message = HeavyJob.busy ? "Waiting for the AI to finish…" : "Starting…"
         Task { @MainActor in
             await HeavyJob.acquire()
-            launch(song: song, style: style, out: out) { job in
+            launch(args: args) { job in
                 HeavyJob.release()
                 onDone(job)
             }
@@ -185,10 +192,9 @@ final class RenderJob {
     }
 
     @MainActor
-    private func launch(song: URL, style: String, out: URL, onDone: @escaping @MainActor (RenderJob) -> Void) {
+    private func launch(args: [String], onDone: @escaping @MainActor (RenderJob) -> Void) {
         message = "Starting…"
-        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let p = Engine.process(["render", song.path, "--mode", mode.rawValue, "--out", out.path, "--style", style])
+        let p = Engine.process(args)
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice

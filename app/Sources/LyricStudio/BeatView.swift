@@ -11,6 +11,7 @@ struct BeatView: View {
     @State private var job: RenderJob?
     @State private var renders: [URL] = []
     @State private var player = Player()
+    @State private var soundTake: URL?
 
     static let defaultStyle = "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic"
 
@@ -58,7 +59,7 @@ struct BeatView: View {
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 List(renders, id: \.self) { url in
-                    RenderRow(url: url, player: player)
+                    RenderRow(url: url, player: player) { soundTake = url }
                 }
                 .listStyle(.inset)
             }
@@ -75,8 +76,15 @@ struct BeatView: View {
         .onAppear {
             if song.file.style.isEmpty { song.file.style = Self.defaultStyle }
             loadRenders()
+            // `--args -openSoundEditor YES` opens the editor on the newest take (for testing).
+            if UserDefaults.standard.bool(forKey: "openSoundEditor") { soundTake = renders.first }
         }
         .onDisappear { player.stop() }
+        .sheet(item: $soundTake) { url in
+            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style) { _ in
+                loadRenders()
+            }
+        }
     }
 
     private func start(_ mode: RenderMode) {
@@ -134,6 +142,7 @@ private struct JobView: View {
 private struct RenderRow: View {
     let url: URL
     let player: Player
+    var addSound: () -> Void
 
     var body: some View {
         HStack {
@@ -143,6 +152,8 @@ private struct RenderRow: View {
             .buttonStyle(.borderless)
             Text(url.deletingPathExtension().lastPathComponent)
             Spacer()
+            Button("Add sound…", action: addSound).controlSize(.small)
+                .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
             Button("Export…") { export() }.controlSize(.small)
             Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
                 .buttonStyle(.borderless).help("Show in Finder")
@@ -166,6 +177,10 @@ final class Player {
 
     func toggle(_ url: URL) {
         if playing == url { stop(); return }
+        play(url)
+    }
+
+    func play(_ url: URL) {
         stop()
         audio = try? AVAudioPlayer(contentsOf: url)
         audio?.play()
@@ -177,4 +192,8 @@ final class Player {
         audio = nil
         playing = nil
     }
+}
+
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
 }

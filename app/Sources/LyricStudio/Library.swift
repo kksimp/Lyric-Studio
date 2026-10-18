@@ -36,7 +36,9 @@ final class Library {
     static let shared = Library()
 
     private(set) var songs: [Song] = []
-    var selection: Song.ID?
+    var selection: Song.ID? {
+        didSet { defaults.set(selection?.path, forKey: "lastSong") }
+    }
     var lastError: String?
 
     private let defaults = UserDefaults.standard
@@ -63,7 +65,12 @@ final class Library {
         set { defaults.set(newValue, forKey: "externalSongs") }
     }
 
-    init() { reload() }
+    init() {
+        reload()
+        if let last = defaults.string(forKey: "lastSong") {  // reopen where you left off
+            selection = songs.first { $0.url.path == last }?.id
+        }
+    }
 
     func reload() {
         let fm = FileManager.default

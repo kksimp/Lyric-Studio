@@ -359,6 +359,153 @@ def suggest(args):
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# Sound layers: the app adds a tunable effect (bass drop, impact, riser), then the AI can blend
+# it into the mix by re-rendering only a short window around it (cover-nofsq: stays close to the
+# source; cover_noise_strength sets how much the AI may change).
+
+BLEND = {"light": 0.7, "medium": 0.4, "strong": 0.0}   # cover_noise_strength (1.0 = no change)
+BLEND_PAD = 6.0        # seconds of context on each side of the sound
+CROSSFADE = 0.75
+
+
+def _ff(*args):
+    ff = find_ffmpeg()
+    if not ff:
+        raise RuntimeError("ffmpeg not found")
+    r = subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", *args], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip() or "ffmpeg failed")
+
+
+def _duration(path):
+    import wave
+    if path.endswith(".wav"):
+        with wave.open(path) as w:
+            return w.getnframes() / w.getframerate()
+    ff = find_ffmpeg()
+    probe = os.path.join(os.path.dirname(ff), "ffprobe")
+    out = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                         capture_output=True, text=True).stdout
+    return float(out.strip() or 0)
+
+
+def sound_cmd(args):
+    import sounds
+    params = {k: v for k, v in dict(pitch=args.pitch, length=args.length, drop=args.drop,
+                                    punch=args.punch, drive=args.drive).items() if v is not None}
+    if args.kind != "bassdrop":
+        params.pop("drop", None)
+    sounds.write_wav(args.out, sounds.render(args.kind, **params))
+    print(json.dumps({"event": "done", "wav": args.out, "seconds": round(_duration(args.out), 3),
+                      "ends_at_point": args.kind in sounds.ENDS_AT_POINT}))
+    return 0
+
+
+def layer_cmd(args):
+    """Mix the sound into the take at --at (instant, no AI). With --preview, also write a short clip."""
+    snd_len = _duration(args.sound)
+    start = max(0.0, args.at - snd_len) if args.ends_at_point else args.at
+    ms = int(start * 1000)
+    _ff("-i", args.take, "-i", args.sound, "-filter_complex",
+        f"[1:a]volume={args.gain}dB,adelay={ms}|{ms}[s];[0:a][s]amix=inputs=2:normalize=0:duration=first,"
+        "alimiter=limit=0.97", "-c:a", "pcm_s16le", "-ar", "48000", args.out)
+    res = {"event": "done", "wav": args.out, "sound_start": round(start, 3), "sound_end": round(start + snd_len, 3)}
+    if args.preview:
+        p0 = max(0.0, start - 4.0)
+        _ff("-ss", f"{p0:.3f}", "-t", f"{snd_len + 7.0:.3f}", "-i", args.out, "-c:a", "pcm_s16le", args.preview)
+        res["preview"] = args.preview
+        res["preview_start"] = round(p0, 3)
+    print(json.dumps(res))
+    return 0
+
+
+def blend_cmd(args):
+    """Re-render [sound - pad, sound + pad] of a layered take with the AI and splice it back."""
+    t_start = time.time()
+    total = _duration(args.layered)
+    w0 = max(0.0, args.start - BLEND_PAD)
+    w1 = min(total, args.end + BLEND_PAD)
+    if w1 - w0 < 4:
+        emit(event="error", message="The sound is too close to the edge of the song to blend.")
+        return 1
+    work = tempfile.mkdtemp(prefix="blend-", dir=args.out)
+    log = open(os.path.join(work, "engine.log"), "w")
+    win = os.path.join(work, "window.wav")
+    emit(event="progress", stage="blend", fraction=0.02, overall=0.02, message="Cutting out the section")
+    _ff("-ss", f"{w0:.3f}", "-t", f"{w1 - w0:.3f}", "-i", args.layered, "-c:a", "pcm_s16le", "-ar", "48000", win)
+
+    # Tempo/key from the take's plan if we have it (renders save <name>.plan.json).
+    plan = {}
+    if args.plan and os.path.exists(args.plan):
+        plan = json.load(open(args.plan))
+    req = {"synth_model": MODES["draft"]["synth"], "task_type": "cover-nofsq",
+           "caption": ", ".join(x for x in (args.style or plan.get("caption", ""), args.describe) if x),
+           "lyrics": "", "duration": round(w1 - w0, 3),
+           "audio_cover_strength": 1.0, "cover_noise_strength": BLEND[args.strength],
+           "inference_steps": 8, "guidance_scale": 1.0, "shift": 3.0,
+           "seed": args.seed, "output_format": "wav16"}
+    for k_src, k_dst in (("bpm", "bpm"), ("keyscale", "keyscale"), ("timesignature", "timesignature")):
+        if plan.get(k_src):
+            req[k_dst] = plan[k_src]
+    req_path = os.path.join(work, "request.json")
+    json.dump(req, open(req_path, "w"), indent=1)
+
+    g = Guarded(args.limit_gb)
+    signal.signal(signal.SIGTERM, lambda *_: (g.terminate(), sys.exit(130)))
+    st = {"decode_start": None, "tiles": 1}
+
+    def on_line(line):
+        if "[Store] Load DiT" in line:
+            emit(event="progress", stage="blend", fraction=0.3, overall=0.3, message="Blending with the AI")
+        m = re.search(r"\[VAE\] Tiled decode: (\d+) tiles", line)
+        if m:
+            st["tiles"], st["decode_start"] = int(m.group(1)), time.time()
+            emit(event="progress", stage="blend", fraction=0.6, overall=0.6, message="Turning it into audio")
+
+    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--ref-audio", win,
+                "--request", req_path] + VAE_ARGS, on_line, log=log)
+    blended = os.path.join(work, "request0.wav")
+    if g.killed_for_memory:
+        emit(event="error", message="Stopped: the blend went over the memory limit.")
+        return 1
+    if rc or not os.path.exists(blended):
+        emit(event="error", message=f"The blend failed (exit {rc}). See {log.name}")
+        return 1
+
+    # Splice: layered[0 : w0+cf] x blended x layered[w1-cf : end], with short crossfades.
+    emit(event="progress", stage="blend", fraction=0.95, overall=0.95, message="Stitching it back in")
+    cf = CROSSFADE
+    out_wav = os.path.join(args.out, args.name + ".wav")
+    parts, filt = ["-i", args.layered, "-i", blended], []
+    head_end, tail_start = w0 + cf, w1 - cf
+    # The model returns whole 40 ms latent frames; pad/trim to the exact window so the tail
+    # of the song doesn't shift.
+    filt.append(f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{w1 - w0:.6f}[b]")
+    if w0 > 0.05:
+        filt.append(f"[0:a]atrim=0:{head_end:.3f},asetpts=N/SR/TB,aformat=sample_rates=48000:channel_layouts=stereo[h]")
+        filt.append(f"[h][b]acrossfade=d={cf}:c1=tri:c2=tri[hb]")
+        mid = "[hb]"
+    else:
+        mid = "[b]"
+    if w1 < total - 0.05:
+        filt.append(f"[0:a]atrim={tail_start:.3f},asetpts=N/SR/TB,aformat=sample_rates=48000:channel_layouts=stereo[t]")
+        filt.append(f"{mid}[t]acrossfade=d={cf}:c1=tri:c2=tri[out]")
+        mid = "[out]"
+    _ff(*parts, "-filter_complex", ";".join(filt), "-map", mid, "-c:a", "pcm_s16le", out_wav)
+    mp3 = os.path.join(args.out, args.name + ".mp3")
+    _ff("-i", out_wav, "-b:a", "192k", mp3)
+    if args.plan and os.path.exists(args.plan):
+        shutil.copy(args.plan, os.path.join(args.out, args.name + ".plan.json"))
+    log.close()
+    shutil.move(log.name, os.path.join(args.out, args.name + ".log"))
+    shutil.rmtree(work, ignore_errors=True)
+    emit(event="progress", stage="blend", fraction=1, overall=1, message="Done")
+    emit(event="done", wav=out_wav, mp3=mp3, seconds=round(time.time() - t_start, 1),
+         peak_gb=round(g.peak / 1024 ** 3, 2), window=[round(w0, 2), round(w1, 2)])
+    return 0
+
+
 def check(_args):
     need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
            [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
@@ -384,10 +531,36 @@ def main():
     s.add_argument("--fast", action="store_true", help="pattern detector only, no AI model")
     s.add_argument("--limit-gb", type=float, default=7.0)
     sub.add_parser("check")
+    so = sub.add_parser("sound", help="synthesize a tunable effect")
+    so.add_argument("--kind", choices=["bassdrop", "impact", "riser"], default="bassdrop")
+    for name in ("pitch", "length", "drop", "punch", "drive"):
+        so.add_argument(f"--{name}", type=float)
+    so.add_argument("--out", required=True)
+    la = sub.add_parser("layer", help="mix a sound into a take (instant, no AI)")
+    la.add_argument("take")
+    la.add_argument("--sound", required=True)
+    la.add_argument("--at", type=float, required=True)
+    la.add_argument("--gain", type=float, default=0.0, help="dB")
+    la.add_argument("--ends-at-point", action="store_true", help="sound ends at --at (risers)")
+    la.add_argument("--out", required=True)
+    la.add_argument("--preview", help="also write a short clip around the sound here")
+    bl = sub.add_parser("blend", help="AI-blend a layered take around the sound")
+    bl.add_argument("layered")
+    bl.add_argument("--start", type=float, required=True, help="sound start (s)")
+    bl.add_argument("--end", type=float, required=True, help="sound end (s)")
+    bl.add_argument("--strength", choices=BLEND, default="medium")
+    bl.add_argument("--plan", help="the take's .plan.json (tempo/key/caption)")
+    bl.add_argument("--style", default="")
+    bl.add_argument("--describe", default="", help="what was added, e.g. 'heavy 808 bass drop'")
+    bl.add_argument("--name", required=True, help="output file name (no extension)")
+    bl.add_argument("--out", required=True)
+    bl.add_argument("--seed", type=int, default=5)
+    bl.add_argument("--limit-gb", type=float, default=7.0)
     a = ap.parse_args()
     if a.cmd == "render" and a.seed < 0:
         a.seed = int(time.time()) % 100000
-    return {"render": render, "suggest": suggest, "check": check}[a.cmd](a)
+    return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
+            "layer": layer_cmd, "blend": blend_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":
