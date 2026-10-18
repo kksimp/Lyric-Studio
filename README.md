@@ -37,3 +37,6 @@ The songs are meant to be sold, so every model that shapes the audio must allow 
 
 Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial, instrumental only), MiniMax-Music (revenue cap), and MMS_FA (non-commercial).
 
+## License
+
+All rights reserved: see [LICENSE](LICENSE). The app stays personal. Third-party pieces keep their own licenses (table above).
