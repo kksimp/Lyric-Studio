@@ -53,7 +53,78 @@ struct LyricFile: Equatable {
             body.append(line)
         }
         while let last = body.last, last.trimmingCharacters(in: .whitespaces).isEmpty { body.removeLast() }
-        lyrics = body.joined(separator: "\n")
+        lyrics = Self.expandRepeats(body.joined(separator: "\n"))
+    }
+
+    // MARK: Repeat markers
+
+    private static func rx(_ p: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: p, options: [.caseInsensitive])
+    }
+    private static let endBracket = rx(#"\s*[\[(]\s*[x×]\s*(\d+)\s*[\])]\s*$"#)
+    private static let endBare = rx(#"\s[x×](\d+)\s*$"#)
+    private static let alone = rx(#"^\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?\s*$"#)
+    private static let head = rx(#"^\s*\[([^\]]*?)\s*(?:[x×]\s*(\d+))?\s*\](?:\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?)?\s*$"#)
+
+    private static func match(_ r: NSRegularExpression, _ s: String) -> NSTextCheckingResult? {
+        r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s))
+    }
+    private static func group(_ m: NSTextCheckingResult, _ i: Int, in s: String) -> String? {
+        guard i < m.numberOfRanges, let r = Range(m.range(at: i), in: s) else { return nil }
+        return String(s[r])
+    }
+
+    /// Writes out repeat markers (same rules as the engine's `lyric2req.expand_repeats`):
+    ///   "Lets get drunk [x5]"   -> that line 5 times
+    ///   "[Chorus x2]" header    -> the whole section twice (header repeated)
+    ///   "[x2]" on its own line  -> the section (or block) above it twice
+    /// `bare: false` leaves "line x2" (no brackets) alone, so typing "x2…" isn't expanded mid-word.
+    static func expandRepeats(_ lyrics: String, bare: Bool = true) -> String {
+        let lines = lyrics.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        var secStart = 0
+        var pending: (head: String, n: Int)?
+        func blank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespaces).isEmpty }
+        func closeSection() {
+            guard let p = pending else { return }
+            var trail = 0
+            while out.count > secStart + 1, let l = out.last, blank(l) { out.removeLast(); trail += 1 }
+            let body = Array(out[(secStart + 1)...])
+            for _ in 1..<p.n { out.append(""); out.append(p.head); out += body }
+            out += Array(repeating: "", count: trail)
+            pending = nil
+        }
+        for ln in lines {
+            if let m = match(head, ln), match(alone, ln) == nil,
+               let name = group(m, 1, in: ln)?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+                closeSection()
+                let n = Int(group(m, 2, in: ln) ?? group(m, 3, in: ln) ?? "1") ?? 1
+                secStart = out.count
+                out.append("[\(name)]")
+                if n > 1 { pending = ("[\(name)]", min(n, 8)) }
+                continue
+            }
+            if let m = match(alone, ln), let n = Int(group(m, 1, in: ln) ?? "") {
+                var block = Array(out[secStart...])
+                if !(block.first?.hasPrefix("[") ?? false) {
+                    var k = out.count
+                    while k > secStart, !blank(out[k - 1]) { k -= 1 }
+                    block = Array(out[k...])
+                }
+                while let l = block.last, blank(l) { block.removeLast() }
+                if !block.isEmpty { for _ in 1..<max(2, min(n, 8)) { out.append(""); out += block } }
+                continue
+            }
+            if blank(ln) { out.append(ln); continue }
+            if let m = match(endBracket, ln) ?? (bare ? match(endBare, ln) : nil),
+               let n = Int(group(m, 1, in: ln) ?? ""), let r = Range(m.range, in: ln) {
+                let text = String(ln[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty { out += Array(repeating: text, count: max(1, min(n, 8))); continue }
+            }
+            out.append(ln)
+        }
+        closeSection()
+        return out.joined(separator: "\n")
     }
 
     private static func header(_ line: Substring) -> (String, String)? {

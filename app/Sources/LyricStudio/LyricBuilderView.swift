@@ -10,6 +10,9 @@ struct LyricBuilderView: View {
     @State private var source = ""
     @State private var aiThinking = false
     @State private var note: String?
+    /// "[x2]" markers are written out as you type; Undo brings the marker back and stops that here.
+    @State private var autoExpand = true
+    @State private var beforeExpand: String?
     @State private var suggestTask: Task<Void, Never>?
     @State private var lastSuggestedText = ""
     @State private var tab = Tab.sections
@@ -61,6 +64,14 @@ struct LyricBuilderView: View {
         }
         .onAppear { if !song.file.lyricLines.isEmpty { runSuggestions(force: false) } }
         .onChange(of: song.file.lyrics) { old, new in
+            // "[x2]" / "(x3)" / "[Chorus x2]": written out right away, so you see exactly what gets sung
+            let expanded = autoExpand ? LyricFile.expandRepeats(new, bare: new.count - old.count > 40) : new
+            if expanded != new {
+                beforeExpand = new
+                song.file.lyrics = expanded
+                note = "Wrote out the repeats so the AI sings them and the word finder expects them."
+                return
+            }
             // A paste (big jump in length) suggests right away; typing waits for a pause.
             let pasted = new.count - old.count > 40
             runSuggestions(force: false, delay: pasted ? 0.3 : 2.5)
@@ -81,7 +92,20 @@ struct LyricBuilderView: View {
                     .buttonStyle(.link).disabled(song.file.lyricLines.count < 4)
             }
         }
-        if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        if let note {
+            HStack {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+                if let before = beforeExpand {
+                    Button("Undo") {
+                        autoExpand = false
+                        song.file.lyrics = before
+                        beforeExpand = nil
+                        self.note = "Kept the marker as you typed it (the AI still repeats it when it sings)."
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
         ScrollView {
             LazyVStack(spacing: 8) {
                 ForEach(suggestions) { s in

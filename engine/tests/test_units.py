@@ -145,5 +145,14 @@ detail, fresh = release.amuse_rules_check(d0 + datetime.timedelta(days=release.A
 check("Amuse rules check: old after the limit", not fresh and "re-read" in detail, detail)
 check("Amuse rules check: same day", release.amuse_rules_check(d0)[0].endswith("(today). Skim Amuse's audio, artwork and AI pages once more before the first real upload"))
 
+# repeat markers are written out (same rules as the app's LyricFile.expandRepeats)
+import lyric2req  # noqa: E402
+E = lyric2req.expand_repeats
+check("repeats: line, header, standalone, none",
+      E(["Lets get drunk [x3]"]) == ["Lets get drunk"] * 3
+      and E(["[Chorus x2]", "a", "b", "", "[Verse]", "c"]) == ["[Chorus]", "a", "b", "", "[Chorus]", "a", "b", "", "[Verse]", "c"]
+      and E(["[Chorus]", "a", "b", "[x2]", "[Verse]", "c"]) == ["[Chorus]", "a", "b", "", "[Chorus]", "a", "b", "[Verse]", "c"]
+      and E(["Max2 is my name", "Six x six", "[Intro]"]) == ["Max2 is my name", "Six x six", "[Intro]"])
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

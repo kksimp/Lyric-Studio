@@ -199,3 +199,16 @@ final class PresetTests: XCTestCase {
         XCTAssertEqual(a.engineSpec["strength"] as? Double, 0.8)
     }
 }
+
+final class RepeatTests: XCTestCase {
+    func testExpandRepeats() {
+        XCTAssertEqual(LyricFile.expandRepeats("Lets get drunk [x3]"), "Lets get drunk\nLets get drunk\nLets get drunk")
+        XCTAssertEqual(LyricFile.expandRepeats("So meet me (x2)\nnext"), "So meet me\nSo meet me\nnext")
+        XCTAssertEqual(LyricFile.expandRepeats("[Chorus x2]\na\nb\n\n[Verse]\nc"), "[Chorus]\na\nb\n\n[Chorus]\na\nb\n\n[Verse]\nc")
+        XCTAssertEqual(LyricFile.expandRepeats("[Chorus]\na\nb\n[x2]\n[Verse]\nc"), "[Chorus]\na\nb\n\n[Chorus]\na\nb\n[Verse]\nc")
+        XCTAssertEqual(LyricFile.expandRepeats("Go hard x2"), "Go hard\nGo hard")
+        XCTAssertEqual(LyricFile.expandRepeats("Go hard x2", bare: false), "Go hard x2")
+        let plain = "Max2 is my name\nSix x six\n[Intro]\nWe got 2x the fun"
+        XCTAssertEqual(LyricFile.expandRepeats(plain), plain)
+    }
+}
