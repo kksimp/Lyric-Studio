@@ -11,6 +11,8 @@ Output JSON: {"words": [{"line": i, "index": j, "word": "Woke", "start": 12.31, 
 """
 import difflib, json, os, re, subprocess, sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 
@@ -29,6 +31,7 @@ def lyric_words(lyrics):
         li = len(lines)
         lines.append(t)
         main = re.sub(r"\(.*?\)", " ", t)
+        main = re.sub(r"\[[^\]]*\]|\b[x×]\d+\b", " ", main, flags=re.I)   # "[x2]" = sing it twice, not a word
         for j, w in enumerate(w for w in main.split() if norm(w)):
             out.append((li, j, w))
     return out, lines
@@ -163,15 +166,61 @@ def separate(take, out_dir):
     return {s: os.path.join(stem_dir, f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
 
 
-def transcribe(vocals):
+def _whisper_words(path, offset=0.0):
     import mlx_whisper
-    res = mlx_whisper.transcribe(vocals, path_or_hf_repo=WHISPER, language="en",
+    res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
                                  word_timestamps=True, condition_on_previous_text=False)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
             if norm(w["word"]):
-                words.append((norm(w["word"]), float(w["start"]), float(w["end"])))
+                words.append((norm(w["word"]), float(w["start"]) + offset, float(w["end"]) + offset))
+    return words
+
+
+def _sung_gaps(vocals, words, min_gap=4.0):
+    """Stretches of >= min_gap s with no heard word although the vocal is clearly singing there.
+    Whisper sometimes skips a whole 30 s window (it once dropped 36 s of a verse)."""
+    import wave
+    with wave.open(vocals) as w:
+        sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+        x = np.frombuffer(w.readframes(n), dtype="<i2").astype(np.float32).reshape(-1, ch).mean(1) / 32768
+    hop = int(0.25 * sr)
+    k = len(x) // hop
+    e = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
+    loud = e > e.max() - 30
+    edges = [0.0] + [t for _, a, b in words for t in (a, b)] + [len(x) / sr]
+    stamps = sorted(edges)
+    gaps = []
+    for a, b in zip(stamps[:-1], stamps[1:]):
+        if b - a < min_gap:
+            continue
+        i0, i1 = int(a / 0.25), int(b / 0.25)
+        if i1 > i0 and loud[i0:i1].mean() > 0.5:
+            gaps.append((a, b))
+    return gaps, sr, x
+
+
+def transcribe(vocals):
+    words = _whisper_words(vocals)
+    # fill the gaps Whisper skipped: listen to each one on its own
+    gaps, sr, x = _sung_gaps(vocals, words)
+    if gaps:
+        import tempfile, wave
+        tmp = tempfile.mkdtemp()
+        for a, b in gaps:
+            a0, b0 = max(0.0, a - 0.5), min(len(x) / sr, b + 0.5)
+            p = os.path.join(tmp, "gap.wav")
+            seg = (np.clip(x[int(a0 * sr):int(b0 * sr)], -1, 1) * 32767).astype("<i2")
+            with wave.open(p, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(sr)
+                w.writeframes(seg.tobytes())
+            words += [w_ for w_ in _whisper_words(p, a0) if a - 0.2 <= w_[1] <= b + 0.2]
+        words.sort(key=lambda w_: w_[1])
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.6,
+                          "message": f"Listened again to {len(gaps)} part{'s' if len(gaps) > 1 else ''} it missed"}), flush=True)
     return words
 
 
