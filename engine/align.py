@@ -546,9 +546,20 @@ def main():
     times, matched = align(ref, hyp, duration)
     words = [dict(line=l, index=j, word=w, start=round(s, 3), end=round(e, 3), matched=m)
              for (l, j, w), (s, e), m in zip(ref, times, matched)]
+    # what Whisper heard for each lyric word, when it differs ("Englewood" for "Inglewood"): the app
+    # lets you pick, per word, your lyric or what was sung
+    for i, j in align.pairs:
+        raw = hyp[j][3] if len(hyp[j]) > 3 else hyp[j][0]
+        a_, b_ = norm(ref[i][2]), norm(raw)
+        # only a near-sounding word is a real alternative ("Englewood"); a pairing between unrelated
+        # words is just the alignment filling a gap, and g-dropping ("chillin") is the same word
+        if b_ and b_ != a_ and difflib.SequenceMatcher(a=a_, b=b_).ratio() >= 0.5 \
+                and a_ + "g" != b_ and b_ + "g" != a_:
+            words[i]["heard"] = raw.strip(" ,.!?-")
     skipped, extras = creative_changes(ref, hyp, times, matched, lines, align.pairs, env=_vocal_env(stems["vocals"]))
     for k in skipped:
         words[k]["skipped"] = True
+        words[k].pop("heard", None)
     adlibs = find_adlibs(lines, words, hyp, duration)
     # an "extra" that is really a heard ad-lib is the ad-lib
     taken = [(w["start"], w["end"]) for w in adlibs]
@@ -556,6 +567,15 @@ def main():
     words = sorted(words + adlibs + extras, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
     old = json.load(open(a.out)) if os.path.exists(a.out) else {}
     old_words, old_resung = old.get("words"), old.get("resung")
+    # keep your per-word "my lyric / what was sung" picks
+    picks = {}
+    for w in old_words or []:
+        if w.get("use"):
+            picks[(w["line"], w["index"], norm(w["word"])) if not w.get("extra") else ("x", round(w["start"], 1), norm(w["word"]))] = w["use"]
+    for w in words:
+        k = (w["line"], w["index"], norm(w["word"])) if not w.get("extra") else ("x", round(w["start"], 1), norm(w["word"]))
+        if k in picks:
+            w["use"] = picks[k]
     sung = [m for k, m in enumerate(matched) if k not in skipped]
     rate = sum(sung) / max(1, len(sung))   # lyric words that were sung
     if skipped or extras:

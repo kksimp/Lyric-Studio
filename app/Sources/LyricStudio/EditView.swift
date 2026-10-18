@@ -235,7 +235,7 @@ struct EditView: View {
                         .offset(x: item.x, y: 20)
                 }
                 ForEach(edits.spans.indices, id: \.self) { i in
-                    WordBlock(word: timing.words[i].word,
+                    WordBlock(word: timing.words[i].displayText,
                               span: edits.spans[i],
                               pps: pps,
                               isCurrent: currentWord == i,
@@ -244,7 +244,8 @@ struct EditView: View {
                               isGuess: !timing.words[i].matched,
                               isAdlib: timing.words[i].isAdlib,
                               isExtra: timing.words[i].isExtra,
-                              isSkipped: timing.words[i].isSkipped,
+                              isSkipped: !timing.words[i].isShown,
+                              isHeardDifferent: timing.words[i].differs,
                               onTap: { select(i) },
                               onResize: { edge, t in resize(i, edge: edge, to: t) })
                 }
@@ -964,16 +965,64 @@ struct EditView: View {
             // space bar plays/pauses (the transport bar above has the visible button)
             Button("") { togglePlay() }.keyboardShortcut(.space, modifiers: []).frame(width: 0).opacity(0)
             if let i = selected, let timing {
-                Text("“\(timing.words[i].word)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
+                Text("“\(timing.words[i].displayText)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
                     .font(.callout.monospacedDigit())
                 Button("−") { nudgeEnd(i, -0.05) }.help("Shorter by 0.05 s")
                 Button("+") { nudgeEnd(i, 0.05) }.help("Longer by 0.05 s")
+                if timing.words[i].differs { lyricPick(i, timing.words[i]) }
             } else {
                 Text("Click a word to select it. Drag its right edge to stretch or shorten it, the left edge to start it earlier.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            differencesNav
         }
+    }
+
+    /// Per word: your lyric, or what the AI actually sang (a different word, a word it left out, or
+    /// one it added). Saved with the take; the karaoke line, TikToks and exported lyrics follow it.
+    private func lyricPick(_ i: Int, _ w: WordTiming.Word) -> some View {
+        let mine = w.isExtra ? "(not in my lyrics)" : "“\(w.word)”"
+        let sung = w.isSkipped ? "(not sung)" : "“\(w.isExtra ? w.word : (w.heard ?? w.word))”"
+        return Picker("", selection: Binding(get: { w.usesSung }, set: { setUse(i, sung: $0) })) {
+            Text("My lyric: \(mine)").tag(false)
+            Text("What was sung: \(sung)").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .help("Which version shows in the karaoke line, TikTok captions and the exported Lyrics.txt")
+    }
+
+    private func setUse(_ i: Int, sung: Bool) {
+        guard var t = timing, let take, t.words.indices.contains(i) else { return }
+        t.words[i].use = sung ? "sung" : "lyric"
+        timing = t
+        t.save(for: take)
+    }
+
+    /// Step through the spots where the AI sang something other than your lyrics.
+    @ViewBuilder private var differencesNav: some View {
+        if let timing {
+            let diffs = timing.words.indices.filter { timing.words[$0].differs }
+            if !diffs.isEmpty {
+                HStack(spacing: 4) {
+                    Button { jumpDiff(diffs, forward: false) } label: { Image(systemName: "chevron.left") }
+                    Text("\(diffs.count) lyric change\(diffs.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                    Button { jumpDiff(diffs, forward: true) } label: { Image(systemName: "chevron.right") }
+                }
+                .help("Where the AI sang something other than your lyrics: step through them and pick per word")
+            }
+        }
+    }
+
+    private func jumpDiff(_ diffs: [Int], forward: Bool) {
+        guard let edits else { return }
+        let t = selected.map { edits.spans[$0].start } ?? player.currentTime
+        let target = forward ? diffs.first { edits.spans[$0].start > t + 0.01 } ?? diffs.first
+                             : diffs.last { edits.spans[$0].start < t - 0.01 } ?? diffs.last
+        guard let target else { return }
+        selected = target
+        player.seek(to: max(0, edits.spans[target].start - 0.5))
     }
 
     /// Relearn the words of a take: the parts the AI re-sang, the line at the playhead, or everything.
@@ -1558,10 +1607,11 @@ struct KaraokeLine: View {
 
     var body: some View {
         let (line, pause) = Self.focus(spans: spans, lines: timing.words.map(\.line), time: time, current: current, selected: selected)
-        let idx = timing.words.indices.filter { timing.words[$0].line == line }
+        let idx = timing.words.indices.filter { timing.words[$0].line == line && timing.words[$0].isShown }
         let text = idx.reduce(Text("")) { acc, i in
             let ad = timing.words[i].isAdlib
-            let w = ad ? Text(timing.words[i].word + " ").italic() : Text(timing.words[i].word + " ")
+            let shown = timing.words[i].displayText
+            let w = ad ? Text(shown + " ").italic() : Text(shown + " ")
             if i == current { return acc + w.foregroundColor(.accentColor).bold() }
             if i == selected && time == nil { return acc + w.underline() }
             let sung = current.map { i < $0 } ?? false
@@ -1607,6 +1657,7 @@ struct WordBlock: View {
     var isAdlib: Bool = false
     var isExtra: Bool = false
     var isSkipped: Bool = false
+    var isHeardDifferent: Bool = false
     var onTap: () -> Void
     var onResize: (Edge, Double) -> Void
 
@@ -1618,6 +1669,9 @@ struct WordBlock: View {
             RoundedRectangle(cornerRadius: 4)
                 .fill(fill)
                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
+                .overlay(alignment: .topTrailing) {   // a dot: the AI sang something else here
+                    if isHeardDifferent && !isExtra && !isSkipped { Circle().fill(.orange).frame(width: 5, height: 5).padding(2) }
+                }
             Text(isExtra ? "+" + word : word).font(.caption).lineLimit(1).padding(.horizontal, 4)
                 .strikethrough(isSkipped)
                 .foregroundStyle(isGuess || isSkipped ? .secondary : .primary)

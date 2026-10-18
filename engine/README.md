@@ -44,6 +44,8 @@ a lyric line) become `extra` words on that line. Misheard lyrics stay lyrics; no
 hallucinations). Written stutters ("J-J-J-Just" or "J J J Just") are split per part and matched against Whisper's
 "JJJ"/"jjjjust" (`split_stutters`); an unheard stutter sits just before its word. The app shows extras green with "+",
 skipped words crossed out; TikTok captions show what was sung.
+Per word the app offers "My lyric / What was sung" (`heard` = a near-sounding word Whisper heard; `use` = the pick,
+kept across relearns); `release.shown_words` applies it for captions and `lyrics_sung` writes Lyrics.txt from it.
 
 ## Relearning words
 Held notes: after forced alignment, `align.extend_held` follows each word through the vocal until it really stops

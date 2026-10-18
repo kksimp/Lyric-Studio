@@ -21,6 +21,18 @@ struct WordTiming: Codable, Equatable {
         var isSkipped: Bool { skipped == true }
         /// Not part of the lyric line's flow: never pushed by a stretch.
         var isFixed: Bool { isAdlib || isExtra || isSkipped }
+        /// What Whisper heard, when it differs from your lyric.
+        var heard: String?
+        /// Your pick for this word: "lyric" (your words) or "sung" (what the AI sang); nil = default.
+        var use: String?
+
+        /// Does the AI's version differ from your lyric here? (a different word, left out, or added)
+        var differs: Bool { isSkipped || isExtra || (heard != nil && !(heard ?? "").isEmpty) }
+        /// The pick in effect: by default what was sung for left-out / added words, your spelling otherwise.
+        var usesSung: Bool { use == "sung" || (use == nil && (isSkipped || isExtra)) }
+        /// Shown in the karaoke line, TikToks and the exported lyrics?
+        var isShown: Bool { isSkipped ? !usesSung : isExtra ? usesSung : true }
+        var displayText: String { (use == "sung" && heard != nil) ? heard! : word }
     }
 
     var words: [Word]
@@ -34,6 +46,13 @@ struct WordTiming: Codable, Equatable {
 
     static func url(for take: URL) -> URL {
         take.deletingPathExtension().appendingPathExtension("words.json")
+    }
+
+    /// Writes the timing back (keeps your per-word picks with the take).
+    func save(for take: URL) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted]
+        if let d = try? enc.encode(self) { try? d.write(to: Self.url(for: take)) }
     }
 
     static func load(for take: URL) -> WordTiming? {

@@ -122,5 +122,19 @@ check("a held note has no syllables, a sung line has many",
       align.syllable_onsets(held, 0, 4) == 0 and align.syllable_onsets(sung, 0, 4) >= 10,
       f"{align.syllable_onsets(held, 0, 4)} vs {align.syllable_onsets(sung, 0, 4)}")
 
+# per-word picks: what shows in captions and the exported Lyrics.txt
+tm_ = {"words": [
+    {"line": 0, "index": 0, "word": "J-", "start": 0.0, "end": 0.1},
+    {"line": 0, "index": 1, "word": "Just", "start": 0.2, "end": 0.5},
+    {"line": 0, "index": 2, "word": "Inglewood", "start": 0.6, "end": 1.0, "heard": "Englewood"},
+    {"line": 0, "index": 3, "word": "for", "start": 1.1, "end": 1.2, "skipped": True},
+    {"line": 0, "index": -1, "word": "yeah", "start": 1.3, "end": 1.5, "extra": True},
+    {"line": 1, "index": 0, "word": "next", "start": 9.0, "end": 9.5}]}
+check("default export = what was sung, your spelling", release.lyrics_sung(tm_) == "J-Just Inglewood yeah\n\nnext\n",
+      repr(release.lyrics_sung(tm_)))
+tm_["words"][2]["use"] = "sung"; tm_["words"][3]["use"] = "lyric"; tm_["words"][4]["use"] = "lyric"
+check("picks: heard word, restored lyric, hidden extra", release.lyrics_sung(tm_) == "J-Just Englewood for\n\nnext\n",
+      repr(release.lyrics_sung(tm_)))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

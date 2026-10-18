@@ -302,6 +302,72 @@ im.save(p, quality=92)
 
 # ---------------------------------------------------------------- release folder
 
+def shown_words(timing):
+    """The words as they should be shown and exported, after the per-word "my lyric / what was sung"
+    picks: by default what the AI actually sang (left-out lyrics hidden, added words shown) with your
+    spelling for words it sang; use="sung" shows what Whisper heard instead, use="lyric" restores
+    a left-out lyric word or hides an added one. Returns copies with "text"."""
+    out = []
+    for w in sorted(timing["words"], key=lambda w: w["start"]):
+        use = w.get("use")
+        if w.get("skipped") and use != "lyric":
+            continue
+        if w.get("extra") and use == "lyric":
+            continue
+        text = w.get("heard") if use == "sung" and w.get("heard") else w["word"]
+        out.append(dict(w, text=text))
+    return out
+
+
+def _join(ws):
+    """Words to text; stutter parts ("J-") join the next word: "J-J-J-Just"."""
+    out = ""
+    for w in ws:
+        out += w if (not out or out.endswith("-")) else " " + w
+    return out
+
+
+def lyrics_sung(timing, lyric_path=None):
+    """Lyrics.txt from what was sung: lines in the order they were sung (a repeated chorus twice),
+    a blank line between sections, ad-libs in parentheses."""
+    sections = {}
+    if lyric_path and os.path.exists(lyric_path):
+        import lyric2req
+        _, body = lyric2req.parse_header(open(lyric_path, encoding="utf-8").read().splitlines())
+        cur, li = "", 0
+        for raw in body:
+            t = raw.strip()
+            if not t:
+                continue
+            if t.startswith("[") and t.endswith("]"):
+                cur = t
+                continue
+            sections[li] = cur
+            li += 1
+    words = shown_words(timing)
+    runs = []          # consecutive words of one sung line
+    for w in words:
+        if runs and runs[-1]["line"] == w["line"] and w["start"] - runs[-1]["end"] < 6.0:
+            runs[-1]["words"].append(w)
+            runs[-1]["end"] = max(runs[-1]["end"], w["end"])
+        else:
+            runs.append({"line": w["line"], "words": [w], "end": w["end"]})
+    out, prev_sec, prev_end = [], None, None
+    for r in runs:
+        main = _join([x["text"] for x in r["words"] if not x.get("adlib")])
+        ad = _join([x["text"] for x in r["words"] if x.get("adlib")])
+        text = (main + (" (" + ad.strip("()") + ")" if ad else "")).strip()
+        if not text:
+            continue
+        sec = sections.get(r["line"])
+        start = r["words"][0]["start"]
+        if out and (sec != prev_sec or (prev_end is not None and start - prev_end > 4.0)):
+            out.append("")
+        out.append(text)
+        prev_sec, prev_end = sec, r["end"]
+    return "\n".join(out).strip() + "\n"
+
+
 def _lyrics_plain(lyric_path):
     import lyric2req
     _, body = lyric2req.parse_header(open(lyric_path, encoding="utf-8").read().splitlines())
@@ -391,11 +457,12 @@ def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, l
         check("Cover art", False, "No cover yet: use \"Make album art\" or add a 3000x3000 JPG", todo=True)
     done += 1
 
-    if lyric and os.path.exists(lyric):
+    if (lyric and os.path.exists(lyric)) or timing:
         with open(os.path.join(out_dir, "Lyrics.txt"), "w") as f:
-            f.write(_lyrics_plain(lyric))
+            # what was actually sung (with your per-word picks), else the lyric sheet
+            f.write(lyrics_sung(json.load(open(timing)), lyric) if timing else _lyrics_plain(lyric))
         files["lyrics"] = "Lyrics.txt"
-        check("Lyrics", True, "Lyrics.txt: plain text for Musixmatch (Amuse doesn't take lyrics; "
+        check("Lyrics", True, "Lyrics.txt: the words as sung, for Musixmatch (Amuse doesn't take lyrics; "
               "Spotify/Apple get them from Musixmatch)", todo=True)
 
     writers = [w for w in meta.get("songwriters", []) if w.strip()]

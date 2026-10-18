@@ -185,9 +185,10 @@ class Captions:
 
     def __init__(self, timing):
         from PIL import ImageFont
-        words = refine_starts(timing["words"], (timing.get("stems") or {}).get("vocals"))
+        # what was actually sung, with the per-word "my lyric / what was sung" picks
+        shown = [dict(w, word=w["text"]) for w in release.shown_words(timing)]
+        words = refine_starts(shown, (timing.get("stems") or {}).get("vocals"))
         self.words = sorted(words, key=lambda w: w["start"])
-        self.words = [w for w in self.words if not w.get("skipped")]   # what was actually sung
         self.main = [w for w in self.words if not w.get("adlib")]       # lyrics + words the AI added
         self.ad = [w for w in self.words if w.get("adlib")]
         self.lines = {}
