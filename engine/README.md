@@ -103,8 +103,9 @@ art and TikToks are saved straight into it.
   Writes "Post captions.txt" too. About 35 s per 25 s video.
 
 ## More effects (layers) and presets
-Vocal (`vocalfx.py`): `autotune` (WORLD vocoder via pyworld: pitch snapped to the plan's key, `strength` 1 = hard /
-robotic, 0.4 = natural), `stutter` (the range's first 32nd/16th/8th repeated, gated), `swell` (reverse reverb rising
+Vocal (`vocalfx.py`): `autotune` (pitch tracked with WORLD/pyworld, shifted with Rubber Band R3 + formants via a
+pitch map; only held sung notes that are > 4 cents off are touched, the rest of the vocal passes through untouched;
+`strength` 1 = hard / robotic on everything voiced, 0.4 = natural), `stutter` (the range's first 32nd/16th/8th repeated, gated), `swell` (reverse reverb rising
 into the range), `pan` (`position` −1..1 or `auto` sweep), `tone` (`bass`/`treble` shelves, dB).
 Song (`songfx.py`): `beat_pump` (beat ducks `depth` dB on every beat, needs `bpm` + `phase`), `volume` (`gain_db`
 on the whole mix or `part: "beat"`). `_compose` fills `key`, `bpm` and the beat `phase` from the take's plan.
@@ -119,6 +120,9 @@ for all pieces under the guard, levels each piece to the original, and writes a 
 voice (+ `.voice.wav`, the converted vocal alone). Seed-VC: `seed-vc/` + `.venv-vc` (Python 3.10, torch 2.5.1);
 GPL-3.0 code/weights (the songs are yours to sell; redistributing Seed-VC carries GPL terms). Its checkpoints
 download into `seed-vc/checkpoints` on first use.
+
+Mixing: layers are added by plain addition; where a layer would push the mix over 0.94 a look-ahead limiter
+(`limiter.py`, zero latency) turns just that stretch down. (It replaced a per-sample soft knee, which distorted.)
 
 Tests (run after changes):
 - `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).

@@ -80,6 +80,9 @@ if [[ ! -x tools/realesrgan/realesrgan-ncnn-vulkan ]]; then
   xattr -dr com.apple.quarantine tools/realesrgan; chmod +x tools/realesrgan/realesrgan-ncnn-vulkan
 fi
 
+# Auto-tune pitch shifting (Rubber Band CLI, GPL; using the tool doesn't affect the songs).
+command -v rubberband >/dev/null || brew install rubberband
+
 # Voice copier: Seed-VC (GPL-3.0) in its own Python 3.10 env; models download on first use.
 [[ -d seed-vc ]] || { git clone -q --depth 1 https://github.com/Plachtaa/seed-vc seed-vc && rm -rf seed-vc/examples \
   && git -C seed-vc apply ../patches/seed-vc-mps-float32.patch; }   # MPS has no float64

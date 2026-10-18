@@ -13,6 +13,8 @@ and, replacing the vocal in the range instead of adding to it:
 All effects work on a time range with short fades, and return stereo audio at the stem's rate
 that is *added* to the mix (the dry vocal stays as it is).
 """
+import os, shutil, subprocess, tempfile
+
 import numpy as np
 
 SEMIS = {"third-up": 4, "fifth-up": 7, "octave-up": 12, "octave-down": -12, "third-down": -3}
@@ -215,21 +217,74 @@ def track_f0(x, sr, hop_s=0.01, fmin=70.0, fmax=900.0):
     return f0, hop_s
 
 
-def autotune(x, sr, key=None, strength=0.8, **_):
-    """Snap the vocal's pitch to the key's notes, with the WORLD vocoder (pyworld: analyse pitch,
-    spectral envelope and breath separately, then resynthesise on the corrected pitch).
-    strength 1 = instant (hard, robotic "T-Pain"); lower = slower retune (natural pitch correction)."""
+def _pitch_track(mono, sr, period=5.0):
+    """(f0 Hz per frame, frame period ms) with WORLD's DIO + StoneMask (accurate on vocals)."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         import pyworld as pw
-    mid = x.mean(1).astype(np.float64)
-    side = (x[:, 0] - x[:, 1]) / 2 if x.shape[1] == 2 else np.zeros(len(x))
-    period = 5.0
-    f0, t = pw.dio(mid, sr, f0_floor=60.0, f0_ceil=1000.0, frame_period=period)
-    f0 = pw.stonemask(mid, f0, t, sr)
-    sp = pw.cheaptrick(mid, f0, t, sr)
-    ap = pw.d4c(mid, f0, t, sr)
+    m = mono.astype(np.float64)
+    f0, t = pw.dio(m, sr, f0_floor=60.0, f0_ceil=1000.0, frame_period=period)
+    return pw.stonemask(m, f0, t, sr), period
+
+
+RUBBERBAND = next((p for p in ("/opt/homebrew/bin/rubberband", "/usr/local/bin/rubberband") if os.path.exists(p)), None)
+
+
+def _rubberband_run(x, sr, mp_lines):
+    """Run Rubber Band (R3, formants kept) with a pitch map; returns (output, its delay in samples)."""
+    tmp = tempfile.mkdtemp()
+    src, dst, mp = (os.path.join(tmp, n) for n in ("in.wav", "out.wav", "map.txt"))
+    import wave
+    with wave.open(src, "wb") as w:
+        w.setnchannels(x.shape[1])
+        w.setsampwidth(4)
+        w.setframerate(sr)
+        w.writeframes(np.clip(x.astype(np.float64) * 2 ** 31, -2 ** 31, 2 ** 31 - 1).astype("<i4").tobytes())
+    with open(mp, "w") as f:
+        f.write("".join(f"{fr} {st:.4f}\n" for fr, st in mp_lines))
+    subprocess.run([RUBBERBAND, "-3", "-F", "--pitchmap", mp, "-q", src, dst], check=True, capture_output=True)
+    with wave.open(dst) as w:
+        y = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2" if w.getsampwidth() == 2 else "<i4").astype(np.float32)
+        y = y.reshape(-1, w.getnchannels()) / (32768.0 if w.getsampwidth() == 2 else 2 ** 31)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return y
+
+
+_LATENCY = {}
+
+
+def _rubberband_latency(sr, ch):
+    """Rubber Band's real-time-mode delay (samples): output lags input by it, and pitch-map changes
+    land that much late too. Measured once on a click."""
+    if (sr, ch) not in _LATENCY:
+        x = np.zeros((sr * 2, ch), np.float32)
+        x[sr // 2] = 0.9
+        y = _rubberband_run(x, sr, [(0, 0.0)])
+        _LATENCY[(sr, ch)] = max(0, int(np.argmax(np.abs(y).max(1))) - sr // 2)
+    return _LATENCY[(sr, ch)]
+
+
+def _rubberband_map(x, sr, semis, period):
+    """x pitch-shifted by `semis` (one value per `period` ms frame) with Rubber Band's R3 engine,
+    formants kept (so it still sounds like the same singer), lined up sample-exact with x."""
+    lat = _rubberband_latency(sr, x.shape[1])
+    step = max(1, int(round(10 / period)))                      # a map point every ~10 ms
+    # map points are scheduled one delay early, so each change lands on the audio it was meant for
+    pts = [(max(0, int(i * period / 1000 * sr) - lat), semis[i]) for i in range(0, len(semis), step)]
+    y = _rubberband_run(x, sr, [(0, semis[0])] + [p for p in pts if p[0] > 0])
+    y = y[lat:]
+    if len(y) < len(x):
+        y = np.vstack([y, np.zeros((len(x) - len(y), y.shape[1]), np.float32)])
+    return y[: len(x)].astype(np.float32)
+
+
+def autotune(x, sr, key=None, strength=0.8, **_):
+    """Snap the vocal's pitch to the key's notes. strength 1 = instant (hard, robotic "T-Pain"), lower
+    = slower retune (natural pitch fixing). Only the moments that are actually off pitch are changed;
+    everywhere else the original vocal passes through untouched, which keeps it clean."""
+    mid = x.mean(1)
+    f0, period = _pitch_track(mid, sr)
     allowed = np.array(scale_notes(key))
     voiced = f0 > 0
     midi = 69 + 12 * np.log2(np.maximum(f0, 1e-3) / 440)
@@ -238,16 +293,55 @@ def autotune(x, sr, key=None, strength=0.8, **_):
         d = (allowed - midi[i] % 12 + 6) % 12 - 6               # distance to each allowed pitch class
         corr[i] = d[np.argmin(np.abs(d))]
     # retune speed: hard snaps within ~5 ms, soft glides over ~150 ms
+    # Held, sung notes only (unless hard): a note = voiced for >= 80 ms with pitch moving slower than
+    # ~8 semitones/s. Rapped syllables slide all over and the stem also carries ad-libs and doubles;
+    # "correcting" those just bends the voice around, which is what sounded distorted.
+    hard = float(strength) >= 0.95
+    slope = np.abs(np.gradient(np.where(voiced, midi, np.nan))) / (period / 1000)
+    steady = voiced & (np.nan_to_num(slope, nan=99.0) < 8.0)
+    held = np.zeros_like(steady)
+    i = 0
+    while i < len(steady):
+        if steady[i]:
+            j = i
+            while j < len(steady) and steady[j]:
+                j += 1
+            if (j - i) * period >= 80:
+                held[i:j] = True
+            i = j
+        else:
+            i += 1
+    use = voiced if hard else held
     tau = 0.005 + (1 - float(strength)) * 0.15
     a = np.exp(-period / 1000 / tau)
     sm = np.zeros_like(corr)
     for i in range(1, len(corr)):
-        sm[i] = a * sm[i - 1] + (1 - a) * (corr[i] if voiced[i] else 0.0)
-    f0_new = np.where(voiced, f0 * 2 ** (sm / 12), 0.0)
-    y = pw.synthesize(f0_new, sp, ap, sr, frame_period=period)[: len(mid)]
-    if len(y) < len(mid):
-        y = np.concatenate([y, np.zeros(len(mid) - len(y))])
-    return np.stack([y + side, y - side], 1).astype(np.float32)
+        sm[i] = a * sm[i - 1] + (1 - a) * (corr[i] if use[i] else 0.0)
+    need = (np.abs(sm) > 0.04) & (use | (np.abs(sm) > 0.1))       # > 4 cents off on a note: worth fixing
+    if not need.any():
+        return x.copy()
+    if RUBBERBAND:
+        shifted = _rubberband_map(x, sr, sm, period)
+    else:                                                         # fallback: WORLD resynthesis
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import pyworld as pw
+        m = mid.astype(np.float64)
+        t = np.arange(len(f0)) * period / 1000
+        sp, ap = pw.cheaptrick(m, f0, t, sr), pw.d4c(m, f0, t, sr)
+        y = pw.synthesize(np.where(voiced, f0 * 2 ** (sm / 12), 0.0), sp, ap, sr, frame_period=period)[: len(m)]
+        y = np.concatenate([y, np.zeros(max(0, len(m) - len(y)))])
+        side = (x[:, 0] - x[:, 1]) / 2 if x.shape[1] == 2 else np.zeros(len(x))
+        shifted = np.stack([y + side, y - side], 1).astype(np.float32)
+    # mask: shifted audio only where a fix is needed (40 ms fades, kept on through short gaps)
+    hop = int(period / 1000 * sr)
+    mask = np.repeat(need.astype(np.float32), hop)[: len(x)]
+    mask = np.concatenate([mask, np.zeros(max(0, len(x) - len(mask)), np.float32)])
+    k = int(0.04 * sr)
+    ker = np.ones(k, np.float32) / k
+    mask = np.clip(np.convolve(np.convolve(mask, ker, "same") > 0.01, ker, "same"), 0, 1).astype(np.float32)
+    return (x * (1 - mask)[:, None] + shifted * mask[:, None]).astype(np.float32)
 
 
 # ---------------------------------------------------------------- stutter, swell, pan, tone

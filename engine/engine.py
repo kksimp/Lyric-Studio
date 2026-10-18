@@ -611,7 +611,7 @@ def _to_sr(path, sr, work):
 def _mix_add(base_path, layer, offset_s, gain_db, out_path, work):
     """base + gain * layer (placed at offset_s), by plain addition: samples the layer doesn't touch
     stay bit-identical (an ffmpeg limiter over the whole song delayed everything by a few ms).
-    Only samples that would clip get a soft knee."""
+    Only stretches that would clip are turned down (look-ahead limiter, limiter.py)."""
     base, sr = _wav_read(base_path)
     if isinstance(layer, str):
         layer, lsr = _wav_read(_to_sr(layer, sr, work))
@@ -620,10 +620,18 @@ def _mix_add(base_path, layer, offset_s, gain_db, out_path, work):
     seg = layer[: max(0, len(out) - i0)] * (10 ** (gain_db / 20))
     if len(seg):
         mixed = out[i0:i0 + len(seg)] + seg
-        over = np.abs(mixed) > 0.95
-        if over.any():  # soft knee above 0.95 so peaks round off instead of clipping
-            m = mixed[over]
-            mixed[over] = np.sign(m) * (0.95 + 0.05 * np.tanh((np.abs(m) - 0.95) / 0.05))
+        if np.abs(mixed).max() > 0.94:  # a clean look-ahead limiter (a soft knee distorted the vocal)
+            import limiter
+            # only where the layer adds sound (plus the limiter's release): the take's own hot peaks
+            # elsewhere are left exactly as they were
+            act = (np.abs(seg).max(1) > 1e-6).astype(np.float32)
+            w = int(0.45 * sr)   # covers the limiter's release (80 ms) several times over
+            c = np.concatenate([[0.0], np.cumsum(act, dtype=np.float64)])   # running window via cumsum
+            idx = np.arange(len(act))
+            near = (c[np.minimum(len(act), idx + w + 1)] - c[np.maximum(0, idx - w)]) > 0
+            if near.any():
+                lim = limiter.limit(np.where(near[:, None], mixed, 0.0).astype(mixed.dtype), sr)
+                mixed = np.where(near[:, None], lim, mixed)
         out[i0:i0 + len(seg)] = mixed
     _wav_write(out_path, out, sr)
 

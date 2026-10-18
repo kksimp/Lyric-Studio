@@ -234,10 +234,8 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
         L = len(m)
         pad = lambda z: np.vstack([z, np.zeros((max(0, L - len(z)), 2), np.float32)])[:L]
         res = m - pad(ov) + pad(nv)
-        peak = np.abs(res).max()
-        if peak > 0.99:   # soft knee only where it would clip
-            over = np.abs(res) > 0.9
-            res[over] = np.sign(res[over]) * (0.9 + 0.1 * np.tanh((np.abs(res[over]) - 0.9) / 0.1))
+        import limiter
+        res = limiter.limit(res, 48000)
         os.makedirs(out_dir, exist_ok=True)
         wav = os.path.join(out_dir, name + ".wav")
         from engine import _wav_write
