@@ -363,6 +363,7 @@ struct EditView: View {
         ctx["sections"] = sections.map { ["name": $0.name, "occurrence": $0.occurrence, "first_line": $0.first,
                                           "last_line": $0.last, "start": $0.start, "end": $0.end] }
         ctx["layers"] = layerNames.map { ["name": $0.name, "visible": $0.visible] }
+        if let take { ctx["take"] = take.deletingPathExtension().lastPathComponent }
         return ctx
     }
 
@@ -377,10 +378,12 @@ struct EditView: View {
                 var steps: [ChatModel.Step] = []
                 var skipped: [String] = []
                 for a in actions {
-                    if let s = resolve(a) { steps.append(s) } else { skipped.append(a["type"] as? String ?? "?") }
+                    if let s = await resolveAsync(a) { steps.append(s) } else { skipped.append(whyNot(a)) }
                 }
                 var answer = reply.isEmpty ? (steps.isEmpty ? "I'm not sure what to change. Can you say it another way?" : "Here's the plan:") : reply
-                if !skipped.isEmpty { answer += " (I couldn't place: \(skipped.joined(separator: ", ")).)" }
+                if !skipped.isEmpty {
+                    answer = steps.isEmpty ? skipped.joined(separator: " ") : answer + "\n" + skipped.joined(separator: " ")
+                }
                 chat.messages.append(.init(fromUser: false, text: answer))
                 chat.proposal = steps
             } catch EngineError.busy {
@@ -389,6 +392,30 @@ struct EditView: View {
                 chat.messages.append(.init(fromUser: false, text: "Something went wrong: \(error.localizedDescription)"))
             }
         }
+    }
+
+    /// A plain explanation for an action that couldn't be turned into a step.
+    private func whyNot(_ a: [String: Any]) -> String {
+        let type = a["type"] as? String ?? ""
+        if ["adjust_layer", "hide_layer", "show_layer", "remove_layer"].contains(type) {
+            let name = a["layer"] as? String ?? "that"
+            return "There's no “\(name)” layer on this take\(take.map { $0.lastPathComponent.contains(" + ") ? " (it's baked into the audio)" : "" } ?? ""), so I can't change it. I can add a new layer on top instead."
+        }
+        if type == "stretch_word" { return "I couldn't find that word to stretch." }
+        if timing == nil { return "I need the words found first (press “Find the words”) to place that." }
+        return "I couldn't place one step (\(type))."
+    }
+
+    /// resolve(), plus anything that needs a quick look at the audio first (matching a bass note).
+    private func resolveAsync(_ a: [String: Any]) async -> ChatModel.Step? {
+        guard a["type"] as? String == "add_sound", let m = a["match_bass_at"], let take else { return resolve(a) }
+        let at = (m as? Bool) == true ? (whereTime(a["where"]) ?? rangeTimes(a["range"]).map { ($0.0, "") })?.0 : whereTime(m)?.0
+        guard let at, let r = try? await Engine.quick(["bassnote", take.path, "--at", "\(at)"]),
+              let hz = r["note_hz"] as? Double, let note = r["note"] as? String else { return resolve(a) }
+        var b = a
+        b["_pitch"] = hz
+        b["_note"] = note
+        return resolve(b)
     }
 
     private func norm(_ s: String) -> String {
@@ -441,6 +468,9 @@ struct EditView: View {
             return (a, min(dur, a + sec), "the next \(Int(sec)) s from the playhead")
         }
         if let t = r["time"] as? [Double], t.count == 2 { return (t[0], t[1], "\(time(t[0]))–\(time(t[1]))") }
+        if let f = whereTime(r["from"] ?? ["here": true]), let to = r["to"], let e = whereTime(to), e.0 > f.0 {
+            return (f.0, e.0, "\(time(f.0)) until \(e.1.replacingOccurrences(of: "at the start of ", with: ""))")
+        }
         return nil
     }
 
@@ -472,19 +502,39 @@ struct EditView: View {
     private func resolve(_ a: [String: Any]) -> ChatModel.Step? {
         switch a["type"] as? String {
         case "add_sound":
-            guard let raw = a["sound"] as? String, let kind = SoundEditorView.Kind(rawValue: raw == "808" ? "808" : raw),
-                  let (t, wdesc) = whereTime(a["where"]) else { return nil }
-            var pattern = a["pattern"] as? String ?? "one"
+            guard let raw = a["sound"] as? String, let kind = SoundEditorView.Kind(rawValue: raw == "808" ? "808" : raw) else { return nil }
+            let range = rangeTimes(a["range"])
+            guard let (t, wdesc) = range.map({ ($0.0, "from \($0.2)") }) ?? whereTime(a["where"]) else { return nil }
+            var pattern = a["pattern"] as? String ?? (range != nil ? "every-beat" : "one")
             if SoundEditorView.Rhythm(rawValue: pattern) == nil { pattern = "one" }
-            let bars = a["bars"] as? Int ?? 4
-            let gain = (a["volume_db"] as? Double) ?? (a["volume_db"] as? Int).map(Double.init) ?? (SoundEditorView.Kind.drums.contains(kind) ? -6 : -4)
+            let beat = 60 / (planBPM ?? 90)
             let at = snap(t, beats: pattern != "one")
-            let layer = SoundLayer(kind: kind.rawValue, rhythm: pattern, bars: bars, bpm: planBPM ?? 90, swing: 0, at: at,
-                                   pitch: kind.defaultPitch, length: kind.defaultLength, drop: kind.defaultSlide, punch: 0.5,
+            var span: Double?
+            var bars = a["bars"] as? Int ?? 4
+            if let range, pattern != "one" {
+                span = max(beat, range.1 - at)
+                bars = max(1, Int((span! / (4 * beat)).rounded(.up)))
+            }
+            let gain = (a["volume_db"] as? Double) ?? (a["volume_db"] as? Int).map(Double.init) ?? (SoundEditorView.Kind.drums.contains(kind) ? -6 : -4)
+            var pitch = kind.defaultPitch
+            var length = kind.defaultLength
+            var noteText = ""
+            if let hz = a["_pitch"] as? Double, [.eight08, .kick, .bassdrop].contains(kind) {
+                pitch = hz
+                noteText = " in \(a["_note"] as? String ?? "the same note") (matched to the bass at that spot)"
+            }
+            if kind == .eight08 && pattern == "half" { length = min(2 * beat * 0.95, 2.5) }   // let each boom ring
+            if kind == .eight08 && pattern == "whole" { length = min(4 * beat * 0.95, 3.0) }
+            var layer = SoundLayer(kind: kind.rawValue, rhythm: pattern, bars: bars, bpm: planBPM ?? 90, swing: 0, at: at,
+                                   pitch: pitch, length: length, drop: kind == .eight08 ? 0.5 : kind.defaultSlide, punch: 0.5,
                                    drive: kind.defaultDrive, gain: gain,
                                    describe: pattern == "one" ? kind.describe : "\(kind.describe) playing \(pattern)")
-            let what = pattern == "one" ? kind.title : "\(kind.title) \(SoundEditorView.Rhythm(rawValue: pattern)?.title.lowercased() ?? pattern) for \(bars) bars"
-            return .init(text: "Add \(what) \(wdesc)") { stack.sounds.append(layer); autoMix(focus: at) }
+            layer.span = span
+            if let f = (a["fade_out_seconds"] as? Double) ?? (a["fade_out_seconds"] as? Int).map(Double.init), f > 0 { layer.fadeOut = f }
+            let rtitle = SoundEditorView.Rhythm(rawValue: pattern)?.title.lowercased() ?? pattern
+            let what = pattern == "one" ? kind.title : (span != nil ? "\(kind.title) \(rtitle)" : "\(kind.title) \(rtitle) for \(bars) bars")
+            let fade = layer.fadeOut.map { String(format: ", fading out over %.0f s", $0) } ?? ""
+            return .init(text: "Add \(what)\(noteText) \(wdesc)\(fade)") { stack.sounds.append(layer); autoMix(focus: at) }
         case "add_vocal_effect":
             guard let e = a["effect"] as? String, let (s, t, rdesc) = rangeTimes(a["range"]) else { return nil }
             let map: [String: VocalFXLayer.Kind] = ["reverb": .reverb, "echo": .echo, "double": .double, "backup": .backup,

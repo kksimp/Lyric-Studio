@@ -107,12 +107,14 @@ struct SoundEditorView: View {
     }
 
     enum Rhythm: String, CaseIterable, Identifiable {
-        case everyBeat = "every-beat", eighths = "8ths", sixteenths = "16ths", triplets, trapRolls = "trap-rolls"
+        case everyBeat = "every-beat", half, whole, eighths = "8ths", sixteenths = "16ths", triplets, trapRolls = "trap-rolls"
         case backbeat, offbeat
         var id: String { rawValue }
         var title: String {
             switch self {
             case .everyBeat: return "Every beat"
+            case .half: return "Half notes (boom … boom)"
+            case .whole: return "Once per bar"
             case .eighths: return "8ths"
             case .sixteenths: return "16ths"
             case .triplets: return "Triplets"
@@ -154,6 +156,8 @@ struct SoundEditorView: View {
     @State private var drive: Double = 0
     @State private var gain: Double = -6
     @State private var strength: Strength = .medium
+    @State private var fadeOut: Double = 0
+    @State private var span: Double?
 
     @State private var bpm: Double = 0
     @State private var gridPhase: Double?
@@ -226,6 +230,11 @@ struct SoundEditorView: View {
                                 .frame(width: 140)
                             Text("≈ \(String(format: "%.1f", patternSeconds)) s, ends \(timeString(at + patternSeconds))")
                                 .font(.caption).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("Fade out").frame(width: 82, alignment: .leading)
+                            Slider(value: $fadeOut, in: 0...6).frame(width: 220)
+                            Text(fadeOut < 0.05 ? "none" : String(format: "%.1f s", fadeOut)).monospacedDigit().foregroundStyle(.secondary)
                         }
                         HStack {
                             Text("Tempo").frame(width: 82, alignment: .leading)
@@ -324,6 +333,7 @@ struct SoundEditorView: View {
         rhythm = Rhythm(rawValue: l.rhythm) ?? kind.defaultRhythm
         bars = l.bars; bpm = l.bpm; swing = l.swing; at = l.at
         pitch = l.pitch; length = l.length; drop = l.drop; punch = l.punch; drive = l.drive; gain = l.gain
+        fadeOut = l.fadeOut ?? 0; span = l.span
         DispatchQueue.main.async { restoring = false }
     }
 
@@ -334,6 +344,9 @@ struct SoundEditorView: View {
                            swing: swing, at: at, pitch: pitch, length: length, drop: drop, punch: punch, drive: drive,
                            gain: gain, describe: describe)
         if let id = layer?.id { l.id = id }
+        l.fadeOut = fadeOut > 0.05 ? fadeOut : nil
+        l.span = isPattern ? span.map { min($0, patternSeconds) } : nil
+        l.fadeIn = layer?.fadeIn
         return l
     }
 

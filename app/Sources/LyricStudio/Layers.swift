@@ -18,6 +18,10 @@ struct SoundLayer: Codable, Identifiable, Equatable {
     var enabled = true
     /// Words for the AI blend ("crisp trap hi-hats playing 8ths").
     var describe: String
+    /// Optional total length (e.g. until the next verse) and fades, in seconds.
+    var span: Double? = nil
+    var fadeIn: Double? = nil
+    var fadeOut: Double? = nil
 
     var title: String {
         let name = SoundEditorView.Kind(rawValue: kind)?.title ?? kind
@@ -26,8 +30,12 @@ struct SoundLayer: Codable, Identifiable, Equatable {
     }
 
     var engineSpec: [String: Any] {
-        ["kind": kind, "rhythm": rhythm, "bars": bars, "bpm": bpm, "swing": swing, "at": at,
-         "pitch": pitch, "length": length, "drop": drop, "punch": punch, "drive": drive, "gain": gain]
+        var d: [String: Any] = ["kind": kind, "rhythm": rhythm, "bars": bars, "bpm": bpm, "swing": swing, "at": at,
+                                "pitch": pitch, "length": length, "drop": drop, "punch": punch, "drive": drive, "gain": gain]
+        if let span { d["span"] = span }
+        if let fadeIn { d["fade_in"] = fadeIn }
+        if let fadeOut { d["fade_out"] = fadeOut }
+        return d
     }
 }
 

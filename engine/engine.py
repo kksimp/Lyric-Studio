@@ -678,7 +678,18 @@ def _compose(spec, out_wav):
         if rhythm != "one":
             params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0))
         sw = os.path.join(work, f"sound{k}.wav")
-        sounds.write_wav(sw, sounds.render(snd["kind"], rhythm, **params))
+        audio = sounds.render(snd["kind"], rhythm, **params)
+        # optional total length (e.g. "until the next verse") and fades
+        span, fade_in, fade_out = snd.get("span"), snd.get("fade_in") or 0, snd.get("fade_out") or 0
+        if span:
+            audio = audio[: int(span * sounds.SR)]
+        if fade_in > 0:
+            k_ = min(len(audio), int(fade_in * sounds.SR))
+            audio[:k_] *= np.linspace(0, 1, k_)[:, None]
+        if fade_out > 0:
+            k_ = min(len(audio), int(fade_out * sounds.SR))
+            audio[len(audio) - k_:] *= np.linspace(1, 0, k_)[:, None] ** 1.5
+        sounds.write_wav(sw, audio)
         length = _duration(sw)
         start = max(0.0, snd["at"] - length) if (snd["kind"] in sounds.ENDS_AT_POINT and rhythm == "one") else snd["at"]
         nxt = os.path.join(work, f"mix{k}.wav")
@@ -817,6 +828,14 @@ def harmonize_cmd(args):
     return 0
 
 
+def bassnote_cmd(args):
+    import sounds
+    src = _to_sr(args.take, 48000, tempfile.mkdtemp())
+    r = sounds.bass_note(src, args.at, args.window)
+    print(json.dumps(r or {"error": "no clear bass note there"}))
+    return 0 if r else 1
+
+
 def check(_args):
     need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
            [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
@@ -856,7 +875,7 @@ def main():
     for name in ("pitch", "length", "drop", "punch", "drive"):
         so.add_argument(f"--{name}", type=float)
     so.add_argument("--rhythm", default="one",
-                    choices=["one", "every-beat", "8ths", "16ths", "triplets", "backbeat", "offbeat", "trap-rolls"])
+                    choices=["one", "every-beat", "half", "whole", "8ths", "16ths", "triplets", "backbeat", "offbeat", "trap-rolls"])
     so.add_argument("--bpm", type=float, default=90.0)
     so.add_argument("--bars", type=int, default=4)
     so.add_argument("--swing", type=float, default=0.0, help="0..0.5")
@@ -899,6 +918,10 @@ def main():
     bk.add_argument("--name", required=True)
     bk.add_argument("--out", required=True)
     bk.add_argument("--limit-gb", type=float, default=7.0)
+    bn = sub.add_parser("bassnote", help="which bass note is sounding at a moment")
+    bn.add_argument("take")
+    bn.add_argument("--at", type=float, required=True)
+    bn.add_argument("--window", type=float, default=0.6)
     hz = sub.add_parser("harmonize", help="AI backing-vocal harmonies for a range (base model)")
     hz.add_argument("take")
     hz.add_argument("--start", type=float, required=True)
@@ -914,7 +937,8 @@ def main():
         a.seed = int(time.time()) % 100000
     return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
             "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
-            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd}[a.cmd](a)
+            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
+            "bassnote": bassnote_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":

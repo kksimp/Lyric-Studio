@@ -178,6 +178,8 @@ RHYTHMS = {
     "8ths": [i / 2 for i in range(8)],
     "16ths": [i / 4 for i in range(16)],
     "triplets": [i / 3 for i in range(12)],
+    "half": [0, 2],                        # boom ... boom: big spaced-out hits
+    "whole": [0],                          # once per bar
     "backbeat": [1, 3],                    # 2 and 4: claps / snares
     "offbeat": [0.5, 1.5, 2.5, 3.5],       # open hats between the beats
     "trap-rolls": None,                    # 8ths with 16th/32nd rolls into bar ends
@@ -269,3 +271,36 @@ def write_wav(path, stereo):
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes(pcm.tobytes())
+
+
+# --- listening ----------------------------------------------------------------------------------
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def bass_note(path, at, window=0.6):
+    """The bass note sounding at `at` (s): strongest low partial (30-130 Hz) over the first
+    `window` seconds, with harmonic support, snapped to the nearest semitone."""
+    import wave
+    with wave.open(path) as w:
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        w.setpos(min(w.getnframes() - 1, int(at * sr)))
+        raw = w.readframes(int(window * sr))
+    a = np.frombuffer(raw, dtype="<i2" if sw == 2 else "<i4").astype(np.float64).reshape(-1, ch).mean(1)
+    if len(a) < sr * 0.1:
+        return None
+    n = 1 << int(np.ceil(np.log2(len(a) * 4)))            # zero-pad for finer frequency bins
+    X = np.abs(np.fft.rfft(a * np.hanning(len(a)), n))
+    f = np.fft.rfftfreq(n, 1 / sr)
+    best, score = None, -1.0
+    for hz in np.arange(30, 130, 0.25):
+        # fundamental plus a bit of the 2nd/3rd harmonics
+        s_ = sum(w_ * np.interp(k * hz, f, X) for k, w_ in ((1, 1.0), (2, 0.5), (3, 0.25)))
+        if s_ > score:
+            best, score = hz, s_
+    if best is None:
+        return None
+    midi = int(round(69 + 12 * np.log2(best / 440.0)))
+    note_hz = 440.0 * 2 ** ((midi - 69) / 12)
+    return {"hz": round(float(best), 2), "note": f"{NOTE_NAMES[midi % 12]}{midi // 12 - 1}",
+            "note_hz": round(note_hz, 2), "midi": midi}

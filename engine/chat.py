@@ -15,12 +15,18 @@ TOOLS = """You can use these actions (JSON objects). WHERE picks a moment, RANGE
 WHERE: {"here": true} (the playhead) | {"time": 76.4} | {"line": 24} (start of lyric line 24)
        | {"section": "Chorus", "occurrence": 2} (start of the 2nd chorus) | {"word": "Kankakee", "occurrence": 1}
 RANGE: {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 2} | {"here_seconds": 8}
-       | {"time": [70.0, 80.0]} | {"whole_song": true}
+       | {"time": [70.0, 80.0]} | {"whole_song": true} | {"from": WHERE, "to": WHERE}
+         (e.g. {"from": {"time": 76.4}, "to": {"section": "Verse 2", "occurrence": 1}} = from 76.4 s until verse 2 starts)
 
-1. {"type": "add_sound", "sound": S, "pattern": P, "bars": N, "where": WHERE, "volume_db": V}
+1. {"type": "add_sound", "sound": S, "pattern": P, "bars": N, "where": WHERE, "range": RANGE, "volume_db": V,
+    "fade_out_seconds": F, "match_bass_at": WHERE}
    S: kick, snare, clap, hihat, openhat, crash, 808, bassdrop, impact, riser
-   P: one (a single hit), every-beat, 8ths, 16ths, triplets, trap-rolls, backbeat (2 and 4), offbeat
-   A riser ends at WHERE (it builds into it). bars only for patterns (default 4). volume_db optional (default -6).
+   P: one (a single hit), every-beat, half (boom ... boom, every 2 beats), whole (once per bar), 8ths, 16ths,
+      triplets, trap-rolls, backbeat (2 and 4), offbeat
+   Use "where" for a start point (patterns then run for "bars", default 4), or "range" to fill a stretch
+   (e.g. "from the drop until the next verse" = {"from": {"time": <drop>}, "to": {"section": <next verse>, "occurrence": 1}}).
+   fade_out_seconds fades the end. match_bass_at tunes an 808/kick/bassdrop to the bass note heard at that moment.
+   A riser ends at WHERE (it builds into it). volume_db optional (default -6).
 2. {"type": "add_vocal_effect", "effect": E, "range": RANGE, "amount_db": A, "size": 0..1, "interval": I}
    E: reverb, echo, double, backup (quick pitch copies), ai_harmonies (the AI sings real harmonies; slower)
    size only for reverb; interval for backup: third-up, fifth-up, octave-up, third-down, octave-down.
@@ -29,6 +35,10 @@ RANGE: {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 
 5. {"type": "hide_layer" | "show_layer" | "remove_layer", "layer": "hi-hat"}
 6. {"type": "hear_mix"}
 7. {"type": "bake", "quality": "best" | "fast"}
+
+Layers: only the layers listed in the song map can be adjusted, hidden or removed. Sounds that are already in
+the take's audio (e.g. a bass drop that was baked in earlier) are NOT layers: to build on them, add new layers
+(use match_bass_at to match their note). Never adjust a layer that isn't listed.
 
 Rules: use only these actions. Prefer the song map's line numbers and sections. If the request is unclear
 or impossible, return no actions and ask a short question in "reply". Keep "reply" to one short sentence
@@ -42,6 +52,11 @@ EXAMPLES = [
      {"reply": "Trap-roll hi-hats across verse 2, plus reverb on the first chorus.",
       "actions": [{"type": "add_sound", "sound": "hihat", "pattern": "trap-rolls", "bars": 8, "where": {"section": "Verse 2", "occurrence": 1}},
                   {"type": "add_vocal_effect", "effect": "reverb", "range": {"section": "Chorus", "occurrence": 1}, "size": 0.5}]}),
+    ("around 1:16 when the bass drop hits, keep that deep bass going as heavy hits for the rest of the chorus and fade it out when the next verse starts",
+     {"reply": "I'll add heavy 808 hits in the drop's note from 1:16 to the next verse, fading out as it starts.",
+      "actions": [{"type": "add_sound", "sound": "808", "pattern": "half",
+                   "range": {"from": {"time": 76.4}, "to": {"section": "Verse 2", "occurrence": 1}},
+                   "match_bass_at": {"time": 76.4}, "fade_out_seconds": 2.0, "volume_db": -4}]}),
     ("make that drop louder",
      {"reply": "Turning the bass drop up 3 dB.",
       "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}),
@@ -58,8 +73,11 @@ def song_map(ctx):
     if ctx.get("lines"):
         out.append("Lyric lines (number, start s, text):")
         out += [f"  L{l['n']} {l['start']:.1f} {l['text'][:70]}" for l in ctx["lines"]]
+    if ctx.get("take"):
+        out.append(f"Take: {ctx['take']}  (anything after '+' in the name is already baked into its audio)")
     layers = ctx.get("layers") or []
-    out.append("Current layers: " + (", ".join(f"{l['name']} ({'on' if l['visible'] else 'off'})" for l in layers) or "none"))
+    out.append("Current layers: " + (", ".join(f"{l['name']} ({'on' if l['visible'] else 'off'})" for l in layers)
+                                     or "none (this take has no layers yet)"))
     return "\n".join(out)
 
 
