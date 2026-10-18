@@ -82,6 +82,34 @@ def find_adlibs(lines, words, hyp, duration):
     return found
 
 
+def extend_held(path, max_hold=3.0):
+    """Forced alignment ends a word where its sound *changes*, so a held note ("druuunk") gets
+    a short word. Follow each word through the vocal until it actually stops (stays within 14 dB
+    of the word's peak), never into the next word."""
+    sys.path.insert(0, HERE)
+    import vocalfx
+    t = json.load(open(path))
+    vp = (t.get("stems") or {}).get("vocals")
+    if not vp or not os.path.exists(vp):
+        return 0
+    import wave
+    with wave.open(vp) as w:
+        sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+        v = np.frombuffer(w.readframes(n), dtype="<i2").astype(np.float32).reshape(-1, ch) / 32768
+    main = sorted((w for w in t["words"] if not w.get("adlib")), key=lambda w: w["start"])
+    changed = 0
+    for k, w in enumerate(main):
+        nxt = main[k + 1]["start"] if k + 1 < len(main) else t.get("duration", n / sr)
+        if nxt - w["end"] < 0.15:
+            continue
+        se = vocalfx.sung_end(v, sr, w["start"], w["end"], limit=nxt - 0.02, max_hold=max_hold)
+        if se - w["end"] > 0.1:
+            w["end"] = round(min(se, nxt - 0.02), 3)
+            changed += 1
+    json.dump(t, open(path, "w"), indent=1)
+    return changed
+
+
 def merge_region(path, old_words, start, end, resung=None):
     """After relearning a whole take, keep the old timing everywhere except [start, end] (the part
     that was re-sung): words outside it stay exactly where they were, so edits there don't move."""
@@ -353,6 +381,7 @@ def main():
                 print(json.dumps({"event": "progress", "stage": "words", "overall": 0.95,
                                   "message": "Fine alignment failed; using rough timing"}), flush=True)
             break
+    extend_held(a.out)
     if a.region and old_words:
         merge_region(a.out, old_words, *a.region, resung=old_resung)
     # word numbers changed (ad-libs are in the list now): move existing word-edit layers over

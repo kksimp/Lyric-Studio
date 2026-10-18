@@ -38,6 +38,9 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 `suggest` runs an instant repeat-finder, then Qwen3.5 4B (local, ~25 s, ~3 GB). Repeated blocks found by the repeat-finder always win for choruses.
 
 ## Relearning words
+Held notes: after forced alignment, `align.extend_held` follows each word through the vocal until it really stops
+(`vocalfx.sung_end`, max 3 s, never into the next word); CTC alignment alone ends held words early.
+
 `words ... --region A B` re-times only the words sung in [A, B] (a part the AI re-sang); every other word keeps
 its timing (`align.merge_region`), so layers there don't move. Takes record AI re-sung parts in `words.json` "resung"
 (bakes add their blended regions); Edit mix → Relearn words offers them, the line at the playhead, or everything.
