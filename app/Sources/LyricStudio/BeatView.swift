@@ -80,7 +80,7 @@ struct BeatView: View {
                     Text(song.file.sections.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Button { player.stop(); onEdit(player.url ?? renders.first) } label: {
-                    Label("Next: edit words", systemImage: "arrow.right")
+                    Label("Next: edit mix", systemImage: "arrow.right")
                 }
                 .disabled(renders.isEmpty)
             }
@@ -97,9 +97,9 @@ struct BeatView: View {
         }
         .onDisappear { player.stop() }
         .sheet(item: $soundTake) { url in
-            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style) { _ in
-                loadRenders()
-            }
+            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style,
+                            onSaved: { _ in loadRenders() },
+                            startAt: player.url == url ? player.currentTime : nil)
         }
     }
 
@@ -184,8 +184,8 @@ private struct RenderRow: View {
             .buttonStyle(.borderless)
             Text(url.deletingPathExtension().lastPathComponent)
             Spacer()
-            Button("Edit words…", action: editWords).controlSize(.small)
-                .help("Stretch, shorten or move sung words on a timeline")
+            Button("Edit mix…", action: editWords).controlSize(.small)
+                .help("Word timeline and layers: stretch words, add and switch sounds, bake")
             Button("Add sound…", action: addSound).controlSize(.small)
                 .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
             Button("Export…") { export() }.controlSize(.small)
@@ -263,7 +263,7 @@ final class Player {
         node.play()
         isPlaying = true
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
     }
 
     func pause() {

@@ -136,6 +136,8 @@ struct SoundEditorView: View {
     /// Layer mode (from the Layers panel): edit/add a layer instead of saving a take.
     var layer: SoundLayer? = nil
     var onLayer: ((SoundLayer) -> Void)? = nil
+    /// Where the scrubber is: new sounds start here (snapped to the beat).
+    var startAt: Double? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var restoring = false
 
@@ -300,7 +302,7 @@ struct SoundEditorView: View {
         .task {
             try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             duration = (try? AVAudioPlayer(contentsOf: take).duration) ?? 0
-            at = min(duration / 3, max(0, duration - 8))
+            at = startAt.map { min(max(0, $0), duration) } ?? min(duration / 3, max(0, duration - 8))
             applyDefaults(kind)
             bpm = planBPM ?? 90
             if let layer { restore(layer) }

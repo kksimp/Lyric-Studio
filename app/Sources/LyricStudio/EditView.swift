@@ -35,6 +35,9 @@ struct EditView: View {
     @State private var restoring = false
     @State private var lastChange = Date.distantPast
     @State private var userScrolling = false
+    @State private var timelineDragging = false
+    @State private var scrollPos = ScrollPosition(edge: .leading)
+    @State private var viewWidth: Double = 0
     @State private var autoMixTask: Task<Void, Never>?
 
     private let peakStep = 0.02
@@ -92,7 +95,8 @@ struct EditView: View {
         .sheet(isPresented: $addingLayer) {
             if let take {
                 SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
-                                onSaved: { _ in }, layer: nil, onLayer: { stack.sounds.append($0) })
+                                onSaved: { _ in }, layer: nil, onLayer: { stack.sounds.append($0) },
+                                startAt: player.url != nil ? player.currentTime : nil)
             }
         }
         .sheet(item: $editingLayer) { layer in
@@ -171,89 +175,94 @@ struct EditView: View {
 
     private func timeline(_ timing: WordTiming, _ edits: WordEdits) -> some View {
         let width = max(1, timing.duration * pps)
-        return ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: true) {
-                ZStack(alignment: .topLeading) {
-                    // ids are "t<second>" so they can't collide with word-block ids (0, 1, 2…)
-                    HStack(spacing: 0) {
-                        ForEach(0..<Int(timing.duration.rounded(.up)), id: \.self) { s in
-                            Color.clear.frame(width: pps, height: 1).id("t\(s)")
+        return ScrollView(.horizontal, showsIndicators: true) {
+            ZStack(alignment: .topLeading) {
+                TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
+                // sound layers as tinted bands under the words
+                ForEach(stack.sounds.filter(\.enabled)) { l in
+                    let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
+                    let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
+                    RoundedRectangle(cornerRadius: 3).fill(Color.purple.opacity(0.35))
+                        .frame(width: max(4, len * pps), height: 10)
+                        .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                        .offset(x: start * pps, y: 152)
+                        .onTapGesture { editingLayer = l }
+                }
+                Waveform(peaks: peaks, step: peakStep, pps: pps)
+                    .frame(width: width, height: 70).offset(y: 40)
+                // click or drag along the ruler/waveform to scrub (the view holds still under you)
+                Color.clear.frame(width: width, height: 112).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { g in
+                            guard player.url != nil else { return }
+                            timelineDragging = true
+                            player.isScrubbing = true
+                            player.currentTime = min(max(0, g.location.x / pps), player.duration)
                         }
-                    }
-                    TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
-                    // sound layers as tinted bands over the ruler
-                    ForEach(stack.sounds.filter(\.enabled)) { l in
-                        let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
-                        let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
-                        RoundedRectangle(cornerRadius: 3).fill(Color.purple.opacity(0.35))
-                            .frame(width: max(4, len * pps), height: 10)
-                            .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
-                            .offset(x: start * pps, y: 152)
-                            .onTapGesture { editingLayer = l }
-                    }
-                    Waveform(peaks: peaks, step: peakStep, pps: pps)
-                        .frame(width: width, height: 70).offset(y: 40)
-                    // click or drag along the ruler/waveform to scrub smoothly
-                    Color.clear.frame(width: width, height: 112).contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0)
-                            .onChanged { g in
-                                guard player.url != nil else { return }
-                                player.isScrubbing = true
-                                player.currentTime = min(max(0, g.location.x / pps), player.duration)
-                            }
-                            .onEnded { g in
-                                player.isScrubbing = false
-                                player.seek(to: min(max(0, g.location.x / pps), player.duration))
-                            })
-                    ForEach(Array(lineStarts(timing, edits).enumerated()), id: \.offset) { _, item in
-                        Text("L\(item.line + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .offset(x: item.x, y: 20)
-                    }
-                    ForEach(edits.spans.indices, id: \.self) { i in
-                        WordBlock(word: timing.words[i].word,
-                                  span: edits.spans[i],
-                                  pps: pps,
-                                  isCurrent: currentWord == i,
-                                  isSelected: selected == i,
-                                  isChanged: edits.spans[i] != edits.original[i],
-                                  isGuess: !timing.words[i].matched,
-                                  onTap: { select(i) },
-                                  onResize: { edge, t in resize(i, edge: edge, to: t) })
-                    }
-                    if player.url != nil {
-                        Rectangle().fill(Color.accentColor).frame(width: 2, height: 150)
-                            .offset(x: player.currentTime * pps, y: 16)
-                            .allowsHitTesting(false)
-                    }
+                        .onEnded { g in
+                            player.isScrubbing = false
+                            player.seek(to: min(max(0, g.location.x / pps), player.duration))
+                            timelineDragging = false
+                        })
+                ForEach(Array(lineStarts(timing, edits).enumerated()), id: \.offset) { _, item in
+                    Text("L\(item.line + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .offset(x: item.x, y: 20)
                 }
-                .frame(width: width, height: 170, alignment: .topLeading)
-            }
-            .frame(height: 185)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-            // Scrolling the timeline yourself moves the playhead to the middle of the view (and the
-            // scrubber below follows); the app's own follow-the-playhead scrolling doesn't.
-            .onScrollGeometryChange(for: Double.self) { g in g.contentOffset.x + g.containerSize.width / 2 } action: { _, centerX in
-                guard userScrolling, player.url != nil else { return }
-                player.isScrubbing = true
-                player.currentTime = min(max(0, centerX / pps), player.duration)
-            }
-            .onScrollPhaseChange { _, phase in
-                userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
-                if phase == .idle && player.isScrubbing {
-                    player.isScrubbing = false
-                    player.seek(to: player.currentTime)
+                ForEach(edits.spans.indices, id: \.self) { i in
+                    WordBlock(word: timing.words[i].word,
+                              span: edits.spans[i],
+                              pps: pps,
+                              isCurrent: currentWord == i,
+                              isSelected: selected == i,
+                              isChanged: edits.spans[i] != edits.original[i],
+                              isGuess: !timing.words[i].matched,
+                              onTap: { select(i) },
+                              onResize: { edge, t in resize(i, edge: edge, to: t) })
+                }
+                if player.url != nil {
+                    Rectangle().fill(Color.accentColor).frame(width: 2, height: 150)
+                        .offset(x: player.currentTime * pps, y: 16)
+                        .allowsHitTesting(false)
                 }
             }
-            // follow the playhead (playing or scrubbing), and start where the take is cued
-            .onChange(of: Int(player.currentTime)) { _, s in
-                if player.isScrubbing || userScrolling { return }  // don't yank the view while you drag/scroll
-                withAnimation(.linear(duration: 0.3)) { proxy.scrollTo("t\(s)", anchor: .center) }
-            }
-            .onAppear { proxy.scrollTo("t\(Int(player.currentTime))", anchor: .center) }
-            .onChange(of: selected) { _, i in
-                if let i { withAnimation { proxy.scrollTo("t\(Int(edits.spans[i].start))", anchor: .center) } }
+            .frame(width: width, height: 170, alignment: .topLeading)
+        }
+        .scrollPosition($scrollPos)
+        .frame(height: 185)
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        // Scrolling the timeline yourself moves the playhead to the middle of the view (and the
+        // scrubber below follows); the app's own follow-the-playhead scrolling doesn't.
+        .onScrollGeometryChange(for: CGRect.self) { g in CGRect(origin: g.contentOffset, size: g.containerSize) } action: { _, r in
+            viewWidth = r.width
+            guard userScrolling, player.url != nil else { return }
+            player.isScrubbing = true
+            player.currentTime = min(max(0, (r.minX + r.width / 2) / pps), player.duration)
+        }
+        .onScrollPhaseChange { _, phase in
+            userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+            if phase == .idle && player.isScrubbing && !timelineDragging {
+                player.isScrubbing = false
+                player.seek(to: player.currentTime)
             }
         }
+        // Glide with the playhead every frame (playing, or dragging the scrubber below) instead of
+        // jumping a second at a time. Holds still while you drag on or scroll the timeline itself.
+        .onChange(of: player.currentTime) { _, t in
+            guard !userScrolling, !timelineDragging else { return }
+            follow(t, width: width)
+        }
+        .onChange(of: pps) { _, _ in follow(player.currentTime, width: width) }
+        .onAppear { follow(player.currentTime, width: width) }
+        .onChange(of: selected) { _, i in
+            if let i { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
+        }
+    }
+
+    /// Keep time `t` in the middle of the timeline view.
+    private func follow(_ t: Double, width: Double) {
+        let w = viewWidth > 0 ? viewWidth : 900
+        let x = min(max(0, t * pps - w / 2), max(0, width - w))
+        scrollPos.scrollTo(x: x)
     }
 
     private func lineStarts(_ t: WordTiming, _ e: WordEdits) -> [(line: Int, x: Double)] {
