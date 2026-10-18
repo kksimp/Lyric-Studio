@@ -15,6 +15,8 @@ TOOLS = """You can use these actions (JSON objects). WHERE picks a moment, RANGE
 WHERE: {"here": true} (the playhead) | {"time": 76.4} | {"line": 24} (start of lyric line 24)
        | {"section": "Chorus", "occurrence": 2} (start of the 2nd chorus) | {"word": "Kankakee", "occurrence": 1}
 RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's sung; or a number for one time)
+       | {"phrase": "took her to the O", "word": "O", "occurrence": "all"} (only the word "O" inside that
+         phrase, every time the phrase is sung; leave out "word" to cover the whole phrase)
        | {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 2} | {"here_seconds": 8}
        | {"time": [70.0, 80.0]} | {"whole_song": true} | {"from": WHERE, "to": WHERE}
          (e.g. {"from": {"time": 76.4}, "to": {"section": "Verse 2", "occurrence": 1}} = from 76.4 s until verse 2 starts)
@@ -42,6 +44,9 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
 5. {"type": "hide_layer" | "show_layer" | "remove_layer", "layer": "hi-hat"}
 6. {"type": "hear_mix"}
 7. {"type": "bake", "quality": "best" | "fast"}
+
+Several things at once: one action per effect or sound. "reverb echo", "reverb and echo", "echo with
+reverb" = two add_vocal_effect actions (reverb and echo) on the same RANGE. Never drop part of a request.
 
 Timing: everything you add lands on the song's beat by default (patterns start on the first beat of a bar,
 single hits on a beat). Only if the user asks for exact or off-beat timing ("exactly at 1:16.2", "off the
@@ -72,6 +77,10 @@ EXAMPLES = [
      {"reply": "I'll have the AI sing a backing vocal on every \"damn\" and add an echo on just that word.",
       "actions": [{"type": "add_vocal_effect", "effect": "ai_harmonies", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -6},
                   {"type": "add_vocal_effect", "effect": "echo", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -8}]}),
+    ("whenever I say 'keep it moving', put a reverb echo on 'moving'",
+     {"reply": "Reverb and echo on \"moving\" every time you say \"keep it moving\".",
+      "actions": [{"type": "add_vocal_effect", "effect": "reverb", "range": {"phrase": "keep it moving", "word": "moving", "occurrence": "all"}, "size": 0.6},
+                  {"type": "add_vocal_effect", "effect": "echo", "range": {"phrase": "keep it moving", "word": "moving", "occurrence": "all"}}]}),
     ("for the 808 you added around 1:16, layer an exact duplicate but at 30 hz",
      {"reply": "I'll copy the 1:16 808 layer and tune the copy to 30 Hz.",
       "actions": [{"type": "duplicate_layer", "layer": "808 at 1:16", "pitch_hz": 30}]}),

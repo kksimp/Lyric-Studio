@@ -462,7 +462,9 @@ struct EditView: View {
 
     /// RANGE {"word": "x", "occurrence": "all" | n}: the spots where that word is sung.
     private func wordSpots(_ r: Any?) -> (spots: [[Double]], label: String)? {
-        guard let r = r as? [String: Any], let word = r["word"] as? String, let timing, let edits else { return nil }
+        guard let r = r as? [String: Any], let timing, let edits else { return nil }
+        if let phrase = r["phrase"] as? String { return phraseSpots(phrase, word: r["word"] as? String, occurrence: r["occurrence"]) }
+        guard let word = r["word"] as? String else { return nil }
         let hits = timing.words.indices.filter { norm(timing.words[$0].word) == norm(word) }
         guard !hits.isEmpty else { return nil }
         let pick: [Int]
@@ -471,6 +473,31 @@ struct EditView: View {
         let shown = timing.words[pick[0]].word.trimmingCharacters(in: .punctuationCharacters)
         return (pick.map { [edits.spans[$0].start, edits.spans[$0].end] },
                 pick.count == 1 ? "“\(shown)” (\(time(edits.spans[pick[0]].start)))" : "every “\(shown)”")
+    }
+
+    /// RANGE {"phrase": "took her to the O", "word": "O"}: every time the phrase is sung, the spot of
+    /// that word inside it (or the whole phrase when no word is given).
+    private func phraseSpots(_ phrase: String, word: String?, occurrence: Any?) -> (spots: [[Double]], label: String)? {
+        guard let timing, let edits else { return nil }
+        let ph = phrase.split(whereSeparator: { $0 == " " }).map { norm(String($0)) }.filter { !$0.isEmpty }
+        guard !ph.isEmpty else { return nil }
+        let ws = timing.words.map { norm($0.word) }
+        var starts: [Int] = []
+        var i = 0
+        while i + ph.count <= ws.count {
+            if Array(ws[i..<i + ph.count]) == ph { starts.append(i); i += ph.count } else { i += 1 }
+        }
+        if let n = occurrence as? Int { starts = n >= 1 && n <= starts.count ? [starts[n - 1]] : [] }
+        guard !starts.isEmpty else { return nil }
+        let inner = word.map(norm)
+        let k = inner.flatMap { w in ph.lastIndex(of: w) }       // e.g. "O" is the 5th word of the phrase
+        let spots: [[Double]] = starts.map { st in
+            if let k { return [edits.spans[st + k].start, edits.spans[st + k].end] }
+            return [edits.spans[st].start, edits.spans[st + ph.count - 1].end]
+        }
+        let shownPhrase = "“\(phrase)”"
+        let label = k != nil ? "“\(word!)” in \(shownPhrase)" : shownPhrase
+        return (spots, starts.count == 1 ? "\(label) (\(time(spots[0][0])))" : "every \(label)")
     }
 
     /// A stretch of the song from the AI's RANGE.
