@@ -12,6 +12,9 @@ struct LyricBuilderView: View {
     @State private var note: String?
     @State private var suggestTask: Task<Void, Never>?
     @State private var lastSuggestedText = ""
+    @State private var tab = Tab.sections
+
+    enum Tab: String, CaseIterable { case sections = "Sections", flow = "Flow & rhyme" }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -36,35 +39,14 @@ struct LyricBuilderView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Suggestions").font(.headline)
-                    Spacer()
-                    if aiThinking {
-                        ProgressView().controlSize(.small)
-                        Text("AI is reading…").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Button("Suggest again") { runSuggestions(force: true) }
-                            .buttonStyle(.link).disabled(song.file.lyricLines.count < 4)
-                    }
+                Picker("", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(suggestions) { s in
-                            SuggestionCard(s: s) { accept(s) } dismiss: { suggestions.removeAll { $0 == s } }
-                        }
-                        if suggestions.isEmpty && !aiThinking {
-                            Text(song.file.lyricLines.count < 4
-                                 ? "Paste at least a few lines and I'll suggest where the verses and chorus go."
-                                 : isFullyTagged ? "Every line already has a section." : "No suggestions right now.")
-                                .font(.callout).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-                        }
-                    }
-                }
-                if suggestions.count > 1 {
-                    Button("Accept all \(suggestions.count)") { suggestions.forEach(accept) }
-                        .frame(maxWidth: .infinity)
+                .pickerStyle(.segmented).labelsHidden()
+                if tab == .flow {
+                    PolishPanel(song: song)
+                } else {
+                    sectionsPanel
                 }
                 Divider()
                 Button(action: onNext) {
@@ -84,6 +66,40 @@ struct LyricBuilderView: View {
             runSuggestions(force: false, delay: pasted ? 0.3 : 2.5)
         }
         .onDisappear { suggestTask?.cancel() }
+    }
+
+    /// The AI's section suggestions, tap to accept.
+    @ViewBuilder private var sectionsPanel: some View {
+        HStack {
+            Text("Suggestions").font(.headline)
+            Spacer()
+            if aiThinking {
+                ProgressView().controlSize(.small)
+                Text("AI is reading…").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button("Suggest again") { runSuggestions(force: true) }
+                    .buttonStyle(.link).disabled(song.file.lyricLines.count < 4)
+            }
+        }
+        if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        ScrollView {
+            LazyVStack(spacing: 8) {
+                ForEach(suggestions) { s in
+                    SuggestionCard(s: s) { accept(s) } dismiss: { suggestions.removeAll { $0 == s } }
+                }
+                if suggestions.isEmpty && !aiThinking {
+                    Text(song.file.lyricLines.count < 4
+                         ? "Paste at least a few lines and I'll suggest where the verses and chorus go."
+                         : isFullyTagged ? "Every line already has a section." : "No suggestions right now.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                }
+            }
+        }
+        if suggestions.count > 1 {
+            Button("Accept all \(suggestions.count)") { suggestions.forEach(accept) }
+                .frame(maxWidth: .infinity)
+        }
     }
 
     private func accept(_ s: SectionSuggestion) {

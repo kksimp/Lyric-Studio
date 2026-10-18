@@ -24,7 +24,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import Guarded, _ff, _wav_read, emit  # noqa: E402
+from common import Guarded, _ff, _wav_read, emit  # noqa: E402
 
 VC_PY = os.path.join(HERE, ".venv-vc", "bin", "python")
 SR = 44100
@@ -238,7 +238,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
         res = limiter.limit(res, 48000)
         os.makedirs(out_dir, exist_ok=True)
         wav = os.path.join(out_dir, name + ".wav")
-        from engine import _wav_write
+        from common import _wav_write
         _wav_write(wav, res, 48000)
         mp3 = os.path.join(out_dir, name + ".mp3")
         _ff("-i", wav, "-c:a", "libmp3lame", "-b:a", "320k", mp3)
