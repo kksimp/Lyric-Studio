@@ -21,6 +21,60 @@ def norm(w):
     return re.sub(r"[^a-z0-9']", "", w.lower().replace("’", "'")).replace("'", "")
 
 
+def _stutter_parts(w):
+    """"J-J-J-Just" -> ["J-", "J-", "J-", "Just"] (a written stutter: each part gets its own timing)."""
+    parts = w.split("-")
+    if len(parts) >= 2 and all(p and len(norm(p)) <= 3 for p in parts[:-1]) and norm(parts[-1]) \
+            and all(norm(parts[-1]).startswith(norm(p)) for p in parts[:-1]):
+        return [p + "-" for p in parts[:-1]] + [parts[-1]]
+    return [w]
+
+
+def stutter_prefixes(ref):
+    """Short tokens the lyrics stutter: written "J-" (from "J-J-J-Just"), or repeated ("J J J Just"),
+    each a prefix of the word that follows."""
+    toks = [w for _, _, w in ref]
+    out = set()
+    for k in range(len(toks) - 1):
+        a = norm(toks[k])
+        if not a or len(a) > 3:
+            continue
+        nxt = next((norm(t) for t in toks[k + 1:k + 6] if norm(t) != a), "")
+        repeated = norm(toks[k + 1]) == a or (k > 0 and norm(toks[k - 1]) == a)
+        if (toks[k].endswith("-") or repeated) and nxt.startswith(a) and len(nxt) > len(a):
+            out.add(a)
+    return out
+
+
+def split_stutters(hyp, prefixes):
+    """Whisper writes a stutter as one token ("JJJ", "J-J-J-Just" -> "jjjjust"): split it back into
+    the stuttered parts (only for stutters the lyrics actually have), times shared out evenly."""
+    if not prefixes:
+        return hyp
+    out = []
+    for h in hyp:
+        t = h[0]
+        done = False
+        for p in sorted(prefixes, key=len, reverse=True):
+            n = 0
+            while t[n * len(p):].startswith(p):
+                n += 1
+            if n < 2:
+                continue
+            parts = [p] * n if n * len(p) == len(t) else [p] * (n - 1) + [t[(n - 1) * len(p):]]
+            if len(parts) < 2:
+                continue
+            step = (h[2] - h[1]) / len(parts)
+            raw = h[3] if len(h) > 3 else t
+            for k, q in enumerate(parts):
+                out.append((q, h[1] + k * step, h[1] + (k + 1) * step, q if k < len(parts) - 1 or q == p else raw))
+            done = True
+            break
+        if not done:
+            out.append(h)
+    return out
+
+
 def lyric_words(lyrics):
     """(line_index, word_index, word) for sung words: skips [tags], blank lines and (ad-libs)."""
     out, lines = [], []
@@ -32,8 +86,11 @@ def lyric_words(lyrics):
         lines.append(t)
         main = re.sub(r"\(.*?\)", " ", t)
         main = re.sub(r"\[[^\]]*\]|\b[x×]\d+\b", " ", main, flags=re.I)   # "[x2]" = sing it twice, not a word
-        for j, w in enumerate(w for w in main.split() if norm(w)):
-            out.append((li, j, w))
+        j = 0
+        for w in (w for w in main.split() if norm(w)):
+            for part in _stutter_parts(w):
+                out.append((li, j, part))
+                j += 1
     return out, lines
 
 
@@ -96,7 +153,8 @@ def extend_held(path, max_hold=3.0):
     with wave.open(vp) as w:
         sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
         v = np.frombuffer(w.readframes(n), dtype="<i2").astype(np.float32).reshape(-1, ch) / 32768
-    main = sorted((w for w in t["words"] if not w.get("adlib")), key=lambda w: w["start"])
+    main = sorted((w for w in t["words"] if not (w.get("adlib") or w.get("extra") or w.get("skipped"))),
+                  key=lambda w: w["start"])
     changed = 0
     for k, w in enumerate(main):
         nxt = main[k + 1]["start"] if k + 1 < len(main) else t.get("duration", n / sr)
@@ -117,18 +175,18 @@ def merge_region(path, old_words, start, end, resung=None):
     new = t["words"]
     inside = lambda w: start - 0.05 <= w["start"] <= end + 0.05
     key = lambda w: (w["line"], w["index"])
-    new_main = {key(w): w for w in new if not w.get("adlib")}
+    new_main = {key(w): w for w in new if not (w.get("adlib") or w.get("extra"))}
     out = []
     for w in old_words:
-        if w.get("adlib"):
+        if w.get("adlib") or w.get("extra"):
             if not inside(w):
                 out.append(w)
             continue
         nw = new_main.get(key(w))
         out.append(nw if (inside(w) or (nw and inside(nw))) and nw else w)
-    out += [w for w in new if w.get("adlib") and inside(w)]
+    out += [w for w in new if (w.get("adlib") or w.get("extra")) and inside(w)]
     out.sort(key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
-    main = [w for w in out if not w.get("adlib")]
+    main = [w for w in out if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
     t["words"] = out
     t["match_rate"] = round(sum(1 for w in main if w.get("matched")) / max(1, len(main)), 3)
     # this part has been relearned: it's no longer an un-timed re-sung part
@@ -202,7 +260,8 @@ def _whisper_words(path, offset=0.0):
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
             if norm(w["word"]):
-                words.append((norm(w["word"]), float(w["start"]) + offset, float(w["end"]) + offset))
+                words.append((norm(w["word"]), float(w["start"]) + offset, float(w["end"]) + offset,
+                              w["word"].strip()))
     return words
 
 
@@ -217,7 +276,7 @@ def _sung_gaps(vocals, words, min_gap=4.0):
     k = len(x) // hop
     e = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
     loud = e > e.max() - 30
-    edges = [0.0] + [t for _, a, b in words for t in (a, b)] + [len(x) / sr]
+    edges = [0.0] + [t for h in words for t in (h[1], h[2])] + [len(x) / sr]
     stamps = sorted(edges)
     gaps = []
     for a, b in zip(stamps[:-1], stamps[1:]):
@@ -301,15 +360,16 @@ def _global_align(a, b):
 def align(ref, hyp, duration):
     """ref: [(line, idx, word)], hyp: [(normword, start, end)] -> timed ref words."""
     a = [norm(w) for _, _, w in ref]
-    b = [w for w, _, _ in hyp]
+    b = [h[0] for h in hyp]
     times = [None] * len(ref)
     good = [False] * len(ref)
-    for i, j in _global_align(a, b):
+    pairs = _global_align(a, b)
+    for i, j in pairs:
         if _similar(a[i], b[j]):
             times[i] = (hyp[j][1], hyp[j][2])
             good[i] = True
     # a substituted word squeezed between two matched neighbours keeps Whisper's timing too
-    for i, j in _global_align(a, b):
+    for i, j in pairs:
         if times[i] is None and 0 < i < len(a) - 1 and good[i - 1] and good[i + 1]:
             times[i] = (hyp[j][1], hyp[j][2])
     matched = good
@@ -328,12 +388,88 @@ def align(ref, hyp, duration):
         for k in range(i, j):
             times[k] = (left + (k - i) * step, left + (k - i + 1) * step)
         i = j
+    # a written stutter Whisper didn't hear ("J- J- J- Just"): just before its word, not spread over a gap
+    P = getattr(align, "stutters", set())
+    for k in range(len(ref) - 1, -1, -1):
+        if good[k] or a[k] not in P:
+            continue
+        nxt = next((q for q in range(k + 1, min(len(ref), k + 6)) if a[q] != a[k]), None)
+        if nxt is not None and a[nxt].startswith(a[k]):
+            n_before = nxt - k
+            slot = min(0.2, max(0.08, (times[nxt][0] - (times[k - 1][1] if k > 0 else 0)) / (n_before + 1)))
+            s0 = times[nxt][0] - slot * n_before
+            times[k] = (s0, s0 + slot * 0.9)
     # Words are sung in order: never let a word start before the one before it.
     for k in range(1, len(times)):
         s, e = times[k]
         s = max(s, times[k - 1][0] + 0.01)
         times[k] = (s, max(e, s + 0.05))
+    align.pairs = pairs        # for creative_changes()
     return times, matched
+
+
+def creative_changes(ref, hyp, times, matched, lines, pairs):
+    """Where the AI didn't sing the lyrics as written.
+    skipped: lyric words it left out (no sound for them between the words around them).
+    extras:  words it sang that aren't in the lyrics (a repeated line, an added word), as word dicts
+             with extra=True, placed on the lyric line they best resemble."""
+    paired_ref = {i for i, _ in pairs}
+    paired_hyp = {j for i, j in pairs if _similar(norm(ref[i][2]), hyp[j][0])}
+    # skipped: an unpaired run of lyric words squeezed into almost no time
+    skipped = set()
+    i = 0
+    while i < len(ref):
+        if matched[i] or i in paired_ref:
+            i += 1
+            continue
+        j = i
+        while j < len(ref) and not matched[j] and j not in paired_ref:
+            j += 1
+        left = times[i - 1][1] if i > 0 else 0.0
+        right = times[j][0] if j < len(ref) else left
+        if (right - left) / (j - i) < 0.12:
+            skipped.update(range(i, j))
+        i = j
+    # extras: runs of heard words that no lyric word could account for. A run only counts when no
+    # lyric word sits between the lyric words matched on either side of it (otherwise Whisper probably
+    # just misheard those lyrics), or when it repeats a lyric line. Nothing after the last sung lyric
+    # (fade-out hallucinations like "Thank you").
+    lyric_lines = [[norm(w) for w in re.sub(r"\(.*?\)|\[[^\]]*\]", " ", l).split() if norm(w)] for l in lines]
+    good_pairs = sorted((j, i) for i, j in pairs if _similar(norm(ref[i][2]), hyp[j][0]))
+    last_sung = max((hyp[j][2] for j, _ in good_pairs), default=0.0)
+    extras, run = [], []
+
+    def flush():
+        if len(run) < 2 or run[-1][1][2] - run[0][1][1] < 0.4:
+            run.clear()
+            return
+        toks = [h[0] for _, h in run]
+        best, br = None, 0.0
+        for li, lw in enumerate(lyric_lines):
+            r = difflib.SequenceMatcher(a=toks, b=lw, autojunk=False).ratio() if lw else 0
+            if r > br:
+                best, br = li, r
+        j0, j1 = run[0][0], run[-1][0]
+        before = [i for j, i in good_pairs if j < j0]
+        after = [i for j, i in good_pairs if j > j1]
+        between = (after[0] - before[-1] - 1) if before and after else 0
+        repeat = br >= 0.7 and len(run) >= 3
+        if (between == 0 and run[0][1][1] < last_sung) or repeat:
+            if not repeat:   # an added word: on the line sung just before it
+                best = ref[before[-1]][0] if before else 0
+            for k, (_, h) in enumerate(run):
+                extras.append(dict(line=best, index=-1 - k, word=h[3] if len(h) > 3 else h[0], start=round(h[1], 3),
+                                   end=round(h[2], 3), matched=True, extra=True))
+        run.clear()
+
+    paired_any = {j for _, j in pairs}
+    for j, h in enumerate(hyp):
+        if j in paired_hyp or j in paired_any:
+            flush()
+        else:
+            run.append((j, h))
+    flush()
+    return skipped, extras
 
 
 def main():
@@ -356,18 +492,29 @@ def main():
     print(json.dumps({"event": "progress", "stage": "stems", "overall": 0.05, "message": "Separating the vocals"}), flush=True)
     stems = separate(a.take, a.stems_dir)
     print(json.dumps({"event": "progress", "stage": "words", "overall": 0.45, "message": "Listening for each word"}), flush=True)
-    hyp = transcribe(stems["vocals"])
+    align.stutters = stutter_prefixes(ref)
+    hyp = split_stutters(transcribe(stems["vocals"]), align.stutters)
     import wave
     with wave.open(stems["vocals"]) as w:
         duration = w.getnframes() / w.getframerate()
     times, matched = align(ref, hyp, duration)
     words = [dict(line=l, index=j, word=w, start=round(s, 3), end=round(e, 3), matched=m)
              for (l, j, w), (s, e), m in zip(ref, times, matched)]
+    skipped, extras = creative_changes(ref, hyp, times, matched, lines, align.pairs)
+    for k in skipped:
+        words[k]["skipped"] = True
     adlibs = find_adlibs(lines, words, hyp, duration)
-    words = sorted(words + adlibs, key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
+    # an "extra" that is really a heard ad-lib is the ad-lib
+    taken = [(w["start"], w["end"]) for w in adlibs]
+    extras = [x for x in extras if not any(a - 0.1 <= x["start"] <= b + 0.1 for a, b in taken)]
+    words = sorted(words + adlibs + extras, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
     old = json.load(open(a.out)) if os.path.exists(a.out) else {}
     old_words, old_resung = old.get("words"), old.get("resung")
-    rate = sum(matched) / max(1, len(matched))   # main lyric words only
+    sung = [m for k, m in enumerate(matched) if k not in skipped]
+    rate = sum(sung) / max(1, len(sung))   # lyric words that were sung
+    if skipped or extras:
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.8,
+                          "message": f"The AI left out {len(skipped)} lyric words and added {len(extras)}"}), flush=True)
     out = dict(words=words, lines=lines, match_rate=round(rate, 3), duration=round(duration, 3), stems=stems,
                take=os.path.abspath(a.take))
     json.dump(out, open(a.out, "w"), indent=1)
@@ -386,7 +533,8 @@ def main():
         merge_region(a.out, old_words, *a.region, resung=old_resung)
     # word numbers changed (ad-libs are in the list now): move existing word-edit layers over
     remap_layers(a.take, old_words, json.load(open(a.out))["words"])
-    print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words)}), flush=True)
+    print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words),
+                      "skipped": len(skipped), "extra": len(extras)}), flush=True)
 
 
 if __name__ == "__main__":

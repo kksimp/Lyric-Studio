@@ -37,6 +37,14 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 `render` streams JSON lines (`progress`, `plan`, `done`, `error`) on stdout.
 `suggest` runs an instant repeat-finder, then Qwen3.5 4B (local, ~25 s, ~3 GB). Repeated blocks found by the repeat-finder always win for choruses.
 
+## The AI's own choices
+`align.creative_changes`: lyric words the AI left out get `skipped` (no time for them between their neighbours);
+runs of heard words no lyric word accounts for (none between the lyric words matched on either side, or a repeat of
+a lyric line) become `extra` words on that line. Misheard lyrics stay lyrics; nothing after the last sung word (fade-out
+hallucinations). Written stutters ("J-J-J-Just" or "J J J Just") are split per part and matched against Whisper's
+"JJJ"/"jjjjust" (`split_stutters`); an unheard stutter sits just before its word. The app shows extras green with "+",
+skipped words crossed out; TikTok captions show what was sung.
+
 ## Relearning words
 Held notes: after forced alignment, `align.extend_held` follows each word through the vocal until it really stops
 (`vocalfx.sung_end`, max 3 s, never into the next word); CTC alignment alone ends held words early.

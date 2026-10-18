@@ -243,6 +243,8 @@ struct EditView: View {
                               isChanged: edits.spans[i] != edits.original[i],
                               isGuess: !timing.words[i].matched,
                               isAdlib: timing.words[i].isAdlib,
+                              isExtra: timing.words[i].isExtra,
+                              isSkipped: timing.words[i].isSkipped,
                               onTap: { select(i) },
                               onResize: { edge, t in resize(i, edge: edge, to: t) })
                 }
@@ -459,7 +461,7 @@ struct EditView: View {
             return (s.start, "at the start of \(s.name) #\(s.occurrence) (\(time(s.start)))")
         }
         if let word = w["word"] as? String, let timing, let edits {
-            let hits = timing.words.indices.filter { norm(timing.words[$0].word) == norm(word) }
+            let hits = timing.words.indices.filter { norm(timing.words[$0].word) == norm(word) && !timing.words[$0].isSkipped }
             let k = (w["occurrence"] as? Int ?? 1) - 1
             if k >= 0, k < hits.count { let t = edits.spans[hits[k]].start; return (t, "on “\(timing.words[hits[k]].word)” (\(time(t)))") }
         }
@@ -909,7 +911,7 @@ struct EditView: View {
         guard let timing, let edits, !edits.spans.isEmpty else { return nil }
         let i = edits.spans.firstIndex { $0.end >= t } ?? edits.spans.count - 1
         let line = timing.words[i].line
-        let idx = timing.words.indices.filter { timing.words[$0].line == line }
+        let idx = timing.words.indices.filter { timing.words[$0].line == line && !timing.words[$0].isSkipped }
         guard let a = idx.first, let b = idx.last else { return nil }
         return max(0, edits.spans[a].start - 0.15)...min(timing.duration, edits.spans[b].end + 0.15)
     }
@@ -1211,7 +1213,13 @@ struct EditView: View {
             edits = e
             groupOf = Dictionary(stack.words.map { ($0.i, $0.group ?? $0.i) }, uniquingKeysWith: { a, _ in a })
             let rate = Int((t.match_rate * 100).rounded())
-            note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours."
+            let added = t.words.filter(\.isExtra).count, left = t.words.filter(\.isSkipped).count
+            var creative = ""
+            if added > 0 || left > 0 {
+                creative = " The AI changed your lyrics a little:" + (added > 0 ? " \(added) added (green, +)" : "")
+                    + (added > 0 && left > 0 ? "," : "") + (left > 0 ? " \(left) left out (crossed out)" : "") + "."
+            }
+            note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours.\(creative)"
             loadPeaks(t)
         } else {
             timing = nil
@@ -1597,6 +1605,8 @@ struct WordBlock: View {
     let isChanged: Bool
     let isGuess: Bool
     var isAdlib: Bool = false
+    var isExtra: Bool = false
+    var isSkipped: Bool = false
     var onTap: () -> Void
     var onResize: (Edge, Double) -> Void
 
@@ -1608,8 +1618,9 @@ struct WordBlock: View {
             RoundedRectangle(cornerRadius: 4)
                 .fill(fill)
                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
-            Text(word).font(.caption).lineLimit(1).padding(.horizontal, 4)
-                .foregroundStyle(isGuess ? .secondary : .primary)
+            Text(isExtra ? "+" + word : word).font(.caption).lineLimit(1).padding(.horizontal, 4)
+                .strikethrough(isSkipped)
+                .foregroundStyle(isGuess || isSkipped ? .secondary : .primary)
                 .frame(width: w, alignment: .leading).clipped()
             if isSelected {
                 handle(.start).frame(width: 7).frame(maxWidth: .infinity, alignment: .leading)
@@ -1619,13 +1630,18 @@ struct WordBlock: View {
         .frame(width: w, height: isAdlib ? 18 : 30)
         .offset(x: span.start * pps, y: isAdlib ? 100 : 118)   // ad-libs ride just above the main line
         .onTapGesture(perform: onTap)
-        .help("\(word): \(String(format: "%.2f", span.end - span.start)) s")
+        .opacity(isSkipped ? 0.45 : 1)
+        .help(isSkipped ? "\(word): in your lyrics, but the AI didn't sing it"
+              : isExtra ? "\(word): the AI sang this, it isn't in your lyrics"
+              : "\(word): \(String(format: "%.2f", span.end - span.start)) s")
     }
 
     private var fill: Color {
         if isCurrent { return .yellow.opacity(0.75) }
         if isChanged { return .orange.opacity(0.55) }
         if isAdlib { return .purple.opacity(0.35) }
+        if isExtra { return .green.opacity(0.35) }
+        if isSkipped { return .red.opacity(0.15) }
         return isGuess ? Color.gray.opacity(0.25) : Color.accentColor.opacity(0.28)
     }
 

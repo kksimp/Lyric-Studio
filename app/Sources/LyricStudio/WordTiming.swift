@@ -12,7 +12,15 @@ struct WordTiming: Codable, Equatable {
         var matched: Bool
         /// A (bracketed) ad-lib, only present when it was actually heard.
         var adlib: Bool?
+        /// Sung by the AI but not in your lyrics (an added word, a repeated line).
+        var extra: Bool?
+        /// In your lyrics but the AI didn't sing it.
+        var skipped: Bool?
         var isAdlib: Bool { adlib == true }
+        var isExtra: Bool { extra == true }
+        var isSkipped: Bool { skipped == true }
+        /// Not part of the lyric line's flow: never pushed by a stretch.
+        var isFixed: Bool { isAdlib || isExtra || isSkipped }
     }
 
     var words: [Word]
@@ -66,7 +74,7 @@ struct WordEdits: Equatable {
         original = timing.words.map { Span(start: $0.start, end: $0.end) }
         spans = original
         duration = timing.duration
-        fixed = Set(timing.words.indices.filter { timing.words[$0].isAdlib })
+        fixed = Set(timing.words.indices.filter { timing.words[$0].isFixed })
     }
 
     var changedIndices: [Int] {

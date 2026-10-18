@@ -91,5 +91,29 @@ m = json.load(open(newp))
 check("relearn a part: inside re-timed, outside kept",
       [w["start"] for w in m["words"]] == [1.3, 5.0] and m["resung"] == [[4.0, 6.0]], str([w["start"] for w in m["words"]]))
 
+# the AI's own choices: an added line, a left-out word, a written stutter
+lyr = "one two three\nfour five six"
+ref_, lines_ = align.lyric_words(lyr)
+def H(ws, t0=0.0, d=0.4):
+    return [(align.norm(w), t0 + k * d, t0 + k * d + 0.3, w) for k, w in enumerate(ws)]
+hyp_ = H(["one", "two", "three", "yeah", "come", "on", "four", "five", "six"])
+tm, mt = align.align(ref_, hyp_, 10.0)
+sk, ex = align.creative_changes(ref_, hyp_, tm, mt, lines_, align.align.pairs)
+check("added words are found", [x["word"] for x in ex] == ["yeah", "come", "on"], str([x["word"] for x in ex]))
+hyp_ = H(["one", "three", "four", "five", "six"])
+tm, mt = align.align(ref_, hyp_, 10.0)
+sk, ex = align.creative_changes(ref_, hyp_, tm, mt, lines_, align.align.pairs)
+check("a left-out word is marked skipped", [ref_[k][2] for k in sk] == ["two"] and not ex, str(sk))
+hyp_ = H(["one", "two", "tree", "four", "fife", "six"])
+tm, mt = align.align(ref_, hyp_, 10.0)
+sk, ex = align.creative_changes(ref_, hyp_, tm, mt, lines_, align.align.pairs)
+check("misheard lyrics are not 'added'", not ex and not sk, f"{ex} {sk}")
+ref_, _ = align.lyric_words("J-J-J-Just a little story")
+align.align.stutters = align.stutter_prefixes(ref_)
+check("written stutter splits", [w for _, _, w in ref_][:4] == ["J-", "J-", "J-", "Just"] and align.align.stutters == {"j"})
+sp_ = align.split_stutters([("jjjjust", 1.0, 2.0, "J-J-J-Just")], {"j"})
+check("heard stutter splits", [h[0] for h in sp_] == ["j", "j", "j", "just"], str(sp_))
+check("no false stutters", align.stutter_prefixes(align.lyric_words("in Inglewood we went west")[0]) == set())
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

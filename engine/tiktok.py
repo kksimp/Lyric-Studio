@@ -55,7 +55,7 @@ def sections(lyric_path, n_lines):
 
 def candidates(timing, lyric_path, audio, sr):
     """Each section occurrence: start/end of its sung words, its text and how loud it is."""
-    words = [w for w in timing["words"] if not w.get("adlib")]
+    words = [w for w in timing["words"] if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
     lines = timing["lines"]
     names = sections(lyric_path, len(lines))
     blocks = []
@@ -187,7 +187,8 @@ class Captions:
         from PIL import ImageFont
         words = refine_starts(timing["words"], (timing.get("stems") or {}).get("vocals"))
         self.words = sorted(words, key=lambda w: w["start"])
-        self.main = [w for w in self.words if not w.get("adlib")]
+        self.words = [w for w in self.words if not w.get("skipped")]   # what was actually sung
+        self.main = [w for w in self.words if not w.get("adlib")]       # lyrics + words the AI added
         self.ad = [w for w in self.words if w.get("adlib")]
         self.lines = {}
         for w in self.main:
