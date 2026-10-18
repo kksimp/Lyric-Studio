@@ -665,8 +665,8 @@ def _compose(spec, out_wav):
             wet = w if wet is None else wet + w
             tail = 3.5 if fx["kind"] in ("reverb", "echo") else 0.2
             # tagged "fx": audio effects already sound natural, so bake doesn't AI-blend them
-            for a_, b_ in fx.get("ranges") or [(fx.get("start", 0.0), fx.get("end") or len(v) / vsr)]:
-                regions.append((a_, b_ + tail, "fx"))
+            for r_ in fx.get("ranges") or [(fx.get("start", 0.0), fx.get("end") or len(v) / vsr)]:
+                regions.append((r_[0], r_[1] + tail, "fx"))
         if wet is not None:
             wet_path = os.path.join(work, "vocal_fx.wav")
             _wav_write(wet_path, wet, vsr)
@@ -896,7 +896,7 @@ def _harmonize_words(args, src, work, t_start):
     """AI backing vocals on single words (e.g. every "shit"): the model only sings backing vocals
     when it has ~10 s of context, so it sings over a >=10 s stretch around each group of nearby
     words, and only a short slice on each word (plus a little tail) is kept. One full-length stem."""
-    words = sorted(tuple(w) for w in json.loads(args.words))
+    words = sorted(tuple(w) for w in json.loads(args.words))  # (start, end[, next word start])
     plan = json.load(open(args.plan)) if args.plan and os.path.exists(args.plan) else {}
     timing = json.load(open(args.timing)) if args.timing and os.path.exists(args.timing) else None
     total = _duration(src)
@@ -913,8 +913,11 @@ def _harmonize_words(args, src, work, t_start):
         import vocalfx
         lv, lsr = _wav_read(lead)
         ext = []
-        for k, (s_, e_) in enumerate(words):
+        for k, w_ in enumerate(words):
+            s_, e_ = w_[0], w_[1]
             nxt = words[k + 1][0] if k + 1 < len(words) else None
+            if len(w_) > 2 and w_[2]:
+                nxt = min(nxt, w_[2]) if nxt else w_[2]
             ext.append((s_, vocalfx.sung_end(lv, lsr, s_, e_, limit=nxt)))
         words = ext
         groups = []

@@ -97,7 +97,7 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
 
     /// The stretches of song this effect covers.
     var spans: [ClosedRange<Double>] {
-        if let ranges, !ranges.isEmpty { return ranges.compactMap { $0.count == 2 ? $0[0]...max($0[0], $0[1]) : nil } }
+        if let ranges, !ranges.isEmpty { return ranges.compactMap { $0.count >= 2 ? $0[0]...max($0[0], $0[1]) : nil } }
         return [start...max(start, end)]
     }
 

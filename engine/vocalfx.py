@@ -158,10 +158,13 @@ def wet_track(vocals, sr, fx):
     if fx.get("ranges"):
         total = None
         spots = sorted(fx["ranges"])
-        for k, (s, e) in enumerate(spots):
+        for k, r in enumerate(spots):
+            s, e = r[0], r[1]
             # word timing marks where a word starts; a held word ("Ooo") keeps sounding after that.
-            # Follow the vocal until it falls quiet, so the effect gets the whole sung word.
+            # Follow the vocal until it falls quiet, but never into the next word (r[2], if given).
             nxt = spots[k + 1][0] if k + 1 < len(spots) else None
+            if len(r) > 2 and r[2]:
+                nxt = min(nxt, r[2]) if nxt else r[2]
             e = sung_end(vocals, sr, s, e, limit=nxt)
             one = dict(fx, start=s, end=e)
             one.pop("ranges")

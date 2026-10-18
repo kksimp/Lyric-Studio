@@ -471,8 +471,16 @@ struct EditView: View {
         if let n = r["occurrence"] as? Int { pick = n >= 1 && n <= hits.count ? [hits[n - 1]] : [] } else { pick = hits }
         guard !pick.isEmpty else { return nil }
         let shown = timing.words[pick[0]].word.trimmingCharacters(in: .punctuationCharacters)
-        return (pick.map { [edits.spans[$0].start, edits.spans[$0].end] },
+        return (pick.map { spot($0) },
                 pick.count == 1 ? "“\(shown)” (\(time(edits.spans[pick[0]].start)))" : "every “\(shown)”")
+    }
+
+    /// [start, end, next word's start]: the engine follows a held word to its sung end but not past
+    /// the next word.
+    private func spot(_ i: Int) -> [Double] {
+        guard let edits else { return [] }
+        let next = i + 1 < edits.spans.count ? edits.spans[i + 1].start : (player.duration > 0 ? player.duration : edits.spans[i].end + 2)
+        return [edits.spans[i].start, edits.spans[i].end, next]
     }
 
     /// RANGE {"phrase": "took her to the O", "word": "O"}: every time the phrase is sung, the spot of
@@ -492,8 +500,10 @@ struct EditView: View {
         let inner = word.map(norm)
         let k = inner.flatMap { w in ph.lastIndex(of: w) }       // e.g. "O" is the 5th word of the phrase
         let spots: [[Double]] = starts.map { st in
-            if let k { return [edits.spans[st + k].start, edits.spans[st + k].end] }
-            return [edits.spans[st].start, edits.spans[st + ph.count - 1].end]
+            if let k { return spot(st + k) }
+            var r = spot(st + ph.count - 1)
+            r[0] = edits.spans[st].start
+            return r
         }
         let shownPhrase = "“\(phrase)”"
         let label = k != nil ? "“\(word!)” in \(shownPhrase)" : shownPhrase
