@@ -75,12 +75,13 @@ private struct SongRow: View {
 
 /// A song opens on the lyric builder; Next moves to the beat step.
 struct SongView: View {
-    enum Step: Int { case lyrics, beat }
+    enum Step: Int { case lyrics, beat, edit }
 
     @Environment(Library.self) private var library
     @Bindable var song: Song
     // `open -a "Lyric Studio" --args -startStep beat` opens songs on the beat step (for testing).
-    @State private var step: Step = UserDefaults.standard.string(forKey: "startStep") == "beat" ? .beat : .lyrics
+    @State private var step: Step = ["beat": .beat, "edit": .edit][UserDefaults.standard.string(forKey: "startStep") ?? ""] ?? .lyrics
+    @State private var editTake: URL?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -97,7 +98,9 @@ struct SongView: View {
             case .lyrics:
                 LyricBuilderView(song: song) { step = .beat }
             case .beat:
-                BeatView(song: song) { step = .lyrics }
+                BeatView(song: song, onBack: { step = .lyrics }, onEdit: { url in editTake = url; step = .edit })
+            case .edit:
+                EditView(song: song, take: $editTake) { step = .beat }
             }
         }
         .onChange(of: song.file) { _, _ in scheduleSave() }
@@ -121,6 +124,8 @@ private struct StepIndicator: View {
             label("1  Lyrics", active: step == .lyrics)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             label("2  Beat", active: step == .beat)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            label("3  Edit", active: step == .edit)
         }
     }
     private func label(_ s: String, active: Bool) -> some View {

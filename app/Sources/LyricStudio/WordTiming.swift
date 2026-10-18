@@ -1,0 +1,109 @@
+import Foundation
+
+/// When each lyric word is sung in a take (written by `engine.py words`, saved next to the take
+/// as "<take>.words.json").
+struct WordTiming: Codable, Equatable {
+    struct Word: Codable, Equatable {
+        var line: Int
+        var index: Int
+        var word: String
+        var start: Double
+        var end: Double
+        var matched: Bool
+    }
+
+    var words: [Word]
+    var lines: [String]
+    var match_rate: Double
+    var duration: Double
+    var stems: [String: String]?
+    var take: String
+
+    static func url(for take: URL) -> URL {
+        take.deletingPathExtension().appendingPathExtension("words.json")
+    }
+
+    static func load(for take: URL) -> WordTiming? {
+        guard let d = try? Data(contentsOf: url(for: take)) else { return nil }
+        return try? JSONDecoder().decode(WordTiming.self, from: d)
+    }
+
+    func index(at time: Double) -> Int? {
+        // last word that started at or before `time`, if we're still inside it (or its tail)
+        var lo = 0, hi = words.count - 1, found: Int?
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if words[mid].start <= time { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        guard let i = found else { return nil }
+        let next = i + 1 < words.count ? words[i + 1].start : duration
+        return time < max(words[i].end, min(next, words[i].end + 0.25)) ? i : nil
+    }
+}
+
+/// Word edits with "ripple": the beat never moves, so when a word gets longer the rest of its
+/// line slides later and the change is soaked up by the next pause.
+struct WordEdits: Equatable {
+    struct Span: Equatable { var start: Double; var end: Double }
+
+    let original: [Span]
+    private(set) var spans: [Span]
+    let duration: Double
+
+    static let minWord = 0.08
+    /// How far a lengthening may push later words before we say no (seconds of push left over
+    /// after 12 words means there is no pause nearby to absorb it).
+    static let maxRippleWords = 12
+
+    init(_ timing: WordTiming) {
+        original = timing.words.map { Span(start: $0.start, end: $0.end) }
+        spans = original
+        duration = timing.duration
+    }
+
+    var changedIndices: [Int] {
+        spans.indices.filter { abs(spans[$0].start - original[$0].start) > 1e-3 || abs(spans[$0].end - original[$0].end) > 1e-3 }
+    }
+
+    var hasChanges: Bool { !changedIndices.isEmpty }
+
+    mutating func reset() { spans = original }
+
+    /// Move word `i`'s end. Longer pushes following words until pauses absorb it; shorter just
+    /// leaves a pause after the word. Returns false (and changes nothing) if it can't fit.
+    @discardableResult
+    mutating func setEnd(_ i: Int, to newEnd: Double) -> Bool {
+        var s = spans
+        s[i].end = max(newEnd, s[i].start + Self.minWord)
+        // Each following word moves by however much the word before it now overlaps it;
+        // the first pause big enough ends the ripple.
+        var j = i + 1
+        while j < s.count {
+            let overlap = s[j - 1].end - s[j].start
+            if overlap <= 1e-9 { break }
+            if j - i > Self.maxRippleWords { return false }
+            s[j].start += overlap
+            s[j].end += overlap
+            j += 1
+        }
+        if let last = s.last, last.end > duration { return false }
+        spans = s
+        return true
+    }
+
+    /// Move word `i`'s start (lengthen into the pause before it, or shorten). Never pushes the
+    /// previous word.
+    @discardableResult
+    mutating func setStart(_ i: Int, to newStart: Double) -> Bool {
+        let floor = i > 0 ? spans[i - 1].end : 0
+        let start = min(max(newStart, floor), spans[i].end - Self.minWord)
+        spans[i].start = start
+        return true
+    }
+
+    /// Edits for `engine.py wordedit` (only words that changed).
+    var engineJSON: Data {
+        let items = changedIndices.map { ["i": Double($0), "start": spans[$0].start, "end": spans[$0].end] }
+        return (try? JSONSerialization.data(withJSONObject: items)) ?? Data("[]".utf8)
+    }
+}

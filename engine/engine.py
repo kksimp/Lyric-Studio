@@ -4,6 +4,8 @@
   engine.py render  <song.lyric> --mode draft|final --out <dir> [--style TEXT] [--seed N]
   engine.py suggest <lyrics.txt|->            (section suggestions as JSON on stdout)
   engine.py check                             (are binaries/models in place?)
+  engine.py words <take> --lyrics L --stems-dir D --out T.json   (when is each word sung; align.py)
+  engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
 
 `render` prints one JSON object per line on stdout, e.g.
   {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "Writing the song plan"}
@@ -534,6 +536,11 @@ def check(_args):
 
 
 def main():
+    # Word editor tools live in their own modules; pass their arguments straight through.
+    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit"):
+        mod = __import__("align" if sys.argv[1] == "words" else "wordedit")
+        sys.argv = [sys.argv[0]] + sys.argv[2:]
+        return mod.main() or 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render")

@@ -37,6 +37,14 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 `render` streams JSON lines (`progress`, `plan`, `done`, `error`) on stdout.
 `suggest` runs an instant repeat-finder, then Qwen3.5 4B (local, ~25 s, ~3 GB). Repeated blocks found by the repeat-finder always win for choruses.
 
+## Word editor (step 3)
+- `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
+  The transcript is globally aligned to the known lyrics (edit distance, so a repeated chorus can't lock onto the wrong repeat). Every lyric word gets a time.
+  On the Von take: 95% of 753 words heard directly, ~55 s the first time per take (stems are cached), ~3.6 GB peak.
+- `wordedit`: runs `wordedit.py`. It time-warps only the vocal stem between word anchors (ffmpeg `atempo` keeps the pitch) and remixes it over the untouched instrumental stems.
+  Only the edited window replaces the original take, so the rest is bit-identical. It also writes the new take's `.words.json`. About 7 s.
+- The app does the "ripple": a longer word pushes the rest of its line later, and the next pause absorbs it, so the beat never moves.
+
 ## .lyric files
 Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `duration`, `key`) come first, then the lyrics.
 `[Section]` lines mark sections. Untagged lyrics get sections inferred: the most-repeated block becomes the chorus.

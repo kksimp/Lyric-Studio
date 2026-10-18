@@ -1,0 +1,176 @@
+"""Word timing for the word editor: when is each lyric word sung?
+
+1. Split the take into stems with Demucs (MLX, MIT) so Whisper hears the vocal alone.
+2. Run Whisper (mlx-whisper, large-v3-turbo) with word timestamps on the vocal stem.
+3. Match Whisper's words to the *known* lyrics (sequence alignment on normalized words), so
+   every lyric word gets a time even when Whisper mishears it; unmatched words are spread
+   between their matched neighbours.
+
+Output JSON: {"words": [{"line": i, "index": j, "word": "Woke", "start": 12.31, "end": 12.58,
+              "matched": true}, ...], "lines": [...], "match_rate": 0.87, "stems": {...}}
+"""
+import difflib, json, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WHISPER = "mlx-community/whisper-large-v3-turbo"
+
+
+def norm(w):
+    return re.sub(r"[^a-z0-9']", "", w.lower().replace("’", "'")).replace("'", "")
+
+
+def lyric_words(lyrics):
+    """(line_index, word_index, word) for sung words: skips [tags], blank lines and (ad-libs)."""
+    out, lines = [], []
+    for raw in lyrics.splitlines():
+        t = raw.strip()
+        if not t or (t.startswith("[") and t.endswith("]")):
+            continue
+        li = len(lines)
+        lines.append(t)
+        main = re.sub(r"\(.*?\)", " ", t)
+        for j, w in enumerate(w for w in main.split() if norm(w)):
+            out.append((li, j, w))
+    return out, lines
+
+
+def separate(take, out_dir):
+    stem_dir = os.path.join(out_dir, os.path.splitext(os.path.basename(take))[0])
+    vocals = os.path.join(stem_dir, "vocals.wav")
+    if not os.path.exists(vocals):
+        demucs = os.path.join(HERE, ".venv-llm", "bin", "demucs-mlx")
+        subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", out_dir, take],  # fixed seed: same stems every run
+                       check=True, capture_output=True)
+    return {s: os.path.join(stem_dir, f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
+
+
+def transcribe(vocals):
+    import mlx_whisper
+    res = mlx_whisper.transcribe(vocals, path_or_hf_repo=WHISPER, language="en",
+                                 word_timestamps=True, condition_on_previous_text=False)
+    words = []
+    for seg in res.get("segments", []):
+        for w in seg.get("words", []):
+            if norm(w["word"]):
+                words.append((norm(w["word"]), float(w["start"]), float(w["end"])))
+    return words
+
+
+def _similar(a, b):
+    """Same word, or close enough (misheard ending, "pullin" vs "pulling")."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) >= 3 and (a[:3] == b[:3]):
+        return difflib.SequenceMatcher(a=a, b=b).ratio() >= 0.7
+    return False
+
+
+def _global_align(a, b):
+    """Edit-distance alignment (Needleman-Wunsch). Unlike greedy matching it can't lock a
+    repeated chorus onto the wrong repeat. Returns [(i, j)] pairs of aligned positions."""
+    n, m = len(a), len(b)
+    INF = 10 ** 9
+    # cost: match 0, similar 0.5, substitute 1, gap 1  (scaled x2 to stay integer)
+    prev = list(range(0, 2 * m + 1, 2))
+    back = [bytearray(m + 1) for _ in range(n + 1)]   # 0 diag, 1 up (skip ref), 2 left (skip hyp)
+    for j in range(1, m + 1):
+        back[0][j] = 2
+    for i in range(1, n + 1):
+        cur = [2 * i] + [INF] * m
+        back[i][0] = 1
+        ai = a[i - 1]
+        for j in range(1, m + 1):
+            bj = b[j - 1]
+            sub = 0 if ai == bj else (1 if _similar(ai, bj) else 2)
+            d, u, l = prev[j - 1] + sub, prev[j] + 2, cur[j - 1] + 2
+            if d <= u and d <= l:
+                cur[j], back[i][j] = d, 0
+            elif u <= l:
+                cur[j], back[i][j] = u, 1
+            else:
+                cur[j], back[i][j] = l, 2
+        prev = cur
+    pairs, i, j = [], n, m
+    while i > 0 and j > 0:
+        k = back[i][j]
+        if k == 0:
+            pairs.append((i - 1, j - 1)); i -= 1; j -= 1
+        elif k == 1:
+            i -= 1
+        else:
+            j -= 1
+    return pairs[::-1]
+
+
+def align(ref, hyp, duration):
+    """ref: [(line, idx, word)], hyp: [(normword, start, end)] -> timed ref words."""
+    a = [norm(w) for _, _, w in ref]
+    b = [w for w, _, _ in hyp]
+    times = [None] * len(ref)
+    good = [False] * len(ref)
+    for i, j in _global_align(a, b):
+        if _similar(a[i], b[j]):
+            times[i] = (hyp[j][1], hyp[j][2])
+            good[i] = True
+    # a substituted word squeezed between two matched neighbours keeps Whisper's timing too
+    for i, j in _global_align(a, b):
+        if times[i] is None and 0 < i < len(a) - 1 and good[i - 1] and good[i + 1]:
+            times[i] = (hyp[j][1], hyp[j][2])
+    matched = good
+    # fill gaps: spread unmatched words evenly between known neighbours
+    i = 0
+    while i < len(times):
+        if times[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(times) and times[j] is None:
+            j += 1
+        left = times[i - 1][1] if i > 0 else max(0.0, (times[j][0] if j < len(times) else duration) - 0.4 * (j - i))
+        right = times[j][0] if j < len(times) else min(duration, left + 0.4 * (j - i))
+        step = max(0.05, (right - left) / (j - i))
+        for k in range(i, j):
+            times[k] = (left + (k - i) * step, left + (k - i + 1) * step)
+        i = j
+    # Words are sung in order: never let a word start before the one before it.
+    for k in range(1, len(times)):
+        s, e = times[k]
+        s = max(s, times[k - 1][0] + 0.01)
+        times[k] = (s, max(e, s + 0.05))
+    return times, matched
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("take")
+    ap.add_argument("--lyrics", required=True, help=".lyric file or plain text")
+    ap.add_argument("--stems-dir", required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+
+    sys.path.insert(0, HERE)
+    import lyric2req
+    text = open(a.lyrics, encoding="utf-8").read()
+    _, body = lyric2req.parse_header(text.splitlines())
+    ref, lines = lyric_words("\n".join(body))
+
+    print(json.dumps({"event": "progress", "stage": "stems", "overall": 0.05, "message": "Separating the vocals"}), flush=True)
+    stems = separate(a.take, a.stems_dir)
+    print(json.dumps({"event": "progress", "stage": "words", "overall": 0.45, "message": "Listening for each word"}), flush=True)
+    hyp = transcribe(stems["vocals"])
+    import wave
+    with wave.open(stems["vocals"]) as w:
+        duration = w.getnframes() / w.getframerate()
+    times, matched = align(ref, hyp, duration)
+    words = [dict(line=l, index=j, word=w, start=round(s, 3), end=round(e, 3), matched=m)
+             for (l, j, w), (s, e), m in zip(ref, times, matched)]
+    rate = sum(matched) / max(1, len(matched))
+    out = dict(words=words, lines=lines, match_rate=round(rate, 3), duration=round(duration, 3), stems=stems,
+               take=os.path.abspath(a.take))
+    json.dump(out, open(a.out, "w"), indent=1)
+    print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words)}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

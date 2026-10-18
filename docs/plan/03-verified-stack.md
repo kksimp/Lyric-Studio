@@ -8,8 +8,8 @@ _Research pass 2026-10-17. "Verified" means checked against model cards, officia
 |---|---|---|---|---|
 | Lyrics → song | **ACE-Step 1.5, 2B turbo DiT, MLX 4-bit**, no LM or the 0.6B LM | GPU (MLX) | MIT, and the model card allows commercial use of output | Medium: fits on paper, not yet proven on 8 GB |
 | Song fallback | DiffRhythm 2 | GPU (PyTorch-MPS) | Apache 2.0 | Medium |
-| Stem split | **Mini-BS-RoFormer 18M** (MLX or Core ML) | Neural Engine (Core ML fp16) or GPU | MIT, commercial-safe | High |
-| Stem fallback | HT-Demucs via MLX (`mlx-community/demucs-mlx`) | GPU | MIT | High |
+| Stem split | **Demucs htdemucs via MLX** (`demucs-mlx` 1.6.1, `mlx-community/demucs-mlx`). In use: 28 s per 3-min song | GPU (MLX) | MIT | High (tested) |
+| Stem fallback | (correction 2026-10-17: the `schism-audio/mini-bs-roformer-18m-*` repos cited below do not exist on Hugging Face) | | | |
 | Word timing | Known-lyrics forced alignment on the vocal stem (WhisperX / MMS aligner, line by line) | GPU/CPU | BSD/MIT-style (to confirm per model) | Medium: rap needs per-line alignment |
 | Your voice | Train an **RVC** model on your 10 min (macOS fork) + **Seed-VC** as zero-shot fallback | GPU (PyTorch-MPS) | Seed-VC is GPL-3.0; RVC license is still unconfirmed | Medium |
 | Chat/edit brain | **Qwen3.5 4B, 4-bit, MLX**; Gemma 4 E2B (~1.5 GB) as a light fallback | GPU (MLX) | Check each model's license file | Medium |

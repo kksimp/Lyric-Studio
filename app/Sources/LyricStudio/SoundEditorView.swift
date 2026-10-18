@@ -356,25 +356,7 @@ struct SoundEditorView: View {
     private var soundURL: URL { work.appendingPathComponent("sound.wav") }
     private var layeredURL: URL { work.appendingPathComponent("layered.wav") }
 
-    /// Runs a quick (no-model) engine command and returns its last JSON line.
-    private func quick(_ args: [String]) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { cont in
-            let p = Engine.process(args)
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
-            p.terminationHandler = { proc in
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                let last = data.split(separator: 0x0A).last.map { Data($0) } ?? Data()
-                if proc.terminationStatus == 0, let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any] {
-                    cont.resume(returning: obj)
-                } else {
-                    cont.resume(throwing: EngineError.failed("The sound tool failed (exit \(proc.terminationStatus))."))
-                }
-            }
-            do { try p.run() } catch { cont.resume(throwing: error) }
-        }
-    }
+    private func quick(_ args: [String]) async throws -> [String: Any] { try await Engine.quick(args) }
 
     private func loadGrid() async {
         guard bpm > 0 else { return }

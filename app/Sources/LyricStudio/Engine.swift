@@ -17,6 +17,28 @@ enum Engine {
         FileManager.default.isExecutableFile(atPath: python.path) && FileManager.default.fileExists(atPath: script.path)
     }
 
+    /// Runs a quick engine command (no big model) and returns its last JSON line.
+    static func quick(_ args: [String]) async throws -> [String: Any] {
+        try await withCheckedThrowingContinuation { cont in
+            let p = process(args)
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            p.terminationHandler = { proc in
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                let last = data.split(separator: 0x0A).last.map { Data($0) } ?? Data()
+                let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any]
+                if proc.terminationStatus == 0, let obj, obj["event"] as? String != "error" {
+                    cont.resume(returning: obj)
+                } else {
+                    let msg = obj?["message"] as? String ?? "The engine tool failed (exit \(proc.terminationStatus))."
+                    cont.resume(throwing: EngineError.failed(msg))
+                }
+            }
+            do { try p.run() } catch { cont.resume(throwing: error) }
+        }
+    }
+
     static func process(_ args: [String]) -> Process {
         let p = Process()
         p.executableURL = python
@@ -239,7 +261,7 @@ final class RenderJob {
         case "done":
             overall = 1
             message = "Done"
-            let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String)
+            let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String) ?? (obj["timing"] as? String)
             finishedFile = path.map { URL(fileURLWithPath: $0) }
         case "error":
             error = obj["message"] as? String ?? "Something went wrong."

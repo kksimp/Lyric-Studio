@@ -7,6 +7,7 @@ struct BeatView: View {
     @Environment(Library.self) private var library
     @Bindable var song: Song
     var onBack: () -> Void
+    var onEdit: (URL?) -> Void
 
     @State private var job: RenderJob?
     @State private var renders: [URL] = []
@@ -59,7 +60,7 @@ struct BeatView: View {
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 List(renders, id: \.self) { url in
-                    RenderRow(url: url, player: player) { soundTake = url }
+                    RenderRow(url: url, player: player, addSound: { soundTake = url }, editWords: { player.stop(); onEdit(url) })
                 }
                 .listStyle(.inset)
                 if player.url != nil {
@@ -73,6 +74,10 @@ struct BeatView: View {
                 if !song.file.sections.isEmpty {
                     Text(song.file.sections.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                Button { player.stop(); onEdit(player.url ?? renders.first) } label: {
+                    Label("Next: edit words", systemImage: "arrow.right")
+                }
+                .disabled(renders.isEmpty)
             }
         }
         .padding(20)
@@ -151,6 +156,7 @@ private struct RenderRow: View {
     let url: URL
     let player: Player
     var addSound: () -> Void
+    var editWords: () -> Void
 
     var body: some View {
         HStack {
@@ -161,6 +167,8 @@ private struct RenderRow: View {
             .buttonStyle(.borderless)
             Text(url.deletingPathExtension().lastPathComponent)
             Spacer()
+            Button("Edit words…", action: editWords).controlSize(.small)
+                .help("Stretch, shorten or move sung words on a timeline")
             Button("Add sound…", action: addSound).controlSize(.small)
                 .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
             Button("Export…") { export() }.controlSize(.small)
