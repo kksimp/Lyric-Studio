@@ -571,7 +571,7 @@ def _compose(spec, out_wav):
         cur2 = os.path.join(work, "base2.wav")
         _ff("-i", edited, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", cur2)
         cur = cur2
-        regions.append((res["start"], res["end"]))
+        regions += [tuple(r) for r in res.get("regions") or [(res["start"], res["end"])]]
     for k, snd in enumerate(spec.get("sounds") or []):
         params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
         if snd["kind"] not in ("bassdrop", "808"):

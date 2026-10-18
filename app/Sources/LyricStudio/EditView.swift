@@ -28,6 +28,10 @@ struct EditView: View {
     @State private var editingLayer: SoundLayer?
     @State private var addingLayer = false
     @State private var loadedTake: URL?
+    @State private var history: [LayerStack] = []
+    @State private var future: [LayerStack] = []
+    @State private var restoring = false
+    @State private var lastChange = Date.distantPast
 
     private let peakStep = 0.02
 
@@ -66,10 +70,16 @@ struct EditView: View {
             guard let e, loadedTake == take else { return }
             stack.words = e.layerChanges
         }
-        .onChange(of: stack) { _, st in
+        .onChange(of: stack) { old, st in
             guard let take, loadedTake == take else { return }
             st.save(for: take)
             preview = nil
+            if !restoring {
+                // changes within 0.7 s (one drag) become a single undo step
+                if Date().timeIntervalSince(lastChange) > 0.7 { history.append(old); if history.count > 100 { history.removeFirst() } }
+                lastChange = Date()
+                future.removeAll()
+            }
         }
         .onDisappear { player.stop() }
         .sheet(isPresented: $addingLayer) {
@@ -176,6 +186,18 @@ struct EditView: View {
                     }
                     Waveform(peaks: peaks, step: peakStep, pps: pps)
                         .frame(width: width, height: 70).offset(y: 40)
+                    // click or drag along the ruler/waveform to scrub smoothly
+                    Color.clear.frame(width: width, height: 112).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .onChanged { g in
+                                guard player.url != nil else { return }
+                                player.isScrubbing = true
+                                player.currentTime = min(max(0, g.location.x / pps), player.duration)
+                            }
+                            .onEnded { g in
+                                player.isScrubbing = false
+                                player.seek(to: min(max(0, g.location.x / pps), player.duration))
+                            })
                     ForEach(Array(lineStarts(timing, edits).enumerated()), id: \.offset) { _, item in
                         Text("L\(item.line + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                             .offset(x: item.x, y: 20)
@@ -198,13 +220,12 @@ struct EditView: View {
                     }
                 }
                 .frame(width: width, height: 170, alignment: .topLeading)
-                .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { p in if player.url != nil { player.seek(to: p.x / pps) } }
             }
             .frame(height: 185)
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             // follow the playhead (playing or scrubbing), and start where the take is cued
             .onChange(of: Int(player.currentTime)) { _, s in
+                if player.isScrubbing { return }  // don't yank the view while you drag
                 withAnimation(.linear(duration: 0.3)) { proxy.scrollTo("t\(s)", anchor: .center) }
             }
             .onAppear { proxy.scrollTo("t\(Int(player.currentTime))", anchor: .center) }
@@ -228,10 +249,8 @@ struct EditView: View {
 
     private func wordControls(_ edits: WordEdits) -> some View {
         HStack {
-            Button { togglePlay() } label: {
-                Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
-            }
-            .keyboardShortcut(.space, modifiers: [])
+            // space bar plays/pauses (the transport bar above has the visible button)
+            Button("") { togglePlay() }.keyboardShortcut(.space, modifiers: []).frame(width: 0).opacity(0)
             if let i = selected, let timing {
                 Text("“\(timing.words[i].word)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
                     .font(.callout.monospacedDigit())
@@ -248,6 +267,10 @@ struct EditView: View {
     private var mixControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
+                Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: .command).disabled(history.isEmpty).help("Undo (⌘Z)")
+                Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(future.isEmpty).help("Redo (⇧⌘Z)")
                 Text(stack.hasActiveChanges ? "Mix: \(activeSummary)" : "No layers on yet. Stretch a word or add a sound.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
@@ -273,6 +296,30 @@ struct EditView: View {
         }
         .padding(10)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func undo() {
+        guard let prev = history.popLast() else { return }
+        future.append(stack)
+        restore(prev)
+    }
+
+    private func redo() {
+        guard let next = future.popLast() else { return }
+        history.append(stack)
+        restore(next)
+    }
+
+    private func restore(_ st: LayerStack) {
+        restoring = true
+        stack = st
+        if let timing {
+            var e = WordEdits(timing)
+            e.apply(st.words)
+            edits = e
+        }
+        lastChange = .distantPast
+        DispatchQueue.main.async { restoring = false }
     }
 
     private var activeSummary: String {
@@ -352,6 +399,8 @@ struct EditView: View {
         loadedTake = nil
         guard let take else { timing = nil; edits = nil; stack = LayerStack(); return }
         stack = LayerStack.load(for: take)
+        history.removeAll()
+        future.removeAll()
         if let t = WordTiming.load(for: take) {
             timing = t
             var e = WordEdits(t)
@@ -470,7 +519,7 @@ struct EditView: View {
                 _ = try await Engine.quick(["compose", spec.path, "--out", dest.path])
                 if let plan = planURL { try? FileManager.default.copyItem(at: plan, to: folder.appendingPathComponent(name + ".plan.json")) }
                 timingForNewTake(at: dest)
-                note = "Saved “\(name)”."
+                note = "Saved “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
                 loadRenders()
                 self.take = dest
             } catch { note = error.localizedDescription }
@@ -485,7 +534,7 @@ struct EditView: View {
             guard let f = j.finishedFile else { return }
             let wav = f.deletingPathExtension().appendingPathExtension("wav")
             timingForNewTake(at: wav)
-            note = "Baked “\(name)”."
+            note = "Baked “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
             loadRenders()
             self.take = wav
         }

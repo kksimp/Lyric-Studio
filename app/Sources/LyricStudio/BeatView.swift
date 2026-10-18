@@ -61,6 +61,11 @@ struct BeatView: View {
             } else {
                 List(renders, id: \.self) { url in
                     RenderRow(url: url, player: player, addSound: { soundTake = url }, editWords: { player.stop(); onEdit(url) })
+                        .contextMenu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            Divider()
+                            Button("Move Take to Trash", role: .destructive) { trash(url) }
+                        }
                 }
                 .listStyle(.inset)
                 if player.url != nil {
@@ -105,6 +110,18 @@ struct BeatView: View {
         j.start(song: song.url, style: song.file.style, out: library.rendersFolder(for: song)) { _ in
             loadRenders()
         }
+    }
+
+    /// A take is several files (audio, plan, words, layers, log); trash them together.
+    private func trash(_ url: URL) {
+        if player.url == url { player.stop() }
+        let base = url.deletingPathExtension().lastPathComponent
+        let dir = url.deletingLastPathComponent()
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for f in files where f.lastPathComponent.hasPrefix(base + ".") {
+            try? FileManager.default.trashItem(at: f, resultingItemURL: nil)
+        }
+        loadRenders()
     }
 
     private func loadRenders() {
@@ -187,11 +204,21 @@ private struct RenderRow: View {
     }
 }
 
-/// Plays one take at a time. Pausing keeps the position; `seek` scrubs.
+/// Plays one take at a time, at 0.25x to 2x speed (pitch kept). Pausing keeps the position;
+/// `seek` scrubs. Built on AVAudioEngine because AVAudioPlayer only goes down to 0.5x.
 @Observable
 final class Player {
-    private var audio: AVAudioPlayer?
-    private var timer: Timer?
+    static let speeds: [Float] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+
+    @ObservationIgnored private let engine = AVAudioEngine()
+    @ObservationIgnored private let node = AVAudioPlayerNode()
+    @ObservationIgnored private let stretch = AVAudioUnitTimePitch()
+    @ObservationIgnored private var file: AVAudioFile?
+    @ObservationIgnored private var startFrame: AVAudioFramePosition = 0
+    @ObservationIgnored private var sampleRate: Double = 48000
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var timer: Timer?
+
     /// The loaded take (stays set while paused).
     private(set) var url: URL?
     private(set) var isPlaying = false
@@ -199,71 +226,103 @@ final class Player {
     var currentTime: Double = 0
     /// While dragging the scrubber, the timer leaves currentTime alone.
     var isScrubbing = false
+    var rate: Float = 1 { didSet { stretch.rate = rate } }
 
     /// The take that is audibly playing right now (nil when paused or stopped).
     var playing: URL? { isPlaying ? url : nil }
 
+    init() {
+        engine.attach(node)
+        engine.attach(stretch)
+    }
+
     func toggle(_ url: URL) {
-        if self.url == url {
-            isPlaying ? pause() : resume()
-        } else {
-            play(url)
-        }
+        if self.url == url { isPlaying ? pause() : resume() } else { play(url) }
     }
 
     func play(_ url: URL, from time: Double = 0) {
         stop()
-        guard let a = try? AVAudioPlayer(contentsOf: url) else { return }
-        audio = a
+        guard let f = try? AVAudioFile(forReading: url) else { return }
+        file = f
         self.url = url
-        duration = a.duration
-        a.currentTime = min(max(0, time), a.duration)
-        currentTime = a.currentTime
+        sampleRate = f.processingFormat.sampleRate
+        duration = Double(f.length) / sampleRate
+        engine.disconnectNodeOutput(node)
+        engine.disconnectNodeOutput(stretch)
+        engine.connect(node, to: stretch, format: f.processingFormat)
+        engine.connect(stretch, to: engine.mainMixerNode, format: f.processingFormat)
+        stretch.rate = rate
+        schedule(from: time)
         resume()
     }
 
     func resume() {
-        guard let a = audio else { return }
-        if a.currentTime >= a.duration - 0.05 { a.currentTime = 0 }
-        a.play()
+        guard file != nil else { return }
+        if currentTime >= duration - 0.05 { schedule(from: 0) }
+        if !engine.isRunning { try? engine.start() }
+        node.play()
         isPlaying = true
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
     }
 
     func pause() {
-        audio?.pause()
+        currentTime = position
+        node.pause()
         isPlaying = false
         timer?.invalidate()
-        if let a = audio { currentTime = a.currentTime }
     }
 
     func seek(to time: Double) {
-        guard let a = audio else { return }
-        a.currentTime = min(max(0, time), a.duration)
-        currentTime = a.currentTime
+        guard file != nil else { return }
+        let wasPlaying = isPlaying
+        schedule(from: time)
+        if wasPlaying { node.play() }
     }
 
     func skip(_ seconds: Double) { seek(to: currentTime + seconds) }
 
     func stop() {
+        generation += 1
         timer?.invalidate()
-        audio?.stop()
-        audio = nil
+        node.stop()
+        file = nil
         url = nil
         isPlaying = false
         currentTime = 0
         duration = 0
     }
 
-    private func tick() {
-        guard let a = audio else { return }
-        if !isScrubbing { currentTime = a.currentTime }
-        if !a.isPlaying && isPlaying {  // reached the end
-            isPlaying = false
-            timer?.invalidate()
-            currentTime = a.duration
+    private var position: Double {
+        if let nt = node.lastRenderTime, let pt = node.playerTime(forNodeTime: nt), isPlaying {
+            return min(duration, Double(startFrame + pt.sampleTime) / sampleRate)
         }
+        return currentTime
+    }
+
+    private func schedule(from time: Double) {
+        guard let f = file else { return }
+        generation += 1
+        let gen = generation
+        node.stop()
+        let t = min(max(0, time), duration)
+        startFrame = AVAudioFramePosition(t * sampleRate)
+        currentTime = t
+        let frames = f.length - startFrame
+        guard frames > 0 else { return }
+        node.scheduleSegment(f, startingFrame: startFrame, frameCount: AVAudioFrameCount(frames), at: nil,
+                             completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen else { return }  // stale (seek/stop)
+                self.isPlaying = false
+                self.timer?.invalidate()
+                self.currentTime = self.duration
+            }
+        }
+    }
+
+    private func tick() {
+        if !isScrubbing { currentTime = position }
     }
 }
 
@@ -288,6 +347,16 @@ struct NowPlayingBar: View {
                 if !editing { player.seek(to: player.currentTime) }
             }
             Text(Self.time(player.duration)).monospacedDigit().font(.caption).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+            Menu {
+                ForEach(Player.speeds, id: \.self) { r in
+                    Button { player.rate = r } label: {
+                        if r == player.rate { Label(Self.speed(r), systemImage: "checkmark") } else { Text(Self.speed(r)) }
+                    }
+                }
+            } label: {
+                Text(Self.speed(player.rate)).monospacedDigit().font(.caption)
+            }
+            .menuStyle(.borderlessButton).fixedSize().help("Playback speed (pitch stays the same)")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
@@ -298,6 +367,10 @@ struct NowPlayingBar: View {
                     .padding(.horizontal, 12).offset(y: -14)
             }
         }
+    }
+
+    static func speed(_ r: Float) -> String {
+        r == r.rounded() ? "\(Int(r))×" : String(format: "%g×", r)
     }
 
     static func time(_ s: Double) -> String {

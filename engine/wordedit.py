@@ -6,8 +6,9 @@ eats into the pause before the next line), so the engine only has to warp time:
 
   * anchors old_time -> new_time at every word start/end (plus song start/end)
   * each stretch of the vocal stem between anchors is time-stretched (ffmpeg atempo keeps pitch)
-  * the warped vocal is mixed back over the untouched instrumental stems
-  * outside the edited window the original take is kept as-is; short crossfades at the joins
+  * in each edited spot: original mix - original vocal + warped vocal (the beat stays the
+    original audio); one small window per cluster of changed words
+  * everywhere else the original take is kept as-is; short crossfades at the joins
 
 Writes the edited take plus its updated timing JSON (no re-alignment needed).
 """
@@ -112,10 +113,6 @@ def main():
 
     stems = t["stems"]
     vocals, sr = _read(stems["vocals"])
-    inst = None
-    for s in ("drums", "bass", "other"):
-        x, _ = _read(stems[s])
-        inst = x if inst is None else inst[: len(x)] + x[: len(inst)]
     total = len(vocals) / sr
 
     changed = [i for i, w in enumerate(words) if abs(new[i][0] - w["start"]) > 1e-3 or abs(new[i][1] - w["end"]) > 1e-3]
@@ -138,27 +135,41 @@ def main():
         print(json.dumps({"event": "error", "message": "The edit pushes words past the end of the song."}))
         return 1
     v2 = warp(vocals, sr, clean)
-    n = min(len(v2), len(inst))
-    remix = inst[:n] + v2[:n]
 
-    # Only replace the edited window in the original take (+0.4 s margin, 60 ms crossfades).
-    w0 = max(0.0, min(min(words[i]["start"], new[i][0]) for i in changed) - 0.4)
-    w1 = min(total, max(max(words[i]["end"], new[i][1]) for i in changed) + 0.4)
     orig, osr = _read(t["take"]) if t["take"].endswith(".wav") else (None, None)
     if orig is None or osr != sr:
         tmp = tempfile.mkdtemp()
         conv = os.path.join(tmp, "orig.wav")
         subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", t["take"], "-ar", str(sr), "-ac", "2", conv], check=True)
         orig, _ = _read(conv)
+    n = min(len(v2), len(vocals), len(orig))
+    # Keep the original mix and only swap the vocal: orig - old vocal + warped vocal. The beat in
+    # the edited spot stays the original audio (summing the separated instrument stems loses detail).
+    remix = orig[:n] - vocals[:n] + v2[:n]
+
+    # One small window per cluster of changed words (+0.4 s margin, 60 ms crossfades): two edits
+    # far apart must not turn everything between them into a re-mix.
+    spans = sorted((min(words[i]["start"], new[i][0]) - 0.4, max(words[i]["end"], new[i][1]) + 0.4) for i in changed)
+    windows = []
+    for s0, s1 in spans:
+        if windows and s0 <= windows[-1][1] + 1.0:
+            windows[-1] = (windows[-1][0], max(windows[-1][1], s1))
+        else:
+            windows.append((s0, s1))
+    windows = [(max(0.0, a), min(n / sr, b)) for a, b in windows]
     out = orig.copy()
-    a0, a1 = int(w0 * sr), min(int(w1 * sr), n, len(out))
     xf = int(0.06 * sr)
-    seg = remix[a0:a1].copy()
     fade = np.linspace(0, 1, xf, dtype=np.float32)[:, None]
-    seg[:xf] = out[a0:a0 + xf] * (1 - fade) + seg[:xf] * fade
-    seg[-xf:] = seg[-xf:] * fade[::-1] + out[a1 - xf:a1] * (1 - fade[::-1])
-    out[a0:a1] = seg
+    for w0, w1 in windows:
+        a0, a1 = int(w0 * sr), min(int(w1 * sr), n)
+        if a1 - a0 < 2 * xf:
+            continue
+        seg = remix[a0:a1].copy()
+        seg[:xf] = out[a0:a0 + xf] * (1 - fade) + seg[:xf] * fade
+        seg[-xf:] = seg[-xf:] * fade[::-1] + out[a1 - xf:a1] * (1 - fade[::-1])
+        out[a0:a1] = seg
     _write(a.out, out, sr)
+    w0, w1 = windows[0][0], windows[-1][1]
 
     # timing for the new take: same words, new times
     t2 = dict(t)
@@ -168,7 +179,8 @@ def main():
     timing_out = os.path.splitext(a.out)[0] + ".words.json"
     json.dump(t2, open(timing_out, "w"), indent=1)
     print(json.dumps({"event": "done", "wav": a.out, "timing": timing_out,
-                      "start": round(w0, 3), "end": round(w1, 3), "changed": len(changed)}))
+                      "start": round(w0, 3), "end": round(w1, 3), "changed": len(changed),
+                      "regions": [[round(x, 3), round(y, 3)] for x, y in windows]}))
     return 0
 
 
