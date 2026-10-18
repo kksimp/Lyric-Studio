@@ -62,6 +62,9 @@ struct BeatView: View {
                     RenderRow(url: url, player: player) { soundTake = url }
                 }
                 .listStyle(.inset)
+                if player.url != nil {
+                    NowPlayingBar(player: player).padding(.top, 14)
+                }
             }
             Spacer(minLength: 0)
             HStack {
@@ -78,6 +81,9 @@ struct BeatView: View {
             loadRenders()
             // `--args -openSoundEditor YES` opens the editor on the newest take (for testing).
             if UserDefaults.standard.bool(forKey: "openSoundEditor") { soundTake = renders.first }
+            // `--args -loadTakeAt 76` loads the newest take paused at 1:16 (for testing; silent).
+            let t = UserDefaults.standard.double(forKey: "loadTakeAt")
+            if t > 0, let first = renders.first { player.play(first, from: t); player.pause() }
         }
         .onDisappear { player.stop() }
         .sheet(item: $soundTake) { url in
@@ -102,8 +108,10 @@ struct BeatView: View {
         // Prefer the mp3 of each take; fall back to the wav.
         let audio = files.filter { ["mp3", "wav"].contains($0.pathExtension) }
         let byName = Dictionary(grouping: audio) { $0.deletingPathExtension().lastPathComponent }
+        // Newest take first.
+        func made(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
         renders = byName.values.compactMap { group in group.first { $0.pathExtension == "mp3" } ?? group.first }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .sorted { made($0) > made($1) }
     }
 }
 
@@ -148,6 +156,7 @@ private struct RenderRow: View {
         HStack {
             Button { player.toggle(url) } label: {
                 Image(systemName: player.playing == url ? "pause.circle.fill" : "play.circle.fill").font(.title2)
+                    .foregroundStyle(player.url == url ? Color.accentColor : Color.primary)
             }
             .buttonStyle(.borderless)
             Text(url.deletingPathExtension().lastPathComponent)
@@ -170,27 +179,122 @@ private struct RenderRow: View {
     }
 }
 
+/// Plays one take at a time. Pausing keeps the position; `seek` scrubs.
 @Observable
 final class Player {
     private var audio: AVAudioPlayer?
-    var playing: URL?
+    private var timer: Timer?
+    /// The loaded take (stays set while paused).
+    private(set) var url: URL?
+    private(set) var isPlaying = false
+    private(set) var duration: Double = 0
+    var currentTime: Double = 0
+    /// While dragging the scrubber, the timer leaves currentTime alone.
+    var isScrubbing = false
+
+    /// The take that is audibly playing right now (nil when paused or stopped).
+    var playing: URL? { isPlaying ? url : nil }
 
     func toggle(_ url: URL) {
-        if playing == url { stop(); return }
-        play(url)
+        if self.url == url {
+            isPlaying ? pause() : resume()
+        } else {
+            play(url)
+        }
     }
 
-    func play(_ url: URL) {
+    func play(_ url: URL, from time: Double = 0) {
         stop()
-        audio = try? AVAudioPlayer(contentsOf: url)
-        audio?.play()
-        playing = audio == nil ? nil : url
+        guard let a = try? AVAudioPlayer(contentsOf: url) else { return }
+        audio = a
+        self.url = url
+        duration = a.duration
+        a.currentTime = min(max(0, time), a.duration)
+        currentTime = a.currentTime
+        resume()
     }
+
+    func resume() {
+        guard let a = audio else { return }
+        if a.currentTime >= a.duration - 0.05 { a.currentTime = 0 }
+        a.play()
+        isPlaying = true
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func pause() {
+        audio?.pause()
+        isPlaying = false
+        timer?.invalidate()
+        if let a = audio { currentTime = a.currentTime }
+    }
+
+    func seek(to time: Double) {
+        guard let a = audio else { return }
+        a.currentTime = min(max(0, time), a.duration)
+        currentTime = a.currentTime
+    }
+
+    func skip(_ seconds: Double) { seek(to: currentTime + seconds) }
 
     func stop() {
+        timer?.invalidate()
         audio?.stop()
         audio = nil
-        playing = nil
+        url = nil
+        isPlaying = false
+        currentTime = 0
+        duration = 0
+    }
+
+    private func tick() {
+        guard let a = audio else { return }
+        if !isScrubbing { currentTime = a.currentTime }
+        if !a.isPlaying && isPlaying {  // reached the end
+            isPlaying = false
+            timer?.invalidate()
+            currentTime = a.duration
+        }
+    }
+}
+
+/// Transport for the loaded take: play/pause, ±10 s, and a scrubber you can drag.
+struct NowPlayingBar: View {
+    let player: Player
+
+    var body: some View {
+        @Bindable var player = player
+        HStack(spacing: 10) {
+            Button { player.skip(-10) } label: { Image(systemName: "gobackward.10") }
+                .buttonStyle(.borderless).help("Back 10 seconds")
+            Button { player.isPlaying ? player.pause() : player.resume() } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
+            }
+            .buttonStyle(.borderless).help(player.isPlaying ? "Pause" : "Play")
+            Button { player.skip(10) } label: { Image(systemName: "goforward.10") }
+                .buttonStyle(.borderless).help("Forward 10 seconds")
+            Text(Self.time(player.currentTime)).monospacedDigit().font(.caption).frame(width: 42, alignment: .trailing)
+            Slider(value: $player.currentTime, in: 0...max(player.duration, 0.1)) { editing in
+                player.isScrubbing = editing
+                if !editing { player.seek(to: player.currentTime) }
+            }
+            Text(Self.time(player.duration)).monospacedDigit().font(.caption).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .topLeading) {
+            if let url = player.url {
+                Text(url.deletingPathExtension().lastPathComponent)
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    .padding(.horizontal, 12).offset(y: -14)
+            }
+        }
+    }
+
+    static func time(_ s: Double) -> String {
+        let t = Int(max(0, s).rounded(.down))
+        return String(format: "%d:%02d", t / 60, t % 60)
     }
 }
 
