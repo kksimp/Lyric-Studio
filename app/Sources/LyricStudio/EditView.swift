@@ -13,7 +13,7 @@ struct EditView: View {
     @State private var timing: WordTiming?
     @State private var edits: WordEdits?
     @State private var selected: Int?
-    @State private var pps: Double = 140          // pixels per second
+    @State private var pps: Double = 260          // pixels per second (words are tight to their syllables)
     @State private var peaks: [Float] = []         // vocal waveform, one value per 20 ms
     @State private var player = Player()
     @State private var job: RenderJob?
@@ -110,8 +110,9 @@ struct EditView: View {
                 ZStack(alignment: .topLeading) {
                     // scroll anchors, one per second
                     HStack(spacing: 0) {
+                        // ids are "t<second>" so they can't collide with word-block ids (0, 1, 2…)
                         ForEach(0..<Int(timing.duration.rounded(.up)), id: \.self) { s in
-                            Color.clear.frame(width: pps, height: 1).id(s)
+                            Color.clear.frame(width: pps, height: 1).id("t\(s)")
                         }
                     }
                     TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
@@ -149,11 +150,11 @@ struct EditView: View {
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             // follow the playhead (playing or scrubbing), and start where the take is cued
             .onChange(of: Int(player.currentTime)) { _, s in
-                withAnimation(.linear(duration: 0.3)) { proxy.scrollTo(s, anchor: .center) }
+                withAnimation(.linear(duration: 0.3)) { proxy.scrollTo("t\(s)", anchor: .center) }
             }
-            .onAppear { proxy.scrollTo(Int(player.currentTime), anchor: .center) }
+            .onAppear { proxy.scrollTo("t\(Int(player.currentTime))", anchor: .center) }
             .onChange(of: selected) { _, i in
-                if let i { withAnimation { proxy.scrollTo(Int(edits.spans[i].start), anchor: .center) } }
+                if let i { withAnimation { proxy.scrollTo("t\(Int(edits.spans[i].start))", anchor: .center) } }
             }
         }
     }

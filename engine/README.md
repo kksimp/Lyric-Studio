@@ -40,7 +40,8 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 ## Word editor (step 3)
 - `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
   The transcript is globally aligned to the known lyrics (edit distance, so a repeated chorus can't lock onto the wrong repeat). Every lyric word gets a time.
-  On the Von take: 95% of 753 words heard directly, ~55 s the first time per take (stems are cached), ~3.6 GB peak.
+  Then `fa.py` force-aligns each line's letters with wav2vec2 base 960h (torchaudio, MIT weights; MMS_FA was avoided because it's non-commercial). That moves words onto their syllables: Whisper alone runs ~0.25 s early. Silent edges are trimmed, and a line's first word is capped so it can't swallow ad-libs.
+  On the Von take: 95% of 753 words heard, 100% force-aligned, ~60 s the first time per take (stems are cached), ~3.6 GB peak.
 - `wordedit`: runs `wordedit.py`. It time-warps only the vocal stem between word anchors (ffmpeg `atempo` keeps the pitch) and remixes it over the untouched instrumental stems.
   Only the edited window replaces the original take, so the rest is bit-identical. It also writes the new take's `.words.json`. About 7 s.
 - The app does the "ripple": a longer word pushes the rest of its line later, and the next pause absorbs it, so the beat never moves.

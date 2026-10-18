@@ -54,4 +54,12 @@ if [[ ! -f models/llm/Qwen3.5-4B-MLX-4bit/model.safetensors ]]; then
   .venv-llm/bin/python -c "from huggingface_hub import snapshot_download as d; d('mlx-community/Qwen3.5-4B-MLX-4bit', local_dir='models/llm/Qwen3.5-4B-MLX-4bit')"
 fi
 
+echo "== word aligner (wav2vec2 base 960h, MIT weights; needs PyTorch)"
+if [[ ! -x ACE-Step-1.5/.venv/bin/python && ! -x .venv-fa/bin/python ]]; then
+  uv venv --python 3.12 .venv-fa
+  uv pip install --python .venv-fa/bin/python torch torchaudio numpy
+fi
+
+.venv-llm/bin/python -c "import demucs_mlx, mlx_whisper" 2>/dev/null || uv pip install --python .venv-llm/bin/python demucs-mlx mlx-whisper
+
 .venv-llm/bin/python engine.py check

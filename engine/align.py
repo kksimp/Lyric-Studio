@@ -169,6 +169,16 @@ def main():
     out = dict(words=words, lines=lines, match_rate=round(rate, 3), duration=round(duration, 3), stems=stems,
                take=os.path.abspath(a.take))
     json.dump(out, open(a.out, "w"), indent=1)
+    # Whisper only knows roughly where words are (often ~0.25 s early). Forced alignment of the
+    # known lyrics, line by line, puts each word on its syllables. Needs PyTorch (fa.py).
+    print(json.dumps({"event": "progress", "stage": "words", "overall": 0.85, "message": "Lining up every word"}), flush=True)
+    for py in (os.path.join(HERE, "ACE-Step-1.5", ".venv", "bin", "python"), os.path.join(HERE, ".venv-fa", "bin", "python")):
+        if os.path.exists(py):
+            r = subprocess.run([py, os.path.join(HERE, "fa.py"), a.out], capture_output=True, text=True)
+            if r.returncode != 0:
+                print(json.dumps({"event": "progress", "stage": "words", "overall": 0.95,
+                                  "message": "Fine alignment failed; using rough timing"}), flush=True)
+            break
     print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words)}), flush=True)
 
 
