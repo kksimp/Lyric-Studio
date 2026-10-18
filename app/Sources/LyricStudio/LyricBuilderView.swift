@@ -25,17 +25,18 @@ struct LyricBuilderView: View {
                 Text("Lyrics").font(.headline)
                 Text("Paste or type your lyrics. One line per line. Blank lines are fine.")
                     .font(.callout).foregroundStyle(.secondary)
-                TextEditor(text: $song.file.lyrics)
-                    .font(.system(.body, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
+                LyricTextView(text: $song.file.lyrics)
+                    .padding(4)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
                     .overlay(alignment: .topLeading) {
                         if song.file.lyrics.isEmpty {
-                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(.leading, 50).padding(.top, 14)
+                                .allowsHitTesting(false)
                         }
                     }
+                LyricChatBar(song: song)
             }
             .padding(20)
 

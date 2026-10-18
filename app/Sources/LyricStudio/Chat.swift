@@ -51,10 +51,11 @@ final class ChatModel {
     /// Ask the local model (Qwen3.5 4B via `engine.py chat`). It only proposes; nothing changes
     /// until the steps are confirmed.
     @MainActor
-    func ask(_ text: String, context: [String: Any]) async throws -> (reply: String, actions: [[String: Any]]) {
+    func ask(_ text: String, context: [String: Any], mode: String? = nil) async throws -> (reply: String, actions: [[String: Any]]) {
         guard HeavyJob.tryAcquire() else { throw EngineError.busy }
         defer { HeavyJob.release() }
-        let payload: [String: Any] = ["message": text, "context": context, "history": history]
+        var payload: [String: Any] = ["message": text, "context": context, "history": history]
+        if let mode { payload["mode"] = mode }
         let data = try JSONSerialization.data(withJSONObject: payload)
         let out: Data = try await withCheckedThrowingContinuation { cont in
             let p = Engine.process(["chat"])
