@@ -68,5 +68,16 @@ check("pitch tracker hears the tone", abs(before - 450.3) < 3, f"{before:.1f} Hz
 check("auto-tune snaps to the key", abs(1200 * np.log2(after / 440)) < 12, f"{before:.1f} -> {after:.1f} Hz")
 check("key parsing", vocalfx.scale_notes("D minor") == [0, 2, 4, 5, 7, 9, 10] and vocalfx.scale_notes("F# major")[0] == 1)
 
+# word spots without an end limit stop at the next sung word (the echo on "shit" at 0:49 grabbed
+# "she got two minutes" too)
+tmpd = tempfile.mkdtemp()
+tk = os.path.join(tmpd, "take.wav")
+json.dump({"words": [{"start": 1.0, "end": 1.2, "word": "a"}, {"start": 1.3, "end": 1.5, "word": "b"},
+                     {"start": 1.25, "end": 1.6, "word": "(x)", "adlib": True}]}, open(os.path.join(tmpd, "take.words.json"), "w"))
+sp = {"take": tk, "vocal_fx": [{"kind": "echo", "ranges": [[1.0, 1.2], [1.3, 1.5, 1.45]]}]}
+engine._fx_defaults(sp, tmpd)
+check("word spots stop at the next word", sp["vocal_fx"][0]["ranges"] == [[1.0, 1.2, 1.3], [1.3, 1.5, 1.45]],
+      str(sp["vocal_fx"][0]["ranges"]))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

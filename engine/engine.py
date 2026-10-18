@@ -763,6 +763,30 @@ def _fx_defaults(spec, work):
         plan = {}
     bpm = float(plan.get("bpm") or 0) or None
     phase = None
+    # word spots without an end limit (layers made before spots carried one): a held word is followed
+    # until the vocal falls quiet, which in fast rap runs straight into the next words. Stop each spot
+    # at the next sung word instead.
+    starts = []
+    try:
+        tpath = spec.get("timing") or base + ".words.json"   # the take's own timing, if the spec has none
+        starts = sorted(w["start"] for w in json.load(open(tpath))["words"] if not w.get("adlib"))
+    except (KeyError, OSError, ValueError, TypeError):
+        pass
+    if starts:
+        import bisect
+        for fx in spec.get("vocal_fx") or []:
+            rs = fx.get("ranges")
+            if not rs:
+                continue
+            out = []
+            for r in rs:
+                r = list(r)
+                if len(r) < 3 or not r[2]:
+                    k = bisect.bisect_right(starts, r[0] + 0.03)
+                    nxt = starts[k] if k < len(starts) else None
+                    r = r[:2] + [nxt]
+                out.append(r)
+            fx["ranges"] = out
     for fx in (spec.get("vocal_fx") or []) + (spec.get("song_fx") or []):
         if fx.get("kind") == "autotune" and not fx.get("key") and plan.get("keyscale"):
             fx["key"] = plan["keyscale"]

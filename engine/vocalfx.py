@@ -217,13 +217,17 @@ def track_f0(x, sr, hop_s=0.01, fmin=70.0, fmax=900.0):
     return f0, hop_s
 
 
-def _pitch_track(mono, sr, period=5.0):
-    """(f0 Hz per frame, frame period ms) with WORLD's DIO + StoneMask (accurate on vocals)."""
+def _pitch_track(mono, sr, period=5.0, robust=False):
+    """(f0 Hz per frame, frame period ms) with WORLD's DIO + StoneMask (accurate on vocals), or
+    Harvest (robust=True: also hears breathy / fuzzy / gritty voices, ~10x slower)."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         import pyworld as pw
     m = mono.astype(np.float64)
+    if robust:
+        f0, _ = pw.harvest(m, sr, f0_floor=60.0, f0_ceil=900.0, frame_period=period)
+        return f0, period
     f0, t = pw.dio(m, sr, f0_floor=60.0, f0_ceil=1000.0, frame_period=period)
     return pw.stonemask(m, f0, t, sr), period
 
