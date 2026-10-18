@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Music engine CLI: the one entry point the app calls.
+
+  engine.py render  <song.lyric> --mode draft|final --out <dir> [--style TEXT] [--seed N]
+  engine.py suggest <lyrics.txt|->            (section suggestions as JSON on stdout)
+  engine.py check                             (are binaries/models in place?)
+
+`render` prints one JSON object per line on stdout, e.g.
+  {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "Writing the song plan"}
+  {"event": "done", "wav": "...", "mp3": "...", "seconds": 512.3, "peak_gb": 4.55}
+  {"event": "error", "message": "..."}
+
+Every model process runs under the memory guard (see guard.py): it is killed when its
+phys_footprint passes --limit-gb (default 7). Only one model is resident at a time.
+"""
+import argparse, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import guard        # noqa: E402  (footprint(), swap_used_mb())
+import lyric2req    # noqa: E402
+
+MODELS = os.path.join(HERE, "models", "gguf")
+LLM_DIR = os.path.join(HERE, "models", "llm", "Qwen3.5-4B-MLX-4bit")
+BIN = os.path.join(HERE, "acestep.cpp", "build")
+VAE_ARGS = ["--vae-chunk", "256", "--vae-overlap", "32"]  # default tiles hit Metal OOM on 8 GB
+
+# Draft = fast; Final = best quality (Kaleb's picks, 2026-10-17).
+MODES = {
+    "draft": dict(lm="acestep-5Hz-lm-0.6B-Q8_0.gguf", synth="acestep-v15-turbo-Q8_0.gguf",
+                  steps=8, guidance=1.0, shift=3.0),
+    "final": dict(lm="acestep-5Hz-lm-4B-Q6_K.gguf", synth="acestep-v15-sft-Q8_0.gguf",
+                  steps=50, guidance=7.0, shift=1.0),
+}
+# Rough share of wall time per stage, used for the overall progress bar.
+WEIGHTS = {"draft": {"plan": 0.15, "music": 0.20, "decode": 0.62, "export": 0.03},
+           "final": {"plan": 0.27, "music": 0.50, "decode": 0.22, "export": 0.01}}
+DECODE_SEC_PER_TILE = 5.3   # measured: 26 tiles of 256 frames in ~138 s
+
+
+def emit(**kw):
+    print(json.dumps(kw), flush=True)
+
+
+def find_ffmpeg():
+    for p in (shutil.which("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+class Guarded:
+    """Run a command under the memory guard, feeding each stderr/stdout line to on_line."""
+
+    def __init__(self, limit_gb):
+        self.limit = int(limit_gb * 1024 ** 3)
+        self.peak = 0
+        self.proc = None
+        self.killed_for_memory = False
+
+    def run(self, cmd, on_line, env=None, log=None):
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     env=env, bufsize=1, text=True, errors="replace")
+        stop = threading.Event()
+
+        def watch():
+            while not stop.is_set() and self.proc.poll() is None:
+                fp = guard.footprint(self.proc.pid) or 0
+                self.peak = max(self.peak, fp)
+                if fp > self.limit:
+                    self.killed_for_memory = True
+                    self.proc.send_signal(signal.SIGTERM)
+                    try:
+                        self.proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+                    return
+                time.sleep(0.5)
+
+        t = threading.Thread(target=watch, daemon=True)
+        t.start()
+        for line in self.proc.stdout:
+            if log:
+                log.write(line)
+            on_line(line.rstrip("\n"))
+        rc = self.proc.wait()
+        stop.set()
+        t.join(1)
+        return rc
+
+    def terminate(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+def render(args):
+    mode = MODES[args.mode]
+    w = WEIGHTS[args.mode]
+    os.makedirs(args.out, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="render-", dir=args.out)
+    t_start = time.time()
+    g = Guarded(args.limit_gb)
+    signal.signal(signal.SIGTERM, lambda *_: (g.terminate(), sys.exit(130)))
+    log = open(os.path.join(work, "engine.log"), "w")
+
+    base = {"plan": 0.0, "music": w["plan"], "decode": w["plan"] + w["music"],
+            "export": w["plan"] + w["music"] + w["decode"]}
+
+    def progress(stage, frac, message):
+        frac = max(0.0, min(1.0, frac))
+        emit(event="progress", stage=stage, fraction=round(frac, 3),
+             overall=round(base[stage] + w[stage] * frac, 3), message=message)
+
+    # 1. .lyric -> request
+    req_path = os.path.join(work, "request.json")
+    conv = [sys.executable, os.path.join(HERE, "lyric2req.py"), args.song, req_path,
+            "--lm", mode["lm"], "--synth", mode["synth"], "--seed", str(args.seed)]
+    r = subprocess.run(conv, capture_output=True, text=True)
+    if r.returncode:
+        emit(event="error", message="Couldn't read the lyric file: " + (r.stderr.strip() or r.stdout.strip()))
+        return 1
+    req = json.load(open(req_path))
+    if args.style:
+        req["caption"] = args.style
+    req.update(inference_steps=mode["steps"], guidance_scale=mode["guidance"], shift=mode["shift"])
+    json.dump(req, open(req_path, "w"), indent=1)
+    duration = float(req.get("duration") or 120)
+
+    # 2. planner LM (GPU; fp32 activations so the 4B doesn't overflow fp16 on Metal)
+    progress("plan", 0, "Planning the song")
+    env = dict(os.environ, GGML_METAL_F32_ACT="1")
+    codes_total = max(1, int(duration * 5))
+    state = {"phase": 1}
+
+    def on_lm(line):
+        if "[LM-Phase2] max_tokens" in line:
+            state["phase"] = 2
+        m = re.search(r"\[LM-Phase2\] Step \d+, \d+ active, (\d+) total codes", line)
+        if m:
+            progress("plan", 0.15 + 0.85 * int(m.group(1)) / codes_total, "Writing the melody and rhythm")
+        elif "[LM-Phase1] Step" in line or "[LM-Phase1] Prefill" in line:
+            progress("plan", 0.08, "Reading your lyrics")
+
+    rc = g.run([os.path.join(BIN, "ace-lm"), "--models", MODELS, "--request", req_path,
+                "--device", "MTL0", "--max-seq", "4096"], on_lm, env=env, log=log)
+    plan_path = os.path.join(work, "request0.json")
+    if g.killed_for_memory:
+        emit(event="error", message="Stopped: the planner went over the memory limit.")
+        return 1
+    if rc or not os.path.exists(plan_path) or not json.load(open(plan_path)).get("audio_codes"):
+        emit(event="error", message=f"The planner failed (exit {rc}). See {log.name}")
+        return 1
+    plan = json.load(open(plan_path))
+    emit(event="plan", bpm=plan.get("bpm"), key=plan.get("keyscale"), duration=plan.get("duration"),
+         caption=plan.get("caption"))
+
+    # 3. music model + audio decode
+    progress("music", 0, "Loading the music model")
+    st = {"decode_start": None, "tiles": 1}
+
+    def on_synth(line):
+        m = re.search(r"\[DiT\] Step (\d+)/(\d+)", line)
+        if m:
+            progress("music", int(m.group(1)) / int(m.group(2)), f"Making the music (step {m.group(1)} of {m.group(2)})")
+            return
+        m = re.search(r"\[VAE\] Tiled decode: (\d+) tiles", line)
+        if m:
+            st["tiles"], st["decode_start"] = int(m.group(1)), time.time()
+            progress("decode", 0, "Turning it into audio")
+
+    ticker_stop = threading.Event()
+
+    def ticker():  # the decoder doesn't report per tile; estimate from measured speed
+        while not ticker_stop.wait(2):
+            if st["decode_start"]:
+                frac = (time.time() - st["decode_start"]) / (st["tiles"] * DECODE_SEC_PER_TILE)
+                progress("decode", min(0.97, frac), "Turning it into audio")
+
+    tk = threading.Thread(target=ticker, daemon=True)
+    tk.start()
+    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--request", plan_path] + VAE_ARGS,
+               on_synth, log=log)
+    ticker_stop.set()
+    wav_tmp = os.path.join(work, "request00.wav")
+    if not os.path.exists(wav_tmp):
+        cand = [f for f in os.listdir(work) if f.endswith(".wav")]
+        wav_tmp = os.path.join(work, cand[0]) if cand else None
+    if g.killed_for_memory:
+        emit(event="error", message="Stopped: the music model went over the memory limit.")
+        return 1
+    if rc or not wav_tmp:
+        emit(event="error", message=f"The music step failed (exit {rc}). See {log.name}")
+        return 1
+
+    # 4. export
+    progress("export", 0, "Saving")
+    stamp = time.strftime("%Y-%m-%d %H.%M.%S")
+    name = f"{args.mode.capitalize()} {stamp}"
+    wav = os.path.join(args.out, name + ".wav")
+    shutil.move(wav_tmp, wav)
+    shutil.move(plan_path, os.path.join(args.out, name + ".plan.json"))
+    mp3 = None
+    ff = find_ffmpeg()
+    if ff:
+        mp3 = os.path.join(args.out, name + ".mp3")
+        subprocess.run([ff, "-y", "-loglevel", "error", "-i", wav, "-b:a", "192k", mp3])
+    log.close()
+    shutil.move(log.name, os.path.join(args.out, name + ".log"))
+    shutil.rmtree(work, ignore_errors=True)
+    progress("export", 1, "Done")
+    emit(event="done", wav=wav, mp3=mp3, seconds=round(time.time() - t_start, 1),
+         peak_gb=round(g.peak / 1024 ** 3, 2), mode=args.mode)
+    return 0
+
+
+SECTION_NAMES = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Hook", "Bridge", "Outro"]
+
+
+def heuristic_suggestions(lines):
+    """Instant suggestions from the repeated-hook detector (no model needed)."""
+    out = []
+    size, starts = lyric2req.find_chorus(lines)
+    if size:
+        for s in starts:
+            out.append(dict(start=s, end=s + size - 1, section="Chorus",
+                            reason=f"These {size} lines repeat {len(starts)} times, so they sound like the hook."))
+        first = starts[0]
+        if 0 < first <= 4:
+            out.append(dict(start=0, end=first - 1, section="Intro", reason="Short lead-in before the first hook."))
+        prev_end, verse = 0 if first > 4 else first, 1
+        for s in starts:
+            if s - prev_end >= 4:
+                out.append(dict(start=prev_end, end=s - 1, section=f"Verse {verse}",
+                                reason="The lines between hooks read like a verse."))
+                verse += 1
+            prev_end = s + size
+        if prev_end < len(lines):
+            out.append(dict(start=prev_end, end=len(lines) - 1, section="Outro" if len(lines) - prev_end <= 6 else f"Verse {verse}",
+                            reason="What's left after the last hook."))
+    return out
+
+
+def llm_suggestions(lines, limit_gb):
+    """Ask the local Qwen3.5 4B for section suggestions. Runs in a guarded child process."""
+    if not os.path.isdir(LLM_DIR):
+        return []
+    numbered = "\n".join(f"{i}: {l}" for i, l in enumerate(lines))
+    prompt = (
+        "You label song sections. Lines are numbered from 0. Group consecutive lines into sections "
+        f"using only these names: {', '.join(SECTION_NAMES)} (verses may be numbered, e.g. 'Verse 2'). "
+        "Repeated blocks are usually the Chorus or Hook. Do not change any words. "
+        'Answer with only a JSON array like [{"start":0,"end":3,"section":"Intro","reason":"short reason"}].\n\n'
+        + numbered)
+    code = (
+        "import json,sys\n"
+        "from mlx_lm import load, generate\n"
+        f"m,t=load({LLM_DIR!r})\n"
+        "msgs=[{'role':'user','content':sys.stdin.read()}]\n"
+        "p=t.apply_chat_template(msgs,add_generation_prompt=True,tokenize=False,enable_thinking=False)\n"
+        "print(generate(m,t,p,max_tokens=900))\n")
+    py = os.path.join(HERE, ".venv-llm", "bin", "python")
+    g = Guarded(limit_gb)
+    out_lines = []
+    proc_in = tempfile.NamedTemporaryFile("w", delete=False)
+    proc_in.write(prompt)
+    proc_in.close()
+    # stdin via shell redirect keeps Guarded's single pipe for output
+    rc = g.run(["/bin/sh", "-c", f'"{py}" -c "$0" < "{proc_in.name}"', code], out_lines.append)
+    os.unlink(proc_in.name)
+    if rc:
+        return []
+    text = "\n".join(out_lines)
+    m = re.search(r"\[\s*\{.*\}\s*\]", text, re.S)
+    if not m:
+        return []
+    try:
+        items = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return []
+    good = []
+    for it in items:
+        try:
+            s, e, sec = int(it["start"]), int(it["end"]), str(it["section"]).strip()
+        except (KeyError, ValueError, TypeError):
+            continue
+        if 0 <= s <= e < len(lines) and sec.split(" ")[0] in [n.split("-")[0] for n in SECTION_NAMES] + ["Pre"]:
+            good.append(dict(start=s, end=e, section=sec, reason=str(it.get("reason", ""))[:160]))
+    return good
+
+
+def merge_suggestions(pattern, ai, n_lines):
+    """Repeated-block choruses from the pattern detector are exact, so they win; the AI labels
+    the lines in between (it tends to blur where a repeated hook starts and ends)."""
+    hooks = [p for p in pattern if p["section"] == "Chorus"]
+    if not hooks:
+        return ai
+    taken = [False] * n_lines
+    for h in hooks:
+        for i in range(h["start"], h["end"] + 1):
+            taken[i] = True
+    out = list(hooks)
+    leftovers = []  # pieces of an AI "chorus" that missed the real repeat: belong to a neighbour
+    for a in ai:
+        blurred = a["section"] in ("Chorus", "Hook") and any(taken[i] for i in range(a["start"], a["end"] + 1))
+        run = None
+        for i in range(a["start"], a["end"] + 2):
+            free = i <= a["end"] and not taken[i]
+            if free and run is None:
+                run = i
+            elif not free and run is not None:
+                piece = dict(start=run, end=i - 1, section=a["section"], reason=a["reason"])
+                if blurred:
+                    leftovers.append(piece)
+                elif i - run >= 2:
+                    if piece["section"] == "Chorus":  # not a repeat, so not really a chorus
+                        piece["section"] = "Hook"
+                    out.append(piece)
+                    for j in range(run, i):
+                        taken[j] = True
+                run = None
+    out.sort(key=lambda s: s["start"])
+    for lo in leftovers:
+        if any(taken[i] for i in range(lo["start"], lo["end"] + 1)):
+            continue
+        prev = next((s for s in reversed(out) if s["end"] == lo["start"] - 1 and s["section"] != "Chorus"), None)
+        nxt = next((s for s in out if s["start"] == lo["end"] + 1 and s["section"] != "Chorus"), None)
+        if prev:
+            prev["end"] = lo["end"]
+        elif nxt:
+            nxt["start"] = lo["start"]
+        else:
+            out.append(dict(lo, section="Verse"))
+        for j in range(lo["start"], lo["end"] + 1):
+            taken[j] = True
+    out.sort(key=lambda s: s["start"])
+    verse = 0
+    for s in out:
+        if s["section"].split(" ")[0] == "Verse":
+            verse += 1
+            s["section"] = f"Verse {verse}"
+    return out
+
+
+def suggest(args):
+    text = sys.stdin.read() if args.lyrics == "-" else open(args.lyrics, encoding="utf-8").read()
+    _, body = lyric2req.parse_header(text.splitlines())
+    # Suggestions refer to lyric lines only (no blank lines or existing [tags]).
+    lines = [l for l in body if l.strip() and not re.match(r"^\s*\[.+\]\s*$", l)]
+    sug = heuristic_suggestions(lines)
+    source = "pattern"
+    if not args.fast:
+        llm = llm_suggestions(lines, args.limit_gb)
+        if llm:
+            sug, source = merge_suggestions(sug, llm, len(lines)), "ai+pattern"
+    for s in sug:
+        s["first_line"] = lines[s["start"]]
+        s["last_line"] = lines[s["end"]]
+    print(json.dumps({"source": source, "lines": len(lines), "suggestions": sug}))
+    return 0
+
+
+def check(_args):
+    need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
+           [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
+           [os.path.join(MODELS, "Qwen3-Embedding-0.6B-Q8_0.gguf"), os.path.join(MODELS, "vae-BF16.gguf")]
+    missing = [p for p in sorted(set(need)) if not os.path.exists(p)]
+    print(json.dumps({"ok": not missing, "missing": missing, "llm": os.path.isdir(LLM_DIR),
+                      "ffmpeg": find_ffmpeg()}))
+    return 0 if not missing else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("render")
+    r.add_argument("song")
+    r.add_argument("--mode", choices=MODES, default="draft")
+    r.add_argument("--out", required=True)
+    r.add_argument("--style", default="")
+    r.add_argument("--seed", type=int, default=-1)
+    r.add_argument("--limit-gb", type=float, default=7.0)
+    s = sub.add_parser("suggest")
+    s.add_argument("lyrics")
+    s.add_argument("--fast", action="store_true", help="pattern detector only, no AI model")
+    s.add_argument("--limit-gb", type=float, default=7.0)
+    sub.add_parser("check")
+    a = ap.parse_args()
+    if a.cmd == "render" and a.seed < 0:
+        a.seed = int(time.time()) % 100000
+    return {"render": render, "suggest": suggest, "check": check}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

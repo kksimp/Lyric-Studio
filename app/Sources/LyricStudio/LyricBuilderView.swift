@@ -1,0 +1,179 @@
+import SwiftUI
+
+/// Step 1: paste lyrics. The AI suggests sections ("Make lines 4–11 the chorus?") and nothing
+/// changes until you tap Accept.
+struct LyricBuilderView: View {
+    @Bindable var song: Song
+    var onNext: () -> Void
+
+    @State private var suggestions: [SectionSuggestion] = []
+    @State private var source = ""
+    @State private var aiThinking = false
+    @State private var note: String?
+    @State private var suggestTask: Task<Void, Never>?
+    @State private var lastSuggestedText = ""
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Lyrics").font(.headline)
+                Text("Paste or type your lyrics. One line per line. Blank lines are fine.")
+                    .font(.callout).foregroundStyle(.secondary)
+                TextEditor(text: $song.file.lyrics)
+                    .font(.system(.body, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+                    .overlay(alignment: .topLeading) {
+                        if song.file.lyrics.isEmpty {
+                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                        }
+                    }
+            }
+            .padding(20)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Suggestions").font(.headline)
+                    Spacer()
+                    if aiThinking {
+                        ProgressView().controlSize(.small)
+                        Text("AI is reading…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Suggest again") { runSuggestions(force: true) }
+                            .buttonStyle(.link).disabled(song.file.lyricLines.count < 4)
+                    }
+                }
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(suggestions) { s in
+                            SuggestionCard(s: s) { accept(s) } dismiss: { suggestions.removeAll { $0 == s } }
+                        }
+                        if suggestions.isEmpty && !aiThinking {
+                            Text(song.file.lyricLines.count < 4
+                                 ? "Paste at least a few lines and I'll suggest where the verses and chorus go."
+                                 : isFullyTagged ? "Every line already has a section." : "No suggestions right now.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        }
+                    }
+                }
+                if suggestions.count > 1 {
+                    Button("Accept all \(suggestions.count)") { suggestions.forEach(accept) }
+                        .frame(maxWidth: .infinity)
+                }
+                Divider()
+                Button(action: onNext) {
+                    Label("Next: make the beat", systemImage: "arrow.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large).buttonStyle(.borderedProminent)
+                .disabled(song.file.lyricLines.isEmpty)
+            }
+            .padding(20)
+            .frame(width: 320)
+        }
+        .onAppear { if !song.file.lyricLines.isEmpty { runSuggestions(force: false) } }
+        .onChange(of: song.file.lyrics) { old, new in
+            // A paste (big jump in length) suggests right away; typing waits for a pause.
+            let pasted = new.count - old.count > 40
+            runSuggestions(force: false, delay: pasted ? 0.3 : 2.5)
+        }
+        .onDisappear { suggestTask?.cancel() }
+    }
+
+    private func accept(_ s: SectionSuggestion) {
+        let lines = song.file.lyricLines
+        // Lines may have moved since the suggestion was made: only apply if it still matches.
+        guard s.start < lines.count, lines[s.start] == s.first_line else {
+            note = "Your lyrics changed since that suggestion, so I skipped it."
+            suggestions.removeAll { $0 == s }
+            return
+        }
+        song.file.applySection(s.section, startingAt: s.start)
+        suggestions.removeAll { $0 == s }
+        lastSuggestedText = song.file.lyrics  // our own edit shouldn't trigger new suggestions
+    }
+
+    private func runSuggestions(force: Bool, delay: Double = 0) {
+        let text = song.file.lyrics
+        guard force || text != lastSuggestedText else { return }
+        suggestTask?.cancel()
+        guard song.file.lyricLines.count >= 4 else { suggestions = []; return }
+        suggestTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            lastSuggestedText = text
+            note = nil
+            // Instant pass first, then the AI pass refines it.
+            if let fast = try? await Suggester.suggest(lyrics: text, fast: true), !Task.isCancelled {
+                suggestions = filterAlreadyTagged(fast.items)
+            }
+            // The AI pass loads a ~3 GB model; skip it when the song is already fully tagged.
+            guard force || !isFullyTagged else { return }
+            aiThinking = true
+            defer { aiThinking = false }
+            do {
+                let ai = try await Suggester.suggest(lyrics: text, fast: false)
+                guard !Task.isCancelled, song.file.lyrics == text else { return }
+                suggestions = filterAlreadyTagged(ai.items)
+                source = ai.source
+            } catch EngineError.busy {
+                note = "The AI is waiting for a render to finish, so these come from the repeat finder."
+            } catch {
+                if !Task.isCancelled { note = "The AI couldn't run, so these come from the repeat finder only." }
+            }
+        }
+    }
+
+    /// Lyric-line index -> the tag directly above it, for lines that start a tagged section.
+    private var tagsAbove: [Int: String] {
+        var tagAbove: [Int: String] = [:]
+        var idx = -1
+        var pendingTag: String?
+        for line in song.file.lyrics.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            if LyricFile.isTag(line) { pendingTag = String(line.trimmingCharacters(in: .whitespaces).dropFirst().dropLast()); continue }
+            idx += 1
+            if let t = pendingTag { tagAbove[idx] = t; pendingTag = nil }
+        }
+        return tagAbove
+    }
+
+    /// Sections the user already tagged are theirs: never suggest retagging a line that has a
+    /// tag, or a span that runs across one.
+    private func filterAlreadyTagged(_ items: [SectionSuggestion]) -> [SectionSuggestion] {
+        let tagged = tagsAbove
+        return items.filter { s in !(s.start...s.end).contains { tagged[$0] != nil } }
+    }
+
+    /// Fully tagged from the first line on: nothing left to suggest unless asked.
+    private var isFullyTagged: Bool { tagsAbove[0] != nil }
+}
+
+private struct SuggestionCard: View {
+    let s: SectionSuggestion
+    var accept: () -> Void
+    var dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                Text(s.question).font(.callout.weight(.semibold))
+                Spacer()
+                Button(action: dismiss) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Not now")
+            }
+            Text("“\(s.first_line)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !s.reason.isEmpty { Text(s.reason).font(.caption).foregroundStyle(.tertiary).lineLimit(2) }
+            Button("Accept", action: accept).buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+}

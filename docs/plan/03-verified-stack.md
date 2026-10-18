@@ -36,7 +36,7 @@ Only stem splitting has a ready, confirmed Neural Engine model today. Everything
 The current run uses the plain PyTorch setup, which explains ~9 GB. Next run: an MLX 4-bit ACE-Step port, turbo DiT only, no LM, a 30 s chunk, under the memory guard.
 
 ## Test results on Kaleb's M2 8 GB (2026-10-17)
-- **30 s, ACE-Step 1.5 2B turbo, MLX 8-bit DiT (memory-mapped) + bf16 rest:** 87.5 s total (17 s load, 70 s generate), peak 6.44 GB, swap returned to baseline. Output: `~/Documents/Projects/music-engine-test/outputs/song30s/ace2b-turbo-q8_30s.mp3`.
+- **30 s, ACE-Step 1.5 2B turbo, MLX 8-bit DiT (memory-mapped) + bf16 rest:** 87.5 s total (17 s load, 70 s generate), peak 6.44 GB, swap returned to baseline. Output: `~/Documents/Projects/music/engine/outputs/song30s/ace2b-turbo-q8_30s.mp3`.
 - Fixes needed: MPS mixed-precision crash in the audio tokenizer (patched); fp16 gave NaN audio, so use bf16; free the DiT and text encoder before the VAE decode (it spiked past 7 GB otherwise). The guard (`guard.py`, 7 GB) killed two over-limit runs as designed.
 - Benchmark: SongBench (Apr 2026) ranks ACE-Step 1.5 the top open model (behind Suno v5). YuE2 is 24 GB NVIDIA-first and non-commercial.
 - Next: 3 min with 2B; then XL-turbo 4B at 6-bit via acestep.cpp (Metal), 4.1 GB downloaded.

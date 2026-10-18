@@ -1,0 +1,132 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(Library.self) private var library
+
+    var body: some View {
+        @Bindable var library = library
+        NavigationSplitView {
+            List(selection: $library.selection) {
+                Section("In progress") {
+                    ForEach(library.songs(with: .inProgress)) { SongRow(song: $0) }
+                }
+                Section("Released") {
+                    ForEach(library.songs(with: .released)) { SongRow(song: $0) }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            .toolbar {
+                ToolbarItem {
+                    Button { library.newSong() } label: { Label("New Song", systemImage: "plus") }
+                        .help("New song")
+                }
+            }
+            .overlay {
+                if library.songs.isEmpty {
+                    ContentUnavailableView {
+                        Label("No songs yet", systemImage: "music.note.list")
+                    } actions: {
+                        Button("New Song") { library.newSong() }
+                    }
+                }
+            }
+        } detail: {
+            if let song = library.selectedSong {
+                SongView(song: song).id(song.id)
+            } else {
+                ContentUnavailableView("Pick a song", systemImage: "music.mic",
+                                       description: Text("Or make a new one with the + button."))
+            }
+        }
+        .alert("Something went wrong", isPresented: .constant(library.lastError != nil)) {
+            Button("OK") { library.lastError = nil }
+        } message: {
+            Text(library.lastError ?? "")
+        }
+    }
+}
+
+private struct SongRow: View {
+    @Environment(Library.self) private var library
+    let song: Song
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(song.file.title).lineLimit(1)
+            let lines = song.file.lyricLines.count
+            Text((lines == 0 ? "No lyrics yet" : "\(lines) lines" + (song.file.sections.isEmpty ? "" : " · \(song.file.sections.count) sections"))
+                 + (library.isExternal(song) ? " · outside library" : ""))
+                .font(.caption).foregroundStyle(.secondary)
+                .help(song.url.path)
+        }
+        .tag(song.id)
+        .contextMenu {
+            if song.file.status == .inProgress {
+                Button("Mark as Released") { library.setStatus(.released, for: song) }
+            } else {
+                Button("Move Back to In Progress") { library.setStatus(.inProgress, for: song) }
+            }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([song.url]) }
+            Divider()
+            Button("Move to Trash", role: .destructive) { library.moveToTrash(song) }
+        }
+    }
+}
+
+/// A song opens on the lyric builder; Next moves to the beat step.
+struct SongView: View {
+    enum Step: Int { case lyrics, beat }
+
+    @Environment(Library.self) private var library
+    @Bindable var song: Song
+    // `open -a "Lyric Studio" --args -startStep beat` opens songs on the beat step (for testing).
+    @State private var step: Step = UserDefaults.standard.string(forKey: "startStep") == "beat" ? .beat : .lyrics
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                TextField("Song title", text: $song.file.title)
+                    .textFieldStyle(.plain)
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                StepIndicator(step: step)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            Divider()
+            switch step {
+            case .lyrics:
+                LyricBuilderView(song: song) { step = .beat }
+            case .beat:
+                BeatView(song: song) { step = .lyrics }
+            }
+        }
+        .onChange(of: song.file) { _, _ in scheduleSave() }
+        .onDisappear { library.save(song) }
+    }
+
+    @State private var saveTask: Task<Void, Never>?
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { library.save(song) }
+        }
+    }
+}
+
+private struct StepIndicator: View {
+    let step: SongView.Step
+    var body: some View {
+        HStack(spacing: 6) {
+            label("1  Lyrics", active: step == .lyrics)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            label("2  Beat", active: step == .beat)
+        }
+    }
+    private func label(_ s: String, active: Bool) -> some View {
+        Text(s).font(.callout.weight(active ? .semibold : .regular))
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
+    }
+}

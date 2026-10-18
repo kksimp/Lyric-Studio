@@ -1,0 +1,243 @@
+import Foundation
+import Observation
+
+/// Talks to `engine/engine.py` (see engine/README.md). Every model run happens in that
+/// separate process, under its memory guard, so the app itself stays small.
+enum Engine {
+    static var folder: URL {
+        if let p = UserDefaults.standard.string(forKey: "engineFolder") { return URL(fileURLWithPath: p) }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/Projects/music/engine", isDirectory: true)
+    }
+
+    static var python: URL { folder.appendingPathComponent(".venv-llm/bin/python") }
+    static var script: URL { folder.appendingPathComponent("engine.py") }
+
+    static var isInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: python.path) && FileManager.default.fileExists(atPath: script.path)
+    }
+
+    static func process(_ args: [String]) -> Process {
+        let p = Process()
+        p.executableURL = python
+        p.arguments = [script.path] + args
+        p.currentDirectoryURL = folder
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        env["PYTHONUNBUFFERED"] = "1"
+        p.environment = env
+        return p
+    }
+}
+
+/// Only one model-running engine process at a time (8 GB Mac): the AI suggestions skip while
+/// a render runs, and a render waits for an AI pass to finish.
+@MainActor
+enum HeavyJob {
+    private(set) static var busy = false
+    private static var waiters: [CheckedContinuation<Void, Never>] = []
+
+    static func tryAcquire() -> Bool {
+        if busy { return false }
+        busy = true
+        return true
+    }
+
+    static func acquire() async {
+        if !busy { busy = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    static func release() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+    }
+}
+
+// MARK: - Section suggestions
+
+struct SectionSuggestion: Identifiable, Decodable, Equatable {
+    var id: String { "\(start)-\(end)-\(section)" }
+    let start: Int
+    let end: Int
+    let section: String
+    let reason: String
+    let first_line: String
+    let last_line: String
+
+    /// "Make lines 4–11 the chorus?"
+    var question: String {
+        let lines = start == end ? "line \(start + 1)" : "lines \(start + 1)–\(end + 1)"
+        return "Make \(lines) the \(section.lowercased())?"
+    }
+}
+
+private struct SuggestReply: Decodable {
+    let source: String
+    let suggestions: [SectionSuggestion]
+}
+
+enum Suggester {
+    /// `fast`: instant pattern detector only. Otherwise the local AI (Qwen3.5 4B) also reads
+    /// the lyrics, which takes ~25 s, mostly loading the model.
+    @MainActor
+    static func suggest(lyrics: String, fast: Bool) async throws -> (source: String, items: [SectionSuggestion]) {
+        if fast { return try await run(lyrics: lyrics, fast: true) }
+        guard HeavyJob.tryAcquire() else { throw EngineError.busy }
+        defer { HeavyJob.release() }
+        return try await run(lyrics: lyrics, fast: false)
+    }
+
+    private static func run(lyrics: String, fast: Bool) async throws -> (source: String, items: [SectionSuggestion]) {
+        try await withCheckedThrowingContinuation { cont in
+            let p = Engine.process(["suggest", "-"] + (fast ? ["--fast"] : []))
+            let input = Pipe(), output = Pipe()
+            p.standardInput = input
+            p.standardOutput = output
+            p.standardError = FileHandle.nullDevice
+            p.terminationHandler = { proc in
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                guard proc.terminationStatus == 0, let reply = try? JSONDecoder().decode(SuggestReply.self, from: data) else {
+                    cont.resume(throwing: EngineError.failed("Suggestions failed (exit \(proc.terminationStatus))."))
+                    return
+                }
+                cont.resume(returning: (reply.source, reply.suggestions))
+            }
+            do {
+                try p.run()
+                input.fileHandleForWriting.write(Data(lyrics.utf8))
+                try? input.fileHandleForWriting.close()
+            } catch {
+                cont.resume(throwing: error)
+            }
+        }
+    }
+}
+
+enum EngineError: LocalizedError {
+    case failed(String)
+    case busy
+    var errorDescription: String? {
+        switch self {
+        case .failed(let m): return m
+        case .busy: return "The engine is busy with a render."
+        }
+    }
+}
+
+// MARK: - Rendering
+
+enum RenderMode: String, CaseIterable, Identifiable {
+    case draft, final
+    var id: String { rawValue }
+    var title: String { self == .draft ? "Draft" : "Final" }
+    var detail: String {
+        self == .draft ? "Quick listen · about 3 min" : "Best quality · about 10 min"
+    }
+}
+
+/// Splits the engine's stdout into JSON lines. readabilityHandler calls are serial per handle,
+/// so the lock is only for safety.
+final class LineSplitter: @unchecked Sendable {
+    private var buffer = Data()
+    private let lock = NSLock()
+    private let onObject: ([String: Any]) -> Void
+
+    init(onObject: @escaping ([String: Any]) -> Void) { self.onObject = onObject }
+
+    func feed(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            if let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { onObject(obj) }
+        }
+    }
+}
+
+/// One render job's live state. The engine streams JSON lines; see engine.py.
+@Observable
+final class RenderJob {
+    let mode: RenderMode
+    var overall: Double = 0
+    var message = "Starting…"
+    var planSummary: String?
+    var finishedFile: URL?
+    var error: String?
+    var isRunning = true
+    let started = Date()
+
+    private var process: Process?
+
+    init(mode: RenderMode) { self.mode = mode }
+
+    @MainActor
+    func start(song: URL, style: String, out: URL, onDone: @escaping @MainActor (RenderJob) -> Void) {
+        message = "Waiting for the AI to finish…"
+        Task { @MainActor in
+            await HeavyJob.acquire()
+            launch(song: song, style: style, out: out) { job in
+                HeavyJob.release()
+                onDone(job)
+            }
+        }
+    }
+
+    @MainActor
+    private func launch(song: URL, style: String, out: URL, onDone: @escaping @MainActor (RenderJob) -> Void) {
+        message = "Starting…"
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let p = Engine.process(["render", song.path, "--mode", mode.rawValue, "--out", out.path, "--style", style])
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        let lines = LineSplitter { [weak self] obj in DispatchQueue.main.async { self?.handle(obj) } }
+        pipe.fileHandleForReading.readabilityHandler = { h in lines.feed(h.availableData) }
+        p.terminationHandler = { [weak self] proc in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRunning = false
+                if self.finishedFile == nil && self.error == nil {
+                    self.error = proc.terminationReason == .uncaughtSignal || proc.terminationStatus == 130
+                        ? "Cancelled." : "The engine stopped unexpectedly (exit \(proc.terminationStatus))."
+                }
+                onDone(self)
+            }
+        }
+        do {
+            try p.run()
+            process = p
+        } catch {
+            self.error = "Couldn't start the engine: \(error.localizedDescription)"
+            isRunning = false
+            onDone(self)
+        }
+    }
+
+    func cancel() {
+        process?.terminate()
+    }
+
+    func handle(_ obj: [String: Any]) {
+        switch obj["event"] as? String {
+        case "progress":
+            overall = obj["overall"] as? Double ?? overall
+            message = obj["message"] as? String ?? message
+        case "plan":
+            var parts: [String] = []
+            if let bpm = obj["bpm"] as? Int { parts.append("\(bpm) BPM") }
+            if let key = obj["key"] as? String, !key.isEmpty { parts.append(key) }
+            planSummary = parts.joined(separator: " · ")
+        case "done":
+            overall = 1
+            message = "Done"
+            let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String)
+            finishedFile = path.map { URL(fileURLWithPath: $0) }
+        case "error":
+            error = obj["message"] as? String ?? "Something went wrong."
+        default: break
+        }
+    }
+}

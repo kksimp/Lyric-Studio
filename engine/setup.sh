@@ -1,0 +1,57 @@
+#!/bin/zsh
+# Set up the music engine from a fresh clone (safe to re-run; skips what's already there).
+#   1. acestep.cpp at a pinned commit + our two patches, built with Metal
+#   2. ACE-Step GGUF models into models/gguf (checksummed)
+#   3. .venv-llm (mlx-lm) + Qwen3.5 4B 4-bit MLX into models/llm (lyric suggestions)
+# Needs: Xcode command line tools, cmake, uv, git. Disk: ~13 GB (models ~10.5 GB).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+ACESTEP_REPO=https://github.com/ServeurpersoCom/acestep.cpp.git
+ACESTEP_COMMIT=$(cat patches/ACESTEP_CPP_COMMIT)
+GGUF_REPO=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/main
+# name sha256: Draft = turbo + 0.6B planner, Final = SFT + 4B planner, base = instrument edits
+MODELS=(
+  "acestep-5Hz-lm-0.6B-Q8_0.gguf bdaf9e292d4470f31c19cafeaca1b74936a114667e3a85e5d33b65247e9908ec"
+  "acestep-5Hz-lm-4B-Q6_K.gguf d39b8b5070fa617a0f57dcc26e710f8096a293c21721c5f714318bab7b40cfdb"
+  "acestep-v15-turbo-Q8_0.gguf 288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b"
+  "acestep-v15-sft-Q8_0.gguf 17f1984e48aaab27b3eb8ccbf0b754a6656e677884c60ea7003845cfc0059b70"
+  "acestep-v15-base-Q8_0.gguf 10329f321010cedc3571c24b6371d002ce49238f48be47def4a1c76bf27ee150"
+  "Qwen3-Embedding-0.6B-Q8_0.gguf 972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321"
+  "vae-BF16.gguf 0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8"
+)
+
+echo "== acestep.cpp"
+if [[ ! -d acestep.cpp ]]; then
+  git clone --recurse-submodules "$ACESTEP_REPO" acestep.cpp
+  git -C acestep.cpp checkout "$ACESTEP_COMMIT"
+  git -C acestep.cpp submodule update --init --recursive
+  git -C acestep.cpp apply ../patches/acestep.cpp-lego-region.patch
+  git -C acestep.cpp/ggml apply ../../patches/ggml-metal-f32-act.patch
+fi
+if [[ ! -x acestep.cpp/build/ace-synth ]]; then
+  cmake -S acestep.cpp -B acestep.cpp/build -DGGML_BLAS=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build acestep.cpp/build --config Release -j 4
+fi
+
+echo "== models"
+mkdir -p models/gguf
+for entry in "${MODELS[@]}"; do
+  name=${entry% *}; sum=${entry#* }
+  f=models/gguf/$name
+  if [[ -f $f ]]; then echo "ok   $name"; continue; fi
+  echo "get  $name"
+  curl -L --fail -o "$f.part" "$GGUF_REPO/$name"
+  got=$(shasum -a 256 "$f.part" | cut -c1-64)
+  if [[ $got != "$sum" ]]; then echo "checksum mismatch for $name" >&2; rm -f "$f.part"; exit 1; fi
+  mv "$f.part" "$f"
+done
+
+echo "== lyric assistant (Qwen3.5 4B, Apache-2.0)"
+[[ -x .venv-llm/bin/python ]] || uv venv --python 3.12 .venv-llm
+.venv-llm/bin/python -c "import mlx_lm" 2>/dev/null || uv pip install --python .venv-llm/bin/python "mlx-lm>=0.30"
+if [[ ! -f models/llm/Qwen3.5-4B-MLX-4bit/model.safetensors ]]; then
+  .venv-llm/bin/python -c "from huggingface_hub import snapshot_download as d; d('mlx-community/Qwen3.5-4B-MLX-4bit', local_dir='models/llm/Qwen3.5-4B-MLX-4bit')"
+fi
+
+.venv-llm/bin/python engine.py check
