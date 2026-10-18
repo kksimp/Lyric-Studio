@@ -34,6 +34,8 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
    E: reverb, echo, double, ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
       backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones)
    A word RANGE puts the effect on just that word (an echo then repeats only that word).
+   echo can take "wash": 0..1 = reverb on the echoes (delay into reverb, "washed" or "spacey" echo):
+   use it for "reverb on the echo", "echo that blooms", "echo into reverb"; it's one action, not two.
    size only for reverb; interval for backup: third-up, fifth-up, octave-up, third-down, octave-down.
 3. {"type": "stretch_word", "word": "rising", "line": 24, "seconds": 0.3}   (negative = shorter)
    An explicit tone: add "pitch_hz": 30 (the note's frequency; for 808/kick/bassdrop/impact).
@@ -45,8 +47,8 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
 6. {"type": "hear_mix"}
 7. {"type": "bake", "quality": "best" | "fast"}
 
-Several things at once: one action per effect or sound. "reverb echo", "reverb and echo", "echo with
-reverb" = two add_vocal_effect actions (reverb and echo) on the same RANGE. Never drop part of a request.
+Several things at once: one action per effect or sound. "reverb and echo" = two add_vocal_effect actions
+(reverb and echo) on the same RANGE; but "reverb on the echo" / "reverb echo" = one echo with "wash". Never drop part of a request.
 
 Timing: everything you add lands on the song's beat by default (patterns start on the first beat of a bar,
 single hits on a beat). Only if the user asks for exact or off-beat timing ("exactly at 1:16.2", "off the
@@ -77,10 +79,14 @@ EXAMPLES = [
      {"reply": "I'll have the AI sing a backing vocal on every \"damn\" and add an echo on just that word.",
       "actions": [{"type": "add_vocal_effect", "effect": "ai_harmonies", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -6},
                   {"type": "add_vocal_effect", "effect": "echo", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -8}]}),
-    ("whenever I say 'keep it moving', put a reverb echo on 'moving'",
-     {"reply": "Reverb and echo on \"moving\" every time you say \"keep it moving\".",
-      "actions": [{"type": "add_vocal_effect", "effect": "reverb", "range": {"phrase": "keep it moving", "word": "moving", "occurrence": "all"}, "size": 0.6},
-                  {"type": "add_vocal_effect", "effect": "echo", "range": {"phrase": "keep it moving", "word": "moving", "occurrence": "all"}}]}),
+    ("whenever I say 'keep it moving', put reverb on the echo of 'moving'",
+     {"reply": "A washed echo (reverb on the repeats) on \"moving\" every time you say \"keep it moving\".",
+      "actions": [{"type": "add_vocal_effect", "effect": "echo", "wash": 0.7,
+                   "range": {"phrase": "keep it moving", "word": "moving", "occurrence": "all"}}]}),
+    ("add reverb and echo on the last line",
+     {"reply": "Reverb and echo on the last line.",
+      "actions": [{"type": "add_vocal_effect", "effect": "reverb", "range": {"line": 62}},
+                  {"type": "add_vocal_effect", "effect": "echo", "range": {"line": 62}}]}),
     ("for the 808 you added around 1:16, layer an exact duplicate but at 30 hz",
      {"reply": "I'll copy the 1:16 808 layer and tune the copy to 30 Hz.",
       "actions": [{"type": "duplicate_layer", "layer": "808 at 1:16", "pitch_hz": 30}]}),

@@ -53,7 +53,7 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
         var help: String {
             switch self {
             case .reverb: return "Puts the vocal in a room or hall."
-            case .echo: return "Repeats that bounce left and right, on the beat."
+            case .echo: return "Repeats that bounce left and right, on the beat. Add Wash for reverb on the repeats."
             case .double: return "Two slightly different copies left and right: a thicker, wider vocal."
             case .backup: return "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
             case .aiBackup: return "The AI sings real backing harmonies for this part (base model, about a minute to make)."
@@ -73,6 +73,7 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var size: Double = 0.5           // reverb
     var note: String = "8th"         // echo: 8th | quarter
     var feedback: Double = 0.45      // echo
+    var wash: Double? = nil          // echo: reverb on the repeats (0..1)
     var interval: String = "third-up" // backup
     var bpm: Double = 90
     var enabled = true
@@ -116,7 +117,7 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
         if let ranges { d["ranges"] = ranges }
         switch kind {
         case .reverb: d["size"] = size
-        case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm
+        case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm; if let wash { d["wash"] = wash }
         case .backup: d["interval"] = interval
         case .double, .aiBackup: break
         }

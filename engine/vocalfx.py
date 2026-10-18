@@ -85,7 +85,7 @@ def reverb(x, sr, size=0.5, **_):
     return wet.astype(np.float32)
 
 
-def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, **_):
+def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, wash=0.0, **_):
     step = 60.0 / bpm * (0.5 if note == "8th" else 1.0)
     d = int(step * sr)
     taps = 6
@@ -97,6 +97,14 @@ def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, **_):
         ch = (k - 1) % 2                                  # ping-pong
         out[k * d:k * d + len(mono), ch] += g * mono
         out[k * d:k * d + len(mono), 1 - ch] += 0.35 * g * mono
+    if wash > 0:
+        # "reverb on the echo" (delay into reverb): the repeats bloom into a reverb tail while the
+        # dry word stays clean; leave room so the tail fades out instead of being cut
+        out = np.vstack([out, np.zeros((int(3.5 * sr), 2), np.float32)])
+        rv = reverb(out, sr, size=0.4 + 0.5 * wash)
+        rv = rv[: len(out)] if len(rv) >= len(out) else np.vstack([rv, np.zeros((len(out) - len(rv), 2), np.float32)])
+        level = np.sqrt(np.mean(out ** 2)) / (np.sqrt(np.mean(rv ** 2)) + 1e-9)
+        out = (1 - 0.5 * wash) * out + wash * level * rv
     return out
 
 

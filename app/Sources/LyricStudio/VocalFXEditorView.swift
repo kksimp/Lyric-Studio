@@ -78,6 +78,8 @@ struct VocalFXEditorView: View {
                             .pickerStyle(.segmented).labelsHidden().frame(width: 240)
                         }
                         knob("Repeats", $fx.feedback, 0.1...0.8, label: fx.feedback < 0.3 ? "few" : fx.feedback < 0.6 ? "some" : "lots")
+                        knob("Wash", Binding(get: { fx.wash ?? 0 }, set: { fx.wash = $0 > 0.02 ? $0 : nil }), 0...1,
+                             label: (fx.wash ?? 0) < 0.02 ? "dry repeats" : (fx.wash ?? 0) < 0.6 ? "reverb on repeats" : "big wash")
                     case .backup:
                         HStack {
                             Text("Harmony").frame(width: 70, alignment: .leading)

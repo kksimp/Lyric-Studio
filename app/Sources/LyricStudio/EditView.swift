@@ -643,15 +643,17 @@ struct EditView: View {
                 fx.target = w.label
             }
             let times = fx.ranges.map { " (\($0.count)×)" } ?? ""
+            let washed = fx.wash != nil ? " (washed: reverb on the repeats)" : ""
             fx.bpm = planBPM ?? 90
             if let v = (a["amount_db"] as? Double) ?? (a["amount_db"] as? Int).map(Double.init) { fx.amount = v }
             if let v = a["size"] as? Double { fx.size = min(1, max(0, v)) }
+            if kind == .echo, let w = num(a["wash"]), w > 0 { fx.wash = min(1, w) }
             if let v = a["interval"] as? String, VocalFXLayer.intervals.contains(where: { $0.0 == v }) { fx.interval = v }
             if kind == .aiBackup {
                 let mins = fx.ranges.map { max(1, Int((Double(Set($0.map { Int($0[0] / 8) }).count) * 1.2).rounded())) } ?? 1
                 return .init(text: "Have the AI sing backing vocals on \(rdesc)\(times) (about \(mins) min)") { generateHarmonies(fx) }
             }
-            return .init(text: "Add \(kind.title.lowercased()) on \(rdesc)\(times)") { stack.vocalFX.append(fx); autoMix(focus: s) }
+            return .init(text: "Add \(kind.title.lowercased())\(washed) on \(rdesc)\(times)") { stack.vocalFX.append(fx); autoMix(focus: s) }
         case "stretch_word":
             guard let word = a["word"] as? String, let timing, let edits else { return nil }
             let secs = (a["seconds"] as? Double) ?? (a["seconds"] as? Int).map(Double.init) ?? 0.2
