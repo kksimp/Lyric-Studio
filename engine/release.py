@@ -27,7 +27,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import _ff, _wav_read, find_ffmpeg  # noqa: E402
+from common import _ff, _wav_read, find_ffmpeg  # noqa: E402
 
 SR = 44100
 IMG_PY = os.path.join(HERE, ".venv-img", "bin", "python")
