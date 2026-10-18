@@ -191,6 +191,8 @@ final class RenderJob {
     let started = Date()
 
     private var process: Process?
+    /// Called once when the job ends (in addition to the run/start completion).
+    var onFinish: ((RenderJob) -> Void)?
 
     init(mode: RenderMode) { self.mode = mode }
 
@@ -232,6 +234,7 @@ final class RenderJob {
                         ? "Cancelled." : "The engine stopped unexpectedly (exit \(proc.terminationStatus))."
                 }
                 onDone(self)
+                self.onFinish?(self)
             }
         }
         do {

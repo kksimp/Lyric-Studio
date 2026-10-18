@@ -11,6 +11,10 @@ struct VocalFXEditorView: View {
     var preview: (VocalFXLayer) async throws -> URL
     var layer: VocalFXLayer?
     var startAt: Double
+    /// AI harmonies: run `engine.py harmonize` for a range; returns the job (stem path is decided here).
+    var harmonize: ((VocalFXLayer, URL) -> RenderJob)? = nil
+    /// Where to keep a generated stem for layer `id`.
+    var stemURL: (UUID) -> URL = { FileManager.default.temporaryDirectory.appendingPathComponent("\($0).wav") }
     var onDone: (VocalFXLayer) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -18,12 +22,13 @@ struct VocalFXEditorView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var player = Player()
+    @State private var job: RenderJob?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(layer == nil ? "Add a vocal effect" : "Tune vocal effect").font(.title2.weight(.semibold))
             Picker("", selection: $fx.kind) {
-                ForEach(VocalFXLayer.Kind.allCases) { Text($0.title).tag($0) }
+                ForEach(VocalFXLayer.Kind.allCases.filter { $0 != .aiBackup || harmonize != nil }) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden()
             Text(fx.kind.help).font(.caption).foregroundStyle(.secondary)
@@ -74,6 +79,22 @@ struct VocalFXEditorView: View {
                         }
                     case .double:
                         EmptyView()
+                    case .aiBackup:
+                        HStack(spacing: 10) {
+                            Text("Harmonies").frame(width: 70, alignment: .leading)
+                            if let job, job.isRunning {
+                                ProgressView(value: job.overall).frame(width: 160)
+                                Text(job.message).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            } else if fx.stemIsCurrent {
+                                Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.callout)
+                                Button("Make new ones") { generate() }.controlSize(.small)
+                            } else {
+                                Button("Generate harmonies (about 1 min)") { generate() }
+                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                                if fx.stemPath != nil { Text("Range changed: make them again").font(.caption).foregroundStyle(.orange) }
+                            }
+                            if let e = job?.error { Text(e).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                        }
                     }
                     knob("Amount", $fx.amount, -24...0, label: String(format: "%.0f dB", fx.amount))
                 }
@@ -94,6 +115,7 @@ struct VocalFXEditorView: View {
                 Spacer()
                 Button(layer == nil ? "Add as layer" : "Update layer") { onDone(fx); dismiss() }
                     .buttonStyle(.borderedProminent)
+                    .disabled(fx.kind == .aiBackup && !fx.stemIsCurrent)
             }
         }
         .padding(20)
@@ -116,6 +138,20 @@ struct VocalFXEditorView: View {
     }
 
     private func time(_ s: Double) -> String { String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60)) }
+
+    private func generate() {
+        guard let harmonize else { return }
+        let out = stemURL(fx.id)
+        let range = (fx.start, fx.end)
+        let j = harmonize(fx, out)
+        job = j
+        j.onFinish = { j in
+            guard j.error == nil else { return }
+            fx.stemPath = out.path
+            fx.stemStart = range.0
+            fx.stemEnd = range.1
+        }
+    }
 
     private func runPreview() async {
         error = nil

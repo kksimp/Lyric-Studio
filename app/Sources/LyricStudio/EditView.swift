@@ -27,6 +27,8 @@ struct EditView: View {
     @State private var renders: [URL] = []
     @State private var editingLayer: SoundLayer?
     @State private var editingFX: VocalFXLayer?
+    @State private var chat = ChatModel()
+    @State private var gridPhase: Double?
     @State private var addingFX = false
     @State private var addingLayer = false
     @State private var loadedTake: URL?
@@ -60,6 +62,7 @@ struct EditView: View {
                 }
                 mixControls
                 Spacer(minLength: 0)
+                ChatBar(chat: chat, send: sendChat)
                 HStack {
                     Button(action: onBack) { Label("Back to beat", systemImage: "arrow.left") }
                     Spacer()
@@ -82,6 +85,9 @@ struct EditView: View {
         .onAppear {
             loadRenders(); loadTake()
             if UserDefaults.standard.bool(forKey: "openFXEditor") { addingFX = true }  // testing
+            if let m = UserDefaults.standard.string(forKey: "chatTest") {                 // testing
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { sendChat(m) }
+            }
         }
         .onChange(of: take) { _, _ in loadTake() }
         .onChange(of: edits) { _, e in
@@ -283,10 +289,332 @@ struct EditView: View {
             preview: { fx in try await mixPreview(with: fx) },
             layer: existing,
             startAt: player.currentTime,
+            harmonize: take == nil ? nil : { fx, out in
+                let j = RenderJob(mode: .draft)
+                let lyrics = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-harm-\(UUID().uuidString).txt")
+                try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
+                var args = ["harmonize", take!.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
+                            "--style", song.file.style, "--out", out.path]
+                if let plan = planURL { args += ["--plan", plan.path] }
+                j.run(args: args) { _ in }
+                return j
+            },
+            stemURL: { id in
+                take!.deletingPathExtension().appendingPathExtension("harmony-\(id.uuidString.prefix(8)).wav")
+            },
             onDone: { fx in
                 if let i = stack.vocalFX.firstIndex(where: { $0.id == fx.id }) { stack.vocalFX[i] = fx } else { stack.vocalFX.append(fx) }
                 autoMix(focus: fx.start)
             })
+    }
+
+    // MARK: Chat
+
+    private struct SectionInfo { let name: String; let occurrence: Int; let first: Int; let last: Int; let start: Double; let end: Double }
+
+    /// Sections from the .lyric tags, with times from the word timing (lines are 1-based).
+    private var sections: [SectionInfo] {
+        guard timing != nil, edits != nil else { return [] }
+        var runs: [(String, Int, Int)] = []
+        var current: String?
+        var idx = 0
+        for raw in song.file.lyrics.components(separatedBy: "\n") {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { continue }
+            if LyricFile.isTag(t) { current = String(t.dropFirst().dropLast()); continue }
+            idx += 1
+            if let c = current {
+                if let last = runs.last, last.0 == c, last.2 == idx - 1 { runs[runs.count - 1].2 = idx } else { runs.append((c, idx, idx)) }
+            }
+        }
+        var count: [String: Int] = [:]
+        return runs.compactMap { name, a, b in
+            guard let s = lineStart(a), let e = lineEnd(b) else { return nil }
+            count[name, default: 0] += 1
+            return SectionInfo(name: name, occurrence: count[name]!, first: a, last: b, start: s, end: e)
+        }
+    }
+
+    private func wordIndices(line n: Int) -> [Int] {
+        guard let timing else { return [] }
+        return timing.words.indices.filter { timing.words[$0].line == n - 1 }
+    }
+    private func lineStart(_ n: Int) -> Double? { wordIndices(line: n).first.flatMap { edits?.spans[$0].start } }
+    private func lineEnd(_ n: Int) -> Double? { wordIndices(line: n).last.flatMap { edits?.spans[$0].end } }
+
+    private var layerNames: [(name: String, visible: Bool)] {
+        stack.sounds.map { ($0.title.replacingOccurrences(of: " · ", with: " "), $0.enabled) }
+            + stack.vocalFX.map { ("\($0.title) \(time($0.start))", $0.enabled) }
+            + stack.wordLayers.map { w in (timing.map { t in "word edit “\(t.words[w.group].word)”" } ?? "word edit", w.visible) }
+    }
+
+    private func time(_ s: Double) -> String { String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60)) }
+
+    private func songContext() -> [String: Any] {
+        let t = player.currentTime
+        var ctx: [String: Any] = ["bpm": planBPM ?? 0, "duration": player.duration, "playhead": t]
+        if let timing {
+            ctx["lines"] = timing.lines.indices.compactMap { n -> [String: Any]? in
+                guard let s = lineStart(n + 1) else { return nil }
+                return ["n": n + 1, "start": s, "text": timing.lines[n]]
+            }
+            if let i = edits?.spans.firstIndex(where: { $0.end >= t }) { ctx["playhead_line"] = timing.words[i].line + 1 }
+        }
+        ctx["sections"] = sections.map { ["name": $0.name, "occurrence": $0.occurrence, "first_line": $0.first,
+                                          "last_line": $0.last, "start": $0.start, "end": $0.end] }
+        ctx["layers"] = layerNames.map { ["name": $0.name, "visible": $0.visible] }
+        return ctx
+    }
+
+    private func sendChat(_ text: String) {
+        chat.messages.append(.init(fromUser: true, text: text))
+        chat.thinking = true
+        chat.proposal = []
+        Task { @MainActor in
+            defer { chat.thinking = false }
+            do {
+                let (reply, actions) = try await chat.ask(text, context: songContext())
+                var steps: [ChatModel.Step] = []
+                var skipped: [String] = []
+                for a in actions {
+                    if let s = resolve(a) { steps.append(s) } else { skipped.append(a["type"] as? String ?? "?") }
+                }
+                var answer = reply.isEmpty ? (steps.isEmpty ? "I'm not sure what to change. Can you say it another way?" : "Here's the plan:") : reply
+                if !skipped.isEmpty { answer += " (I couldn't place: \(skipped.joined(separator: ", ")).)" }
+                chat.messages.append(.init(fromUser: false, text: answer))
+                chat.proposal = steps
+            } catch EngineError.busy {
+                chat.messages.append(.init(fromUser: false, text: "I'm busy with a render or bake right now. Ask me again when it's done."))
+            } catch {
+                chat.messages.append(.init(fromUser: false, text: "Something went wrong: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func norm(_ s: String) -> String {
+        var t = s.lowercased().filter { $0.isLetter || $0.isNumber }
+        if t.hasSuffix("s") && t.count > 3 { t.removeLast() }
+        return t
+    }
+
+    private func section(_ name: String, _ occurrence: Int) -> SectionInfo? {
+        let all = sections
+        let exact = all.filter { norm($0.name) == norm(name) }
+        if let s = exact.first(where: { $0.occurrence == occurrence }) ?? (occurrence <= exact.count && occurrence > 0 ? exact[occurrence - 1] : nil) {
+            return s
+        }
+        let loose = all.filter { norm($0.name).hasPrefix(norm(name)) || norm(name).hasPrefix(norm($0.name)) }
+        return occurrence > 0 && occurrence <= loose.count ? loose[occurrence - 1] : loose.first
+    }
+
+    /// A moment in the song from the AI's WHERE (plus a description for the step).
+    private func whereTime(_ w: Any?) -> (Double, String)? {
+        guard let w = w as? [String: Any] else { return (player.currentTime, "at the playhead (\(time(player.currentTime)))") }
+        if w["here"] != nil { return (player.currentTime, "at the playhead (\(time(player.currentTime)))") }
+        if let t = (w["time"] as? Double) ?? (w["time"] as? Int).map(Double.init) { return (t, "at \(time(t))") }
+        if let n = w["line"] as? Int, let t = lineStart(n) { return (t, "at the start of L\(n) (\(time(t)))") }
+        if let name = w["section"] as? String, let s = section(name, w["occurrence"] as? Int ?? 1) {
+            return (s.start, "at the start of \(s.name) #\(s.occurrence) (\(time(s.start)))")
+        }
+        if let word = w["word"] as? String, let timing, let edits {
+            let hits = timing.words.indices.filter { norm(timing.words[$0].word) == norm(word) }
+            let k = (w["occurrence"] as? Int ?? 1) - 1
+            if k >= 0, k < hits.count { let t = edits.spans[hits[k]].start; return (t, "on “\(timing.words[hits[k]].word)” (\(time(t)))") }
+        }
+        return nil
+    }
+
+    /// A stretch of the song from the AI's RANGE.
+    private func rangeTimes(_ r: Any?) -> (Double, Double, String)? {
+        let dur = player.duration > 0 ? player.duration : (timing?.duration ?? 0)
+        guard let r = r as? [String: Any] else { return nil }
+        if r["whole_song"] != nil { return (0, dur, "the whole song") }
+        if let n = r["line"] as? Int, let a = lineStart(n), let b = lineEnd(n) { return (max(0, a - 0.15), min(dur, b + 0.15), "L\(n)") }
+        if let ls = r["lines"] as? [Int], ls.count == 2, let a = lineStart(ls[0]), let b = lineEnd(ls[1]) {
+            return (max(0, a - 0.15), min(dur, b + 0.15), "L\(ls[0])–L\(ls[1])")
+        }
+        if let name = r["section"] as? String, let s = section(name, r["occurrence"] as? Int ?? 1) {
+            return (max(0, s.start - 0.15), min(dur, s.end + 0.15), "\(s.name) #\(s.occurrence)")
+        }
+        if let sec = (r["here_seconds"] as? Double) ?? (r["here_seconds"] as? Int).map(Double.init) {
+            let a = player.currentTime
+            return (a, min(dur, a + sec), "the next \(Int(sec)) s from the playhead")
+        }
+        if let t = r["time"] as? [Double], t.count == 2 { return (t[0], t[1], "\(time(t[0]))–\(time(t[1]))") }
+        return nil
+    }
+
+    private func snap(_ t: Double, beats: Bool) -> Double {
+        guard let phase = gridPhase, let bpm = planBPM, bpm > 0 else { return t }
+        let step = 60 / bpm / (beats ? 1 : 4)
+        return max(0, phase + ((t - phase) / step).rounded() * step)
+    }
+
+    private enum LayerRef { case sound(UUID), fx(UUID), word(Int) }
+
+    private func findLayer(_ name: String) -> LayerRef? {
+        let q = norm(name)
+        guard !q.isEmpty else { return nil }
+        for l in stack.sounds.reversed() {
+            let names = [l.title, l.kind, SoundEditorView.Kind(rawValue: l.kind)?.title ?? ""].map(norm)
+            if names.contains(where: { !$0.isEmpty && ($0.contains(q) || q.contains($0)) }) { return .sound(l.id) }
+        }
+        for f in stack.vocalFX.reversed() where norm(f.title).contains(q) || q.contains(norm(f.title)) || q.contains(norm(f.kind.rawValue)) {
+            return .fx(f.id)
+        }
+        if let timing {
+            for w in stack.wordLayers where q.contains(norm(timing.words[w.group].word)) { return .word(w.group) }
+        }
+        return nil
+    }
+
+    /// Turn one AI action into a concrete step (nil if it can't be placed).
+    private func resolve(_ a: [String: Any]) -> ChatModel.Step? {
+        switch a["type"] as? String {
+        case "add_sound":
+            guard let raw = a["sound"] as? String, let kind = SoundEditorView.Kind(rawValue: raw == "808" ? "808" : raw),
+                  let (t, wdesc) = whereTime(a["where"]) else { return nil }
+            var pattern = a["pattern"] as? String ?? "one"
+            if SoundEditorView.Rhythm(rawValue: pattern) == nil { pattern = "one" }
+            let bars = a["bars"] as? Int ?? 4
+            let gain = (a["volume_db"] as? Double) ?? (a["volume_db"] as? Int).map(Double.init) ?? (SoundEditorView.Kind.drums.contains(kind) ? -6 : -4)
+            let at = snap(t, beats: pattern != "one")
+            let layer = SoundLayer(kind: kind.rawValue, rhythm: pattern, bars: bars, bpm: planBPM ?? 90, swing: 0, at: at,
+                                   pitch: kind.defaultPitch, length: kind.defaultLength, drop: kind.defaultSlide, punch: 0.5,
+                                   drive: kind.defaultDrive, gain: gain,
+                                   describe: pattern == "one" ? kind.describe : "\(kind.describe) playing \(pattern)")
+            let what = pattern == "one" ? kind.title : "\(kind.title) \(SoundEditorView.Rhythm(rawValue: pattern)?.title.lowercased() ?? pattern) for \(bars) bars"
+            return .init(text: "Add \(what) \(wdesc)") { stack.sounds.append(layer); autoMix(focus: at) }
+        case "add_vocal_effect":
+            guard let e = a["effect"] as? String, let (s, t, rdesc) = rangeTimes(a["range"]) else { return nil }
+            let map: [String: VocalFXLayer.Kind] = ["reverb": .reverb, "echo": .echo, "double": .double, "backup": .backup,
+                                                     "ai_harmonies": .aiBackup, "harmonies": .aiBackup]
+            guard let kind = map[e] else { return nil }
+            var fx = VocalFXLayer(kind: kind, start: s, end: t)
+            fx.bpm = planBPM ?? 90
+            if let v = (a["amount_db"] as? Double) ?? (a["amount_db"] as? Int).map(Double.init) { fx.amount = v }
+            if let v = a["size"] as? Double { fx.size = min(1, max(0, v)) }
+            if let v = a["interval"] as? String, VocalFXLayer.intervals.contains(where: { $0.0 == v }) { fx.interval = v }
+            if kind == .aiBackup {
+                return .init(text: "Have the AI sing harmonies on \(rdesc) (about a minute)") { generateHarmonies(fx) }
+            }
+            return .init(text: "Add \(kind.title.lowercased()) on \(rdesc)") { stack.vocalFX.append(fx); autoMix(focus: s) }
+        case "stretch_word":
+            guard let word = a["word"] as? String, let timing, let edits else { return nil }
+            let secs = (a["seconds"] as? Double) ?? (a["seconds"] as? Int).map(Double.init) ?? 0.2
+            let line = a["line"] as? Int
+            guard let i = timing.words.indices.first(where: { norm(timing.words[$0].word) == norm(word) && (line == nil || timing.words[$0].line == line! - 1) })
+                    ?? timing.words.indices.first(where: { norm(timing.words[$0].word) == norm(word) }) else { return nil }
+            let newEnd = edits.spans[i].end + secs
+            return .init(text: "Make “\(timing.words[i].word)” (L\(timing.words[i].line + 1)) \(String(format: "%.2f", abs(secs))) s \(secs >= 0 ? "longer" : "shorter")") {
+                resize(i, edge: .end, to: newEnd)
+                autoMix(focus: edits.spans[i].start)
+            }
+        case "adjust_layer":
+            guard let name = a["layer"] as? String, let ref = findLayer(name) else { return nil }
+            let dv = (a["volume_change_db"] as? Double) ?? (a["volume_change_db"] as? Int).map(Double.init) ?? 0
+            let mv = (a["move_seconds"] as? Double) ?? (a["move_seconds"] as? Int).map(Double.init) ?? 0
+            var parts: [String] = []
+            if dv != 0 { parts.append(String(format: "%@ %.0f dB", dv > 0 ? "up" : "down", abs(dv))) }
+            if mv != 0 { parts.append(String(format: "%.1f s %@", abs(mv), mv > 0 ? "later" : "earlier")) }
+            switch ref {
+            case .sound(let id):
+                guard let l = stack.sounds.first(where: { $0.id == id }) else { return nil }
+                return .init(text: "Turn \(l.title) \(parts.joined(separator: ", "))") {
+                    if let k = stack.sounds.firstIndex(where: { $0.id == id }) {
+                        stack.sounds[k].gain = min(12, max(-30, stack.sounds[k].gain + dv))
+                        stack.sounds[k].at = max(0, stack.sounds[k].at + mv)
+                        autoMix(focus: stack.sounds[k].at)
+                    }
+                }
+            case .fx(let id):
+                guard let f = stack.vocalFX.first(where: { $0.id == id }) else { return nil }
+                return .init(text: "Turn \(f.title) \(parts.joined(separator: ", "))") {
+                    if let k = stack.vocalFX.firstIndex(where: { $0.id == id }) {
+                        stack.vocalFX[k].amount = min(0, max(-30, stack.vocalFX[k].amount + dv))
+                        if mv != 0 { stack.vocalFX[k].start += mv; stack.vocalFX[k].end += mv }
+                        autoMix(focus: stack.vocalFX[k].start)
+                    }
+                }
+            case .word: return nil
+            }
+        case "hide_layer", "show_layer", "remove_layer":
+            guard let name = a["layer"] as? String, let ref = findLayer(name), let type = a["type"] as? String else { return nil }
+            let verb = type == "hide_layer" ? "Hide" : type == "show_layer" ? "Show" : "Remove"
+            switch ref {
+            case .sound(let id):
+                guard let l = stack.sounds.first(where: { $0.id == id }) else { return nil }
+                return .init(text: "\(verb) \(l.title)") {
+                    if type == "remove_layer" { stack.sounds.removeAll { $0.id == id } }
+                    else if let k = stack.sounds.firstIndex(where: { $0.id == id }) { stack.sounds[k].enabled = type == "show_layer" }
+                    autoMix(focus: l.at)
+                }
+            case .fx(let id):
+                guard let f = stack.vocalFX.first(where: { $0.id == id }) else { return nil }
+                return .init(text: "\(verb) \(f.title) (\(time(f.start)))") {
+                    if type == "remove_layer" { stack.vocalFX.removeAll { $0.id == id } }
+                    else if let k = stack.vocalFX.firstIndex(where: { $0.id == id }) { stack.vocalFX[k].enabled = type == "show_layer" }
+                    autoMix(focus: f.start)
+                }
+            case .word(let g):
+                return .init(text: "\(verb) the word edit") {
+                    if type == "remove_layer" { deleteWordLayer(g) }
+                    else {
+                        let visible = stack.words.contains { ($0.group ?? $0.i) == g }
+                        if visible != (type == "show_layer") { toggleWordLayer(g) }
+                    }
+                    autoMix(focus: edits?.spans[g].start)
+                }
+            }
+        case "hear_mix":
+            return .init(text: "Play the mix") { Task { await hearMix() } }
+        case "bake":
+            let q = (a["quality"] as? String) == "fast" ? "fast" : "best"
+            return .init(text: q == "best" ? "Bake it with the AI (best quality)" : "Bake it with the AI (fast)") {
+                Task { await save(bake: true, quality: q) }
+            }
+        default:
+            return nil
+        }
+    }
+
+    /// Chat asked for AI harmonies: generate them, then add the layer and play it.
+    private func generateHarmonies(_ fxIn: VocalFXLayer) {
+        guard let take else { return }
+        var fx = fxIn
+        let out = take.deletingPathExtension().appendingPathExtension("harmony-\(fx.id.uuidString.prefix(8)).wav")
+        let lyrics = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-harm-\(UUID().uuidString).txt")
+        try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
+        var args = ["harmonize", take.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
+                    "--style", song.file.style, "--out", out.path]
+        if let plan = planURL { args += ["--plan", plan.path] }
+        let j = RenderJob(mode: .final)
+        job = j
+        busy = "bake"   // shows the job's progress bar under the mix controls
+        chat.messages.append(.init(fromUser: false, text: "Writing harmonies… I'll add them when they're ready."))
+        j.run(args: args) { j in
+            busy = nil
+            guard j.error == nil else {
+                chat.messages.append(.init(fromUser: false, text: "The harmonies failed: \(j.error ?? "")"))
+                return
+            }
+            fx.stemPath = out.path
+            fx.stemStart = fx.start
+            fx.stemEnd = fx.end
+            stack.vocalFX.append(fx)
+            chat.messages.append(.init(fromUser: false, text: "Harmonies added. Playing them now."))
+            autoMix(focus: fx.start)
+        }
+    }
+
+    /// The lyric lines sung between two times (for AI harmonies).
+    private func linesSung(_ a: Double, _ b: Double) -> String {
+        guard let timing, let edits else { return "" }
+        var seen: [Int] = []
+        for (i, w) in timing.words.enumerated() where edits.spans[i].end > a && edits.spans[i].start < b && !seen.contains(w.line) {
+            seen.append(w.line)
+        }
+        return seen.map { timing.lines[$0] }.joined(separator: "\n")
     }
 
     /// Start/end of the lyric line sung around time `t` (or the next line in a pause).
@@ -544,6 +872,15 @@ struct EditView: View {
             timing = nil
             edits = nil
             note = nil
+        }
+        gridPhase = nil
+        if let bpm = planBPM {
+            let path = take.path
+            Task { @MainActor in
+                if let r = try? await Engine.quick(["beatgrid", path, "--bpm", "\(bpm)"]), self.take?.path == path {
+                    gridPhase = r["phase"] as? Double
+                }
+            }
         }
         // load the take paused so the scrubber works right away (`-loadTakeAt` for testing)
         player.play(take, from: max(0, UserDefaults.standard.double(forKey: "loadTakeAt")))

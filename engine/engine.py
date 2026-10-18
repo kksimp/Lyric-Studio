@@ -645,23 +645,31 @@ def _compose(spec, out_wav):
     fx_list = [f for f in spec.get("vocal_fx") or []]
     if fx_list:
         import vocalfx, wordedit as we
-        if not vocal_stem:  # no word timing yet: split the vocals now (cached next to the take)
+        if not vocal_stem and any(f["kind"] != "stem" for f in fx_list):  # split vocals now (cached)
             import align
             stems_dir = spec.get("stems_dir") or os.path.join(os.path.dirname(spec["take"]), ".stems")
             vocal_stem = align.separate(spec["take"], stems_dir)["vocals"]
-        v, vsr = we._read(vocal_stem)
+        v, vsr = we._read(vocal_stem) if vocal_stem else (np.zeros((1, 2), np.float32), 48000)
         wet = None
+        for fx in [f for f in fx_list if f["kind"] == "stem"]:   # AI harmonies: a ready-made vocal stem
+            if os.path.exists(fx["path"]):
+                nxt = os.path.join(work, f"stem{abs(hash(fx['path'])) % 10 ** 6}.wav")
+                _mix_add(cur, fx["path"], fx.get("offset", 0.0), fx.get("amount", -6.0), nxt, work)
+                cur = nxt
+                regions.append((fx.get("offset", 0.0), fx.get("offset", 0.0) + _duration(fx["path"]), "fx"))
+        fx_list = [f for f in fx_list if f["kind"] != "stem"]
         for fx in fx_list:
             w = vocalfx.wet_track(v, vsr, fx)
             wet = w if wet is None else wet + w
             tail = 3.5 if fx["kind"] in ("reverb", "echo") else 0.2
             # tagged "fx": audio effects already sound natural, so bake doesn't AI-blend them
             regions.append((fx.get("start", 0.0), (fx.get("end") or len(v) / vsr) + tail, "fx"))
-        wet_path = os.path.join(work, "vocal_fx.wav")
-        _wav_write(wet_path, wet, vsr)
-        nxt = os.path.join(work, "fx_mix.wav")
-        _mix_add(cur, wet_path, 0.0, 0.0, nxt, work)  # resampled to the mix rate inside
-        cur = nxt
+        if wet is not None:
+            wet_path = os.path.join(work, "vocal_fx.wav")
+            _wav_write(wet_path, wet, vsr)
+            nxt = os.path.join(work, "fx_mix.wav")
+            _mix_add(cur, wet_path, 0.0, 0.0, nxt, work)  # resampled to the mix rate inside
+            cur = nxt
     for k, snd in enumerate(spec.get("sounds") or []):
         params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
         if snd["kind"] not in ("bassdrop", "808"):
@@ -747,6 +755,68 @@ def bake_cmd(args):
     return 0
 
 
+def harmonize_cmd(args):
+    """AI backing-vocal harmonies for [start, end]: the base model's lego mode generates a
+    backing_vocals layer over a window around the range (it returns a re-generated section, not a
+    clean stem), Demucs keeps only its vocals, and the result is saved as a stem placed at --start."""
+    import align
+    t_start = time.time()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+    work = tempfile.mkdtemp(prefix="harm-", dir=os.path.dirname(args.out) or ".")
+    src = _to_sr(args.take, 48000, work)
+    total = _duration(src)
+    w0, w1 = max(0.0, args.start - BLEND_PAD), min(total, args.end + BLEND_PAD)
+    win = os.path.join(work, "window.wav")
+    _ff("-i", src, "-af", f"atrim=start_sample={int(w0 * 48000)}:end_sample={int(w1 * 48000)}", "-c:a", "pcm_s16le", win)
+    plan = json.load(open(args.plan)) if args.plan and os.path.exists(args.plan) else {}
+    lyrics = open(args.lyrics, encoding="utf-8").read().strip() if args.lyrics and os.path.exists(args.lyrics) else ""
+    style = args.style or plan.get("caption", "")
+    req = {"synth_model": "acestep-v15-base-Q8_0.gguf", "task_type": "lego", "track": "backing_vocals",
+           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", style) if x),
+           "lyrics": lyrics or "[Instrumental]",
+           "repainting_start": round(args.start - w0, 3), "repainting_end": round(args.end - w0, 3),
+           "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,
+           "seed": args.seed, "output_format": "wav16"}
+    for k in ("bpm", "keyscale", "timesignature"):
+        if plan.get(k):
+            req[k] = plan[k]
+    req_path = os.path.join(work, "request.json")
+    json.dump(req, open(req_path, "w"), indent=1)
+    emit(event="progress", stage="harmony", fraction=0.05, overall=0.05, message="Writing harmonies with the AI")
+    g = Guarded(args.limit_gb)
+
+    def on_line(line):
+        m = re.search(r"\[DiT\] Step (\d+)/(\d+)", line)
+        if m:
+            f = 0.1 + 0.6 * int(m.group(1)) / int(m.group(2))
+            emit(event="progress", stage="harmony", fraction=round(f, 3), overall=round(f, 3),
+                 message=f"Writing harmonies (step {m.group(1)} of {m.group(2)})")
+
+    log = open(os.path.join(work, "engine.log"), "w")
+    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
+               on_line, log=log)
+    gen = os.path.join(work, "request0.wav")
+    if g.killed_for_memory or rc or not os.path.exists(gen):
+        emit(event="error", message="Stopped: over the memory limit." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
+        return 1
+    emit(event="progress", stage="harmony", fraction=0.75, overall=0.75, message="Keeping just the voices")
+    zone = os.path.join(work, "zone.wav")
+    _ff("-i", gen, "-af", f"atrim=start={args.start - w0:.3f}:end={args.end - w0:.3f}", "-c:a", "pcm_s16le", zone)
+    stems = align.separate(zone, os.path.join(work, "stems"))
+    v, vsr = _wav_read(_to_sr(stems["vocals"], 48000, work))
+    k = min(len(v) // 2, int(0.12 * 48000))
+    if k:
+        v[:k] *= np.linspace(0, 1, k)[:, None]
+        v[-k:] *= np.linspace(1, 0, k)[:, None]
+    _wav_write(args.out, v, 48000)
+    log.close()
+    shutil.rmtree(work, ignore_errors=True)
+    emit(event="progress", stage="harmony", fraction=1, overall=1, message="Done")
+    emit(event="done", wav=args.out, offset=round(args.start, 3), seconds=round(time.time() - t_start, 1),
+         peak_gb=round(g.peak / 1024 ** 3, 2))
+    return 0
+
+
 def check(_args):
     need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
            [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
@@ -759,6 +829,9 @@ def check(_args):
 
 def main():
     # Word editor tools live in their own modules; pass their arguments straight through.
+    if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
+        import chat
+        return chat.main() or 0
     if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit"):
         mod = __import__("align" if sys.argv[1] == "words" else "wordedit")
         sys.argv = [sys.argv[0]] + sys.argv[2:]
@@ -826,12 +899,22 @@ def main():
     bk.add_argument("--name", required=True)
     bk.add_argument("--out", required=True)
     bk.add_argument("--limit-gb", type=float, default=7.0)
+    hz = sub.add_parser("harmonize", help="AI backing-vocal harmonies for a range (base model)")
+    hz.add_argument("take")
+    hz.add_argument("--start", type=float, required=True)
+    hz.add_argument("--end", type=float, required=True)
+    hz.add_argument("--lyrics", help="text file with the lyric lines sung in the range")
+    hz.add_argument("--plan")
+    hz.add_argument("--style", default="")
+    hz.add_argument("--seed", type=int, default=11)
+    hz.add_argument("--out", required=True)
+    hz.add_argument("--limit-gb", type=float, default=7.0)
     a = ap.parse_args()
     if a.cmd == "render" and a.seed < 0:
         a.seed = int(time.time()) % 100000
     return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
             "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
-            "compose": compose_cmd, "bake": bake_cmd}[a.cmd](a)
+            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":

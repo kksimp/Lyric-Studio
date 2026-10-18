@@ -59,6 +59,16 @@ A take's rough changes live in `<take>.layers.json`: one word-edit layer plus an
 Each works on a time range of the separated vocal (the warped one if words were edited) and is *added* to the mix as a wet layer. Bake doesn't AI-blend effect ranges, since they already sound natural.
 Mixing is plain addition with a soft knee only on samples that would clip: an ffmpeg limiter over the whole song had delayed everything by a few ms. Outside a layer the audio is unchanged (≤ −85 dB difference from fade tails).
 
+## AI harmonies
+`harmonize <take> --start --end --lyrics lines.txt [--plan] --out stem.wav`: the base model's lego mode generates a `backing_vocals` part over a window around the range.
+Its output in the zone is a re-generated section, not a clean stem, so Demucs keeps only its vocals. The stem is saved next to the take and mixed as a layer.
+Tested on chorus 2: a distinct voice (correlation 0.005 with the lead), ~2 semitones above it. About 62 s, ~1.7 GB.
+
+## Chat
+`engine.py chat` takes JSON on stdin (`message`, `context`, `history`) and runs Qwen3.5 4B with a fixed tool list (`chat.py`). It outputs `{"reply", "actions"}`.
+The context includes numbered lines with times, sections from the .lyric tags with times, tempo, the playhead, and the layers.
+The app resolves each action into a concrete step ("Add crash at the start of Chorus #2 (1:16.2)") and runs nothing until you tap "Do it". Each request peaks at ~4.5 GB.
+
 ## .lyric files
 Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `duration`, `key`) come first, then the lyrics.
 `[Section]` lines mark sections. Untagged lyrics get sections inferred: the most-repeated block becomes the chorus.

@@ -34,19 +34,23 @@ struct SoundLayer: Codable, Identifiable, Equatable {
 /// A vocal effect on a time range of the separated vocal (reverb, echo, double, backup vocals).
 struct VocalFXLayer: Codable, Identifiable, Equatable {
     enum Kind: String, Codable, CaseIterable, Identifiable {
-        case reverb, echo, double, backup
+        case reverb, echo, double, backup, aiBackup
         var id: String { rawValue }
-        var title: String { ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Backup vocals"][rawValue]! }
+        var title: String {
+            ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Backup vocals", "aiBackup": "AI harmonies"][rawValue]!
+        }
         var help: String {
             switch self {
             case .reverb: return "Puts the vocal in a room or hall."
             case .echo: return "Repeats that bounce left and right, on the beat."
             case .double: return "Two slightly different copies left and right: a thicker, wider vocal."
-            case .backup: return "Harmony voices a set interval above or below, quieter and spread wide."
+            case .backup: return "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
+            case .aiBackup: return "The AI sings real backing harmonies for this part (base model, about a minute to make)."
             }
         }
         var describe: String {
-            ["reverb": "vocal reverb", "echo": "vocal delay echoes", "double": "doubled vocals", "backup": "backing vocal harmonies"][rawValue]!
+            ["reverb": "vocal reverb", "echo": "vocal delay echoes", "double": "doubled vocals", "backup": "backing vocal harmonies",
+             "aiBackup": "backing vocal harmonies"][rawValue]!
         }
     }
 
@@ -61,6 +65,16 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var interval: String = "third-up" // backup
     var bpm: Double = 90
     var enabled = true
+    /// AI harmonies: the generated vocal stem and the range it was made for.
+    var stemPath: String?
+    var stemStart: Double?
+    var stemEnd: Double?
+
+    /// The generated harmonies still match the chosen range.
+    var stemIsCurrent: Bool {
+        guard let p = stemPath, let a = stemStart, let b = stemEnd, FileManager.default.fileExists(atPath: p) else { return false }
+        return abs(a - start) < 0.05 && abs(b - end) < 0.05
+    }
 
     static let intervals: [(String, String)] = [("third-up", "3rd above"), ("fifth-up", "5th above"),
                                                 ("octave-up", "Octave above"), ("third-down", "3rd below"),
@@ -69,12 +83,15 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var title: String { kind.title }
 
     var engineSpec: [String: Any] {
+        if kind == .aiBackup {
+            return ["kind": "stem", "path": stemPath ?? "", "offset": stemStart ?? start, "amount": amount]
+        }
         var d: [String: Any] = ["kind": kind.rawValue, "start": start, "end": end, "amount": amount]
         switch kind {
         case .reverb: d["size"] = size
         case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm
         case .backup: d["interval"] = interval
-        case .double: break
+        case .double, .aiBackup: break
         }
         return d
     }
@@ -150,7 +167,7 @@ struct LayerStack: Codable, Equatable {
             spec["words"] = words.map { ["i": $0.i, "start": $0.start, "end": $0.end] }
         }
         spec["sounds"] = sounds.filter(\.enabled).map(\.engineSpec)
-        spec["vocal_fx"] = vocalFX.filter(\.enabled).map(\.engineSpec)
+        spec["vocal_fx"] = vocalFX.filter { $0.enabled && ($0.kind != .aiBackup || $0.stemIsCurrent) }.map(\.engineSpec)
         spec["stems_dir"] = take.deletingLastPathComponent().appendingPathComponent(".stems").path
         if let plan { spec["plan"] = plan.path }
         spec["describe"] = (sounds.filter(\.enabled).map(\.describe) + vocalFX.filter(\.enabled).map(\.kind.describe))
