@@ -45,10 +45,21 @@ struct SoundLayer: Codable, Identifiable, Equatable {
 /// A vocal effect on a time range of the separated vocal (reverb, echo, double, backup vocals).
 struct VocalFXLayer: Codable, Identifiable, Equatable {
     enum Kind: String, Codable, CaseIterable, Identifiable {
-        case reverb, echo, double, backup, aiBackup
+        case reverb, echo, double, backup, aiBackup, radio, vocalGain
+        case beatMute, filterSweep, tapeStop, fadeIn, fadeOut
         var id: String { rawValue }
+        static let vocal: [Kind] = [.reverb, .echo, .double, .aiBackup, .backup, .radio, .vocalGain]
+        static let song: [Kind] = [.beatMute, .filterSweep, .tapeStop, .fadeIn, .fadeOut]
+        var isSong: Bool { Kind.song.contains(self) }
         var title: String {
-            ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Backup vocals", "aiBackup": "AI harmonies"][rawValue]!
+            ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Quick backup (robotic)", "aiBackup": "AI backup vocals",
+             "radio": "Radio voice", "vocalGain": "Vocal volume", "beatMute": "Beat drop-out", "filterSweep": "Filter build-up",
+             "tapeStop": "Tape stop", "fadeIn": "Fade in", "fadeOut": "Fade out"][rawValue]!
+        }
+        /// The engine's name for it.
+        var engineName: String {
+            ["vocalGain": "vocal_gain", "beatMute": "beat_mute", "filterSweep": "filter_sweep", "tapeStop": "tape_stop",
+             "fadeIn": "fade_in", "fadeOut": "fade_out"][rawValue] ?? rawValue
         }
         var help: String {
             switch self {
@@ -56,12 +67,19 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
             case .echo: return "Repeats that bounce left and right, on the beat. Add Wash for reverb on the repeats."
             case .double: return "Two slightly different copies left and right: a thicker, wider vocal."
             case .backup: return "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
-            case .aiBackup: return "The AI sings real backing harmonies for this part (base model, about a minute to make)."
+            case .aiBackup: return "The AI sings real backing vocals for this part (base model, about a minute to make)."
+            case .radio: return "Thin telephone / radio voice on this part."
+            case .vocalGain: return "Turn the vocal up or down here (the beat stays the same)."
+            case .beatMute: return "The beat drops out and leaves just the vocal, e.g. right before a drop."
+            case .filterSweep: return "The beat starts muffled and opens up across the range: a build-up into the next part."
+            case .tapeStop: return "Everything slows down to a stop, ending at the end of the range."
+            case .fadeIn: return "The song fades in over the range (silent before it)."
+            case .fadeOut: return "The song fades out over the range (silent after it)."
             }
         }
         var describe: String {
             ["reverb": "vocal reverb", "echo": "vocal delay echoes", "double": "doubled vocals", "backup": "backing vocal harmonies",
-             "aiBackup": "backing vocal harmonies"][rawValue]!
+             "aiBackup": "backing vocal harmonies"][rawValue] ?? ""
         }
     }
 
@@ -74,6 +92,9 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var note: String = "8th"         // echo: 8th | quarter
     var feedback: Double = 0.45      // echo
     var wash: Double? = nil          // echo: reverb on the repeats (0..1)
+    var delayMs: Double? = nil       // echo: free delay in ms (nil = tempo-synced `note`)
+    var fromHz: Double? = nil        // filter build-up
+    var toHz: Double? = nil
     var interval: String = "third-up" // backup
     var bpm: Double = 90
     var enabled = true
@@ -113,13 +134,19 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
             if let ranges { d["ranges"] = ranges }
             return d
         }
-        var d: [String: Any] = ["kind": kind.rawValue, "start": start, "end": end, "amount": amount]
+        var d: [String: Any] = ["kind": kind.engineName, "start": start, "end": end, "amount": amount]
         if let ranges { d["ranges"] = ranges }
         switch kind {
         case .reverb: d["size"] = size
-        case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm; if let wash { d["wash"] = wash }
+        case .echo:
+            d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm
+            if let wash { d["wash"] = wash }
+            if let delayMs { d["delay_ms"] = delayMs }
         case .backup: d["interval"] = interval
-        case .double, .aiBackup: break
+        case .vocalGain: d["gain_db"] = amount
+        case .beatMute: d["depth"] = amount
+        case .filterSweep: d["from_hz"] = fromHz ?? 300; d["to_hz"] = toHz ?? 18000
+        case .double, .aiBackup, .radio, .tapeStop, .fadeIn, .fadeOut: break
         }
         return d
     }
@@ -195,7 +222,9 @@ struct LayerStack: Codable, Equatable {
             spec["words"] = words.map { ["i": $0.i, "start": $0.start, "end": $0.end] }
         }
         spec["sounds"] = sounds.filter(\.enabled).map(\.engineSpec)
-        spec["vocal_fx"] = vocalFX.filter { $0.enabled && ($0.kind != .aiBackup || $0.stemIsCurrent) }.map(\.engineSpec)
+        let on = vocalFX.filter { $0.enabled && ($0.kind != .aiBackup || $0.stemIsCurrent) }
+        spec["vocal_fx"] = on.filter { !$0.kind.isSong }.map(\.engineSpec)
+        spec["song_fx"] = on.filter { $0.kind.isSong }.map(\.engineSpec)
         spec["stems_dir"] = take.deletingLastPathComponent().appendingPathComponent(".stems").path
         if let plan { spec["plan"] = plan.path }
         spec["describe"] = (sounds.filter(\.enabled).map(\.describe) + vocalFX.filter(\.enabled).map(\.kind.describe))

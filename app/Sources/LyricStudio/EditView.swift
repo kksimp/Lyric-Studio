@@ -353,7 +353,7 @@ struct EditView: View {
             let tone = ["808", "kick", "bassdrop", "impact"].contains(l.kind) ? String(format: ", %.0f Hz", l.pitch) : ""
             return ("\(l.title.replacingOccurrences(of: " · ", with: " ")) at \(time(l.at))\(tone), \(String(format: "%+.0f", l.gain)) dB", l.enabled)
         }
-            + stack.vocalFX.map { ("\($0.title) \(time($0.start))", $0.enabled) }
+            + stack.vocalFX.map { ("\($0.title)\($0.target.map { " on \($0)" } ?? "") at \(time($0.start))", $0.enabled) }
             + stack.wordLayers.map { w in (timing.map { t in "word edit “\(t.words[w.group].word)”" } ?? "word edit", w.visible) }
     }
 
@@ -642,10 +642,13 @@ struct EditView: View {
             let what = pattern == "one" ? kind.title : (span != nil ? "\(kind.title) \(rtitle)" : "\(kind.title) \(rtitle) for \(bars) bars")
             let fade = layer.fadeOut.map { String(format: ", fading out over %.0f s", $0) } ?? ""
             return .init(text: "Add \(what)\(noteText) \(wdesc)\(fade)") { stack.sounds.append(layer); autoMix(focus: at) }
-        case "add_vocal_effect":
+        case "add_vocal_effect", "add_song_effect":
             guard let e = a["effect"] as? String, let (s, t, rdesc) = rangeTimes(a["range"]) else { return nil }
             let map: [String: VocalFXLayer.Kind] = ["reverb": .reverb, "echo": .echo, "double": .double, "backup": .backup,
-                                                     "ai_harmonies": .aiBackup, "harmonies": .aiBackup]
+                                                     "ai_harmonies": .aiBackup, "harmonies": .aiBackup, "radio": .radio,
+                                                     "vocal_gain": .vocalGain, "beat_dropout": .beatMute, "beat_mute": .beatMute,
+                                                     "filter_build": .filterSweep, "filter_sweep": .filterSweep, "tape_stop": .tapeStop,
+                                                     "fade_in": .fadeIn, "fade_out": .fadeOut]
             guard let kind = map[e] else { return nil }
             var fx = VocalFXLayer(kind: kind, start: s, end: t)
             if let w = wordSpots(a["range"]) {
@@ -658,6 +661,15 @@ struct EditView: View {
             if let v = (a["amount_db"] as? Double) ?? (a["amount_db"] as? Int).map(Double.init) { fx.amount = v }
             if let v = a["size"] as? Double { fx.size = min(1, max(0, v)) }
             if kind == .echo, let w = num(a["wash"]), w > 0 { fx.wash = min(1, w) }
+            if kind == .echo, let ms = num(a["delay_ms"]), ms > 0 { fx.delayMs = min(1500, ms) }
+            if kind == .echo, let n = a["note"] as? String, ["16th", "8th-triplet", "8th", "dotted-8th", "quarter"].contains(n) { fx.note = n }
+            if kind == .vocalGain { fx.amount = num(a["gain_db"]) ?? num(a["amount_db"]) ?? 3 }
+            if kind == .beatMute { fx.amount = num(a["depth_db"]) ?? -60 }
+            if kind == .filterSweep {
+                let down = (a["direction"] as? String) == "down"
+                fx.fromHz = down ? 18000 : 300
+                fx.toHz = down ? 300 : 18000
+            }
             if let v = a["interval"] as? String, VocalFXLayer.intervals.contains(where: { $0.0 == v }) { fx.interval = v }
             if kind == .aiBackup {
                 let mins = fx.ranges.map { max(1, Int((Double(Set($0.map { Int($0[0] / 8) }).count) * 1.2).rounded())) } ?? 1
@@ -697,10 +709,29 @@ struct EditView: View {
                 }
             case .fx(let id):
                 guard let f = stack.vocalFX.first(where: { $0.id == id }) else { return nil }
-                return .init(text: "Turn \(f.title) \(parts.joined(separator: ", "))") {
+                // effect settings: echo timing / delay / wash / repeats, reverb size, a new level
+                let note = (a["note"] as? String) ?? (a["echo_timing"] as? String)
+                let validNote = note.flatMap { ["16th", "8th-triplet", "8th", "dotted-8th", "quarter"].contains($0) ? $0 : nil }
+                let delay = num(a["delay_ms"]), wash = num(a["wash"]), reps = num(a["repeats"]) ?? num(a["feedback"])
+                let size = num(a["size"]), level = num(a["amount_db"])
+                if let validNote { parts.append("repeat every \(validNote.replacingOccurrences(of: "-", with: " "))") }
+                if let delay { parts.append(String(format: "delay %.0f ms", delay)) }
+                if let wash { parts.append(String(format: "wash %.0f%%", wash * 100)) }
+                if let reps { parts.append(String(format: "repeats %.0f%%", reps * 100)) }
+                if let size { parts.append(String(format: "room %.0f%%", size * 100)) }
+                if let level { parts.append(String(format: "level %.0f dB", level)) }
+                guard !parts.isEmpty else { return nil }
+                return .init(text: "Change \(f.title)\(f.target.map { " on \($0)" } ?? ""): \(parts.joined(separator: ", "))") {
                     if let k = stack.vocalFX.firstIndex(where: { $0.id == id }) {
-                        stack.vocalFX[k].amount = min(0, max(-30, stack.vocalFX[k].amount + dv))
+                        if let level { stack.vocalFX[k].amount = level } else if dv != 0 {
+                            stack.vocalFX[k].amount = min(f.kind == .vocalGain ? 12 : 0, max(-60, stack.vocalFX[k].amount + dv))
+                        }
                         if mv != 0 { stack.vocalFX[k].start += mv; stack.vocalFX[k].end += mv }
+                        if let validNote { stack.vocalFX[k].note = validNote; stack.vocalFX[k].delayMs = nil }
+                        if let delay { stack.vocalFX[k].delayMs = min(1500, max(20, delay)) }
+                        if let wash { stack.vocalFX[k].wash = wash > 0.02 ? min(1, wash) : nil }
+                        if let reps { stack.vocalFX[k].feedback = min(0.85, max(0.05, reps)) }
+                        if let size { stack.vocalFX[k].size = min(1, max(0, size)) }
                         autoMix(focus: stack.vocalFX[k].start)
                     }
                 }
@@ -1265,7 +1296,7 @@ private struct LayersPanel: View {
                 Spacer()
                 Menu {
                     Button("Sound (drum, pattern, effect)…") { onAdd() }
-                    Button("Vocal effect (reverb, echo, double, backup)…") { onAddFX() }
+                    Button("Effect (reverb, echo, backup vocals, beat drop-out, tape stop, fades…)…") { onAddFX() }
                 } label: { Label("Add", systemImage: "plus") }
                 .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
             }
@@ -1278,7 +1309,7 @@ private struct LayersPanel: View {
                             onDelete: { stack.sounds.removeAll { $0.id == l.id } })
                     }
                     if !stack.vocalFX.isEmpty {
-                        Text("Vocal effects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("Effects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
                     }
                     ForEach($stack.vocalFX) { $f in
@@ -1286,7 +1317,7 @@ private struct LayersPanel: View {
                             title: f.title,
                             subtitle: (f.target.map { "on \($0) (\(f.ranges?.count ?? 0)×)" } ?? "\(time(f.start))–\(time(f.end))")
                                 + " · \(String(format: "%.0f", f.amount)) dB",
-                            icon: "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },
+                            icon: f.kind.isSong ? "dial.medium" : "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },
                             onDelete: { stack.vocalFX.removeAll { $0.id == f.id } })
                     }
                     if let timing {

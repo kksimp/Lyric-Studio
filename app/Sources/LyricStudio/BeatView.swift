@@ -188,9 +188,34 @@ private struct RenderRow: View {
                 .help("Word timeline and layers: stretch words, add and switch sounds, bake")
             Button("Add sound…", action: addSound).controlSize(.small)
                 .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
-            Button("Export…") { export() }.controlSize(.small)
+            Menu("Export") {
+                Button("As is…") { export() }
+                Button("For streaming (−14 LUFS, MP3 320)…") { exportForStreaming() }
+            }
+            .controlSize(.small).fixedSize()
             Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
                 .buttonStyle(.borderless).help("Show in Finder")
+        }
+    }
+
+    /// Loudness-matched for Spotify / Apple Music / YouTube (-14 LUFS, true peak -1 dB).
+    private func exportForStreaming() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + " (streaming).mp3"
+        panel.allowedContentTypes = [.mp3]
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        Task { @MainActor in
+            do {
+                let r = try await Engine.quick(["master", url.path, "--out", dest.path])
+                if let after = r["lufs_after"] as? Double {
+                    let a = NSAlert()
+                    a.messageText = "Exported for streaming"
+                    a.informativeText = String(format: "Loudness %.1f LUFS (target −14). Saved to %@.", after, dest.lastPathComponent)
+                    a.runModal()
+                }
+            } catch {
+                let a = NSAlert(); a.messageText = "Export failed"; a.informativeText = error.localizedDescription; a.runModal()
+            }
         }
     }
 

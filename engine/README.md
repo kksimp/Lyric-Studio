@@ -69,6 +69,20 @@ Tested on chorus 2: a distinct voice (correlation 0.005 with the lead), ~2 semit
 The context includes numbered lines with times, sections from the .lyric tags with times, tempo, the playhead, and the layers.
 The app resolves each action into a concrete step ("Add crash at the start of Chorus #2 (1:16.2)") and runs nothing until you tap "Do it". Each request peaks at ~4.5 GB.
 
+## Song effects and export
+`songfx.py` works on the beat or the whole mix over a range, using the separated vocal (beat = mix − vocal):
+- beat_mute: a beat drop-out (keeps a 90 Hz high-passed vocal)
+- filter_sweep: a build-up from muffled to open, or closing down
+- tape_stop: everything slows to a stop
+- fade_in / fade_out
+
+vocalfx adds radio (telephone voice) and vocal_gain. Echo takes tempo divisions (16th … quarter) or `delay_ms`.
+`master <take> --out x.mp3 [--lufs -14]`: two-pass EBU R128 loudness normalization (true peak −1 dB) for streaming.
+
+Tests (run after changes):
+- `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
+- `tests/test_chat.py`: 10 typical requests, about 5 min.
+
 ## .lyric files
 Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `duration`, `key`) come first, then the lyrics.
 `[Section]` lines mark sections. Untagged lyrics get sections inferred: the most-repeated block becomes the chorus.

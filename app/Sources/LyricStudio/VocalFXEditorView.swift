@@ -26,11 +26,23 @@ struct VocalFXEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(layer == nil ? "Add a vocal effect" : "Tune vocal effect").font(.title2.weight(.semibold))
-            Picker("", selection: $fx.kind) {
-                ForEach(VocalFXLayer.Kind.allCases.filter { $0 != .aiBackup || harmonize != nil }) { Text($0.title).tag($0) }
+            Text(layer == nil ? "Add an effect" : "Tune effect").font(.title2.weight(.semibold))
+            Picker("Effect", selection: $fx.kind) {
+                Section("On the vocal") {
+                    ForEach(VocalFXLayer.Kind.vocal.filter { $0 != .aiBackup || harmonize != nil }) { Text($0.title).tag($0) }
+                }
+                Section("On the beat / whole song") {
+                    ForEach(VocalFXLayer.Kind.song) { Text($0.title).tag($0) }
+                }
             }
-            .pickerStyle(.segmented).labelsHidden()
+            .frame(width: 320)
+            .onChange(of: fx.kind) { _, k in
+                switch k {   // sensible starting amounts per effect
+                case .vocalGain: fx.amount = 3
+                case .beatMute: fx.amount = -60
+                default: if fx.amount > 0 || fx.amount < -24 { fx.amount = -8 }
+                }
+            }
             Text(fx.kind.help).font(.caption).foregroundStyle(.secondary)
 
             GroupBox {
@@ -70,12 +82,23 @@ struct VocalFXEditorView: View {
                         knob("Room size", $fx.size, 0...1, label: fx.size < 0.33 ? "small room" : fx.size < 0.7 ? "hall" : "huge")
                     case .echo:
                         HStack {
-                            Text("Repeat on").frame(width: 70, alignment: .leading)
-                            Picker("", selection: $fx.note) {
-                                Text("8th notes").tag("8th")
-                                Text("Quarter notes").tag("quarter")
+                            Text("Repeat every").frame(width: 70, alignment: .leading)
+                            Picker("", selection: Binding(get: { fx.delayMs == nil ? fx.note : "free" },
+                                                          set: { v in if v == "free" { fx.delayMs = fx.delayMs ?? 250 } else { fx.delayMs = nil; fx.note = v } })) {
+                                Text("1/16 (fast)").tag("16th")
+                                Text("1/8 triplet").tag("8th-triplet")
+                                Text("1/8").tag("8th")
+                                Text("Dotted 1/8").tag("dotted-8th")
+                                Text("1/4 (slow)").tag("quarter")
+                                Text("Free (ms)").tag("free")
                             }
-                            .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                            .labelsHidden().frame(width: 150)
+                            Text(String(format: "= %.0f ms", fx.delayMs ?? 60000 / max(bpm, 1) * (["16th": 0.25, "8th-triplet": 1.0 / 3, "8th": 0.5, "dotted-8th": 0.75, "quarter": 1.0][fx.note] ?? 0.5)))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if fx.delayMs != nil {
+                            knob("Delay", Binding(get: { fx.delayMs ?? 250 }, set: { fx.delayMs = $0 }), 40...800,
+                                 label: String(format: "%.0f ms", fx.delayMs ?? 250))
                         }
                         knob("Repeats", $fx.feedback, 0.1...0.8, label: fx.feedback < 0.3 ? "few" : fx.feedback < 0.6 ? "some" : "lots")
                         knob("Wash", Binding(get: { fx.wash ?? 0 }, set: { fx.wash = $0 > 0.02 ? $0 : nil }), 0...1,
@@ -88,8 +111,17 @@ struct VocalFXEditorView: View {
                             }
                             .labelsHidden().frame(width: 180)
                         }
-                    case .double:
+                    case .double, .radio, .tapeStop, .fadeIn, .fadeOut:
                         EmptyView()
+                    case .vocalGain, .beatMute:
+                        EmptyView()   // uses the Amount knob below
+                    case .filterSweep:
+                        Picker("Direction", selection: Binding(get: { (fx.fromHz ?? 300) < (fx.toHz ?? 18000) },
+                                                                set: { up in fx.fromHz = up ? 300 : 18000; fx.toHz = up ? 18000 : 300 })) {
+                            Text("Opens up (build-up)").tag(true)
+                            Text("Closes down (fade into muffled)").tag(false)
+                        }
+                        .pickerStyle(.segmented).frame(width: 420)
                     case .aiBackup:
                         HStack(spacing: 10) {
                             Text("Harmonies").frame(width: 70, alignment: .leading)
@@ -107,7 +139,16 @@ struct VocalFXEditorView: View {
                             if let e = job?.error { Text(e).font(.caption).foregroundStyle(.red).lineLimit(2) }
                         }
                     }
-                    knob("Amount", $fx.amount, -24...0, label: String(format: "%.0f dB", fx.amount))
+                    switch fx.kind {
+                    case .vocalGain:
+                        knob("Change", $fx.amount, -12...12, label: String(format: "%+.0f dB", fx.amount))
+                    case .beatMute:
+                        knob("Beat level", $fx.amount, -60...0, label: fx.amount <= -59 ? "gone" : String(format: "%.0f dB", fx.amount))
+                    case .radio, .tapeStop, .fadeIn, .fadeOut, .filterSweep:
+                        EmptyView()
+                    default:
+                        knob("Amount", $fx.amount, -24...0, label: String(format: "%.0f dB", fx.amount))
+                    }
                 }
                 .padding(4)
             }

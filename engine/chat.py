@@ -32,15 +32,24 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
    A riser ends at WHERE (it builds into it). volume_db optional (default -6).
 2. {"type": "add_vocal_effect", "effect": E, "range": RANGE, "amount_db": A, "size": 0..1, "interval": I}
    E: reverb, echo, double, ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
-      backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones)
+      backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones),
+      radio (thin telephone/radio voice), vocal_gain (turn the vocal up/down: "gain_db": +4 or -4)
+   echo timing: "note": 16th | 8th-triplet | 8th | dotted-8th | quarter, or "delay_ms": 150 for an exact time
+   ("faster/tighter echo" = 16th or a smaller delay_ms; "slower" = quarter).
    A word RANGE puts the effect on just that word (an echo then repeats only that word).
    echo can take "wash": 0..1 = reverb on the echoes (delay into reverb, "washed" or "spacey" echo):
    use it for "reverb on the echo", "echo that blooms", "echo into reverb"; it's one action, not two.
    size only for reverb; interval for backup: third-up, fifth-up, octave-up, third-down, octave-down.
+2b. {"type": "add_song_effect", "effect": F, "range": RANGE, "direction": "up" | "down", "depth_db": -60}
+   F: beat_dropout (the beat cuts out, vocal stays, e.g. "drop the beat before the chorus"),
+      filter_build (muffled beat opening up over the range = a build-up; direction "down" closes it),
+      tape_stop (everything slows to a stop at the end of the range), fade_in, fade_out
 3. {"type": "stretch_word", "word": "rising", "line": 24, "seconds": 0.3}   (negative = shorter)
    An explicit tone: add "pitch_hz": 30 (the note's frequency; for 808/kick/bassdrop/impact).
 4. {"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3, "move_seconds": 0.5,
     "pitch_hz": 30, "pitch_change_semitones": -12}   (use only the fields that change)
+   For an effect layer you can also change: "note" (echo timing: 16th, 8th-triplet, 8th, dotted-8th, quarter),
+   "delay_ms", "wash" (0..1), "repeats" (0..1), "size" (reverb 0..1), "amount_db" (new level).
 4b. {"type": "duplicate_layer", "layer": "808", "pitch_hz": 30, "volume_change_db": 0, "move_seconds": 0}
     = an exact copy of a layer, with only the given fields changed (e.g. a second 808 an octave lower).
 5. {"type": "hide_layer" | "show_layer" | "remove_layer", "layer": "hi-hat"}
@@ -90,6 +99,10 @@ EXAMPLES = [
     ("for the 808 you added around 1:16, layer an exact duplicate but at 30 hz",
      {"reply": "I'll copy the 1:16 808 layer and tune the copy to 30 Hz.",
       "actions": [{"type": "duplicate_layer", "layer": "808 at 1:16", "pitch_hz": 30}]}),
+    ("cut the beat out for the last line before chorus 2, then build it back in",
+     {"reply": "The beat drops out on line 23, then a filter build-up leads into chorus 2.",
+      "actions": [{"type": "add_song_effect", "effect": "beat_dropout", "range": {"line": 23}},
+                  {"type": "add_song_effect", "effect": "filter_build", "range": {"line": 22}, "direction": "up"}]}),
     ("make that drop louder",
      {"reply": "Turning the bass drop up 3 dB.",
       "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}),

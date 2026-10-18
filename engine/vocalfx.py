@@ -85,9 +85,14 @@ def reverb(x, sr, size=0.5, **_):
     return wet.astype(np.float32)
 
 
-def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, wash=0.0, **_):
-    step = 60.0 / bpm * (0.5 if note == "8th" else 1.0)
-    d = int(step * sr)
+# echo repeat lengths in beats
+NOTES = {"16th": 0.25, "8th-triplet": 1 / 3, "8th": 0.5, "dotted-8th": 0.75, "quarter": 1.0, "half": 2.0}
+
+
+def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, wash=0.0, delay_ms=None, **_):
+    """Repeats every `note` (tempo-synced) or every `delay_ms` milliseconds if given."""
+    step = (delay_ms / 1000.0) if delay_ms else 60.0 / bpm * NOTES.get(note, 0.5)
+    d = max(1, int(step * sr))
     taps = 6
     L = len(x) + d * taps
     out = np.zeros((L, 2), np.float32)
@@ -123,7 +128,24 @@ def backup(x, sr, interval="third-up", **_):
     return np.stack([0.85 * h + 0.25 * h2, 0.25 * h + 0.85 * h2], 1)
 
 
-EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup}
+def radio(x, sr, **_):
+    """Telephone / radio voice: thin band (400 Hz - 3 kHz) with a little grit."""
+    n = len(x)
+    X = np.fft.rfft(x, axis=0)
+    f = np.fft.rfftfreq(n, 1 / sr)[:, None]
+    g = (1 / (1 + (400 / np.maximum(f, 1)) ** 4)) * (1 / (1 + (f / 3000) ** 4))
+    y = np.fft.irfft(X * g, n=n, axis=0)
+    y = np.tanh(y * 3) / 3 * 1.6
+    return y.astype(np.float32)
+
+
+def vocal_gain(x, sr, gain_db=3.0, **_):
+    return (x * 10 ** (gain_db / 20)).astype(np.float32)
+
+
+EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup, "radio": radio, "vocal_gain": vocal_gain}
+# These replace the vocal in the range instead of adding a wet layer on top of it.
+REPLACE = {"radio", "vocal_gain"}
 
 
 def sung_end(vocals, sr, start, end, limit=None, max_hold=1.2):
@@ -179,8 +201,15 @@ def wet_track(vocals, sr, fx):
     seg = vocals[s0:s1].copy()
     if seg.shape[1] == 1:
         seg = np.repeat(seg, 2, 1)
+    params = {k: v for k, v in fx.items() if k not in ("kind", "start", "end", "amount", "ranges")}
+    if fx["kind"] in REPLACE:
+        # contribution = processed - dry, faded in/out at the edges; the amount is in the effect
+        changed = EFFECTS[fx["kind"]](seg, sr, **params) - seg
+        changed *= _fade(len(seg), sr, 0.04)[:, None]
+        out = np.zeros((n, 2), np.float32)
+        out[s0:s0 + len(changed)] = changed
+        return out
     seg *= _fade(len(seg), sr)[:, None]
-    params = {k: v for k, v in fx.items() if k not in ("kind", "start", "end", "amount")}
     wet = EFFECTS[fx["kind"]](seg, sr, **params)
     out = np.zeros((n + sr * 4, 2), np.float32)
     out[s0:s0 + len(wet)] += wet[: len(out) - s0]

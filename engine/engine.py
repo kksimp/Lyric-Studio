@@ -700,6 +700,23 @@ def _compose(spec, out_wav):
         _mix_add(cur, sw, start, snd.get("gain", 0), nxt, work)
         cur = nxt
         regions.append((start, start + length))
+    song_list = [f for f in spec.get("song_fx") or []]
+    if song_list:  # beat drop-outs, filter build-ups, tape stops, fades: on the finished mix
+        import songfx
+        if not vocal_stem:
+            import align
+            stems_dir = spec.get("stems_dir") or os.path.join(os.path.dirname(spec["take"]), ".stems")
+            vocal_stem = align.separate(spec["take"], stems_dir)["vocals"]
+        mix, msr = _wav_read(cur)
+        voc, _ = _wav_read(_to_sr(vocal_stem, msr, work))
+        n = min(len(mix), len(voc))
+        voc = np.vstack([voc[:n], np.zeros((len(mix) - n, 2), np.float32)])
+        mixed = songfx.apply(mix, voc, msr, song_list)
+        nxt = os.path.join(work, "song_fx.wav")
+        _wav_write(nxt, mixed, msr)
+        cur = nxt
+        for f in song_list:
+            regions.append((f.get("start", 0.0), f.get("end", len(mix) / msr), "fx"))
     shutil.move(cur, out_wav)
     shutil.rmtree(work, ignore_errors=True)
     return regions
@@ -884,6 +901,29 @@ def harmonize_cmd(args):
     return 0
 
 
+def master_cmd(args):
+    """Export for streaming: loudness-normalize to --lufs (two-pass EBU R128, true peak -1 dB)."""
+    ff = find_ffmpeg()
+    probe = subprocess.run([ff, "-hide_banner", "-i", args.take, "-af",
+                            f"loudnorm=I={args.lufs}:TP=-1.0:LRA=11:print_format=json", "-f", "null", "-"],
+                           capture_output=True, text=True).stderr
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", probe, re.S)
+    if not m:
+        print(json.dumps({"event": "error", "message": "Couldn't measure the loudness."}))
+        return 1
+    meas = json.loads(m.group(0))
+    af = (f"loudnorm=I={args.lufs}:TP=-1.0:LRA=11:measured_I={meas['input_i']}:measured_TP={meas['input_tp']}:"
+          f"measured_LRA={meas['input_lra']}:measured_thresh={meas['input_thresh']}:offset={meas['target_offset']}:linear=true")
+    codec = ["-c:a", "libmp3lame", "-b:a", "320k"] if args.out.endswith(".mp3") else ["-c:a", "pcm_s16le"]
+    _ff("-i", args.take, "-af", af + ",aresample=48000", *codec, args.out)
+    check = subprocess.run([ff, "-hide_banner", "-i", args.out, "-af", "ebur128=peak=true", "-f", "null", "-"],
+                           capture_output=True, text=True).stderr
+    li = re.findall(r"I:\s+(-?[\d.]+) LUFS", check)
+    print(json.dumps({"event": "done", "wav": args.out, "lufs_before": float(meas["input_i"]),
+                      "lufs_after": float(li[-1]) if li else None}))
+    return 0
+
+
 def bassnote_cmd(args):
     import sounds
     src = _to_sr(args.take, 48000, tempfile.mkdtemp())
@@ -1065,6 +1105,10 @@ def main():
     bk.add_argument("--name", required=True)
     bk.add_argument("--out", required=True)
     bk.add_argument("--limit-gb", type=float, default=7.0)
+    ms = sub.add_parser("master", help="export for streaming: loudness-normalized (-14 LUFS default)")
+    ms.add_argument("take")
+    ms.add_argument("--out", required=True, help=".mp3 (320k) or .wav")
+    ms.add_argument("--lufs", type=float, default=-14.0)
     bn = sub.add_parser("bassnote", help="which bass note is sounding at a moment")
     bn.add_argument("take")
     bn.add_argument("--at", type=float, required=True)
@@ -1087,7 +1131,7 @@ def main():
     return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
             "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
             "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
-            "bassnote": bassnote_cmd}[a.cmd](a)
+            "bassnote": bassnote_cmd, "master": master_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":

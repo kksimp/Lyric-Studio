@@ -117,3 +117,29 @@ final class VocalFXLayerTests: XCTestCase {
         XCTAssertTrue(st.hasActiveChanges)
     }
 }
+
+final class SongEffectTests: XCTestCase {
+    func testSongEffectsGoToTheSongListWithEngineNames() throws {
+        var st = LayerStack()
+        st.vocalFX = [VocalFXLayer(kind: .beatMute, start: 70, end: 76, amount: -60),
+                      VocalFXLayer(kind: .filterSweep, start: 60, end: 76),
+                      VocalFXLayer(kind: .vocalGain, start: 40, end: 46, amount: 6),
+                      VocalFXLayer(kind: .echo, start: 23, end: 23.4, delayMs: 180)]
+        let spec = try JSONSerialization.jsonObject(with: st.engineSpec(take: URL(fileURLWithPath: "/tmp/t.wav"), timing: nil, plan: nil)) as! [String: Any]
+        let song = spec["song_fx"] as! [[String: Any]]
+        let vocal = spec["vocal_fx"] as! [[String: Any]]
+        XCTAssertEqual(song.map { $0["kind"] as! String }, ["beat_mute", "filter_sweep"])
+        XCTAssertEqual(song[0]["depth"] as? Double, -60)
+        XCTAssertEqual(song[1]["from_hz"] as? Double, 300)
+        XCTAssertEqual(vocal.map { $0["kind"] as! String }, ["vocal_gain", "echo"])
+        XCTAssertEqual(vocal[0]["gain_db"] as? Double, 6)
+        XCTAssertEqual(vocal[1]["delay_ms"] as? Double, 180)
+    }
+
+    func testOlderEffectLayersStillLoad() throws {
+        let old = #"{"vocalFX":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","kind":"echo","start":1,"end":2,"amount":-8,"size":0.5,"note":"8th","feedback":0.45,"interval":"third-up","bpm":81,"enabled":true}]}"#
+        let st = try JSONDecoder().decode(LayerStack.self, from: Data(old.utf8))
+        XCTAssertEqual(st.vocalFX.first?.kind, .echo)
+        XCTAssertNil(st.vocalFX.first?.delayMs)
+    }
+}
