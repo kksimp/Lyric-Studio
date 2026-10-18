@@ -115,5 +115,12 @@ sp_ = align.split_stutters([("jjjjust", 1.0, 2.0, "J-J-J-Just")], {"j"})
 check("heard stutter splits", [h[0] for h in sp_] == ["j", "j", "j", "just"], str(sp_))
 check("no false stutters", align.stutter_prefixes(align.lyric_words("in Inglewood we went west")[0]) == set())
 
+# held note vs sung syllables: attacks counted on the level envelope (10 ms frames)
+held = np.full(400, -15.0)
+sung = np.tile(np.r_[np.full(10, -40.0), np.full(20, -15.0)], 14)[:400]
+check("a held note has no syllables, a sung line has many",
+      align.syllable_onsets(held, 0, 4) == 0 and align.syllable_onsets(sung, 0, 4) >= 10,
+      f"{align.syllable_onsets(held, 0, 4)} vs {align.syllable_onsets(sung, 0, 4)}")
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

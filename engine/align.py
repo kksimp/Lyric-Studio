@@ -156,11 +156,14 @@ def extend_held(path, max_hold=3.0):
     main = sorted((w for w in t["words"] if not (w.get("adlib") or w.get("extra") or w.get("skipped"))),
                   key=lambda w: w["start"])
     changed = 0
+    left_out = sorted(w["start"] for w in t["words"] if w.get("skipped"))
     for k, w in enumerate(main):
         nxt = main[k + 1]["start"] if k + 1 < len(main) else t.get("duration", n / sr)
         if nxt - w["end"] < 0.15:
             continue
-        se = vocalfx.sung_end(v, sr, w["start"], w["end"], limit=nxt - 0.02, max_hold=max_hold)
+        # held over words the AI didn't sing (or to the end of the song): allow a long hold
+        long_hold = k + 1 == len(main) or any(w["end"] <= x < nxt for x in left_out)
+        se = vocalfx.sung_end(v, sr, w["start"], w["end"], limit=nxt - 0.02, max_hold=6.0 if long_hold else max_hold)
         if se - w["end"] > 0.1:
             w["end"] = round(min(se, nxt - 0.02), 3)
             changed += 1
@@ -408,7 +411,36 @@ def align(ref, hyp, duration):
     return times, matched
 
 
-def creative_changes(ref, hyp, times, matched, lines, pairs):
+def _vocal_env(vocals):
+    """Vocal level in dB per 10 ms."""
+    import wave
+    with wave.open(vocals) as w:
+        sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+        x = np.frombuffer(w.readframes(n), dtype="<i2").astype(np.float32).reshape(-1, ch).mean(1) / 32768
+    hop = int(0.01 * sr)
+    k = len(x) // hop
+    return 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
+
+
+def syllable_onsets(env, a, b):
+    """How many syllable attacks (the level jumping > 6 dB within 30 ms) there are in [a, b] s.
+    A sung line has about one per syllable; a held note or an "ooh" has almost none."""
+    seg = env[int(a / 0.01):int(b / 0.01)]
+    if len(seg) < 4:
+        return 0
+    top = seg.max()
+    c, armed = 0, True
+    for i in range(3, len(seg)):
+        rise = seg[i] - seg[i - 3]
+        if rise > 6 and armed and seg[i] > top - 25:
+            c += 1
+            armed = False
+        if rise < 1:
+            armed = True
+    return c
+
+
+def creative_changes(ref, hyp, times, matched, lines, pairs, env=None):
     """Where the AI didn't sing the lyrics as written.
     skipped: lyric words it left out (no sound for them between the words around them).
     extras:  words it sang that aren't in the lyrics (a repeated line, an added word), as word dicts
@@ -430,6 +462,20 @@ def creative_changes(ref, hyp, times, matched, lines, pairs):
         if (right - left) / (j - i) < 0.12:
             skipped.update(range(i, j))
         i = j
+    # lyric words Whisper didn't hear, sitting on audio with (almost) no syllables in it: the AI held
+    # a note or sang "ooh" instead of those words (the last line of a song is a common spot)
+    if env is not None:
+        i = 0
+        while i < len(ref):
+            if matched[i] or i in skipped:
+                i += 1
+                continue
+            j = i
+            while j < len(ref) and not matched[j] and j not in skipped:
+                j += 1
+            if j - i >= 2 and syllable_onsets(env, times[i][0], times[j - 1][1]) < max(1, 0.3 * (j - i)):
+                skipped.update(range(i, j))
+            i = j
     # extras: runs of heard words that no lyric word could account for. A run only counts when no
     # lyric word sits between the lyric words matched on either side of it (otherwise Whisper probably
     # just misheard those lyrics), or when it repeats a lyric line. Nothing after the last sung lyric
@@ -500,7 +546,7 @@ def main():
     times, matched = align(ref, hyp, duration)
     words = [dict(line=l, index=j, word=w, start=round(s, 3), end=round(e, 3), matched=m)
              for (l, j, w), (s, e), m in zip(ref, times, matched)]
-    skipped, extras = creative_changes(ref, hyp, times, matched, lines, align.pairs)
+    skipped, extras = creative_changes(ref, hyp, times, matched, lines, align.pairs, env=_vocal_env(stems["vocals"]))
     for k in skipped:
         words[k]["skipped"] = True
     adlibs = find_adlibs(lines, words, hyp, duration)
