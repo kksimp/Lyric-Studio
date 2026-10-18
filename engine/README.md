@@ -49,7 +49,9 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 ## Layers (Photoshop-style, per take)
 A take's rough changes live in `<take>.layers.json`: one word-edit layer plus any number of sound layers, each switchable.
 - `compose <spec.json> --out mix.wav`: applies the visible layers with no AI (word edits via `wordedit`, then each sound). About 12 s for words plus 2 sounds.
-- `bake <spec.json> --strength … --name … --out DIR`: composes, merges nearby changed spots (within 12 s), and AI-blends each one into a new take.
+- `bake <spec.json> --strength … --quality fast|best --name … --out DIR`: composes, merges nearby changed spots (within 12 s), and AI-blends each one into a new take.
+  `--quality fast` blends with the 2B turbo model (~45 s per spot). `--quality best` uses the 2B SFT model (50 steps, CFG off, ~55 s per spot).
+  CFG 7 diverged more from the source and pulled the vocal down ~3 dB, so it's off; with it off, SFT keeps the vocal, highs and added sound closest to the mix.
   Splices are sample-exact, so everything outside the blend windows is bit-identical to the mix. Tested: 2 spots in 119 s, ~2 GB.
 
 ## .lyric files

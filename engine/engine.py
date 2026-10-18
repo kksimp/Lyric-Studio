@@ -439,8 +439,16 @@ def layer_cmd(args):
     return 0
 
 
+# Blend models: fast = 2B turbo (8 steps, ~45 s per spot); best = 2B SFT, the Final-render model
+# (50 steps, ~55 s per spot at medium strength; measured on the Von take).
+BLEND_QUALITY = {
+    "fast": dict(synth=MODES["draft"]["synth"], steps=8, guidance=1.0, shift=3.0),
+    "best": dict(synth=MODES["final"]["synth"], steps=50, guidance=1.0, shift=1.0),  # CFG off: keeps the vocal (CFG 7 pulled it down ~3 dB)
+}
+
+
 def _blend_window(layered, start, end, strength, plan_path, style, describe, out_wav, seed=5, limit_gb=7.0,
-                  progress=lambda f, m: None):
+                  progress=lambda f, m: None, quality="fast"):
     """Re-render [start - pad, end + pad] of `layered` with the AI and splice it back into a copy
     written to out_wav. Returns (ok, message_or_window, peak_bytes)."""
     work = tempfile.mkdtemp(prefix="blend-", dir=os.path.dirname(out_wav) or ".")
@@ -464,11 +472,12 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
     _ff("-i", layered, "-af", f"atrim=start_sample={W0}:end_sample={W1}", "-c:a", "pcm_s16le", win)
 
     plan = json.load(open(plan_path)) if plan_path and os.path.exists(plan_path) else {}
-    req = {"synth_model": MODES["draft"]["synth"], "task_type": "cover-nofsq",
+    q = BLEND_QUALITY[quality]
+    req = {"synth_model": q["synth"], "task_type": "cover-nofsq",
            "caption": ", ".join(x for x in (style or plan.get("caption", ""), describe) if x),
            "lyrics": "", "duration": round(w1 - w0, 3),
            "audio_cover_strength": 1.0, "cover_noise_strength": BLEND[strength],
-           "inference_steps": 8, "guidance_scale": 1.0, "shift": 3.0,
+           "inference_steps": q["steps"], "guidance_scale": q["guidance"], "shift": q["shift"],
            "seed": seed, "output_format": "wav16"}
     for k in ("bpm", "keyscale", "timesignature"):
         if plan.get(k):
@@ -522,7 +531,7 @@ def blend_cmd(args):
     out_wav = os.path.join(args.out, args.name + ".wav")
     ok, info, peak = _blend_window(
         args.layered, args.start, args.end, args.strength, args.plan, args.style, args.describe, out_wav,
-        seed=args.seed, limit_gb=args.limit_gb,
+        seed=args.seed, limit_gb=args.limit_gb, quality=args.quality,
         progress=lambda f, m: emit(event="progress", stage="blend", fraction=f, overall=f, message=m))
     if not ok:
         emit(event="error", message=info)
@@ -639,7 +648,7 @@ def bake_cmd(args):
             emit(event="progress", stage="bake", fraction=round(frac, 3), overall=round(frac, 3),
                  message=f"{m} (spot {n + 1} of {len(regions)})")
         ok, info, pk = _blend_window(cur, s, e, args.strength, spec.get("plan"), args.style, spec.get("describe", ""),
-                                     nxt, limit_gb=args.limit_gb, progress=prog)
+                                     nxt, limit_gb=args.limit_gb, progress=prog, quality=args.quality)
         peak = max(peak, pk)
         if not ok:
             emit(event="error", message=info)
@@ -718,6 +727,7 @@ def main():
     bl.add_argument("--start", type=float, required=True, help="sound start (s)")
     bl.add_argument("--end", type=float, required=True, help="sound end (s)")
     bl.add_argument("--strength", choices=BLEND, default="medium")
+    bl.add_argument("--quality", choices=["fast", "best"], default="fast")
     bl.add_argument("--plan", help="the take's .plan.json (tempo/key/caption)")
     bl.add_argument("--style", default="")
     bl.add_argument("--describe", default="", help="what was added, e.g. 'heavy 808 bass drop'")
@@ -731,6 +741,7 @@ def main():
     bk = sub.add_parser("bake", help="compose, then AI-blend every changed spot into a new take")
     bk.add_argument("spec")
     bk.add_argument("--strength", choices=BLEND, default="medium")
+    bk.add_argument("--quality", choices=BLEND_QUALITY, default="fast", help="fast = turbo, best = SFT")
     bk.add_argument("--style", default="")
     bk.add_argument("--name", required=True)
     bk.add_argument("--out", required=True)

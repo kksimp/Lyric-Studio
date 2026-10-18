@@ -305,10 +305,13 @@ struct EditView: View {
                     ForEach(SoundEditorView.Strength.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden().frame(width: 100).help("How much the AI may reshape the music around each change")
-                Button("Bake with AI") { Task { await save(bake: true) } }
+                Button("Bake: Fast") { Task { await save(bake: true, quality: "fast") } }
+                    .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
+                    .help("Blend every visible layer with the fast model (about 45 s per changed spot)")
+                Button("Bake: Best quality (SFT)") { Task { await save(bake: true, quality: "best") } }
                     .buttonStyle(.borderedProminent)
                     .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
-                    .help("Blend every visible layer into the song and make a new clean take")
+                    .help("Blend with the Final-quality SFT model (about 55 s per changed spot)")
             }
             if let job, busy == "bake" || (job.error != nil && busy == nil && job.mode == .final) {
                 ProgressView(value: job.overall)
@@ -585,11 +588,11 @@ struct EditView: View {
         if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url)) }
     }
 
-    private func save(bake: Bool) async {
+    private func save(bake: Bool, quality: String = "fast") async {
         guard let take else { return }
         let folder = library.rendersFolder(for: song)
         let base = take.deletingPathExtension().lastPathComponent
-        let name = base + " + layers" + (bake ? " (AI blend)" : "")
+        let name = base + " + layers" + (bake ? (quality == "best" ? " (AI blend, best)" : " (AI blend)") : "")
         let spec: URL
         do { spec = try specFile() } catch { note = error.localizedDescription; return }
 
@@ -611,7 +614,7 @@ struct EditView: View {
         let j = RenderJob(mode: .final)
         job = j
         busy = "bake"
-        j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--style", song.file.style,
+        j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--quality", quality, "--style", song.file.style,
                      "--name", name, "--out", folder.path]) { j in
             busy = nil
             guard let f = j.finishedFile else { return }
