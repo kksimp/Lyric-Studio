@@ -119,12 +119,21 @@ EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup}
 
 
 def wet_track(vocals, sr, fx):
-    """vocals: (n, ch) float32 stem. fx: {"kind", "start", "end", "amount" (dB), ...params}.
+    """vocals: (n, ch) float32 stem. fx: {"kind", "start", "end", "amount" (dB), ...params}, or
+    "ranges": [[s, e], ...] to apply it on several short spots (e.g. every time a word is sung).
     Returns a full-length stereo wet track to add to the mix."""
+    if fx.get("ranges"):
+        total = None
+        for s, e in fx["ranges"]:
+            one = dict(fx, start=s, end=e)
+            one.pop("ranges")
+            w = wet_track(vocals, sr, one)
+            total = w if total is None else total + w
+        return total if total is not None else np.zeros((len(vocals), 2), np.float32)
     n = len(vocals)
     s0 = max(0, int(fx.get("start", 0) * sr))
     s1 = min(n, int(fx.get("end", n / sr) * sr)) if fx.get("end") else n
-    if s1 - s0 < int(0.1 * sr):
+    if s1 - s0 < int(0.05 * sr):
         return np.zeros((n, 2), np.float32)
     seg = vocals[s0:s1].copy()
     if seg.shape[1] == 1:
@@ -135,8 +144,12 @@ def wet_track(vocals, sr, fx):
     out = np.zeros((n + sr * 4, 2), np.float32)
     out[s0:s0 + len(wet)] += wet[: len(out) - s0]
     out = out[:n]
-    # level: match the dry vocal's loudness in the range, then apply amount (dB)
+    # level: match the dry vocal's loudness in the range, then apply amount (dB). Measure the wet
+    # over its own audible part, not just [s0, s1]: an echo on a 0.2 s word starts after the word
+    # ends, and measuring inside the word made it look silent and boosted it ~20 dB.
     dry_rms = np.sqrt(np.mean(seg ** 2)) + 1e-9
-    wet_rms = np.sqrt(np.mean(out[s0:s1] ** 2)) + 1e-9
+    w_all = out[s0:]
+    loud = np.abs(w_all).max(1) > 1e-4
+    wet_rms = np.sqrt(np.mean(w_all[loud] ** 2)) + 1e-9 if loud.any() else 1e-9
     gain = (dry_rms / wet_rms) * 10 ** (fx.get("amount", -8.0) / 20)
     return (out * gain).astype(np.float32)

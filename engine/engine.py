@@ -657,14 +657,16 @@ def _compose(spec, out_wav):
                 nxt = os.path.join(work, f"stem{abs(hash(fx['path'])) % 10 ** 6}.wav")
                 _mix_add(cur, fx["path"], fx.get("offset", 0.0), fx.get("amount", -6.0), nxt, work)
                 cur = nxt
-                regions.append((fx.get("offset", 0.0), fx.get("offset", 0.0) + _duration(fx["path"]), "fx"))
+                spots = fx.get("ranges") or [(fx.get("offset", 0.0), fx.get("offset", 0.0) + _duration(fx["path"]))]
+                regions += [(a_, b_ + 0.3, "fx") for a_, b_ in spots]
         fx_list = [f for f in fx_list if f["kind"] != "stem"]
         for fx in fx_list:
             w = vocalfx.wet_track(v, vsr, fx)
             wet = w if wet is None else wet + w
             tail = 3.5 if fx["kind"] in ("reverb", "echo") else 0.2
             # tagged "fx": audio effects already sound natural, so bake doesn't AI-blend them
-            regions.append((fx.get("start", 0.0), (fx.get("end") or len(v) / vsr) + tail, "fx"))
+            for a_, b_ in fx.get("ranges") or [(fx.get("start", 0.0), fx.get("end") or len(v) / vsr)]:
+                regions.append((a_, b_ + tail, "fx"))
         if wet is not None:
             wet_path = os.path.join(work, "vocal_fx.wav")
             _wav_write(wet_path, wet, vsr)
@@ -768,6 +770,56 @@ def bake_cmd(args):
     return 0
 
 
+def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, work, progress):
+    """Generate AI backing vocals for region [r0, r1] inside window [w0, w1] of `src` (48 kHz);
+    returns (vocals stem for [r0, r1] at 48 kHz, peak bytes) or (None, msg)."""
+    import align
+    win = os.path.join(work, f"window{int(w0 * 1000)}.wav")
+    _ff("-i", src, "-af", f"atrim=start_sample={int(w0 * 48000)}:end_sample={int(w1 * 48000)}", "-c:a", "pcm_s16le", win)
+    req = {"synth_model": "acestep-v15-base-Q8_0.gguf", "task_type": "lego", "track": "backing_vocals",
+           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", style) if x),
+           "lyrics": lyrics or "[Instrumental]",
+           "repainting_start": round(r0 - w0, 3), "repainting_end": round(r1 - w0, 3),
+           "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,
+           "seed": seed, "output_format": "wav16"}
+    for k in ("bpm", "keyscale", "timesignature"):
+        if plan.get(k):
+            req[k] = plan[k]
+    sub = os.path.join(work, f"gen{int(w0 * 1000)}")
+    os.makedirs(sub, exist_ok=True)
+    req_path = os.path.join(sub, "request.json")
+    json.dump(req, open(req_path, "w"), indent=1)
+    g = Guarded(limit_gb)
+
+    def on_line(line):
+        m = re.search(r"\[DiT\] Step (\d+)/(\d+)", line)
+        if m:
+            progress(int(m.group(1)) / int(m.group(2)))
+
+    log = open(os.path.join(sub, "engine.log"), "w")
+    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
+               on_line, log=log)
+    log.close()
+    gen = os.path.join(sub, "request0.wav")
+    if g.killed_for_memory or rc or not os.path.exists(gen):
+        return None, ("Stopped: over the memory limit." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
+    zone = os.path.join(sub, "zone.wav")
+    _ff("-i", gen, "-af", f"atrim=start={r0 - w0:.3f}:end={r1 - w0:.3f}", "-c:a", "pcm_s16le", zone)
+    stems = align.separate(zone, os.path.join(sub, "stems"))
+    v, _ = _wav_read(_to_sr(stems["vocals"], 48000, sub))
+    return v, g.peak
+
+
+def _lyrics_between(timing, a, b):
+    if not timing:
+        return ""
+    seen = []
+    for w in timing.get("words", []):
+        if w["end"] > a and w["start"] < b and w["line"] not in seen:
+            seen.append(w["line"])
+    return "\n".join(timing["lines"][l] for l in seen)
+
+
 def harmonize_cmd(args):
     """AI backing-vocal harmonies for [start, end]: the base model's lego mode generates a
     backing_vocals layer over a window around the range (it returns a re-generated section, not a
@@ -777,6 +829,8 @@ def harmonize_cmd(args):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
     work = tempfile.mkdtemp(prefix="harm-", dir=os.path.dirname(args.out) or ".")
     src = _to_sr(args.take, 48000, work)
+    if args.words:
+        return _harmonize_words(args, src, work, t_start)
     total = _duration(src)
     w0, w1 = max(0.0, args.start - BLEND_PAD), min(total, args.end + BLEND_PAD)
     win = os.path.join(work, "window.wav")
@@ -836,6 +890,77 @@ def bassnote_cmd(args):
     r = sounds.bass_note(src, args.at, args.window)
     print(json.dumps(r or {"error": "no clear bass note there"}))
     return 0 if r else 1
+
+
+def _harmonize_words(args, src, work, t_start):
+    """AI backing vocals on single words (e.g. every "shit"): the model only sings backing vocals
+    when it has ~10 s of context, so it sings over a >=10 s stretch around each group of nearby
+    words, and only a short slice on each word (plus a little tail) is kept. One full-length stem."""
+    words = sorted(tuple(w) for w in json.loads(args.words))
+    plan = json.load(open(args.plan)) if args.plan and os.path.exists(args.plan) else {}
+    timing = json.load(open(args.timing)) if args.timing and os.path.exists(args.timing) else None
+    total = _duration(src)
+    groups = []
+    for s_, e_ in words:
+        if groups and s_ - groups[-1][0][0] <= 8.0:
+            groups[-1].append((s_, e_))
+        else:
+            groups.append([(s_, e_)])
+    out = np.zeros((int(round(total * 48000)), 2), np.float32)
+    peak = 0
+    for gi, grp in enumerate(groups):
+        first, last = grp[0][0], grp[-1][1]
+        mid = (first + last) / 2
+        r0 = max(0.0, min(first - 1.5, mid - 5.0))
+        r1 = min(total, max(last + 1.5, r0 + 10.0))
+        r0 = max(0.0, min(r0, r1 - 10.0))
+        w0, w1 = max(0.0, r0 - BLEND_PAD), min(total, r1 + BLEND_PAD)
+
+        def prog(f, gi=gi):
+            frac = 0.05 + 0.9 * (gi + f) / len(groups)
+            emit(event="progress", stage="harmony", fraction=round(frac, 3), overall=round(frac, 3),
+                 message=f"Writing backing vocals ({gi + 1} of {len(groups)})")
+        prog(0.0)
+
+        def word_level(v):
+            lv = []
+            for s_, e_ in grp:
+                seg = v[max(0, int((s_ - r0) * 48000)):int((e_ + 0.2 - r0) * 48000)]
+                lv.append(20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-12) if len(seg) else -240)
+            return min(lv)
+
+        # the model sometimes decides not to sing in a spot: try other seeds (max 2 more)
+        v = None
+        for attempt in range(3):
+            got, pk = _harmonize_window(src, w0, w1, r0, r1, _lyrics_between(timing, r0, r1), plan, args.style,
+                                        args.seed + 101 * attempt, args.limit_gb, work, prog)
+            if got is None:
+                emit(event="error", message=pk)
+                return 1
+            peak = max(peak, pk)
+            if v is None or word_level(got) > word_level(v):
+                v = got
+            if word_level(v) > -40:
+                break
+            emit(event="progress", stage="harmony", fraction=round(0.05 + 0.9 * gi / len(groups), 3),
+                 overall=round(0.05 + 0.9 * gi / len(groups), 3), message=f"Trying again for a fuller take ({gi + 1} of {len(groups)})")
+        for s_, e_ in grp:  # keep just the word: start a hair early, let it ring a little
+            a = max(0, int((s_ - 0.03 - r0) * 48000))
+            b = min(len(v), int((e_ + 0.28 - r0) * 48000))
+            if b - a < 480:
+                continue
+            seg = v[a:b].copy()
+            fi, fo = min(len(seg) // 3, 960), min(len(seg) // 2, 3840)
+            seg[:fi] *= np.linspace(0, 1, fi)[:, None]
+            seg[-fo:] *= np.linspace(1, 0, fo)[:, None]
+            o = int(round((r0 * 48000))) + a
+            out[o:o + len(seg)] += seg[: len(out) - o]
+    _wav_write(args.out, out, 48000)
+    shutil.rmtree(work, ignore_errors=True)
+    emit(event="progress", stage="harmony", fraction=1, overall=1, message="Done")
+    emit(event="done", wav=args.out, offset=0.0, seconds=round(time.time() - t_start, 1),
+         peak_gb=round(peak / 1024 ** 3, 2), groups=len(groups))
+    return 0
 
 
 def check(_args):
@@ -927,8 +1052,10 @@ def main():
     bn.add_argument("--window", type=float, default=0.6)
     hz = sub.add_parser("harmonize", help="AI backing-vocal harmonies for a range (base model)")
     hz.add_argument("take")
-    hz.add_argument("--start", type=float, required=True)
-    hz.add_argument("--end", type=float, required=True)
+    hz.add_argument("--start", type=float, default=0.0)
+    hz.add_argument("--end", type=float, default=0.0)
+    hz.add_argument("--words", help='JSON [[start, end], ...]: backing vocals on just these words')
+    hz.add_argument("--timing", help="the take's .words.json (lyrics for each stretch)")
     hz.add_argument("--lyrics", help="text file with the lyric lines sung in the range")
     hz.add_argument("--plan")
     hz.add_argument("--style", default="")

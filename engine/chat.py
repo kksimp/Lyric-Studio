@@ -14,7 +14,8 @@ TOOLS = """You can use these actions (JSON objects). WHERE picks a moment, RANGE
 
 WHERE: {"here": true} (the playhead) | {"time": 76.4} | {"line": 24} (start of lyric line 24)
        | {"section": "Chorus", "occurrence": 2} (start of the 2nd chorus) | {"word": "Kankakee", "occurrence": 1}
-RANGE: {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 2} | {"here_seconds": 8}
+RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's sung; or a number for one time)
+       | {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 2} | {"here_seconds": 8}
        | {"time": [70.0, 80.0]} | {"whole_song": true} | {"from": WHERE, "to": WHERE}
          (e.g. {"from": {"time": 76.4}, "to": {"section": "Verse 2", "occurrence": 1}} = from 76.4 s until verse 2 starts)
 
@@ -28,7 +29,9 @@ RANGE: {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 
    fade_out_seconds fades the end. match_bass_at tunes an 808/kick/bassdrop to the bass note heard at that moment.
    A riser ends at WHERE (it builds into it). volume_db optional (default -6).
 2. {"type": "add_vocal_effect", "effect": E, "range": RANGE, "amount_db": A, "size": 0..1, "interval": I}
-   E: reverb, echo, double, backup (quick pitch copies), ai_harmonies (the AI sings real harmonies; slower)
+   E: reverb, echo, double, ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
+      backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones)
+   A word RANGE puts the effect on just that word (an echo then repeats only that word).
    size only for reverb; interval for backup: third-up, fifth-up, octave-up, third-down, octave-down.
 3. {"type": "stretch_word", "word": "rising", "line": 24, "seconds": 0.3}   (negative = shorter)
 4. {"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3, "move_seconds": 0.5}
@@ -61,6 +64,10 @@ EXAMPLES = [
       "actions": [{"type": "add_sound", "sound": "808", "pattern": "half",
                    "range": {"from": {"time": 76.4}, "to": {"section": "Verse 2", "occurrence": 1}},
                    "match_bass_at": {"time": 76.4}, "fade_out_seconds": 2.0, "volume_db": -4}]}),
+    ("every time I say damn, add a backup vocal or an echo repeating it in the background",
+     {"reply": "I'll have the AI sing a backing vocal on every \"damn\" and add an echo on just that word.",
+      "actions": [{"type": "add_vocal_effect", "effect": "ai_harmonies", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -6},
+                  {"type": "add_vocal_effect", "effect": "echo", "range": {"word": "damn", "occurrence": "all"}, "amount_db": -8}]}),
     ("make that drop louder",
      {"reply": "Turning the bass drop up 3 dB.",
       "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}),

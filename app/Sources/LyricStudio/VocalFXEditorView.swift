@@ -35,6 +35,14 @@ struct VocalFXEditorView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 9) {
+                    if let target = fx.target, let n = fx.ranges?.count {
+                        HStack {
+                            Text("On").frame(width: 70, alignment: .leading)
+                            Text("\(target) (\(n)×)").font(.callout.weight(.semibold))
+                            Spacer()
+                            Button("Use a time range instead") { fx.ranges = nil; fx.target = nil }.controlSize(.small)
+                        }
+                    } else {
                     HStack {
                         Text("From").frame(width: 70, alignment: .leading)
                         Slider(value: $fx.start, in: 0...max(duration, 1)) { _ in fx.end = max(fx.end, fx.start + 0.5) }
@@ -54,6 +62,7 @@ struct VocalFXEditorView: View {
                         Button("Whole song") { fx.start = 0; fx.end = duration }.controlSize(.small)
                         Spacer()
                         Text("\(String(format: "%.1f", fx.end - fx.start)) s").font(.caption).foregroundStyle(.secondary)
+                    }
                     }
                     Divider()
                     switch fx.kind {
@@ -89,7 +98,7 @@ struct VocalFXEditorView: View {
                                 Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.callout)
                                 Button("Make new ones") { generate() }.controlSize(.small)
                             } else {
-                                Button("Generate harmonies (about 1 min)") { generate() }
+                                Button(fx.ranges == nil ? "Generate harmonies (about 1 min)" : "Generate backing vocals (a few min)") { generate() }
                                     .buttonStyle(.borderedProminent).controlSize(.small)
                                 if fx.stemPath != nil { Text("Range changed: make them again").font(.caption).foregroundStyle(.orange) }
                             }
@@ -145,11 +154,13 @@ struct VocalFXEditorView: View {
         let range = (fx.start, fx.end)
         let j = harmonize(fx, out)
         job = j
+        let spots = fx.ranges
         j.onFinish = { j in
             guard j.error == nil else { return }
             fx.stemPath = out.path
             fx.stemStart = range.0
             fx.stemEnd = range.1
+            fx.stemRanges = spots
         }
     }
 

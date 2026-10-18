@@ -80,11 +80,24 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var stemPath: String?
     var stemStart: Double?
     var stemEnd: Double?
+    /// Just these spots (e.g. every time a word is sung) instead of start...end.
+    var ranges: [[Double]]?
+    /// "every “shit”" (what the spots are, for the layer list)
+    var target: String?
+    var stemRanges: [[Double]]?
 
     /// The generated harmonies still match the chosen range.
     var stemIsCurrent: Bool {
-        guard let p = stemPath, let a = stemStart, let b = stemEnd, FileManager.default.fileExists(atPath: p) else { return false }
+        guard let p = stemPath, FileManager.default.fileExists(atPath: p) else { return false }
+        if let ranges { return stemRanges == ranges }
+        guard let a = stemStart, let b = stemEnd else { return false }
         return abs(a - start) < 0.05 && abs(b - end) < 0.05
+    }
+
+    /// The stretches of song this effect covers.
+    var spans: [ClosedRange<Double>] {
+        if let ranges, !ranges.isEmpty { return ranges.compactMap { $0.count == 2 ? $0[0]...max($0[0], $0[1]) : nil } }
+        return [start...max(start, end)]
     }
 
     static let intervals: [(String, String)] = [("third-up", "3rd above"), ("fifth-up", "5th above"),
@@ -95,9 +108,12 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
 
     var engineSpec: [String: Any] {
         if kind == .aiBackup {
-            return ["kind": "stem", "path": stemPath ?? "", "offset": stemStart ?? start, "amount": amount]
+            var d: [String: Any] = ["kind": "stem", "path": stemPath ?? "", "offset": ranges != nil ? 0 : (stemStart ?? start), "amount": amount]
+            if let ranges { d["ranges"] = ranges }
+            return d
         }
         var d: [String: Any] = ["kind": kind.rawValue, "start": start, "end": end, "amount": amount]
+        if let ranges { d["ranges"] = ranges }
         switch kind {
         case .reverb: d["size"] = size
         case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm

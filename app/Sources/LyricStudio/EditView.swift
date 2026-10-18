@@ -206,11 +206,13 @@ struct EditView: View {
                         .onTapGesture { editingLayer = l }
                 }
                 ForEach(stack.vocalFX.filter(\.enabled)) { f in
-                    RoundedRectangle(cornerRadius: 3).fill(Color.teal.opacity(0.35))
-                        .frame(width: max(4, (f.end - f.start) * pps), height: 10)
-                        .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
-                        .offset(x: f.start * pps, y: 162)
-                        .onTapGesture { editingFX = f }
+                    ForEach(Array(f.spans.enumerated()), id: \.offset) { _, r in
+                        RoundedRectangle(cornerRadius: 3).fill(Color.teal.opacity(0.35))
+                            .frame(width: max(6, (r.upperBound - r.lowerBound) * pps), height: 10)
+                            .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                            .offset(x: r.lowerBound * pps, y: 162)
+                            .onTapGesture { editingFX = f }
+                    }
                 }
                 Waveform(peaks: peaks, step: peakStep, pps: pps)
                     .frame(width: width, height: 70).offset(y: 40)
@@ -296,6 +298,9 @@ struct EditView: View {
                 try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
                 var args = ["harmonize", take!.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
                             "--style", song.file.style, "--out", out.path]
+                if let ranges = fx.ranges, let d = try? JSONSerialization.data(withJSONObject: ranges), let js = String(data: d, encoding: .utf8) {
+                    args += ["--words", js, "--timing", WordTiming.url(for: take!).path]
+                }
                 if let plan = planURL { args += ["--plan", plan.path] }
                 j.run(args: args) { _ in }
                 return j
@@ -452,8 +457,22 @@ struct EditView: View {
         return nil
     }
 
+    /// RANGE {"word": "x", "occurrence": "all" | n}: the spots where that word is sung.
+    private func wordSpots(_ r: Any?) -> (spots: [[Double]], label: String)? {
+        guard let r = r as? [String: Any], let word = r["word"] as? String, let timing, let edits else { return nil }
+        let hits = timing.words.indices.filter { norm(timing.words[$0].word) == norm(word) }
+        guard !hits.isEmpty else { return nil }
+        let pick: [Int]
+        if let n = r["occurrence"] as? Int { pick = n >= 1 && n <= hits.count ? [hits[n - 1]] : [] } else { pick = hits }
+        guard !pick.isEmpty else { return nil }
+        let shown = timing.words[pick[0]].word.trimmingCharacters(in: .punctuationCharacters)
+        return (pick.map { [edits.spans[$0].start, edits.spans[$0].end] },
+                pick.count == 1 ? "“\(shown)” (\(time(edits.spans[pick[0]].start)))" : "every “\(shown)”")
+    }
+
     /// A stretch of the song from the AI's RANGE.
     private func rangeTimes(_ r: Any?) -> (Double, Double, String)? {
+        if let w = wordSpots(r), let a = w.spots.first?.first, let b = w.spots.last?.last { return (a, b, w.label) }
         let dur = player.duration > 0 ? player.duration : (timing?.duration ?? 0)
         guard let r = r as? [String: Any] else { return nil }
         if r["whole_song"] != nil { return (0, dur, "the whole song") }
@@ -520,6 +539,19 @@ struct EditView: View {
         switch a["type"] as? String {
         case "add_sound":
             guard let raw = a["sound"] as? String, let kind = SoundEditorView.Kind(rawValue: raw == "808" ? "808" : raw) else { return nil }
+            if let w = wordSpots(a["where"] ?? a["range"]), w.spots.count > 1 {   // e.g. a crash on every "shit"
+                let gain = (a["volume_db"] as? Double) ?? (SoundEditorView.Kind.drums.contains(kind) ? -6 : -4)
+                let layers = w.spots.map { sp -> SoundLayer in
+                    let at = (a["free_timing"] as? Bool) == true ? sp[0] : snap(sp[0], to: .sixteenth)
+                    return SoundLayer(kind: kind.rawValue, rhythm: "one", bars: 1, bpm: planBPM ?? 90, swing: 0, at: at,
+                                      pitch: kind.defaultPitch, length: kind.defaultLength, drop: kind.defaultSlide, punch: 0.5,
+                                      drive: kind.defaultDrive, gain: gain, describe: kind.describe)
+                }
+                return .init(text: "Add \(kind.title) on \(w.label) (\(layers.count)×)") {
+                    stack.sounds += layers
+                    autoMix(focus: layers.first?.at)
+                }
+            }
             let range = rangeTimes(a["range"])
             guard let (t, wdesc) = range.map({ ($0.0, "from \($0.2)") }) ?? whereTime(a["where"]) else { return nil }
             var pattern = a["pattern"] as? String ?? (range != nil ? "every-beat" : "one")
@@ -562,14 +594,20 @@ struct EditView: View {
                                                      "ai_harmonies": .aiBackup, "harmonies": .aiBackup]
             guard let kind = map[e] else { return nil }
             var fx = VocalFXLayer(kind: kind, start: s, end: t)
+            if let w = wordSpots(a["range"]) {
+                fx.ranges = w.spots
+                fx.target = w.label
+            }
+            let times = fx.ranges.map { " (\($0.count)×)" } ?? ""
             fx.bpm = planBPM ?? 90
             if let v = (a["amount_db"] as? Double) ?? (a["amount_db"] as? Int).map(Double.init) { fx.amount = v }
             if let v = a["size"] as? Double { fx.size = min(1, max(0, v)) }
             if let v = a["interval"] as? String, VocalFXLayer.intervals.contains(where: { $0.0 == v }) { fx.interval = v }
             if kind == .aiBackup {
-                return .init(text: "Have the AI sing harmonies on \(rdesc) (about a minute)") { generateHarmonies(fx) }
+                let mins = fx.ranges.map { max(1, Int((Double(Set($0.map { Int($0[0] / 8) }).count) * 1.2).rounded())) } ?? 1
+                return .init(text: "Have the AI sing backing vocals on \(rdesc)\(times) (about \(mins) min)") { generateHarmonies(fx) }
             }
-            return .init(text: "Add \(kind.title.lowercased()) on \(rdesc)") { stack.vocalFX.append(fx); autoMix(focus: s) }
+            return .init(text: "Add \(kind.title.lowercased()) on \(rdesc)\(times)") { stack.vocalFX.append(fx); autoMix(focus: s) }
         case "stretch_word":
             guard let word = a["word"] as? String, let timing, let edits else { return nil }
             let secs = (a["seconds"] as? Double) ?? (a["seconds"] as? Int).map(Double.init) ?? 0.2
@@ -658,6 +696,9 @@ struct EditView: View {
         try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
         var args = ["harmonize", take.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
                     "--style", song.file.style, "--out", out.path]
+        if let ranges = fx.ranges, let d = try? JSONSerialization.data(withJSONObject: ranges), let js = String(data: d, encoding: .utf8) {
+            args += ["--words", js, "--timing", WordTiming.url(for: take).path]
+        }
         if let plan = planURL { args += ["--plan", plan.path] }
         let j = RenderJob(mode: .final)
         job = j
@@ -672,6 +713,7 @@ struct EditView: View {
             fx.stemPath = out.path
             fx.stemStart = fx.start
             fx.stemEnd = fx.end
+            fx.stemRanges = fx.ranges
             stack.vocalFX.append(fx)
             chat.messages.append(.init(fromUser: false, text: "Harmonies added. Playing them now."))
             autoMix(focus: fx.start)
@@ -1153,7 +1195,9 @@ private struct LayersPanel: View {
                     }
                     ForEach($stack.vocalFX) { $f in
                         row(enabled: Binding(get: { f.enabled }, set: { v in f.enabled = v; onToggleFX(f) }),
-                            title: f.title, subtitle: "\(time(f.start))–\(time(f.end)) · \(String(format: "%.0f", f.amount)) dB",
+                            title: f.title,
+                            subtitle: (f.target.map { "on \($0) (\(f.ranges?.count ?? 0)×)" } ?? "\(time(f.start))–\(time(f.end))")
+                                + " · \(String(format: "%.0f", f.amount)) dB",
                             icon: "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },
                             onDelete: { stack.vocalFX.removeAll { $0.id == f.id } })
                     }
