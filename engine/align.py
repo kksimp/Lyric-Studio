@@ -34,6 +34,88 @@ def lyric_words(lyrics):
     return out, lines
 
 
+def adlib_groups(lines):
+    """[(line_index, [words])] for each (ad-lib) in each line, in order."""
+    out = []
+    for li, t in enumerate(lines):
+        for m in re.finditer(r"\(([^)]*)\)", t):
+            ws = [w for w in m.group(1).split() if norm(w)]
+            if ws:
+                out.append((li, ws))
+    return out
+
+
+def find_adlibs(lines, words, hyp, duration):
+    """Ad-libs are only kept when Whisper actually heard them: for each (ad-lib), look for its
+    words, in order, among what Whisper heard from its line's start until shortly after the next
+    line starts. Returns word dicts flagged adlib=True."""
+    line_start, line_end = {}, {}
+    for w in words:
+        line_start.setdefault(w["line"], w["start"])
+        line_end[w["line"]] = w["end"]
+    found = []
+    for li, ws in adlib_groups(lines):
+        if li not in line_start:
+            continue
+        nxt = min([line_start[l] for l in line_start if l > li] or [duration])
+        # ad-libs come after the main line's words (searching from the line start would match the
+        # main line itself, e.g. "took her to the O (I took her to the O)")
+        a, b = line_end[li] - 0.05, nxt + 1.0
+        cand = [(i, h) for i, h in enumerate(hyp) if a <= h[1] <= b]
+        if not cand:
+            continue
+        ref = [norm(w) for w in ws]
+        sm = difflib.SequenceMatcher(a=ref, b=[h[0] for _, h in cand], autojunk=False)
+        hits = {}
+        for blk in sm.get_matching_blocks():
+            for k in range(blk.size):
+                hits[blk.a + k] = cand[blk.b + k][1]
+        if len(hits) < max(1, int(0.6 * len(ref) + 0.5)):
+            continue                                  # not really heard: leave it out
+        for j, w in enumerate(ws):
+            if j in hits:
+                found.append(dict(line=li, index=j, word=w, start=round(hits[j][1], 3), end=round(hits[j][2], 3),
+                                  matched=True, adlib=True))
+    return found
+
+
+def remap_layers(take, old_words, new_words):
+    """Re-finding words changes word numbers (ad-libs are now in the list): move a take's word-edit
+    layers onto the new numbering by matching each word's line, text and time."""
+    lp = os.path.splitext(take)[0] + ".layers.json"
+    if not os.path.exists(lp) or not old_words:
+        return
+    st = json.load(open(lp))
+    def new_index(i):
+        if i is None or i >= len(old_words):
+            return None
+        o = old_words[i]
+        best, bd = None, 0.6
+        for k, w in enumerate(new_words):
+            if w.get("adlib") or w["line"] != o["line"] or norm(w["word"]) != norm(o["word"]):
+                continue
+            d = abs(w["start"] - o["start"])
+            if d < bd:
+                best, bd = k, d
+        return best
+    changed = False
+    for key in ("words", "hiddenWords"):
+        kept = []
+        for c in st.get(key) or []:
+            ni = new_index(c["i"])
+            if ni is None:
+                changed = True
+                continue
+            g = new_index(c.get("group", c["i"]))
+            c2 = dict(c, i=ni, group=g if g is not None else ni)
+            changed |= c2 != c
+            kept.append(c2)
+        if key in st:
+            st[key] = kept
+    if changed:
+        json.dump(st, open(lp, "w"))
+
+
 def separate(take, out_dir):
     stem_dir = os.path.join(out_dir, os.path.splitext(os.path.basename(take))[0])
     vocals = os.path.join(stem_dir, "vocals.wav")
@@ -165,7 +247,10 @@ def main():
     times, matched = align(ref, hyp, duration)
     words = [dict(line=l, index=j, word=w, start=round(s, 3), end=round(e, 3), matched=m)
              for (l, j, w), (s, e), m in zip(ref, times, matched)]
-    rate = sum(matched) / max(1, len(matched))
+    adlibs = find_adlibs(lines, words, hyp, duration)
+    words = sorted(words + adlibs, key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
+    old_words = json.load(open(a.out)).get("words") if os.path.exists(a.out) else None
+    rate = sum(matched) / max(1, len(matched))   # main lyric words only
     out = dict(words=words, lines=lines, match_rate=round(rate, 3), duration=round(duration, 3), stems=stems,
                take=os.path.abspath(a.take))
     json.dump(out, open(a.out, "w"), indent=1)
@@ -179,6 +264,8 @@ def main():
                 print(json.dumps({"event": "progress", "stage": "words", "overall": 0.95,
                                   "message": "Fine alignment failed; using rough timing"}), flush=True)
             break
+    # word numbers changed (ad-libs are in the list now): move existing word-edit layers over
+    remap_layers(a.take, old_words, json.load(open(a.out))["words"])
     print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words)}), flush=True)
 
 

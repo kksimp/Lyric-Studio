@@ -143,3 +143,20 @@ final class SongEffectTests: XCTestCase {
         XCTAssertNil(st.vocalFX.first?.delayMs)
     }
 }
+
+final class AdlibTests: XCTestCase {
+    func testStretchSkipsOverAdlibs() {
+        // word 1 is an ad-lib sung over words 0 and 2
+        let ws: [WordTiming.Word] = [
+            .init(line: 0, index: 0, word: "a", start: 1.0, end: 1.4, matched: true),
+            .init(line: 0, index: 0, word: "(yeah)", start: 1.2, end: 1.6, matched: true, adlib: true),
+            .init(line: 0, index: 1, word: "b", start: 1.4, end: 1.8, matched: true),
+            .init(line: 1, index: 0, word: "c", start: 3.0, end: 3.4, matched: true)]
+        let t = WordTiming(words: ws, lines: ["a b", "c"], match_rate: 1, duration: 10, stems: nil, take: "/tmp/x.wav")
+        var e = WordEdits(t)
+        XCTAssertTrue(e.setEnd(0, to: 1.6))
+        XCTAssertEqual(e.spans[1].start, 1.2, accuracy: 1e-9)   // the ad-lib stays put
+        XCTAssertEqual(e.spans[2].start, 1.6, accuracy: 1e-9)   // the next main word is pushed
+        XCTAssertEqual(e.spans[3].start, 3.0, accuracy: 1e-9)
+    }
+}

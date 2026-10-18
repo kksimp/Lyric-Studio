@@ -242,6 +242,7 @@ struct EditView: View {
                               isSelected: selected == i,
                               isChanged: edits.spans[i] != edits.original[i],
                               isGuess: !timing.words[i].matched,
+                              isAdlib: timing.words[i].isAdlib,
                               onTap: { select(i) },
                               onResize: { edge, t in resize(i, edge: edge, to: t) })
                 }
@@ -1423,7 +1424,8 @@ struct KaraokeLine: View {
         let (line, pause) = Self.focus(spans: spans, lines: timing.words.map(\.line), time: time, current: current, selected: selected)
         let idx = timing.words.indices.filter { timing.words[$0].line == line }
         let text = idx.reduce(Text("")) { acc, i in
-            let w = Text(timing.words[i].word + " ")
+            let ad = timing.words[i].isAdlib
+            let w = ad ? Text(timing.words[i].word + " ").italic() : Text(timing.words[i].word + " ")
             if i == current { return acc + w.foregroundColor(.accentColor).bold() }
             if i == selected && time == nil { return acc + w.underline() }
             let sung = current.map { i < $0 } ?? false
@@ -1466,6 +1468,7 @@ struct WordBlock: View {
     let isSelected: Bool
     let isChanged: Bool
     let isGuess: Bool
+    var isAdlib: Bool = false
     var onTap: () -> Void
     var onResize: (Edge, Double) -> Void
 
@@ -1485,8 +1488,8 @@ struct WordBlock: View {
                 handle(.end).frame(width: 7).frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .frame(width: w, height: 30)
-        .offset(x: span.start * pps, y: 118)
+        .frame(width: w, height: isAdlib ? 18 : 30)
+        .offset(x: span.start * pps, y: isAdlib ? 100 : 118)   // ad-libs ride just above the main line
         .onTapGesture(perform: onTap)
         .help("\(word): \(String(format: "%.2f", span.end - span.start)) s")
     }
@@ -1494,6 +1497,7 @@ struct WordBlock: View {
     private var fill: Color {
         if isCurrent { return .yellow.opacity(0.75) }
         if isChanged { return .orange.opacity(0.55) }
+        if isAdlib { return .purple.opacity(0.35) }
         return isGuess ? Color.gray.opacity(0.25) : Color.accentColor.opacity(0.28)
     }
 

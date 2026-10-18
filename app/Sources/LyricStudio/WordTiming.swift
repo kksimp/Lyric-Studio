@@ -10,6 +10,9 @@ struct WordTiming: Codable, Equatable {
         var start: Double
         var end: Double
         var matched: Bool
+        /// A (bracketed) ad-lib, only present when it was actually heard.
+        var adlib: Bool?
+        var isAdlib: Bool { adlib == true }
     }
 
     var words: [Word]
@@ -49,6 +52,8 @@ struct WordEdits: Equatable {
     let original: [Span]
     private(set) var spans: [Span]
     let duration: Double
+    /// Words a stretch never pushes (ad-libs: often sung over the main line).
+    let fixed: Set<Int>
 
     static let minWord = 0.08
     /// How far a lengthening may push later words before we say no (seconds of push left over
@@ -59,6 +64,7 @@ struct WordEdits: Equatable {
         original = timing.words.map { Span(start: $0.start, end: $0.end) }
         spans = original
         duration = timing.duration
+        fixed = Set(timing.words.indices.filter { timing.words[$0].isAdlib })
     }
 
     var changedIndices: [Int] {
@@ -76,14 +82,19 @@ struct WordEdits: Equatable {
         var s = spans
         s[i].end = max(newEnd, s[i].start + Self.minWord)
         // Each following word moves by however much the word before it now overlaps it;
-        // the first pause big enough ends the ripple.
+        // the first pause big enough ends the ripple. Ad-libs (fixed) are skipped over.
+        var prev = i
         var j = i + 1
+        var moved = 0
         while j < s.count {
-            let overlap = s[j - 1].end - s[j].start
+            if fixed.contains(j) { j += 1; continue }
+            let overlap = s[prev].end - s[j].start
             if overlap <= 1e-9 { break }
-            if j - i > Self.maxRippleWords { return false }
+            moved += 1
+            if moved > Self.maxRippleWords { return false }
             s[j].start += overlap
             s[j].end += overlap
+            prev = j
             j += 1
         }
         if let last = s.last, last.end > duration { return false }
@@ -95,7 +106,8 @@ struct WordEdits: Equatable {
     /// previous word.
     @discardableResult
     mutating func setStart(_ i: Int, to newStart: Double) -> Bool {
-        let floor = i > 0 ? spans[i - 1].end : 0
+        let before = (0..<i).last { !fixed.contains($0) }
+        let floor = before.map { spans[$0].end } ?? 0
         let start = min(max(newStart, floor), spans[i].end - Self.minWord)
         spans[i].start = start
         return true

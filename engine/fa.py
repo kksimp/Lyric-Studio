@@ -37,6 +37,8 @@ def main():
 
     by_line = {}
     for i, w in enumerate(words):
+        if w.get("adlib"):
+            continue          # ad-libs keep Whisper's timing (often sung over the main line)
         by_line.setdefault(w["line"], []).append(i)
     lines = sorted(by_line)
     aligned = 0
@@ -106,10 +108,12 @@ def main():
         f = words[idx[0]]
         if f["end"] - f["start"] > cap:
             f["start"] = round(f["end"] - cap, 3)
-    # order + minimum length
-    for i in range(1, len(words)):
-        if words[i]["start"] <= words[i - 1]["start"]:
-            words[i]["start"] = round(words[i - 1]["start"] + 0.03, 3)
+    # order + minimum length (main words only; then keep the list sorted by start)
+    main = [i for i, w in enumerate(words) if not w.get("adlib")]
+    for p_, i in zip(main, main[1:]):
+        if words[i]["start"] <= words[p_]["start"]:
+            words[i]["start"] = round(words[p_]["start"] + 0.03, 3)
+    words.sort(key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
     for w in words:
         w["end"] = max(w["end"], round(w["start"] + 0.05, 3))
     t["words"] = words
