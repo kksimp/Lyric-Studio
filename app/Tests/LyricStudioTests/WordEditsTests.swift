@@ -160,3 +160,18 @@ final class AdlibTests: XCTestCase {
         XCTAssertEqual(e.spans[3].start, 3.0, accuracy: 1e-9)
     }
 }
+
+final class OverlapTests: XCTestCase {
+    func testOriginallyOverlappingWordsDontRippleOnShorten() {
+        let ws: [WordTiming.Word] = [
+            .init(line: 0, index: 0, word: "a", start: 1.0, end: 1.5, matched: true),
+            .init(line: 0, index: 1, word: "b", start: 1.4, end: 1.8, matched: true)]
+        let t = WordTiming(words: ws, lines: ["a b"], match_rate: 1, duration: 10, stems: nil, take: "/tmp/x.wav")
+        var e = WordEdits(t)
+        XCTAssertTrue(e.setEnd(0, to: 1.45))
+        XCTAssertEqual(e.spans[1].start, 1.4, accuracy: 1e-9)
+        XCTAssertTrue(e.setEnd(0, to: 1.6))
+        XCTAssertEqual(e.spans[1].start, 1.5, accuracy: 1e-9)   // pushed by the extra 0.1 only
+        XCTAssertFalse(e.setEnd(5, to: 2))
+    }
+}

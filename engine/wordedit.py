@@ -71,31 +71,44 @@ def _stretch(seg, ratio, sr, tmp):
 
 
 def warp(vocals, sr, anchors):
-    """anchors: sorted [(old_t, new_t)] covering 0..end. Returns the warped vocal."""
+    """anchors: sorted [(old_t, new_t)] covering 0..end. Returns the warped vocal.
+
+    Every piece is written at its exact new position (round(new_t * sr)), so nothing drifts however
+    many joins there are. Joins crossfade the earlier piece's natural continuation (k source samples
+    past its end) into the next piece: where nothing was stretched that sums back to the source
+    exactly."""
     tmp = tempfile.mkdtemp()
-    pieces = []
+    k = int(JOIN * sr)
+    fade = np.linspace(0, 1, k, dtype=np.float32)[:, None]
+    total = int(round(anchors[-1][1] * sr))
+    out = np.zeros((total + k, vocals.shape[1]), np.float32)
+    pending = False   # the previous piece left a fading tail: fade this piece in under it
     for (o0, n0), (o1, n1) in zip(anchors, anchors[1:]):
         a, b = int(round(o0 * sr)), int(round(o1 * sr))
-        seg = vocals[a:b]
-        dur_old, dur_new = o1 - o0, n1 - n0
-        if dur_old <= 0 or len(seg) == 0:
-            if dur_new > 0:  # a gap opened from nothing: silence
-                pieces.append(np.zeros((int(round(dur_new * sr)), vocals.shape[1]), np.float32))
+        p0, p1 = int(round(n0 * sr)), int(round(n1 * sr))
+        want = p1 - p0
+        if want <= 0:
             continue
-        ratio = dur_new / dur_old
-        pieces.append(_stretch(seg, ratio, sr, tmp) if dur_new > 0 else seg[:0])
-    # join with tiny crossfades
-    k = int(JOIN * sr)
-    out = pieces[0] if pieces else vocals[:0]
-    for p in pieces[1:]:
-        if len(out) > k and len(p) > k:
-            fade = np.linspace(0, 1, k, dtype=np.float32)[:, None]
-            head = out[:-k]
-            mid = out[-k:] * (1 - fade) + p[:k] * fade
-            out = np.vstack([head, mid, p[k:]])
+        seg = vocals[a:b]
+        if len(seg) == 0:
+            piece = np.zeros((want, vocals.shape[1]), np.float32)   # a gap opened from nothing: silence
+        elif len(seg) == want:
+            piece = seg.copy()                                          # not stretched: copy exactly
         else:
-            out = np.vstack([out, p])
-    return out
+            piece = _stretch(seg, want / len(seg), sr, tmp)
+        if len(piece) < want:
+            piece = np.vstack([piece, np.zeros((want - len(piece), vocals.shape[1]), np.float32)])
+        piece = piece[:want]
+        if pending and want >= k:
+            piece[:k] *= fade
+        out[p0:p1] += piece
+        tail = vocals[b:b + k] if len(seg) else np.zeros((0, vocals.shape[1]), np.float32)
+        if len(tail) == k and want >= k:
+            out[p1:p1 + k] += tail * (1 - fade)
+            pending = True
+        else:
+            pending = False
+    return out[:total]
 
 
 def main():
@@ -112,7 +125,10 @@ def main():
     edits = {e["i"]: (float(e["start"]), float(e["end"])) for e in json.load(open(a.edits))}
     new = [edits.get(i, (w["start"], w["end"])) for i, w in enumerate(words)]
 
-    stems = t["stems"]
+    stems = t.get("stems")
+    if not stems or not os.path.exists(stems.get("vocals", "")):
+        import align
+        stems = align.separate(t["take"], os.path.join(os.path.dirname(t["take"]), ".stems"))
     vocals, sr = _read(stems["vocals"])
     total = len(vocals) / sr
 

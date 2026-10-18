@@ -79,7 +79,29 @@ The app resolves each action into a concrete step ("Add crash at the start of Ch
 vocalfx adds radio (telephone voice) and vocal_gain. Echo takes tempo divisions (16th … quarter) or `delay_ms`.
 `master <take> --out x.mp3 [--lufs -14]`: two-pass EBU R128 loudness normalization (true peak −1 dB) for streaming.
 
+## Release, album art, TikTok (`release.py`, `tiktok.py`)
+In the app: a take's "Export & release…" button.
+- `release export <take> --out x.wav [--bits 16|24] [--version main|clean|instrumental]`: streaming WAV,
+  44.1 kHz, −14 LUFS, true peak −1 dB (16-bit dithered; 24-bit counts as Hi-Res on Amuse).
+- `release release <take> --meta m.json --out-dir D [--cover c.jpg] [--clean] [--instrumental] [--lyric L]`:
+  an Amuse folder: master WAV, clean + instrumental WAVs, 3000×3000 sRGB Cover.jpg, Lyrics.txt (for
+  Musixmatch), release.json, and "Release info.txt" with the fields to type in and a checklist (explicit flag
+  from the swears heard, legal songwriter names, Apple credits, Amuse's AI rules).
+- Clean version: every sung swear (`PROFANE`) is removed from the vocal stem only (muted or `reverse`d); the beat stays.
+  Instrumental = mix − vocal stem.
+- `release art --prompt P --out cover.jpg [--letter ARTIST TITLE]`: FLUX.2 klein 4B (mflux, 4-bit, 4 steps,
+  `--low-ram`, under the guard) at 1024², Real-ESRGAN ×4, then 3000² sRGB JPG. About 2.5 min. The prompt asks for
+  no text (the model misspells it, and Amuse only allows exact artist/title text); `--letter` writes the exact
+  names on it and keeps a "(no text)" copy. `release prompt song.lyric` suggests a prompt (drops words stores reject
+  on covers).
+- `tiktok <take> --out-dir D [--count 3] [--clean] [--bg img | --prompt P] [--hook-text T]`: picks hooks
+  (each different chorus once, at its loudest, then the loudest other sections; 15–30 s), masters them, and draws
+  1080×1920 30 fps H.264 High/AAC videos: the background slowly zooms, the current line sits mid-screen (clear of
+  TikTok's UI), sung words white, the current word yellow, ad-libs in small italics. `--clean` mutes and stars swears.
+  Writes "Post captions.txt" too. About 35 s per 25 s video.
+
 Tests (run after changes):
+- `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).
 - `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
 - `tests/test_chat.py`: 10 typical requests, about 5 min.
 
@@ -97,4 +119,4 @@ Other rules: always pass `--vae-chunk 256 --vae-overlap 32`, because default til
 ## Files
 - `engine.py`: CLI. `guard.py`: memory guard (phys_footprint watchdog, default 7 GB). `lyric2req.py`: .lyric to request. `lyric_score.py`: Whisper lyric-match scoring (needs the `ACE-Step-1.5/.venv`).
 - `experiments/`: scripts from the 2026-10-17 tests. `gen.py` is the old Python/MPS pipeline; its checkpoints were deleted, so it won't run without re-downloading them.
-- Not in git: `models/`, `outputs/`, `acestep.cpp/` (rebuilt by setup.sh), `.venv-llm/`, `ACE-Step-1.5/`.
+- Not in git: `models/`, `outputs/`, `acestep.cpp/` (rebuilt by setup.sh), `.venv-llm/`, `.venv-img/`, `tools/`, `ACE-Step-1.5/`.

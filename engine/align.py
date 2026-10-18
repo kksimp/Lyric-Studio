@@ -119,10 +119,21 @@ def remap_layers(take, old_words, new_words):
 def separate(take, out_dir):
     stem_dir = os.path.join(out_dir, os.path.splitext(os.path.basename(take))[0])
     vocals = os.path.join(stem_dir, "vocals.wav")
-    if not os.path.exists(vocals):
+    # stale if the take was replaced after the stems were made (a re-saved take keeps its name)
+    if not os.path.exists(vocals) or os.path.getmtime(vocals) < os.path.getmtime(take):
+        import shutil, tempfile
         demucs = os.path.join(HERE, ".venv-llm", "bin", "demucs-mlx")
-        subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", out_dir, take],  # fixed seed: same stems every run
-                       check=True, capture_output=True)
+        os.makedirs(out_dir, exist_ok=True)
+        work = tempfile.mkdtemp(dir=out_dir, prefix=".sep-")   # separate aside, then swap in whole:
+        try:                                                    # a reader never sees half-written stems
+            subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take],  # fixed seed: same stems every run
+                           check=True, capture_output=True)
+            made = os.path.join(work, os.path.splitext(os.path.basename(take))[0])
+            if os.path.isdir(stem_dir):
+                shutil.rmtree(stem_dir)
+            os.replace(made, stem_dir)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     return {s: os.path.join(stem_dir, f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
 
 

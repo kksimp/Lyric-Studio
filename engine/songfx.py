@@ -130,5 +130,8 @@ def apply(mix, vocal, sr, effects):
     """mix, vocal: (n, 2) float32 at the same rate. Returns the changed mix."""
     total = np.zeros_like(mix)
     for fx in effects:
-        total += EFFECTS[fx["kind"]](mix, vocal, sr, fx)
+        # "ranges": the same effect on several short spots (e.g. every time a word is sung)
+        for r in fx.get("ranges") or [None]:
+            one = dict(fx, start=r[0], end=r[1]) if r else fx
+            total += EFFECTS[fx["kind"]](mix, vocal, sr, one)
     return mix + total

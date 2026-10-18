@@ -25,6 +25,7 @@ enum Engine {
             p.standardOutput = out
             p.standardError = FileHandle.nullDevice
             p.terminationHandler = { proc in
+                Engine.forget(proc)
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 let last = data.split(separator: 0x0A).last.map { Data($0) } ?? Data()
                 let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any]
@@ -35,8 +36,19 @@ enum Engine {
                     cont.resume(throwing: EngineError.failed(msg))
                 }
             }
-            do { try p.run() } catch { cont.resume(throwing: error) }
+            do { try p.run(); Engine.remember(p) } catch { cont.resume(throwing: error) }
         }
+    }
+
+    // Every engine process the app started, so quitting the app stops them (a model left running
+    // would hold ~5 GB with nobody watching it).
+    private static let liveLock = NSLock()
+    nonisolated(unsafe) private static var live: [ObjectIdentifier: Process] = [:]
+    static func remember(_ p: Process) { liveLock.lock(); live[ObjectIdentifier(p)] = p; liveLock.unlock() }
+    static func forget(_ p: Process) { liveLock.lock(); live[ObjectIdentifier(p)] = nil; liveLock.unlock() }
+    static func stopAll() {
+        liveLock.lock(); let ps = Array(live.values); liveLock.unlock()
+        for p in ps where p.isRunning { p.terminate() }
     }
 
     static func process(_ args: [String]) -> Process {
@@ -189,6 +201,10 @@ final class RenderJob {
     var error: String?
     var isRunning = true
     let started = Date()
+    /// The engine's whole "done" line (checklists, video lists…).
+    @ObservationIgnored var result: [String: Any] = [:]
+    /// false: no big model (ffmpeg work), so it doesn't wait for or block the AI.
+    var heavy = true
 
     private var process: Process?
     /// Called once when the job ends (in addition to the run/start completion).
@@ -203,11 +219,25 @@ final class RenderJob {
     }
 
     /// Run any streaming engine command (render, blend). Waits its turn: one model job at a time.
+    /// The job keeps itself alive until its process ends (views that started it may go away), and
+    /// the gate is always released, even if nobody is watching any more.
     @MainActor
     func run(args: [String], onDone: @escaping @MainActor (RenderJob) -> Void) {
-        message = HeavyJob.busy ? "Waiting for the AI to finish…" : "Starting…"
+        message = heavy && HeavyJob.busy ? "Waiting for the AI to finish…" : "Starting…"
+        guard heavy else {
+            launch(args: args, onDone: onDone)
+            return
+        }
         Task { @MainActor in
             await HeavyJob.acquire()
+            if cancelled {   // cancelled while waiting its turn: never start
+                HeavyJob.release()
+                isRunning = false
+                error = "Cancelled."
+                onDone(self)
+                onFinish?(self)
+                return
+            }
             launch(args: args) { job in
                 HeavyJob.release()
                 onDone(job)
@@ -222,12 +252,14 @@ final class RenderJob {
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
-        let lines = LineSplitter { [weak self] obj in DispatchQueue.main.async { self?.handle(obj) } }
+        let lines = LineSplitter { obj in DispatchQueue.main.async { self.handle(obj) } }
         pipe.fileHandleForReading.readabilityHandler = { h in lines.feed(h.availableData) }
-        p.terminationHandler = { [weak self] proc in
+        p.terminationHandler = { proc in
             pipe.fileHandleForReading.readabilityHandler = nil
+            // the last lines ("done") may still be in the pipe when the process ends
+            lines.feed(pipe.fileHandleForReading.readDataToEndOfFile())
+            Engine.forget(proc)
             DispatchQueue.main.async {
-                guard let self else { return }
                 self.isRunning = false
                 if self.finishedFile == nil && self.error == nil {
                     self.error = proc.terminationReason == .uncaughtSignal || proc.terminationStatus == 130
@@ -235,11 +267,14 @@ final class RenderJob {
                 }
                 onDone(self)
                 self.onFinish?(self)
+                self.process = nil
             }
         }
         do {
             try p.run()
             process = p
+            Engine.remember(p)
+            if cancelled { p.terminate() }
         } catch {
             self.error = "Couldn't start the engine: \(error.localizedDescription)"
             isRunning = false
@@ -247,7 +282,10 @@ final class RenderJob {
         }
     }
 
+    private var cancelled = false
+
     func cancel() {
+        cancelled = true
         process?.terminate()
     }
 
@@ -265,7 +303,9 @@ final class RenderJob {
             overall = 1
             message = "Done"
             let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String) ?? (obj["timing"] as? String)
+                ?? (obj["folder"] as? String) ?? (obj["file"] as? String)
             finishedFile = path.map { URL(fileURLWithPath: $0) }
+            result = obj
         case "error":
             error = obj["message"] as? String ?? "Something went wrong."
         default: break

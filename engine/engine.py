@@ -6,6 +6,8 @@
   engine.py check                             (are binaries/models in place?)
   engine.py words <take> --lyrics L --stems-dir D --out T.json   (when is each word sung; align.py)
   engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
+  engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
+  engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
 
 `render` prints one JSON object per line on stdout, e.g.
   {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "Writing the song plan"}
@@ -53,6 +55,15 @@ def find_ffmpeg():
     return None
 
 
+ACTIVE = set()   # running Guarded children: stopped with us when the app cancels
+
+
+def _on_term(*_):
+    for g in list(ACTIVE):
+        g.terminate()
+    sys.exit(130)
+
+
 class Guarded:
     """Run a command under the memory guard, feeding each stderr/stdout line to on_line."""
 
@@ -65,6 +76,7 @@ class Guarded:
     def run(self, cmd, on_line, env=None, log=None):
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      env=env, bufsize=1, text=True, errors="replace")
+        ACTIVE.add(self)
         stop = threading.Event()
 
         def watch():
@@ -88,6 +100,7 @@ class Guarded:
                 log.write(line)
             on_line(line.rstrip("\n"))
         rc = self.proc.wait()
+        ACTIVE.discard(self)
         stop.set()
         t.join(1)
         return rc
@@ -104,7 +117,7 @@ def render(args):
     work = tempfile.mkdtemp(prefix="render-", dir=args.out)
     t_start = time.time()
     g = Guarded(args.limit_gb)
-    signal.signal(signal.SIGTERM, lambda *_: (g.terminate(), sys.exit(130)))
+    signal.signal(signal.SIGTERM, _on_term)
     log = open(os.path.join(work, "engine.log"), "w")
 
     base = {"plan": 0.0, "music": w["plan"], "decode": w["plan"] + w["music"],
@@ -467,6 +480,13 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
         shutil.rmtree(work, ignore_errors=True)
         return False, "The change is too close to the edge of the song to blend.", 0
     W0, W1 = int(round(w0 * sr)), int(round(w1 * sr))
+    # too close to an edge to crossfade there: take the window to the edge (else the splice would
+    # drop the song's head or tail and shift everything after it)
+    CFn = int(round(CROSSFADE * sr))
+    if W0 <= CFn:
+        W0 = 0
+    if W1 >= total_n - CFn:
+        W1 = total_n
     w0, w1 = W0 / sr, W1 / sr
     log = open(os.path.join(work, "engine.log"), "w")
     win = os.path.join(work, "window.wav")
@@ -530,7 +550,7 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
 def blend_cmd(args):
     """Re-render [sound - pad, sound + pad] of a layered take with the AI and splice it back."""
     t_start = time.time()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGTERM, _on_term)
     out_wav = os.path.join(args.out, args.name + ".wav")
     ok, info, peak = _blend_window(
         args.layered, args.start, args.end, args.strength, args.plan, args.style, args.describe, out_wav,
@@ -658,7 +678,7 @@ def _compose(spec, out_wav):
                 _mix_add(cur, fx["path"], fx.get("offset", 0.0), fx.get("amount", -6.0), nxt, work)
                 cur = nxt
                 spots = fx.get("ranges") or [(fx.get("offset", 0.0), fx.get("offset", 0.0) + _duration(fx["path"]))]
-                regions += [(a_, b_ + 0.3, "fx") for a_, b_ in spots]
+                regions += [(r_[0], r_[1] + 0.3, "fx") for r_ in spots]
         fx_list = [f for f in fx_list if f["kind"] != "stem"]
         for fx in fx_list:
             w = vocalfx.wet_track(v, vsr, fx)
@@ -716,7 +736,8 @@ def _compose(spec, out_wav):
         _wav_write(nxt, mixed, msr)
         cur = nxt
         for f in song_list:
-            regions.append((f.get("start", 0.0), f.get("end", len(mix) / msr), "fx"))
+            for r_ in f.get("ranges") or [(f.get("start", 0.0), f.get("end", len(mix) / msr))]:
+                regions.append((r_[0], r_[1], "fx"))
     shutil.move(cur, out_wav)
     shutil.rmtree(work, ignore_errors=True)
     return regions
@@ -745,7 +766,7 @@ def compose_cmd(args):
 
 def bake_cmd(args):
     t_start = time.time()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGTERM, _on_term)
     spec = json.load(open(args.spec))
     os.makedirs(args.out, exist_ok=True)
     emit(event="progress", stage="bake", fraction=0.01, overall=0.01, message="Building the mix")
@@ -802,8 +823,7 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
     for k in ("bpm", "keyscale", "timesignature"):
         if plan.get(k):
             req[k] = plan[k]
-    sub = os.path.join(work, f"gen{int(w0 * 1000)}")
-    os.makedirs(sub, exist_ok=True)
+    sub = tempfile.mkdtemp(prefix=f"gen{int(w0 * 1000)}-", dir=work)   # fresh per attempt: no cached stems
     req_path = os.path.join(sub, "request.json")
     json.dump(req, open(req_path, "w"), indent=1)
     g = Guarded(limit_gb)
@@ -843,7 +863,7 @@ def harmonize_cmd(args):
     clean stem), Demucs keeps only its vocals, and the result is saved as a stem placed at --start."""
     import align
     t_start = time.time()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGTERM, _on_term)
     work = tempfile.mkdtemp(prefix="harm-", dir=os.path.dirname(args.out) or ".")
     src = _to_sr(args.take, 48000, work)
     if args.words:
@@ -941,7 +961,8 @@ def _harmonize_words(args, src, work, t_start):
     timing = json.load(open(args.timing)) if args.timing and os.path.exists(args.timing) else None
     total = _duration(src)
     groups = []
-    for s_, e_ in words:
+    for w_ in words:
+        s_, e_ = w_[0], w_[1]
         if groups and s_ - groups[-1][0][0] <= 8.0:
             groups[-1].append((s_, e_))
         else:
@@ -1037,8 +1058,8 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
         import chat
         return chat.main() or 0
-    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit"):
-        mod = __import__("align" if sys.argv[1] == "words" else "wordedit")
+    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok"):
+        mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok"}[sys.argv[1]])
         sys.argv = [sys.argv[0]] + sys.argv[2:]
         return mod.main() or 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

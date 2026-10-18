@@ -41,8 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         urls.filter { $0.pathExtension == "lyric" }.forEach(Library.shared.open)
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // previews and mixes from earlier runs (~37 MB each) live in the temp folder: clear them
+        let tmp = FileManager.default.temporaryDirectory
+        let old = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
+        for u in old where u.lastPathComponent.hasPrefix("LyricStudio-") { try? FileManager.default.removeItem(at: u) }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Library.shared.saveAll()
+        Engine.stopAll()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

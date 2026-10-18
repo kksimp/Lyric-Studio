@@ -834,6 +834,14 @@ struct EditView: View {
             fx.stemStart = fx.start
             fx.stemEnd = fx.end
             fx.stemRanges = fx.ranges
+            guard self.take == take else {
+                // you moved to another take while it ran: the harmonies belong to the one they were made for
+                var other = LayerStack.load(for: take)
+                other.vocalFX.append(fx)
+                other.save(for: take)
+                chat.messages.append(.init(fromUser: false, text: "Harmonies added to “\(take.deletingPathExtension().lastPathComponent)”."))
+                return
+            }
             stack.vocalFX.append(fx)
             chat.messages.append(.init(fromUser: false, text: "Harmonies added. Playing them now."))
             autoMix(focus: fx.start)
@@ -863,7 +871,8 @@ struct EditView: View {
     private var planBPM: Double? {
         guard let p = planURL, let d = try? Data(contentsOf: p),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
-        return (o["bpm"] as? Double) ?? (o["bpm"] as? Int).map(Double.init)
+        let bpm = (o["bpm"] as? Double) ?? (o["bpm"] as? Int).map(Double.init)
+        return (bpm ?? 0) > 0 ? bpm : nil   // 0 = "planner chose": treat as unknown, never divide by it
     }
 
     /// Mix the take + visible layers + `fx` (replacing its old version), no AI.
@@ -1088,12 +1097,15 @@ struct EditView: View {
         preview = nil
         selected = nil
         loadedTake = nil
+        chat.proposal = []   // a plan made for another take would point at the wrong words
         guard let take else { timing = nil; edits = nil; stack = LayerStack(); return }
         stack = LayerStack.load(for: take)
         history.removeAll()
         future.removeAll()
         if let t = WordTiming.load(for: take) {
             timing = t
+            // word changes left from an older word list (re-run, replaced take) can't point past it
+            stack.words.removeAll { $0.i >= t.words.count || ($0.group ?? 0) >= t.words.count }
             var e = WordEdits(t)
             e.apply(stack.words)
             edits = e
@@ -1236,11 +1248,25 @@ struct EditView: View {
         if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url)) }
     }
 
+    /// `name`, or "name 2", "name 3"… so a new take never replaces an earlier one (or inherits its
+    /// layers, word timing or vocal split).
+    static func freeName(_ name: String, in folder: URL) -> String {
+        let fm = FileManager.default
+        let have = Set((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+        let stems = Set((try? fm.contentsOfDirectory(atPath: folder.appendingPathComponent(".stems").path)) ?? [])
+        func taken(_ n: String) -> Bool { stems.contains(n) || have.contains { $0.hasPrefix(n + ".") } }
+        if !taken(name) { return name }
+        var k = 2
+        while taken("\(name) \(k)") { k += 1 }
+        return "\(name) \(k)"
+    }
+
     private func save(bake: Bool, quality: String = "best") async {
         guard let take else { return }
         let folder = library.rendersFolder(for: song)
         let base = take.deletingPathExtension().lastPathComponent
-        let name = base + " + layers" + (bake ? (quality == "best" ? " (AI blend, best)" : " (AI blend)") : "")
+        let name = Self.freeName(base + " + layers" + (bake ? (quality == "best" ? " (AI blend, best)" : " (AI blend)") : ""),
+                                 in: folder)
         let spec: URL
         do { spec = try specFile() } catch { note = error.localizedDescription; return }
 
@@ -1248,7 +1274,6 @@ struct EditView: View {
             busy = "Saving…"
             defer { busy = nil }
             let dest = folder.appendingPathComponent(name + ".wav")
-            try? FileManager.default.removeItem(at: dest)
             do {
                 _ = try await Engine.quick(["compose", spec.path, "--out", dest.path])
                 if let plan = planURL { try? FileManager.default.copyItem(at: plan, to: folder.appendingPathComponent(name + ".plan.json")) }

@@ -79,6 +79,7 @@ struct WordEdits: Equatable {
     /// leaves a pause after the word. Returns false (and changes nothing) if it can't fit.
     @discardableResult
     mutating func setEnd(_ i: Int, to newEnd: Double) -> Bool {
+        guard spans.indices.contains(i) else { return false }
         var s = spans
         s[i].end = max(newEnd, s[i].start + Self.minWord)
         // Each following word moves by however much the word before it now overlaps it;
@@ -88,7 +89,10 @@ struct WordEdits: Equatable {
         var moved = 0
         while j < s.count {
             if fixed.contains(j) { j += 1; continue }
-            let overlap = s[prev].end - s[j].start
+            // words the singer already ran together (overlapping in the original) may keep that
+            // overlap: only the extra overlap the edit made pushes the next word
+            let allowed = max(0, original[prev].end - original[j].start)
+            let overlap = s[prev].end - s[j].start - allowed
             if overlap <= 1e-9 { break }
             moved += 1
             if moved > Self.maxRippleWords { return false }
@@ -106,8 +110,9 @@ struct WordEdits: Equatable {
     /// previous word.
     @discardableResult
     mutating func setStart(_ i: Int, to newStart: Double) -> Bool {
+        guard spans.indices.contains(i) else { return false }
         let before = (0..<i).last { !fixed.contains($0) }
-        let floor = before.map { spans[$0].end } ?? 0
+        let floor = before.map { spans[$0].end - max(0, original[$0].end - original[i].start) } ?? 0
         let start = min(max(newStart, floor), spans[i].end - Self.minWord)
         spans[i].start = start
         return true

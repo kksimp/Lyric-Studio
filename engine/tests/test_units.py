@@ -1,0 +1,57 @@
+"""Fast unit checks (no models, synthetic audio). Run: .venv-llm/bin/python tests/test_units.py"""
+import json, os, sys, tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+import engine, release, songfx, wordedit  # noqa: E402
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print(("PASS " if ok else "FAIL ") + name + ("  " + detail if detail else ""), flush=True)
+
+
+sr = 44100
+rng = np.random.default_rng(0)
+v = (rng.standard_normal((sr * 60, 2)) * 0.1).astype(np.float32)
+
+# warp: many joins must not drift (it lost 12 ms per join and ran ~7 s early by 1:16)
+anch = [(0.0, 0.0)] + [(t, t) for t in np.arange(0.3, 59.7, 0.05)] + [(60.0, 60.0)]
+w = wordedit.warp(v, sr, anch)
+check("warp: identity keeps length", len(w) == len(v), f"{len(w)} vs {len(v)}")
+check("warp: identity is the same audio", float(np.abs(w - v).max()) < 1e-6)
+anch = [(0, 0), (10, 10), (10.5, 11.0), (20, 20.5), (25, 25), (60, 60)]
+w = wordedit.warp(v, sr, anch)
+check("warp: audio before an edit untouched", float(np.abs(w[:9 * sr] - v[:9 * sr]).max()) == 0)
+check("warp: audio after an edit back in place", float(np.abs(w[30 * sr:59 * sr] - v[30 * sr:59 * sr]).max()) == 0)
+
+# song effects on several word spots only touch those spots
+mix = (rng.standard_normal((sr * 20, 2)) * 0.1).astype(np.float32)
+voc = np.zeros_like(mix)
+out = songfx.apply(mix, voc, sr, [{"kind": "beat_mute", "start": 2, "end": 15, "ranges": [[2, 2.5], [14, 14.5]]}])
+check("song FX ranges: between spots untouched", float(np.abs(out[4 * sr:13 * sr] - mix[4 * sr:13 * sr]).max()) == 0)
+check("song FX ranges: spots changed", float(np.abs(out[int(2.1 * sr):int(2.4 * sr)]).max()) < 0.01)
+
+# merging AI-blend regions
+check("merge regions", engine._merge_regions([(1, 2), (3, 4), (40, 41)]) == [(1, 4), (40, 41)])
+
+# swears for the clean version
+check("swears found", all(release.is_profane(x) for x in ["shit,", "Bitch", "motherfucker", "ho", "hoes"]))
+check("clean words left alone", not any(release.is_profane(x) for x in ["hold", "Hollywood", "show", "damn", "shot"]))
+
+# export: 44.1 kHz, 16-bit, -14 LUFS
+tmp = tempfile.mkdtemp()
+src = os.path.join(tmp, "take.wav")
+t = np.arange(sr * 30) / sr
+tone = (0.3 * np.sin(2 * np.pi * 220 * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 0.5 * t)))[:, None].repeat(2, 1)
+release._write(src, tone.astype(np.float32), 48000 if False else sr, 24)
+r = release.export(src, os.path.join(tmp, "out.wav"), bits=16)
+check("export: format", r["sample_rate"] == 44100 and r["bits"] == 16 and r["channels"] == 2, json.dumps(r)[:120])
+check("export: loudness", abs(r["lufs"] + 14) < 1.0 and r["true_peak"] <= -0.9, f"{r['lufs']} LUFS, {r['true_peak']} dBTP")
+
+print(f"\n{sum(results)}/{len(results)} passed")
+sys.exit(0 if all(results) else 1)

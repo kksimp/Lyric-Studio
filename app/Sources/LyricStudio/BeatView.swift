@@ -13,6 +13,7 @@ struct BeatView: View {
     @State private var renders: [URL] = []
     @State private var player = Player()
     @State private var soundTake: URL?
+    @State private var exportTake: URL?
 
     static let defaultStyle = "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic"
 
@@ -60,7 +61,8 @@ struct BeatView: View {
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 List(renders, id: \.self) { url in
-                    RenderRow(url: url, player: player, addSound: { soundTake = url }, editWords: { player.stop(); onEdit(url) })
+                    RenderRow(url: url, player: player, addSound: { soundTake = url }, editWords: { player.stop(); onEdit(url) },
+                              exportTake: { exportTake = url })
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                             Divider()
@@ -96,6 +98,9 @@ struct BeatView: View {
             if t > 0, let first = renders.first { player.play(first, from: t); player.pause() }
         }
         .onDisappear { player.stop() }
+        .sheet(item: $exportTake) { url in
+            ExportView(take: url, song: song, folder: library.rendersFolder(for: song))
+        }
         .sheet(item: $soundTake) { url in
             SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style,
                             onSaved: { _ in loadRenders() },
@@ -174,6 +179,7 @@ private struct RenderRow: View {
     let player: Player
     var addSound: () -> Void
     var editWords: () -> Void
+    var exportTake: () -> Void
 
     var body: some View {
         HStack {
@@ -188,45 +194,13 @@ private struct RenderRow: View {
                 .help("Word timeline and layers: stretch words, add and switch sounds, bake")
             Button("Add sound…", action: addSound).controlSize(.small)
                 .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
-            Menu("Export") {
-                Button("As is…") { export() }
-                Button("For streaming (−14 LUFS, MP3 320)…") { exportForStreaming() }
-            }
-            .controlSize(.small).fixedSize()
+            Button("Export & release…", action: exportTake).controlSize(.small)
+                .help("Streaming-ready WAV, a release folder for Amuse, album art and TikTok hooks")
             Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
                 .buttonStyle(.borderless).help("Show in Finder")
         }
     }
 
-    /// Loudness-matched for Spotify / Apple Music / YouTube (-14 LUFS, true peak -1 dB).
-    private func exportForStreaming() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + " (streaming).mp3"
-        panel.allowedContentTypes = [.mp3]
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        Task { @MainActor in
-            do {
-                let r = try await Engine.quick(["master", url.path, "--out", dest.path])
-                if let after = r["lufs_after"] as? Double {
-                    let a = NSAlert()
-                    a.messageText = "Exported for streaming"
-                    a.informativeText = String(format: "Loudness %.1f LUFS (target −14). Saved to %@.", after, dest.lastPathComponent)
-                    a.runModal()
-                }
-            } catch {
-                let a = NSAlert(); a.messageText = "Export failed"; a.informativeText = error.localizedDescription; a.runModal()
-            }
-        }
-    }
-
-    private func export() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = url.lastPathComponent
-        panel.allowedContentTypes = [url.pathExtension == "mp3" ? .mp3 : .wav]
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        try? FileManager.default.removeItem(at: dest)
-        try? FileManager.default.copyItem(at: url, to: dest)
-    }
 }
 
 /// Plays one take at a time, at 0.25x to 2x speed (pitch kept). Pausing keeps the position;

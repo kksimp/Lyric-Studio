@@ -62,4 +62,20 @@ fi
 
 .venv-llm/bin/python -c "import demucs_mlx, mlx_whisper" 2>/dev/null || uv pip install --python .venv-llm/bin/python demucs-mlx mlx-whisper
 
+.venv-llm/bin/python -c "import PIL" 2>/dev/null || uv pip install --python .venv-llm/bin/python "pillow<12"
+
+# Album art and TikTok backgrounds: mflux + FLUX.2 klein 4B (Apache-2.0, 4-bit, 4.6 GB) and
+# Real-ESRGAN (BSD-3) to sharpen to 3000x3000. Pillow is pinned: 12+ needs Python 3.13.
+if [[ ! -x .venv-img/bin/mflux-generate-flux2 ]]; then
+  uv venv --python 3.12 .venv-img
+  uv pip install --python .venv-img/bin/python mflux "pillow<12"
+fi
+[[ -d models/image/flux2-klein-4b-q4 ]] || \
+  .venv-img/bin/python -c "from huggingface_hub import snapshot_download as d; d('mflux-community/flux2-klein-4b-mflux-q4', local_dir='models/image/flux2-klein-4b-q4')"
+if [[ ! -x tools/realesrgan/realesrgan-ncnn-vulkan ]]; then
+  mkdir -p tools && curl -sL -o tools/esr.zip https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip
+  unzip -qo tools/esr.zip -d tools/realesrgan && rm tools/esr.zip tools/realesrgan/*.jpg tools/realesrgan/*.mp4
+  xattr -dr com.apple.quarantine tools/realesrgan; chmod +x tools/realesrgan/realesrgan-ncnn-vulkan
+fi
+
 .venv-llm/bin/python engine.py check
