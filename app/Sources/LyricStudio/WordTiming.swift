@@ -101,6 +101,11 @@ struct WordEdits: Equatable {
         return true
     }
 
+    /// Restore a saved span exactly (no ripple; the saved layer already contains it).
+    mutating func setSpan(_ i: Int, start: Double, end: Double) {
+        spans[i] = Span(start: start, end: end)
+    }
+
     /// Edits for `engine.py wordedit` (only words that changed).
     var engineJSON: Data {
         let items = changedIndices.map { ["i": Double($0), "start": spans[$0].start, "end": spans[$0].end] }

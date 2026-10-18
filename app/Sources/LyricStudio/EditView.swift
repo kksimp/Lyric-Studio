@@ -1,9 +1,11 @@
 import AVFoundation
 import SwiftUI
 
-/// Step 3: the word editor. Every lyric word is a block on a timeline over the vocal waveform.
-/// Press play and the sung word lights up; pause, drag a word's edge to stretch or shorten it,
-/// preview it instantly, then save it or let the AI re-blend that part.
+/// Step 3: the word editor and the take's layers.
+/// Every lyric word is a block on a timeline over the vocal waveform. Press play and the sung word
+/// lights up; pause, drag a word's edge to stretch or shorten it. Word edits and added sounds are
+/// switchable layers (like Photoshop): hear the mix in seconds, then save it as-is or bake it with
+/// the AI into a new clean take.
 struct EditView: View {
     @Environment(Library.self) private var library
     @Bindable var song: Song
@@ -12,6 +14,7 @@ struct EditView: View {
 
     @State private var timing: WordTiming?
     @State private var edits: WordEdits?
+    @State private var stack = LayerStack()
     @State private var selected: Int?
     @State private var pps: Double = 260          // pixels per second (words are tight to their syllables)
     @State private var peaks: [Float] = []         // vocal waveform, one value per 20 ms
@@ -19,35 +22,70 @@ struct EditView: View {
     @State private var job: RenderJob?
     @State private var busy: String?
     @State private var note: String?
-    @State private var preview: (url: URL, start: Double, end: Double)?
+    @State private var preview: (url: URL, start: Double)?
     @State private var strength: SoundEditorView.Strength = .light
     @State private var renders: [URL] = []
+    @State private var editingLayer: SoundLayer?
+    @State private var addingLayer = false
+    @State private var loadedTake: URL?
 
     private let peakStep = 0.02
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            if let timing, let edits {
-                KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.currentTime,
-                            current: currentWord, selected: selected)
-                timeline(timing, edits)
-                NowPlayingBar(player: player)
-                actions(edits)
-            } else {
-                emptyState
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if let timing, let edits {
+                    KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.currentTime,
+                                current: currentWord, selected: selected)
+                    timeline(timing, edits)
+                    NowPlayingBar(player: player)
+                    wordControls(edits)
+                } else {
+                    emptyState
+                    if player.url != nil { NowPlayingBar(player: player) }
+                }
+                mixControls
+                Spacer(minLength: 0)
+                HStack {
+                    Button(action: onBack) { Label("Back to beat", systemImage: "arrow.left") }
+                    Spacer()
+                    if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                }
             }
-            Spacer(minLength: 0)
-            HStack {
-                Button(action: onBack) { Label("Back to beat", systemImage: "arrow.left") }
-                Spacer()
-                if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            }
+            LayersPanel(stack: $stack, hasTiming: timing != nil, wordCount: edits?.changedIndices.count ?? 0,
+                        onAdd: { addingLayer = true },
+                        onEdit: { editingLayer = $0 },
+                        onClearWords: { edits?.reset() })
+                .frame(width: 270)
         }
         .padding(20)
         .onAppear { loadRenders(); loadTake() }
         .onChange(of: take) { _, _ in loadTake() }
+        .onChange(of: edits) { _, e in
+            guard let e, loadedTake == take else { return }
+            stack.words = e.layerChanges
+        }
+        .onChange(of: stack) { _, st in
+            guard let take, loadedTake == take else { return }
+            st.save(for: take)
+            preview = nil
+        }
         .onDisappear { player.stop() }
+        .sheet(isPresented: $addingLayer) {
+            if let take {
+                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
+                                onSaved: { _ in }, layer: nil, onLayer: { stack.sounds.append($0) })
+            }
+        }
+        .sheet(item: $editingLayer) { layer in
+            if let take {
+                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
+                                onSaved: { _ in }, layer: layer, onLayer: { updated in
+                                    if let i = stack.sounds.firstIndex(where: { $0.id == updated.id }) { stack.sounds[i] = updated }
+                                })
+            }
+        }
     }
 
     // MARK: Header / empty
@@ -71,20 +109,20 @@ struct EditView: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 10) {
             if take == nil {
-                Text("Make a take on the Beat step first, then come back to edit its words.")
+                Text("Make a take on the Beat step first, then come back to edit it.")
                     .foregroundStyle(.secondary)
-            } else if let job, job.isRunning {
+            } else if let job, job.isRunning, job.mode == .draft, busy == "words" {
                 Text("Finding when each word is sung…").font(.headline)
                 ProgressView(value: job.overall)
                 Text(job.message).font(.caption).foregroundStyle(.secondary)
-                Text("First time per take only: about a minute (splits the vocals, then listens for every word).")
+                Text("First time per take only: about a minute (splits the vocals, then lines up every word).")
                     .font(.caption).foregroundStyle(.tertiary)
             } else {
-                Text("To edit words, I first need to find when each one is sung in this take.")
-                if let e = job?.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+                Text("To edit words, I first need to find when each one is sung in this take. (Sound layers work without it.)")
+                if let e = job?.error, busy == nil { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
                 Button("Find the words (about 1 min)") { findWords() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(take == nil || song.file.lyricLines.isEmpty)
+                    .disabled(take == nil || song.file.lyricLines.isEmpty || job?.isRunning == true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,20 +132,24 @@ struct EditView: View {
 
     // MARK: Timeline
 
-    /// Word times for what's playing: edited times while hearing the edit, original otherwise.
+    /// Word times for what's playing: edited times while hearing the mix with word edits on.
     private var activeSpans: [WordEdits.Span] {
         guard let edits else { return [] }
-        return preview?.url == player.url && player.url != nil ? edits.spans : edits.original
+        return preview?.url == player.url && player.url != nil && stack.wordsEnabled ? edits.spans : edits.original
     }
 
     private var currentWord: Int? {
-        guard let timing, player.url != nil else { return nil }
-        // while hearing an edited preview, times follow the edited spans
-        if let edits, preview?.url == player.url {
-            let t = player.currentTime
-            return edits.spans.firstIndex { t >= $0.start && t < $0.end }
+        guard timing != nil, player.url != nil else { return nil }
+        let t = player.currentTime
+        let spans = activeSpans
+        var lo = 0, hi = spans.count - 1, found: Int?
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if spans[mid].start <= t { found = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
-        return timing.index(at: player.currentTime)
+        guard let i = found else { return nil }
+        let next = i + 1 < spans.count ? spans[i + 1].start : .infinity
+        return t < max(spans[i].end, min(next, spans[i].end + 0.25)) ? i : nil
     }
 
     private func timeline(_ timing: WordTiming, _ edits: WordEdits) -> some View {
@@ -115,34 +157,40 @@ struct EditView: View {
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: true) {
                 ZStack(alignment: .topLeading) {
-                    // scroll anchors, one per second
+                    // ids are "t<second>" so they can't collide with word-block ids (0, 1, 2…)
                     HStack(spacing: 0) {
-                        // ids are "t<second>" so they can't collide with word-block ids (0, 1, 2…)
                         ForEach(0..<Int(timing.duration.rounded(.up)), id: \.self) { s in
                             Color.clear.frame(width: pps, height: 1).id("t\(s)")
                         }
                     }
                     TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
+                    // sound layers as tinted bands over the ruler
+                    ForEach(stack.sounds.filter(\.enabled)) { l in
+                        let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
+                        let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
+                        RoundedRectangle(cornerRadius: 3).fill(Color.purple.opacity(0.35))
+                            .frame(width: max(4, len * pps), height: 10)
+                            .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                            .offset(x: start * pps, y: 152)
+                            .onTapGesture { editingLayer = l }
+                    }
                     Waveform(peaks: peaks, step: peakStep, pps: pps)
                         .frame(width: width, height: 70).offset(y: 40)
-                    // line labels
                     ForEach(Array(lineStarts(timing, edits).enumerated()), id: \.offset) { _, item in
                         Text("L\(item.line + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                             .offset(x: item.x, y: 20)
                     }
-                    // word blocks
                     ForEach(edits.spans.indices, id: \.self) { i in
                         WordBlock(word: timing.words[i].word,
                                   span: edits.spans[i],
                                   pps: pps,
                                   isCurrent: currentWord == i,
                                   isSelected: selected == i,
-                                  isChanged: edits.spans[i] != edits.original[i],
+                                  isChanged: edits.spans[i] != edits.original[i] && stack.wordsEnabled,
                                   isGuess: !timing.words[i].matched,
                                   onTap: { select(i) },
                                   onResize: { edge, t in resize(i, edge: edge, to: t) })
                     }
-                    // playhead
                     if player.url != nil {
                         Rectangle().fill(Color.accentColor).frame(width: 2, height: 150)
                             .offset(x: player.currentTime * pps, y: 16)
@@ -151,7 +199,7 @@ struct EditView: View {
                 }
                 .frame(width: width, height: 170, alignment: .topLeading)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { p in player.url == nil ? () : player.seek(to: p.x / pps) }
+                .onTapGesture(coordinateSpace: .local) { p in if player.url != nil { player.seek(to: p.x / pps) } }
             }
             .frame(height: 185)
             .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
@@ -176,49 +224,63 @@ struct EditView: View {
         return out
     }
 
-    // MARK: Actions
+    // MARK: Controls
 
-    private func actions(_ edits: WordEdits) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button { togglePlay() } label: {
-                    Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
-                }
-                .keyboardShortcut(.space, modifiers: [])
-                if let i = selected, let timing {
-                    Text("“\(timing.words[i].word)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
-                        .font(.callout.monospacedDigit())
-                    Button("−") { nudgeEnd(i, -0.05) }.help("Shorter by 0.05 s")
-                    Button("+") { nudgeEnd(i, 0.05) }.help("Longer by 0.05 s")
-                } else {
-                    Text("Click a word to select it. Drag its right edge to stretch or shorten it, the left edge to start it earlier.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let busy { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+    private func wordControls(_ edits: WordEdits) -> some View {
+        HStack {
+            Button { togglePlay() } label: {
+                Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
             }
-            HStack {
-                Button("Undo all") { self.edits?.reset(); preview = nil }.disabled(!edits.hasChanges)
-                Text(edits.hasChanges ? "\(edits.changedIndices.count) word\(edits.changedIndices.count == 1 ? "" : "s") changed" : "No changes yet")
+            .keyboardShortcut(.space, modifiers: [])
+            if let i = selected, let timing {
+                Text("“\(timing.words[i].word)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
+                    .font(.callout.monospacedDigit())
+                Button("−") { nudgeEnd(i, -0.05) }.help("Shorter by 0.05 s")
+                Button("+") { nudgeEnd(i, 0.05) }.help("Longer by 0.05 s")
+            } else {
+                Text("Click a word to select it. Drag its right edge to stretch or shorten it, the left edge to start it earlier.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+    }
+
+    private var mixControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(stack.hasActiveChanges ? "Mix: \(activeSummary)" : "No layers on yet. Stretch a word or add a sound.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Button("Hear the edit") { Task { await makePreview(play: true) } }
-                    .disabled(!edits.hasChanges || busy != nil)
-                Button("Save without AI") { Task { await save(blend: false) } }
-                    .disabled(!edits.hasChanges || busy != nil || job?.isRunning == true)
+                if let busy, busy != "words" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+                Button("Hear mix") { Task { await hearMix() } }
+                    .disabled(!stack.hasActiveChanges || busy != nil)
+                    .help("The take with every visible layer, in a few seconds (no AI)")
+                Button("Save without AI") { Task { await save(bake: false) } }
+                    .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
                 Picker("", selection: $strength) {
                     ForEach(SoundEditorView.Strength.allCases) { Text($0.title).tag($0) }
                 }
-                .labelsHidden().frame(width: 100).help("How much the AI may reshape the music around the edit")
-                Button("Reblend with AI") { Task { await save(blend: true) } }
+                .labelsHidden().frame(width: 100).help("How much the AI may reshape the music around each change")
+                Button("Bake with AI") { Task { await save(bake: true) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!edits.hasChanges || busy != nil || job?.isRunning == true)
+                    .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
+                    .help("Blend every visible layer into the song and make a new clean take")
             }
-            if let job, job.isRunning || job.error != nil, timing != nil {
+            if let job, busy == "bake" || (job.error != nil && busy == nil && job.mode == .final) {
                 ProgressView(value: job.overall)
                 Text(job.error ?? job.message).font(.caption).foregroundStyle(job.error == nil ? Color.secondary : Color.red)
             }
         }
+        .padding(10)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var activeSummary: String {
+        var parts: [String] = []
+        if stack.wordsEnabled && !stack.words.isEmpty { parts.append("\(stack.words.count) word\(stack.words.count == 1 ? "" : "s") changed") }
+        let n = stack.sounds.filter(\.enabled).count
+        if n > 0 { parts.append("\(n) sound\(n == 1 ? "" : "s")") }
+        return parts.joined(separator: " + ")
     }
 
     private func fmt(_ t: Double) -> String { String(format: "%d:%05.2f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60)) }
@@ -287,15 +349,26 @@ struct EditView: View {
         player.stop()
         preview = nil
         selected = nil
-        guard let take, let t = WordTiming.load(for: take) else { timing = nil; edits = nil; return }
-        timing = t
-        edits = WordEdits(t)
+        loadedTake = nil
+        guard let take else { timing = nil; edits = nil; stack = LayerStack(); return }
+        stack = LayerStack.load(for: take)
+        if let t = WordTiming.load(for: take) {
+            timing = t
+            var e = WordEdits(t)
+            e.apply(stack.words)
+            edits = e
+            let rate = Int((t.match_rate * 100).rounded())
+            note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours."
+            loadPeaks(t)
+        } else {
+            timing = nil
+            edits = nil
+            note = nil
+        }
         // load the take paused so the scrubber works right away (`-loadTakeAt` for testing)
         player.play(take, from: max(0, UserDefaults.standard.double(forKey: "loadTakeAt")))
         player.pause()
-        let rate = Int((t.match_rate * 100).rounded())
-        note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours."
-        loadPeaks(t)
+        DispatchQueue.main.async { loadedTake = take }
     }
 
     private func findWords() {
@@ -303,8 +376,9 @@ struct EditView: View {
         library.save(song)
         let j = RenderJob(mode: .draft)
         job = j
+        busy = "words"
         j.run(args: ["words", take.path, "--lyrics", song.url.path, "--stems-dir", stemsDir.path,
-                     "--out", WordTiming.url(for: take).path]) { _ in loadTake() }
+                     "--out", WordTiming.url(for: take).path]) { _ in busy = nil; loadTake() }
     }
 
     private func loadPeaks(_ t: WordTiming) {
@@ -327,65 +401,160 @@ struct EditView: View {
         }
     }
 
-    /// Runs `engine.py wordedit` and returns the edited take (kept in a temp folder).
-    private func makePreview(play: Bool) async -> (url: URL, start: Double, end: Double)? {
-        if let p = preview {
-            if play { player.play(p.url, from: max(0, p.start - 1.5)) }
-            return p
+    private var planURL: URL? {
+        guard let take else { return nil }
+        let dir = take.deletingLastPathComponent()
+        var name = take.deletingPathExtension().lastPathComponent
+        for _ in 0..<8 {
+            let u = dir.appendingPathComponent(name + ".plan.json")
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+            guard let r = name.range(of: " + ", options: .backwards) else { break }
+            name = String(name[..<r.lowerBound])
         }
-        guard let take, let edits else { return nil }
-        busy = "Stretching the vocal…"
+        return nil
+    }
+
+    private func specFile() throws -> URL {
+        guard let take else { throw EngineError.failed("No take selected.") }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-mix-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let spec = work.appendingPathComponent("spec.json")
+        let timingURL = timing != nil ? WordTiming.url(for: take) : nil
+        try stack.engineSpec(take: take, timing: timingURL, plan: planURL).write(to: spec)
+        return spec
+    }
+
+    /// `engine.py compose`: the take plus every visible layer, no AI (a few seconds).
+    private func hearMix() async {
+        if let p = preview { player.play(p.url, from: max(0, p.start - 1.5)); return }
+        busy = "Mixing the layers…"
         defer { busy = nil }
-        let work = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-edit-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let editsFile = work.appendingPathComponent("edits.json")
-        let out = work.appendingPathComponent("edited.wav")
         do {
-            try edits.engineJSON.write(to: editsFile)
-            let r = try await Engine.quick(["wordedit", WordTiming.url(for: take).path, "--edits", editsFile.path, "--out", out.path])
-            let p = (url: out, start: r["start"] as? Double ?? 0, end: r["end"] as? Double ?? 0)
+            let spec = try specFile()
+            let out = spec.deletingLastPathComponent().appendingPathComponent("mix.wav")
+            let r = try await Engine.quick(["compose", spec.path, "--out", out.path])
+            let starts = (r["regions"] as? [[Double]])?.compactMap(\.first) ?? []
+            let p = (url: out, start: starts.min() ?? 0)
             preview = p
-            if play { player.play(out, from: max(0, p.start - 1.5)) }
-            return p
+            player.play(out, from: max(0, p.start - 1.5))
         } catch {
             note = error.localizedDescription
-            return nil
         }
     }
 
-    private func save(blend: Bool) async {
-        guard let take, let p = await makePreview(play: false) else { return }
+    /// Timing for a take made from this one: same words, at the edited times if word edits are on.
+    private func timingForNewTake(at url: URL) {
+        guard var t = timing, let edits else { return }
+        if stack.wordsEnabled {
+            for i in t.words.indices { t.words[i].start = edits.spans[i].start; t.words[i].end = edits.spans[i].end }
+        }
+        t.take = url.path
+        t.stems = nil  // the new take needs its own vocal split before it can be word-edited again
+        if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url)) }
+    }
+
+    private func save(bake: Bool) async {
+        guard let take else { return }
         let folder = library.rendersFolder(for: song)
         let base = take.deletingPathExtension().lastPathComponent
-        let name = base + " + word edit" + (blend ? " (AI blend)" : "")
-        let timingSrc = p.url.deletingPathExtension().appendingPathExtension("words.json")
-        let planSrc = take.deletingPathExtension().appendingPathExtension("plan.json")
-        func copy(_ a: URL, _ b: URL) { try? FileManager.default.removeItem(at: b); try? FileManager.default.copyItem(at: a, to: b) }
+        let name = base + " + layers" + (bake ? " (AI blend)" : "")
+        let spec: URL
+        do { spec = try specFile() } catch { note = error.localizedDescription; return }
 
-        if !blend {
+        if !bake {
+            busy = "Saving…"
+            defer { busy = nil }
             let dest = folder.appendingPathComponent(name + ".wav")
-            copy(p.url, dest)
-            copy(timingSrc, WordTiming.url(for: dest))
-            if FileManager.default.fileExists(atPath: planSrc.path) { copy(planSrc, folder.appendingPathComponent(name + ".plan.json")) }
-            note = "Saved “\(name)”."
-            loadRenders()
-            self.take = dest
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                _ = try await Engine.quick(["compose", spec.path, "--out", dest.path])
+                if let plan = planURL { try? FileManager.default.copyItem(at: plan, to: folder.appendingPathComponent(name + ".plan.json")) }
+                timingForNewTake(at: dest)
+                note = "Saved “\(name)”."
+                loadRenders()
+                self.take = dest
+            } catch { note = error.localizedDescription }
             return
         }
-        var args = ["blend", p.url.path, "--start", "\(p.start)", "--end", "\(p.end)", "--strength", strength.rawValue,
-                    "--describe", "", "--style", song.file.style, "--name", name, "--out", folder.path]
-        if FileManager.default.fileExists(atPath: planSrc.path) { args += ["--plan", planSrc.path] }
-        let j = RenderJob(mode: .draft)
+        let j = RenderJob(mode: .final)
         job = j
-        j.run(args: args) { j in
+        busy = "bake"
+        j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--style", song.file.style,
+                     "--name", name, "--out", folder.path]) { j in
+            busy = nil
             guard let f = j.finishedFile else { return }
             let wav = f.deletingPathExtension().appendingPathExtension("wav")
-            copy(timingSrc, WordTiming.url(for: wav))  // same words, same times
-            note = "Saved “\(name)”."
+            timingForNewTake(at: wav)
+            note = "Baked “\(name)”."
             loadRenders()
             self.take = wav
         }
     }
+}
+
+/// The take's layers: word edits and sounds, each with an eye toggle, like Photoshop.
+private struct LayersPanel: View {
+    @Binding var stack: LayerStack
+    let hasTiming: Bool
+    let wordCount: Int
+    var onAdd: () -> Void
+    var onEdit: (SoundLayer) -> Void
+    var onClearWords: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Layers").font(.headline)
+                Spacer()
+                Button { onAdd() } label: { Label("Add sound", systemImage: "plus") }.controlSize(.small)
+            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach($stack.sounds) { $l in
+                        row(enabled: $l.enabled, title: l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
+                            icon: SoundEditorView.Kind.drums.contains(where: { $0.rawValue == l.kind }) ? "drum" : "waveform",
+                            onEdit: { onEdit(l) },
+                            onDelete: { stack.sounds.removeAll { $0.id == l.id } })
+                    }
+                    if hasTiming {
+                        row(enabled: $stack.wordsEnabled, title: "Word edits",
+                            subtitle: wordCount == 0 ? "Drag words on the timeline" : "\(wordCount) word\(wordCount == 1 ? "" : "s") changed",
+                            icon: "textformat", onEdit: nil, onDelete: wordCount == 0 ? nil : onClearWords)
+                    }
+                    if stack.sounds.isEmpty && !hasTiming {
+                        Text("Add a sound, or find the words to stretch them.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Text("Layers are rough and switchable: nothing is baked in until you press Save or Bake.")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func row(enabled: Binding<Bool>, title: String, subtitle: String, icon: String,
+                     onEdit: (() -> Void)?, onDelete: (() -> Void)?) -> some View {
+        HStack(spacing: 8) {
+            Button { enabled.wrappedValue.toggle() } label: {
+                Image(systemName: enabled.wrappedValue ? "eye" : "eye.slash").frame(width: 18)
+            }
+            .buttonStyle(.borderless).help(enabled.wrappedValue ? "Hide this layer" : "Show this layer")
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout).lineLimit(1)
+                Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .opacity(enabled.wrappedValue ? 1 : 0.45)
+            Spacer()
+            if let onEdit { Button(action: onEdit) { Image(systemName: "slider.horizontal.3") }.buttonStyle(.borderless).help("Tune") }
+            if let onDelete { Button(action: onDelete) { Image(systemName: "trash") }.buttonStyle(.borderless).help("Remove") }
+        }
+        .padding(8)
+        .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func time(_ s: Double) -> String { String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60)) }
 }
 
 // MARK: - Pieces

@@ -46,6 +46,12 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
   Only the edited window replaces the original take, so the rest is bit-identical. It also writes the new take's `.words.json`. About 7 s.
 - The app does the "ripple": a longer word pushes the rest of its line later, and the next pause absorbs it, so the beat never moves.
 
+## Layers (Photoshop-style, per take)
+A take's rough changes live in `<take>.layers.json`: one word-edit layer plus any number of sound layers, each switchable.
+- `compose <spec.json> --out mix.wav`: applies the visible layers with no AI (word edits via `wordedit`, then each sound). About 12 s for words plus 2 sounds.
+- `bake <spec.json> --strength … --name … --out DIR`: composes, merges nearby changed spots (within 12 s), and AI-blends each one into a new take.
+  Splices are sample-exact, so everything outside the blend windows is bit-identical to the mix. Tested: 2 spots in 119 s, ~2 GB.
+
 ## .lyric files
 Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `duration`, `key`) come first, then the lyrics.
 `[Section]` lines mark sections. Untagged lyrics get sections inferred: the most-repeated block becomes the chorus.

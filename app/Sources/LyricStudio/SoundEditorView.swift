@@ -133,7 +133,11 @@ struct SoundEditorView: View {
     let outFolder: URL
     let style: String
     var onSaved: (URL) -> Void
+    /// Layer mode (from the Layers panel): edit/add a layer instead of saving a take.
+    var layer: SoundLayer? = nil
+    var onLayer: ((SoundLayer) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var restoring = false
 
     @State private var kind: Kind = .hihat
     @State private var mode: Mode = .pattern
@@ -183,7 +187,7 @@ struct SoundEditorView: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 200)
                 .disabled(kind == .riser)
             }
-            .onChange(of: kind) { _, k in applyDefaults(k) }
+            .onChange(of: kind) { _, k in if !restoring { applyDefaults(k) } }
             Text(kind.help).font(.caption).foregroundStyle(.secondary)
 
             GroupBox {
@@ -276,11 +280,19 @@ struct SoundEditorView: View {
             HStack {
                 Button("Cancel") { blendJob?.cancel(); dismiss() }
                 Spacer()
-                Button("Save without AI") { Task { await saveLayered() } }
-                    .disabled(busy != nil || blendJob?.isRunning == true)
-                Button("Blend with AI (about \(blendEstimate))") { Task { await blend() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy != nil || blendJob?.isRunning == true)
+                if let onLayer {
+                    Button(layer == nil ? "Add as layer" : "Update layer") { onLayer(makeLayer()); dismiss() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Add as layer") { addToTakeLayers() }
+                        .help("Keep it as a switchable layer on this take; tune or remove it later in Edit › Layers")
+                        .disabled(busy != nil || blendJob?.isRunning == true)
+                    Button("Save without AI") { Task { await saveLayered() } }
+                        .disabled(busy != nil || blendJob?.isRunning == true)
+                    Button("Blend with AI (about \(blendEstimate))") { Task { await blend() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy != nil || blendJob?.isRunning == true)
+                }
             }
         }
         .padding(20)
@@ -291,13 +303,44 @@ struct SoundEditorView: View {
             at = min(duration / 3, max(0, duration - 8))
             applyDefaults(kind)
             bpm = planBPM ?? 90
+            if let layer { restore(layer) }
             await loadGrid()
-            snapIfNeeded()
+            if layer == nil { snapIfNeeded() }
         }
         .onDisappear {
             player.stop()
             try? FileManager.default.removeItem(at: work)
         }
+    }
+
+    // MARK: Layers
+
+    private func restore(_ l: SoundLayer) {
+        restoring = true
+        kind = Kind(rawValue: l.kind) ?? .hihat
+        mode = l.rhythm == "one" ? .oneHit : .pattern
+        rhythm = Rhythm(rawValue: l.rhythm) ?? kind.defaultRhythm
+        bars = l.bars; bpm = l.bpm; swing = l.swing; at = l.at
+        pitch = l.pitch; length = l.length; drop = l.drop; punch = l.punch; drive = l.drive; gain = l.gain
+        DispatchQueue.main.async { restoring = false }
+    }
+
+    private func makeLayer() -> SoundLayer {
+        let isPattern = mode == .pattern && kind != .riser
+        let describe = isPattern ? "\(kind.describe) playing \(rhythm.title.lowercased())" : kind.describe
+        var l = SoundLayer(kind: kind.rawValue, rhythm: isPattern ? rhythm.rawValue : "one", bars: bars, bpm: bpm > 0 ? bpm : 90,
+                           swing: swing, at: at, pitch: pitch, length: length, drop: drop, punch: punch, drive: drive,
+                           gain: gain, describe: describe)
+        if let id = layer?.id { l.id = id }
+        return l
+    }
+
+    private func addToTakeLayers() {
+        var stack = LayerStack.load(for: take)
+        stack.sounds.append(makeLayer())
+        stack.save(for: take)
+        onSaved(take)
+        dismiss()
     }
 
     // MARK: Views & helpers
