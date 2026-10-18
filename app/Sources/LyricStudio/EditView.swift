@@ -962,8 +962,11 @@ struct EditView: View {
 
     private func wordControls(_ edits: WordEdits) -> some View {
         HStack {
-            // space bar plays/pauses (the transport bar above has the visible button)
-            Button("") { togglePlay() }.keyboardShortcut(.space, modifiers: []).frame(width: 0).opacity(0)
+            // Space plays/pauses (the transport bar above has the visible button), arrows step words, ⌘B bakes
+            EditShortcutKeys(togglePlay: togglePlay, stepWord: stepWord,
+                             canBake: stack.hasActiveChanges && busy == nil && job?.isRunning != true) { q in
+                Task { await save(bake: true, quality: q) }
+            }
             if let i = selected, let timing {
                 Text("“\(timing.words[i].displayText)”  \(fmt(edits.spans[i].start))–\(fmt(edits.spans[i].end))  (\(String(format: "%.2f", edits.spans[i].end - edits.spans[i].start)) s)")
                     .font(.callout.monospacedDigit())
@@ -971,7 +974,7 @@ struct EditView: View {
                 Button("+") { nudgeEnd(i, 0.05) }.help("Longer by 0.05 s")
                 if timing.words[i].differs { lyricPick(i, timing.words[i]) }
             } else {
-                Text("Click a word to select it. Drag its right edge to stretch or shorten it, the left edge to start it earlier.")
+                Text("Click a word to select it (or use ← →). Drag its right edge to stretch or shorten it, the left edge to start it earlier. Space plays, ⌘B bakes.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -1101,12 +1104,12 @@ struct EditView: View {
                 .labelsHidden().frame(width: 100).help("How much the AI may reshape the music around each change")
                 Button("Bake: Fast") { Task { await save(bake: true, quality: "fast") } }
                     .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
-                    .help("Blend every visible layer with the fast model (about 45 s per changed spot)")
+                    .help("Blend every visible layer with the fast model (about 45 s per changed spot) · ⇧⌘B")
                 Button("Bake: Best quality (SFT)") { Task { await save(bake: true, quality: "best") } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
-                    .help("Blend with the Final-quality SFT model (about 55 s per changed spot)")
+                    .help("Blend with the Final-quality SFT model (about 55 s per changed spot) · ⌘B")
             }
             if let job, busy == "bake" || (job.error != nil && busy == nil && job.mode == .final) {
                 ProgressView(value: job.overall)
@@ -1188,6 +1191,14 @@ struct EditView: View {
             if player.url != src { player.play(src, from: max(0, edits.spans[i].start - 0.3)); player.pause() }
             player.seek(to: max(0, edits.spans[i].start - 0.3))
         }
+    }
+
+    /// ← / →: select the previous / next word and move the playhead to it.
+    private func stepWord(forward: Bool) {
+        guard let edits,
+              let i = WordStepper.neighbor(starts: edits.spans.map(\.start), selected: selected,
+                                           playhead: player.currentTime, forward: forward) else { return }
+        select(i)
     }
 
     private func togglePlay() {

@@ -22,9 +22,11 @@ final class Song: Identifiable, Hashable {
 
     var isDirty: Bool { file.text != savedText }
 
-    func save() throws {
+    /// Writes the song. With `backups`, the version being replaced is copied there first.
+    func save(backups: SongBackups? = nil) throws {
         let text = file.text
         guard text != savedText else { return }
+        if let backups, let old = try? String(contentsOf: url, encoding: .utf8) { backups.record(previousText: old) }
         try text.write(to: url, atomically: true, encoding: .utf8)
         savedText = text
     }
@@ -52,11 +54,21 @@ final class Library {
         set { defaults.set(newValue.path, forKey: "libraryFolder"); reload() }
     }
 
+    /// Where everything the app makes lives: the folder that holds Songs, Renders, Backups, Releases, Voices.
+    var appDataFolder: URL { folder.deletingLastPathComponent() }
+
     /// Where a song's renders go: <library>/../Renders/<file name>/
     func rendersFolder(for song: Song) -> URL {
-        folder.deletingLastPathComponent()
+        appDataFolder
             .appendingPathComponent("Renders", isDirectory: true)
             .appendingPathComponent(song.url.deletingPathExtension().lastPathComponent, isDirectory: true)
+    }
+
+    /// Where earlier versions of a song are kept: <library>/../Backups/<file name>/
+    func backups(for song: Song) -> SongBackups {
+        SongBackups(folder: appDataFolder
+            .appendingPathComponent("Backups", isDirectory: true)
+            .appendingPathComponent(song.url.deletingPathExtension().lastPathComponent, isDirectory: true))
     }
 
     /// `.lyric` files opened from elsewhere (Finder, double-click), remembered across launches.
@@ -134,10 +146,22 @@ final class Library {
     }
 
     func save(_ song: Song) {
-        do { try song.save() } catch { lastError = "Couldn't save \(song.file.title): \(error.localizedDescription)" }
+        do { try song.save(backups: backups(for: song)) } catch { lastError = "Couldn't save \(song.file.title): \(error.localizedDescription)" }
     }
 
     func saveAll() { songs.forEach(save) }
+
+    /// Go back to an earlier version. The version being replaced is copied into the history first,
+    /// so a restore can always be undone by restoring that copy.
+    func restore(_ backup: SongBackup, for song: Song) {
+        guard let text = try? String(contentsOf: backup.url, encoding: .utf8) else {
+            lastError = "Couldn't read that earlier version."
+            return
+        }
+        backups(for: song).record(previousText: song.file.text, force: true)
+        song.file = Self.parse(text, url: song.url)
+        save(song)
+    }
 
     func moveToTrash(_ song: Song) {
         do {

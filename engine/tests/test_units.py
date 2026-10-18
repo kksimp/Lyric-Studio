@@ -136,5 +136,14 @@ tm_["words"][2]["use"] = "sung"; tm_["words"][3]["use"] = "lyric"; tm_["words"][
 check("picks: heard word, restored lyric, hidden extra", release.lyrics_sung(tm_) == "J-Just Englewood for\n\nnext\n",
       repr(release.lyrics_sung(tm_)))
 
+# the release checklist dates the Amuse rules check and goes red when it gets old
+import datetime  # noqa: E402
+d0 = datetime.date.fromisoformat(release.AMUSE_RULES_CHECKED)
+detail, fresh = release.amuse_rules_check(d0 + datetime.timedelta(days=3))
+check("Amuse rules check: dated and fresh", fresh and release.AMUSE_RULES_CHECKED in detail and "3 days ago" in detail, detail)
+detail, fresh = release.amuse_rules_check(d0 + datetime.timedelta(days=release.AMUSE_RULES_MAX_AGE_DAYS + 1))
+check("Amuse rules check: old after the limit", not fresh and "re-read" in detail, detail)
+check("Amuse rules check: same day", release.amuse_rules_check(d0)[0].endswith("(today). Skim Amuse's audio, artwork and AI pages once more before the first real upload"))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
