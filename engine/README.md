@@ -102,6 +102,24 @@ art and TikToks are saved straight into it.
   TikTok's UI), sung words white, the current word yellow, ad-libs in small italics.
   Writes "Post captions.txt" too. About 35 s per 25 s video.
 
+## More effects (layers) and presets
+Vocal (`vocalfx.py`): `autotune` (WORLD vocoder via pyworld: pitch snapped to the plan's key, `strength` 1 = hard /
+robotic, 0.4 = natural), `stutter` (the range's first 32nd/16th/8th repeated, gated), `swell` (reverse reverb rising
+into the range), `pan` (`position` −1..1 or `auto` sweep), `tone` (`bass`/`treble` shelves, dB).
+Song (`songfx.py`): `beat_pump` (beat ducks `depth` dB on every beat, needs `bpm` + `phase`), `volume` (`gain_db`
+on the whole mix or `part: "beat"`). `_compose` fills `key`, `bpm` and the beat `phase` from the take's plan.
+Presets live in the app (`Presets.swift`, built-ins + ~/Music/Lyric Studio/FX Presets.json); chat can `apply_preset`.
+
+## Voice copier (`voice.py`, `vc_run.py`)
+Record yourself talking in the app (My voice: one line at a time, 48 kHz 24-bit clips in
+~/Music/Lyric Studio/Voices/<name>/clips). `voice prepare <dir>` picks the liveliest ~10 s as `ref.wav`.
+`voice convert <take> --voice <dir> --out-dir D --name N [--shift 0|±12] [--steps 30|50]` splits the take's vocal stem
+at quiet points into ≤12 s pieces (10 s reference; peak ~6.4 GB, ~7x real time), runs Seed-VC (44.1 kHz singing model, f0-conditioned, auto-f0-adjust off) once
+for all pieces under the guard, levels each piece to the original, and writes a new take = mix − AI vocal + your
+voice (+ `.voice.wav`, the converted vocal alone). Seed-VC: `seed-vc/` + `.venv-vc` (Python 3.10, torch 2.5.1);
+GPL-3.0 code/weights (the songs are yours to sell; redistributing Seed-VC carries GPL terms). Its checkpoints
+download into `seed-vc/checkpoints` on first use.
+
 Tests (run after changes):
 - `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).
 - `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
@@ -121,4 +139,4 @@ Other rules: always pass `--vae-chunk 256 --vae-overlap 32`, because default til
 ## Files
 - `engine.py`: CLI. `guard.py`: memory guard (phys_footprint watchdog, default 7 GB). `lyric2req.py`: .lyric to request. `lyric_score.py`: Whisper lyric-match scoring (needs the `ACE-Step-1.5/.venv`).
 - `experiments/`: scripts from the 2026-10-17 tests. `gen.py` is the old Python/MPS pipeline; its checkpoints were deleted, so it won't run without re-downloading them.
-- Not in git: `models/`, `outputs/`, `acestep.cpp/` (rebuilt by setup.sh), `.venv-llm/`, `.venv-img/`, `tools/`, `ACE-Step-1.5/`.
+- Not in git: `models/`, `outputs/`, `acestep.cpp/` (rebuilt by setup.sh), `.venv-llm/`, `.venv-img/`, `.venv-vc/`, `seed-vc/`, `tools/`, `ACE-Step-1.5/`.

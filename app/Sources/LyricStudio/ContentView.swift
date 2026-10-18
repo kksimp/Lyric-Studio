@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(Library.self) private var library
+    @State private var showVoice = false
 
     var body: some View {
         @Bindable var library = library
@@ -15,10 +16,15 @@ struct ContentView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
             .toolbar {
                 ToolbarItem {
                     Button { library.newSong() } label: { Label("New Song", systemImage: "plus") }
                         .help("New song")
+                }
+                ToolbarItem {
+                    Button { showVoice = true } label: { Label("My voice", systemImage: "waveform.badge.mic") }
+                        .help("Voice copier: record yourself talking so takes can be sung in your voice")
                 }
             }
             .overlay {

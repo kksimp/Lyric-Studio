@@ -8,6 +8,7 @@
   engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
   engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
   engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
+  engine.py voice prepare|convert|list ...                      (voice copier: your voice; voice.py)
 
 `render` prints one JSON object per line on stdout, e.g.
   {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "Writing the song plan"}
@@ -1083,8 +1084,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
         import chat
         return chat.main() or 0
-    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok"):
-        mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok"}[sys.argv[1]])
+    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice"):
+        mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok",
+                          "voice": "voice"}[sys.argv[1]])
         sys.argv = [sys.argv[0]] + sys.argv[2:]
         return mod.main() or 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -80,4 +80,14 @@ if [[ ! -x tools/realesrgan/realesrgan-ncnn-vulkan ]]; then
   xattr -dr com.apple.quarantine tools/realesrgan; chmod +x tools/realesrgan/realesrgan-ncnn-vulkan
 fi
 
+# Voice copier: Seed-VC (GPL-3.0) in its own Python 3.10 env; models download on first use.
+[[ -d seed-vc ]] || { git clone -q --depth 1 https://github.com/Plachtaa/seed-vc seed-vc && rm -rf seed-vc/examples \
+  && git -C seed-vc apply ../patches/seed-vc-mps-float32.patch; }   # MPS has no float64
+if [[ ! -x .venv-vc/bin/python ]]; then
+  uv venv --python 3.10 .venv-vc
+  uv pip install --python .venv-vc/bin/python torch==2.5.1 torchaudio==2.5.1 accelerate scipy==1.13.1 librosa==0.10.2 \
+    "huggingface-hub>=0.28.1" munch==4.0.0 einops==0.8.0 descript-audio-codec==1.0.0 pydub==0.25.1 \
+    transformers==4.46.3 soundfile==0.12.1 numpy==1.26.4 pyyaml python-dotenv hydra-core==1.3.2 matplotlib
+fi
+
 .venv-llm/bin/python engine.py check

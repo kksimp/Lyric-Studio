@@ -175,3 +175,27 @@ final class OverlapTests: XCTestCase {
         XCTAssertFalse(e.setEnd(5, to: 2))
     }
 }
+
+final class PresetTests: XCTestCase {
+    func testFindAndApply() {
+        XCTAssertEqual(PresetStore.find("spacey ad-lib")?.name, "Spacey ad-lib")
+        XCTAssertEqual(PresetStore.find("big hook preset")?.name, "Big hook")
+        XCTAssertNil(PresetStore.find("zzz"))
+        let p = PresetStore.find("Big hook")!
+        let ls = p.apply(start: 10, end: 20, bpm: 81)
+        XCTAssertEqual(ls.count, 3)
+        XCTAssertTrue(ls.allSatisfy { $0.start == 10 && $0.end == 20 && $0.bpm == 81 })
+        XCTAssertNotEqual(ls[0].id, p.layers[0].id)
+    }
+
+    func testNewKindsSpec() {
+        var f = VocalFXLayer(kind: .beatPump, start: 1, end: 5)
+        f.amount = -8
+        XCTAssertTrue(f.kind.isSong)
+        XCTAssertEqual(f.engineSpec["kind"] as? String, "beat_pump")
+        XCTAssertEqual(f.engineSpec["depth"] as? Double, -8)
+        let a = VocalFXLayer(kind: .autotune, start: 1, end: 5)
+        XCTAssertFalse(a.kind.isSong)
+        XCTAssertEqual(a.engineSpec["strength"] as? Double, 0.8)
+    }
+}

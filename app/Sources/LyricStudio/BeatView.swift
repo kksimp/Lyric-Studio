@@ -14,6 +14,7 @@ struct BeatView: View {
     @State private var player = Player()
     @State private var soundTake: URL?
     @State private var exportTake: URL?
+    @State private var voiceTake: URL?
 
     static let defaultStyle = "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic"
 
@@ -62,7 +63,7 @@ struct BeatView: View {
             } else {
                 List(renders, id: \.self) { url in
                     RenderRow(url: url, player: player, addSound: { soundTake = url }, editWords: { player.stop(); onEdit(url) },
-                              exportTake: { exportTake = url })
+                              exportTake: { exportTake = url }, voiceTake: { player.stop(); voiceTake = url })
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                             Divider()
@@ -100,6 +101,9 @@ struct BeatView: View {
             if t > 0, let first = renders.first { player.play(first, from: t); player.pause() }
         }
         .onDisappear { player.stop() }
+        .sheet(item: $voiceTake) { url in
+            VoiceView(take: url, song: song, rendersFolder: library.rendersFolder(for: song), onNewTake: { _ in loadRenders() })
+        }
         .sheet(item: $exportTake) { url in
             ExportView(take: url, song: song, folder: library.rendersFolder(for: song))
         }
@@ -182,6 +186,7 @@ private struct RenderRow: View {
     var addSound: () -> Void
     var editWords: () -> Void
     var exportTake: () -> Void
+    var voiceTake: () -> Void = {}
 
     var body: some View {
         HStack {
@@ -196,6 +201,8 @@ private struct RenderRow: View {
                 .help("Word timeline and layers: stretch words, add and switch sounds, bake")
             Button("Add sound…", action: addSound).controlSize(.small)
                 .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
+            Button("My voice…", action: voiceTake).controlSize(.small)
+                .help("Sing this take in your own voice (record yourself talking first)")
             Button("Export & release…", action: exportTake).controlSize(.small)
                 .help("Streaming-ready WAV, a release folder for Amuse, album art and TikTok hooks")
             Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
