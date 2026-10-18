@@ -26,6 +26,8 @@ struct EditView: View {
     @State private var strength: SoundEditorView.Strength = .light
     @State private var renders: [URL] = []
     @State private var editingLayer: SoundLayer?
+    @State private var editingFX: VocalFXLayer?
+    @State private var addingFX = false
     @State private var addingLayer = false
     @State private var loadedTake: URL?
     /// word index -> the word you dragged that moved it (each dragged word is its own layer)
@@ -69,12 +71,18 @@ struct EditView: View {
                         onEdit: { editingLayer = $0 },
                         onToggleWord: { g in toggleWordLayer(g); autoMix(focus: edits?.spans[g].start) },
                         onToggleSound: { l in autoMix(focus: l.kind == "riser" ? max(0, l.at - l.length) : l.at) },
+                        onAddFX: { addingFX = true },
+                        onEditFX: { editingFX = $0 },
+                        onToggleFX: { f in autoMix(focus: f.start) },
                         onDeleteWord: deleteWordLayer,
                         onSelectWord: { select($0) })
                 .frame(width: 300)
         }
         .padding(20)
-        .onAppear { loadRenders(); loadTake() }
+        .onAppear {
+            loadRenders(); loadTake()
+            if UserDefaults.standard.bool(forKey: "openFXEditor") { addingFX = true }  // testing
+        }
         .onChange(of: take) { _, _ in loadTake() }
         .onChange(of: edits) { _, e in
             guard let e, loadedTake == take else { return }
@@ -99,6 +107,8 @@ struct EditView: View {
                                 startAt: player.url != nil ? player.currentTime : nil)
             }
         }
+        .sheet(isPresented: $addingFX) { fxEditor(nil) }
+        .sheet(item: $editingFX) { fx in fxEditor(fx) }
         .sheet(item: $editingLayer) { layer in
             if let take {
                 SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
@@ -188,6 +198,13 @@ struct EditView: View {
                         .offset(x: start * pps, y: 152)
                         .onTapGesture { editingLayer = l }
                 }
+                ForEach(stack.vocalFX.filter(\.enabled)) { f in
+                    RoundedRectangle(cornerRadius: 3).fill(Color.teal.opacity(0.35))
+                        .frame(width: max(4, (f.end - f.start) * pps), height: 10)
+                        .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                        .offset(x: f.start * pps, y: 162)
+                        .onTapGesture { editingFX = f }
+                }
                 Waveform(peaks: peaks, step: peakStep, pps: pps)
                     .frame(width: width, height: 70).offset(y: 40)
                 // click or drag along the ruler/waveform to scrub (the view holds still under you)
@@ -225,10 +242,10 @@ struct EditView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(width: width, height: 170, alignment: .topLeading)
+            .frame(width: width, height: 178, alignment: .topLeading)
         }
         .scrollPosition($scrollPos)
-        .frame(height: 185)
+        .frame(height: 194)
         .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         // Scrolling the timeline yourself moves the playhead to the middle of the view (and the
         // scrubber below follows); the app's own follow-the-playhead scrolling doesn't.
@@ -256,6 +273,53 @@ struct EditView: View {
         .onChange(of: selected) { _, i in
             if let i { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
         }
+    }
+
+    private func fxEditor(_ existing: VocalFXLayer?) -> some View {
+        VocalFXEditorView(
+            duration: player.duration > 0 ? player.duration : (timing?.duration ?? 180),
+            bpm: planBPM ?? 90,
+            lineRange: { t in lineRange(at: t) },
+            preview: { fx in try await mixPreview(with: fx) },
+            layer: existing,
+            startAt: player.currentTime,
+            onDone: { fx in
+                if let i = stack.vocalFX.firstIndex(where: { $0.id == fx.id }) { stack.vocalFX[i] = fx } else { stack.vocalFX.append(fx) }
+                autoMix(focus: fx.start)
+            })
+    }
+
+    /// Start/end of the lyric line sung around time `t` (or the next line in a pause).
+    private func lineRange(at t: Double) -> ClosedRange<Double>? {
+        guard let timing, let edits, !edits.spans.isEmpty else { return nil }
+        let i = edits.spans.firstIndex { $0.end >= t } ?? edits.spans.count - 1
+        let line = timing.words[i].line
+        let idx = timing.words.indices.filter { timing.words[$0].line == line }
+        guard let a = idx.first, let b = idx.last else { return nil }
+        return max(0, edits.spans[a].start - 0.15)...min(timing.duration, edits.spans[b].end + 0.15)
+    }
+
+    private var planBPM: Double? {
+        guard let p = planURL, let d = try? Data(contentsOf: p),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        return (o["bpm"] as? Double) ?? (o["bpm"] as? Int).map(Double.init)
+    }
+
+    /// Mix the take + visible layers + `fx` (replacing its old version), no AI.
+    private func mixPreview(with fx: VocalFXLayer) async throws -> URL {
+        guard let take else { throw EngineError.failed("No take selected.") }
+        var st = stack
+        st.vocalFX.removeAll { $0.id == fx.id }
+        var on = fx
+        on.enabled = true
+        st.vocalFX.append(on)
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-fx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let spec = work.appendingPathComponent("spec.json")
+        try st.engineSpec(take: take, timing: timing != nil ? WordTiming.url(for: take) : nil, plan: planURL).write(to: spec)
+        let out = work.appendingPathComponent("mix.wav")
+        _ = try await Engine.quick(["compose", spec.path, "--out", out.path])
+        return out
     }
 
     /// Keep time `t` in the middle of the timeline view.
@@ -388,6 +452,8 @@ struct EditView: View {
         if stack.wordsEnabled && !stack.words.isEmpty { parts.append("\(stack.words.count) word\(stack.words.count == 1 ? "" : "s") changed") }
         let n = stack.sounds.filter(\.enabled).count
         if n > 0 { parts.append("\(n) sound\(n == 1 ? "" : "s")") }
+        let f = stack.vocalFX.filter(\.enabled).count
+        if f > 0 { parts.append("\(f) vocal effect\(f == 1 ? "" : "s")") }
         return parts.joined(separator: " + ")
     }
 
@@ -646,6 +712,9 @@ private struct LayersPanel: View {
     var onEdit: (SoundLayer) -> Void
     var onToggleWord: (Int) -> Void
     var onToggleSound: (SoundLayer) -> Void
+    var onAddFX: () -> Void
+    var onEditFX: (VocalFXLayer) -> Void
+    var onToggleFX: (VocalFXLayer) -> Void
     var onDeleteWord: (Int) -> Void
     var onSelectWord: (Int) -> Void
 
@@ -654,7 +723,11 @@ private struct LayersPanel: View {
             HStack {
                 Text("Layers").font(.headline)
                 Spacer()
-                Button { onAdd() } label: { Label("Add sound", systemImage: "plus") }.controlSize(.small)
+                Menu {
+                    Button("Sound (drum, pattern, effect)…") { onAdd() }
+                    Button("Vocal effect (reverb, echo, double, backup)…") { onAddFX() }
+                } label: { Label("Add", systemImage: "plus") }
+                .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
             }
             ScrollView {
                 VStack(spacing: 6) {
@@ -663,6 +736,16 @@ private struct LayersPanel: View {
                             icon: SoundEditorView.Kind.drums.contains(where: { $0.rawValue == l.kind }) ? "drum" : "waveform",
                             onTitle: { onEdit(l) }, onEdit: { onEdit(l) },
                             onDelete: { stack.sounds.removeAll { $0.id == l.id } })
+                    }
+                    if !stack.vocalFX.isEmpty {
+                        Text("Vocal effects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                    }
+                    ForEach($stack.vocalFX) { $f in
+                        row(enabled: Binding(get: { f.enabled }, set: { v in f.enabled = v; onToggleFX(f) }),
+                            title: f.title, subtitle: "\(time(f.start))–\(time(f.end)) · \(String(format: "%.0f", f.amount)) dB",
+                            icon: "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },
+                            onDelete: { stack.vocalFX.removeAll { $0.id == f.id } })
                     }
                     if let timing {
                         let layers = stack.wordLayers

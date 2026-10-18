@@ -101,3 +101,19 @@ final class LayerStackTests: XCTestCase {
         XCTAssertTrue(st.hiddenWords.isEmpty)
     }
 }
+
+final class VocalFXLayerTests: XCTestCase {
+    func testVocalEffectsSaveAndGoToTheEngine() throws {
+        var st = LayerStack()
+        st.vocalFX = [VocalFXLayer(kind: .reverb, start: 10, end: 20, amount: -6, size: 0.6),
+                      VocalFXLayer(kind: .backup, start: 30, end: 40, interval: "fifth-up", enabled: false)]
+        let back = try JSONDecoder().decode(LayerStack.self, from: JSONEncoder().encode(st))
+        XCTAssertEqual(back.vocalFX, st.vocalFX)
+        let spec = try JSONSerialization.jsonObject(with: st.engineSpec(take: URL(fileURLWithPath: "/tmp/t.wav"), timing: nil, plan: nil)) as! [String: Any]
+        let fx = spec["vocal_fx"] as! [[String: Any]]
+        XCTAssertEqual(fx.count, 1)                     // hidden layers are left out
+        XCTAssertEqual(fx[0]["kind"] as? String, "reverb")
+        XCTAssertEqual(fx[0]["size"] as? Double, 0.6)
+        XCTAssertTrue(st.hasActiveChanges)
+    }
+}

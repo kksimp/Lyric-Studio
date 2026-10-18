@@ -17,6 +17,8 @@ phys_footprint passes --limit-gb (default 7). Only one model is resident at a ti
 """
 import argparse, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import guard        # noqa: E402  (footprint(), swap_used_mb())
@@ -425,10 +427,9 @@ def layer_cmd(args):
     """Mix the sound into the take at --at (instant, no AI). With --preview, also write a short clip."""
     snd_len = _duration(args.sound)
     start = max(0.0, args.at - snd_len) if args.ends_at_point else args.at
-    ms = int(start * 1000)
-    _ff("-i", args.take, "-i", args.sound, "-filter_complex",
-        f"[1:a]volume={args.gain}dB,adelay={ms}|{ms}[s];[0:a][s]amix=inputs=2:normalize=0:duration=first,"
-        "alimiter=limit=0.97", "-c:a", "pcm_s16le", "-ar", "48000", args.out)
+    work = tempfile.mkdtemp(prefix="layer-")
+    _mix_add(_to_sr(args.take, 48000, work), args.sound, start, args.gain, args.out, work)
+    shutil.rmtree(work, ignore_errors=True)
     res = {"event": "done", "wav": args.out, "sound_start": round(start, 3), "sound_end": round(start + snd_len, 3)}
     if args.preview:
         p0 = max(0.0, start - 4.0)
@@ -474,7 +475,8 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
     plan = json.load(open(plan_path)) if plan_path and os.path.exists(plan_path) else {}
     q = BLEND_QUALITY[quality]
     req = {"synth_model": q["synth"], "task_type": "cover-nofsq",
-           "caption": ", ".join(x for x in (style or plan.get("caption", ""), describe) if x),
+           "caption": ", ".join(x for x in (style or plan.get("caption", ""), describe) if x)
+                      or "same song, same style and mix",  # ace-synth refuses an empty caption
            "lyrics": "", "duration": round(w1 - w0, 3),
            "audio_cover_strength": 1.0, "cover_noise_strength": BLEND[strength],
            "inference_steps": q["steps"], "guidance_scale": q["guidance"], "shift": q["shift"],
@@ -551,6 +553,59 @@ def blend_cmd(args):
 # layers in Photoshop. `compose` renders them in seconds without AI; `bake` composes and then
 # AI-blends every changed spot (nearby spots share one blend window).
 
+
+def _wav_read(path):
+    import wave
+    with wave.open(path) as w:
+        sr, ch, sw, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+        raw = w.readframes(n)
+    a = np.frombuffer(raw, dtype="<i2" if sw == 2 else "<i4").astype(np.float32) / (32768.0 if sw == 2 else 2 ** 31)
+    a = a.reshape(-1, ch)
+    return (np.repeat(a, 2, 1) if ch == 1 else a[:, :2]), sr
+
+
+def _wav_write(path, x, sr):
+    import wave
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).round().astype("<i2").tobytes())
+
+
+def _to_sr(path, sr, work):
+    """Path of a `sr` Hz stereo 16-bit copy of `path` (the file itself if it already is one)."""
+    try:
+        _, have = _wav_read(path)
+        if have == sr:
+            return path
+    except Exception:  # noqa: BLE001 - not a wav ffmpeg-free reader understands
+        pass
+    out = os.path.join(work, f"conv{abs(hash(path)) % 10 ** 8}.wav")
+    _ff("-i", path, "-ar", str(sr), "-ac", "2", "-c:a", "pcm_s16le", out)
+    return out
+
+
+def _mix_add(base_path, layer, offset_s, gain_db, out_path, work):
+    """base + gain * layer (placed at offset_s), by plain addition: samples the layer doesn't touch
+    stay bit-identical (an ffmpeg limiter over the whole song delayed everything by a few ms).
+    Only samples that would clip get a soft knee."""
+    base, sr = _wav_read(base_path)
+    if isinstance(layer, str):
+        layer, lsr = _wav_read(_to_sr(layer, sr, work))
+    out = base.copy()
+    i0 = int(round(offset_s * sr))
+    seg = layer[: max(0, len(out) - i0)] * (10 ** (gain_db / 20))
+    if len(seg):
+        mixed = out[i0:i0 + len(seg)] + seg
+        over = np.abs(mixed) > 0.95
+        if over.any():  # soft knee above 0.95 so peaks round off instead of clipping
+            m = mixed[over]
+            mixed[over] = np.sign(m) * (0.95 + 0.05 * np.tanh((np.abs(m) - 0.95) / 0.05))
+        out[i0:i0 + len(seg)] = mixed
+    _wav_write(out_path, out, sr)
+
+
 def _compose(spec, out_wav):
     """spec: {"take", "timing"?, "words": [{i,start,end}], "sounds": [{...sound params, at, gain}]}
     Returns the changed regions [(start, end)]."""
@@ -559,6 +614,10 @@ def _compose(spec, out_wav):
     cur = os.path.join(work, "base.wav")
     _ff("-i", spec["take"], "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", cur)
     regions = []
+    vocal_stem = None  # the vocal as it sounds in `cur` (warped if words were edited)
+    timing = json.load(open(spec["timing"])) if spec.get("timing") and os.path.exists(spec["timing"]) else {}
+    if timing.get("stems", {}).get("vocals") and os.path.exists(timing["stems"]["vocals"]):
+        vocal_stem = timing["stems"]["vocals"]
     words = [w for w in spec.get("words") or []]
     if words and spec.get("timing"):
         import wordedit
@@ -568,7 +627,8 @@ def _compose(spec, out_wav):
         argv = sys.argv
         buf = __import__("io").StringIO()
         try:
-            sys.argv = ["wordedit", spec["timing"], "--edits", ed, "--out", edited]
+            warped = os.path.join(work, "vocals_warped.wav")
+            sys.argv = ["wordedit", spec["timing"], "--edits", ed, "--out", edited, "--vocal-out", warped]
             import contextlib
             with contextlib.redirect_stdout(buf):
                 rc = wordedit.main()
@@ -580,7 +640,28 @@ def _compose(spec, out_wav):
         cur2 = os.path.join(work, "base2.wav")
         _ff("-i", edited, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", cur2)
         cur = cur2
+        vocal_stem = warped
         regions += [tuple(r) for r in res.get("regions") or [(res["start"], res["end"])]]
+    fx_list = [f for f in spec.get("vocal_fx") or []]
+    if fx_list:
+        import vocalfx, wordedit as we
+        if not vocal_stem:  # no word timing yet: split the vocals now (cached next to the take)
+            import align
+            stems_dir = spec.get("stems_dir") or os.path.join(os.path.dirname(spec["take"]), ".stems")
+            vocal_stem = align.separate(spec["take"], stems_dir)["vocals"]
+        v, vsr = we._read(vocal_stem)
+        wet = None
+        for fx in fx_list:
+            w = vocalfx.wet_track(v, vsr, fx)
+            wet = w if wet is None else wet + w
+            tail = 3.5 if fx["kind"] in ("reverb", "echo") else 0.2
+            # tagged "fx": audio effects already sound natural, so bake doesn't AI-blend them
+            regions.append((fx.get("start", 0.0), (fx.get("end") or len(v) / vsr) + tail, "fx"))
+        wet_path = os.path.join(work, "vocal_fx.wav")
+        _wav_write(wet_path, wet, vsr)
+        nxt = os.path.join(work, "fx_mix.wav")
+        _mix_add(cur, wet_path, 0.0, 0.0, nxt, work)  # resampled to the mix rate inside
+        cur = nxt
     for k, snd in enumerate(spec.get("sounds") or []):
         params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
         if snd["kind"] not in ("bassdrop", "808"):
@@ -592,11 +673,8 @@ def _compose(spec, out_wav):
         sounds.write_wav(sw, sounds.render(snd["kind"], rhythm, **params))
         length = _duration(sw)
         start = max(0.0, snd["at"] - length) if (snd["kind"] in sounds.ENDS_AT_POINT and rhythm == "one") else snd["at"]
-        ms = int(start * 1000)
         nxt = os.path.join(work, f"mix{k}.wav")
-        _ff("-i", cur, "-i", sw, "-filter_complex",
-            f"[1:a]volume={snd.get('gain', 0)}dB,adelay={ms}|{ms}[s];[0:a][s]amix=inputs=2:normalize=0:duration=first,"
-            "alimiter=limit=0.97", "-c:a", "pcm_s16le", "-ar", "48000", nxt)
+        _mix_add(cur, sw, start, snd.get("gain", 0), nxt, work)
         cur = nxt
         regions.append((start, start + length))
     shutil.move(cur, out_wav)
@@ -621,7 +699,7 @@ def compose_cmd(args):
     except Exception as e:  # noqa: BLE001 - report any failure to the app
         emit(event="error", message=f"Couldn't build the mix: {e}")
         return 1
-    emit(event="done", wav=args.out, regions=[[round(s, 3), round(e, 3)] for s, e in regions])
+    emit(event="done", wav=args.out, regions=[[round(r[0], 3), round(r[1], 3)] for r in regions])
     return 0
 
 
@@ -634,11 +712,13 @@ def bake_cmd(args):
     work = tempfile.mkdtemp(prefix="bake-", dir=args.out)
     cur = os.path.join(work, "mix.wav")
     try:
-        regions = _merge_regions(_compose(spec, cur))
+        regions = _merge_regions([r[:2] for r in _compose(spec, cur) if len(r) < 3 or r[2] != "fx"])
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"Couldn't build the mix: {e}")
         return 1
     peak = 0
+    if not regions:
+        emit(event="progress", stage="bake", fraction=0.9, overall=0.9, message="Only audio effects: nothing to blend")
     for n, (s, e) in enumerate(regions):
         base, span = n / max(1, len(regions)), 1 / max(1, len(regions))
         nxt = os.path.join(work, f"baked{n}.wav")

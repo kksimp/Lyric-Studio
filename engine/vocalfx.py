@@ -1,0 +1,142 @@
+"""Vocal effects applied to the separated vocal stem (so the beat is untouched), mixed back on
+top of the song as a "wet" layer:
+
+  reverb  synthetic room/hall: decaying stereo noise impulse, FFT convolution
+  echo    tempo-synced repeats (8th or quarter note) with feedback, alternating left/right
+  double  two slightly detuned, slightly late copies panned left and right (thicker vocal)
+  backup  harmony copies pitched by an interval (3rd, 5th, octave...), quieter and spread wide
+
+All effects work on a time range with short fades, and return stereo audio at the stem's rate
+that is *added* to the mix (the dry vocal stays as it is).
+"""
+import numpy as np
+
+SEMIS = {"third-up": 4, "fifth-up": 7, "octave-up": 12, "octave-down": -12, "third-down": -3}
+
+
+def _fade(n, sr, f=0.08):
+    k = min(n // 2, int(f * sr))
+    env = np.ones(n, np.float32)
+    if k > 0:
+        env[:k] = np.linspace(0, 1, k)
+        env[-k:] = np.linspace(1, 0, k)
+    return env
+
+
+def _resample(x, ratio):
+    """Pitch-shift by resampling (changes length; caller stretches back)."""
+    n = len(x)
+    m = max(1, int(round(n / ratio)))
+    idx = np.linspace(0, n - 1, m)
+    return np.stack([np.interp(idx, np.arange(n), x[:, c]) for c in range(x.shape[1])], axis=1).astype(np.float32)
+
+
+def _pitch_shift(x, semitones, sr):
+    """Shift pitch, keep length: resample, then overlap-add time-stretch back (simple, robust)."""
+    ratio = 2 ** (semitones / 12)
+    y = _resample(x, ratio)                 # higher pitch -> shorter
+    # WSOLA-lite: overlap-add frames to restore the original length
+    n_out = len(x)
+    win = int(0.04 * sr)
+    hop_out = win // 2
+    hop_in = hop_out * len(y) / n_out
+    w = np.hanning(win).astype(np.float32)[:, None]
+    out = np.zeros((n_out + win, x.shape[1]), np.float32)
+    norm = np.zeros((n_out + win, 1), np.float32)
+    k = 0
+    while k * hop_out < n_out:
+        a = int(k * hop_in)
+        seg = y[a:a + win]
+        if len(seg) < win:
+            seg = np.vstack([seg, np.zeros((win - len(seg), x.shape[1]), np.float32)])
+        o = k * hop_out
+        out[o:o + win] += seg * w
+        norm[o:o + win] += w
+        k += 1
+    return (out[:n_out] / np.maximum(norm[:n_out], 1e-3)).astype(np.float32)
+
+
+def _delay(x, samples):
+    if samples <= 0:
+        return x
+    return np.vstack([np.zeros((samples, x.shape[1]), np.float32), x[:-samples]])
+
+
+def reverb(x, sr, size=0.5, **_):
+    """size 0..1 -> decay 0.4..3.5 s."""
+    decay = 0.4 + 3.1 * size
+    n_ir = int(decay * sr)
+    t = np.arange(n_ir) / sr
+    rng = np.random.default_rng(3)
+    env = np.exp(-6.9 * t / decay)                        # -60 dB at `decay`
+    ir = np.stack([rng.standard_normal(n_ir) * env, rng.standard_normal(n_ir) * env], 1).astype(np.float32)
+    ir[: int(0.012 * sr)] = 0                             # pre-delay
+    # darker tail: one-pole low-pass on the IR
+    a = 0.6
+    for c in range(2):
+        for i in range(1, n_ir):
+            ir[i, c] = (1 - a) * ir[i, c] + a * ir[i - 1, c]
+    ir /= np.sqrt((ir ** 2).sum(0, keepdims=True)) + 1e-9
+    mono = x.mean(1)
+    L = len(mono) + n_ir
+    nfft = 1 << (L - 1).bit_length()
+    X = np.fft.rfft(mono, nfft)
+    wet = np.stack([np.fft.irfft(X * np.fft.rfft(ir[:, c], nfft), nfft)[:L] for c in range(2)], 1)
+    return wet.astype(np.float32)
+
+
+def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, **_):
+    step = 60.0 / bpm * (0.5 if note == "8th" else 1.0)
+    d = int(step * sr)
+    taps = 6
+    L = len(x) + d * taps
+    out = np.zeros((L, 2), np.float32)
+    mono = x.mean(1)
+    for k in range(1, taps + 1):
+        g = feedback ** (k - 1)
+        ch = (k - 1) % 2                                  # ping-pong
+        out[k * d:k * d + len(mono), ch] += g * mono
+        out[k * d:k * d + len(mono), 1 - ch] += 0.35 * g * mono
+    return out
+
+
+def double(x, sr, **_):
+    l = _delay(_pitch_shift(x, +0.10, sr), int(0.017 * sr))
+    r = _delay(_pitch_shift(x, -0.10, sr), int(0.026 * sr))
+    return np.stack([l.mean(1), r.mean(1)], 1)
+
+
+def backup(x, sr, interval="third-up", **_):
+    semis = SEMIS.get(interval, 4)
+    h = _pitch_shift(x, semis, sr).mean(1)
+    h2 = _pitch_shift(x, semis + 0.12, sr).mean(1)        # a second, slightly detuned voice
+    h = _delay(h[:, None], int(0.012 * sr))[:, 0]
+    h2 = _delay(h2[:, None], int(0.021 * sr))[:, 0]
+    return np.stack([0.85 * h + 0.25 * h2, 0.25 * h + 0.85 * h2], 1)
+
+
+EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup}
+
+
+def wet_track(vocals, sr, fx):
+    """vocals: (n, ch) float32 stem. fx: {"kind", "start", "end", "amount" (dB), ...params}.
+    Returns a full-length stereo wet track to add to the mix."""
+    n = len(vocals)
+    s0 = max(0, int(fx.get("start", 0) * sr))
+    s1 = min(n, int(fx.get("end", n / sr) * sr)) if fx.get("end") else n
+    if s1 - s0 < int(0.1 * sr):
+        return np.zeros((n, 2), np.float32)
+    seg = vocals[s0:s1].copy()
+    if seg.shape[1] == 1:
+        seg = np.repeat(seg, 2, 1)
+    seg *= _fade(len(seg), sr)[:, None]
+    params = {k: v for k, v in fx.items() if k not in ("kind", "start", "end", "amount")}
+    wet = EFFECTS[fx["kind"]](seg, sr, **params)
+    out = np.zeros((n + sr * 4, 2), np.float32)
+    out[s0:s0 + len(wet)] += wet[: len(out) - s0]
+    out = out[:n]
+    # level: match the dry vocal's loudness in the range, then apply amount (dB)
+    dry_rms = np.sqrt(np.mean(seg ** 2)) + 1e-9
+    wet_rms = np.sqrt(np.mean(out[s0:s1] ** 2)) + 1e-9
+    gain = (dry_rms / wet_rms) * 10 ** (fx.get("amount", -8.0) / 20)
+    return (out * gain).astype(np.float32)

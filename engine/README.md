@@ -54,6 +54,11 @@ A take's rough changes live in `<take>.layers.json`: one word-edit layer plus an
   CFG 7 diverged more from the source and pulled the vocal down ~3 dB, so it's off; with it off, SFT keeps the vocal, highs and added sound closest to the mix.
   Splices are sample-exact, so everything outside the blend windows is bit-identical to the mix. Tested: 2 spots in 119 s, ~2 GB.
 
+## Vocal effects (layers)
+`vocalfx.py`: reverb (synthetic stereo impulse, FFT convolution), tempo-synced ping-pong echo, double (±10 cent, 17/26 ms, panned), and backup harmonies (pitch-shifted 3rd/5th/octave voices, spread wide).
+Each works on a time range of the separated vocal (the warped one if words were edited) and is *added* to the mix as a wet layer. Bake doesn't AI-blend effect ranges, since they already sound natural.
+Mixing is plain addition with a soft knee only on samples that would clip: an ffmpeg limiter over the whole song had delayed everything by a few ms. Outside a layer the audio is unchanged (≤ −85 dB difference from fade tails).
+
 ## .lyric files
 Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `duration`, `key`) come first, then the lyrics.
 `[Section]` lines mark sections. Untagged lyrics get sections inferred: the most-repeated block becomes the chorus.

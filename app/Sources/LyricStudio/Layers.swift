@@ -31,6 +31,55 @@ struct SoundLayer: Codable, Identifiable, Equatable {
     }
 }
 
+/// A vocal effect on a time range of the separated vocal (reverb, echo, double, backup vocals).
+struct VocalFXLayer: Codable, Identifiable, Equatable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case reverb, echo, double, backup
+        var id: String { rawValue }
+        var title: String { ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Backup vocals"][rawValue]! }
+        var help: String {
+            switch self {
+            case .reverb: return "Puts the vocal in a room or hall."
+            case .echo: return "Repeats that bounce left and right, on the beat."
+            case .double: return "Two slightly different copies left and right: a thicker, wider vocal."
+            case .backup: return "Harmony voices a set interval above or below, quieter and spread wide."
+            }
+        }
+        var describe: String {
+            ["reverb": "vocal reverb", "echo": "vocal delay echoes", "double": "doubled vocals", "backup": "backing vocal harmonies"][rawValue]!
+        }
+    }
+
+    var id = UUID()
+    var kind: Kind
+    var start: Double
+    var end: Double
+    var amount: Double = -8          // wet level vs the dry vocal, dB
+    var size: Double = 0.5           // reverb
+    var note: String = "8th"         // echo: 8th | quarter
+    var feedback: Double = 0.45      // echo
+    var interval: String = "third-up" // backup
+    var bpm: Double = 90
+    var enabled = true
+
+    static let intervals: [(String, String)] = [("third-up", "3rd above"), ("fifth-up", "5th above"),
+                                                ("octave-up", "Octave above"), ("third-down", "3rd below"),
+                                                ("octave-down", "Octave below")]
+
+    var title: String { kind.title }
+
+    var engineSpec: [String: Any] {
+        var d: [String: Any] = ["kind": kind.rawValue, "start": start, "end": end, "amount": amount]
+        switch kind {
+        case .reverb: d["size"] = size
+        case .echo: d["note"] = note; d["feedback"] = feedback; d["bpm"] = bpm
+        case .backup: d["interval"] = interval
+        case .double: break
+        }
+        return d
+    }
+}
+
 /// A take's stack of rough changes, like layers in Photoshop: word edits plus any number of sound
 /// layers, each switchable. Saved next to the take as "<take>.layers.json".
 struct LayerStack: Codable, Equatable {
@@ -48,6 +97,7 @@ struct LayerStack: Codable, Equatable {
     var hiddenWords: [WordChange] = []
     var wordsEnabled = true
     var sounds: [SoundLayer] = []
+    var vocalFX: [VocalFXLayer] = []
 
     init() {}
 
@@ -57,6 +107,7 @@ struct LayerStack: Codable, Equatable {
         hiddenWords = try c.decodeIfPresent([WordChange].self, forKey: .hiddenWords) ?? []
         wordsEnabled = try c.decodeIfPresent(Bool.self, forKey: .wordsEnabled) ?? true
         sounds = try c.decodeIfPresent([SoundLayer].self, forKey: .sounds) ?? []
+        vocalFX = try c.decodeIfPresent([VocalFXLayer].self, forKey: .vocalFX) ?? []
     }
 
     /// One layer per word you edited: (group word index, its changes, visible?), in song order.
@@ -84,10 +135,12 @@ struct LayerStack: Codable, Equatable {
         if let d = try? JSONEncoder().encode(self) { try? d.write(to: u) }
     }
 
-    var isEmpty: Bool { words.isEmpty && hiddenWords.isEmpty && sounds.isEmpty }
+    var isEmpty: Bool { words.isEmpty && hiddenWords.isEmpty && sounds.isEmpty && vocalFX.isEmpty }
 
     /// Something audible would change if we composed now.
-    var hasActiveChanges: Bool { (wordsEnabled && !words.isEmpty) || sounds.contains { $0.enabled } }
+    var hasActiveChanges: Bool {
+        (wordsEnabled && !words.isEmpty) || sounds.contains { $0.enabled } || vocalFX.contains { $0.enabled }
+    }
 
     /// JSON for `engine.py compose` / `bake` (only enabled layers).
     func engineSpec(take: URL, timing: URL?, plan: URL?) -> Data {
@@ -97,8 +150,11 @@ struct LayerStack: Codable, Equatable {
             spec["words"] = words.map { ["i": $0.i, "start": $0.start, "end": $0.end] }
         }
         spec["sounds"] = sounds.filter(\.enabled).map(\.engineSpec)
+        spec["vocal_fx"] = vocalFX.filter(\.enabled).map(\.engineSpec)
+        spec["stems_dir"] = take.deletingLastPathComponent().appendingPathComponent(".stems").path
         if let plan { spec["plan"] = plan.path }
-        spec["describe"] = sounds.filter(\.enabled).map(\.describe).joined(separator: ", ")
+        spec["describe"] = (sounds.filter(\.enabled).map(\.describe) + vocalFX.filter(\.enabled).map(\.kind.describe))
+            .joined(separator: ", ")
         return (try? JSONSerialization.data(withJSONObject: spec, options: [.prettyPrinted])) ?? Data()
     }
 }

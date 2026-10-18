@@ -104,6 +104,7 @@ def main():
     ap.add_argument("timing", help="timing JSON of the take (align.py output)")
     ap.add_argument("--edits", required=True, help='JSON: [{"i": word_index, "start": s, "end": e}, ...]')
     ap.add_argument("--out", required=True, help="edited take (.wav)")
+    ap.add_argument("--vocal-out", help="also write the warped vocal stem here (for vocal effects)")
     a = ap.parse_args()
 
     t = json.load(open(a.timing))
@@ -169,6 +170,8 @@ def main():
         seg[-xf:] = seg[-xf:] * fade[::-1] + out[a1 - xf:a1] * (1 - fade[::-1])
         out[a0:a1] = seg
     _write(a.out, out, sr)
+    if a.vocal_out:
+        _write(a.vocal_out, v2[:n], sr)
     w0, w1 = windows[0][0], windows[-1][1]
 
     # timing for the new take: same words, new times
