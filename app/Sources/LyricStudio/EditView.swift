@@ -312,6 +312,10 @@ struct EditView: View {
             onDone: { fx in
                 if let i = stack.vocalFX.firstIndex(where: { $0.id == fx.id }) { stack.vocalFX[i] = fx } else { stack.vocalFX.append(fx) }
                 autoMix(focus: fx.start)
+            },
+            onPreset: { layers in
+                stack.vocalFX += layers
+                autoMix(focus: layers.first?.start ?? player.currentTime)
             })
     }
 
@@ -362,7 +366,8 @@ struct EditView: View {
 
     private func songContext() -> [String: Any] {
         let t = player.currentTime
-        var ctx: [String: Any] = ["bpm": planBPM ?? 0, "duration": player.duration, "playhead": t]
+        var ctx: [String: Any] = ["bpm": planBPM ?? 0, "duration": player.duration, "playhead": t,
+                                  "presets": PresetStore.all.map(\.name)]
         if let timing {
             ctx["lines"] = timing.lines.indices.compactMap { n -> [String: Any]? in
                 guard let s = lineStart(n + 1) else { return nil }
@@ -649,7 +654,11 @@ struct EditView: View {
                                                      "ai_harmonies": .aiBackup, "harmonies": .aiBackup, "radio": .radio,
                                                      "vocal_gain": .vocalGain, "beat_dropout": .beatMute, "beat_mute": .beatMute,
                                                      "filter_build": .filterSweep, "filter_sweep": .filterSweep, "tape_stop": .tapeStop,
-                                                     "fade_in": .fadeIn, "fade_out": .fadeOut]
+                                                     "fade_in": .fadeIn, "fade_out": .fadeOut,
+                                                     "autotune": .autotune, "auto_tune": .autotune, "stutter": .stutter,
+                                                     "swell": .swell, "reverse_reverb": .swell, "pan": .pan, "tone": .tone, "eq": .tone,
+                                                     "beat_pump": .beatPump, "pump": .beatPump, "sidechain": .beatPump,
+                                                     "volume": .volume, "song_volume": .volume]
             guard let kind = map[e] else { return nil }
             var fx = VocalFXLayer(kind: kind, start: s, end: t)
             if let w = wordSpots(a["range"]) {
@@ -672,11 +681,48 @@ struct EditView: View {
                 fx.toHz = down ? 300 : 18000
             }
             if let v = a["interval"] as? String, VocalFXLayer.intervals.contains(where: { $0.0 == v }) { fx.interval = v }
+            switch kind {
+            case .autotune:
+                let style = (a["style"] as? String)?.lowercased() ?? ""
+                fx.strength = num(a["strength"]).map { min(1, max(0, $0)) }
+                    ?? (style.contains("hard") || style.contains("robot") || style.contains("t-pain") ? 1.0
+                        : style.contains("soft") || style.contains("natural") ? 0.4 : 0.8)
+            case .stutter:
+                let n = (a["note"] as? String) ?? "16th"
+                fx.note = ["32nd", "16th", "8th"].contains(n) ? n : "16th"
+            case .swell:
+                fx.size = num(a["size"]).map { min(1, max(0, $0)) } ?? 0.6
+                fx.amount = num(a["amount_db"]) ?? -6
+            case .pan:
+                let side = (a["side"] as? String)?.lowercased()
+                fx.position = num(a["position"]).map { min(1, max(-1, $0)) } ?? (side == "right" ? 0.7 : side == "center" ? 0 : -0.7)
+                fx.autoPan = (a["auto"] as? Bool) ?? (side == "sweep" || side == "auto")
+                if fx.autoPan == true { fx.note = (a["note"] as? String) == "quarter" ? "quarter" : "half" }
+            case .tone:
+                fx.bass = num(a["bass_db"]).map { min(12, max(-12, $0)) } ?? 0
+                fx.treble = num(a["treble_db"]).map { min(12, max(-12, $0)) } ?? 0
+            case .beatPump:
+                fx.amount = num(a["depth_db"]).map { min(-2, max(-18, $0)) } ?? -8
+            case .volume:
+                fx.amount = num(a["gain_db"]) ?? num(a["amount_db"]) ?? 3
+                fx.part = (a["part"] as? String) == "beat" ? "beat" : "all"
+            default: break
+            }
             if kind == .aiBackup {
                 let mins = fx.ranges.map { max(1, Int((Double(Set($0.map { Int($0[0] / 8) }).count) * 1.2).rounded())) } ?? 1
                 return .init(text: "Have the AI sing backing vocals on \(rdesc)\(times) (about \(mins) min)") { generateHarmonies(fx) }
             }
             return .init(text: "Add \(kind.title.lowercased())\(washed) on \(rdesc)\(times)") { stack.vocalFX.append(fx); autoMix(focus: s) }
+        case "apply_preset":
+            guard let name = a["preset"] as? String, let p = PresetStore.find(name),
+                  let (s, t, rdesc) = rangeTimes(a["range"]) else { return nil }
+            let w = wordSpots(a["range"])
+            let layers = p.apply(start: s, end: t, ranges: w?.spots, target: w?.label, bpm: planBPM ?? 90)
+            let times = w.map { " (\($0.spots.count)×)" } ?? ""
+            return .init(text: "Use the “\(p.name)” preset on \(rdesc)\(times): \(layers.map { $0.title.lowercased() }.joined(separator: " + "))") {
+                stack.vocalFX += layers
+                autoMix(focus: s)
+            }
         case "stretch_word":
             guard let word = a["word"] as? String, let timing, let edits else { return nil }
             let secs = (a["seconds"] as? Double) ?? (a["seconds"] as? Int).map(Double.init) ?? 0.2

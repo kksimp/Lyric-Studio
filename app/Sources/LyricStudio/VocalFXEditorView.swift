@@ -16,7 +16,10 @@ struct VocalFXEditorView: View {
     /// Where to keep a generated stem for layer `id`.
     var stemURL: (UUID) -> URL = { FileManager.default.temporaryDirectory.appendingPathComponent("\($0).wav") }
     var onDone: (VocalFXLayer) -> Void
+    /// A preset was picked: these layers (already on the chosen range) get added.
+    var onPreset: (([VocalFXLayer]) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var presets = PresetStore.all
 
     @State private var fx = VocalFXLayer(kind: .reverb, start: 0, end: 10)
     @State private var busy = false
@@ -26,7 +29,39 @@ struct VocalFXEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(layer == nil ? "Add an effect" : "Tune effect").font(.title2.weight(.semibold))
+            HStack {
+                Text(layer == nil ? "Add an effect" : "Tune effect").font(.title2.weight(.semibold))
+                Spacer()
+                if let onPreset {
+                    Menu("Presets") {
+                        Section("Built in") {
+                            ForEach(presets.filter(\.builtIn)) { p in
+                                Button(p.name) { onPreset(p.apply(start: fx.start, end: fx.end, ranges: fx.ranges, target: fx.target, bpm: bpm)); dismiss() }
+                            }
+                        }
+                        let mine = presets.filter { !$0.builtIn }
+                        if !mine.isEmpty {
+                            Section("Yours") {
+                                ForEach(mine) { p in
+                                    Button(p.name) { onPreset(p.apply(start: fx.start, end: fx.end, ranges: fx.ranges, target: fx.target, bpm: bpm)); dismiss() }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Save this effect as a preset…") {
+                            if let name = PresetStore.askName(fx.kind.title) {
+                                var l = fx
+                                l.ranges = nil; l.target = nil; l.stemPath = nil
+                                PresetStore.save(FXPreset(name: name, layers: [l]))
+                                presets = PresetStore.all
+                            }
+                        }
+                        .disabled(fx.kind == .aiBackup)
+                    }
+                    .fixedSize()
+                    .help("Drop a ready-made set of effects on this range, or save this one to reuse")
+                }
+            }
             Picker("Effect", selection: $fx.kind) {
                 Section("On the vocal") {
                     ForEach(VocalFXLayer.Kind.vocal.filter { $0 != .aiBackup || harmonize != nil }) { Text($0.title).tag($0) }
@@ -38,8 +73,11 @@ struct VocalFXEditorView: View {
             .frame(width: 320)
             .onChange(of: fx.kind) { _, k in
                 switch k {   // sensible starting amounts per effect
-                case .vocalGain: fx.amount = 3
+                case .vocalGain, .volume: fx.amount = 3
                 case .beatMute: fx.amount = -60
+                case .beatPump: fx.amount = -8
+                case .swell: fx.amount = -6; fx.size = 0.6
+                case .stutter: if !["32nd", "16th", "8th"].contains(fx.note) { fx.note = "16th" }
                 default: if fx.amount > 0 || fx.amount < -24 { fx.amount = -8 }
                 }
             }
@@ -113,6 +151,45 @@ struct VocalFXEditorView: View {
                         }
                     case .double, .radio, .tapeStop, .fadeIn, .fadeOut:
                         EmptyView()
+                    case .autotune:
+                        knob("Retune", Binding(get: { fx.strength ?? 0.8 }, set: { fx.strength = $0 }), 0...1,
+                             label: (fx.strength ?? 0.8) < 0.4 ? "natural" : (fx.strength ?? 0.8) < 0.85 ? "tight" : "hard (T-Pain)")
+                        Text("Snaps to the song's key from its plan.").font(.caption).foregroundStyle(.secondary)
+                    case .stutter:
+                        HStack {
+                            Text("Slice").frame(width: 70, alignment: .leading)
+                            Picker("", selection: $fx.note) {
+                                Text("1/32 (buzz)").tag("32nd")
+                                Text("1/16").tag("16th")
+                                Text("1/8").tag("8th")
+                            }
+                            .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                        }
+                    case .swell:
+                        knob("Size", $fx.size, 0...1, label: fx.size < 0.4 ? "short rush" : fx.size < 0.75 ? "swell" : "huge")
+                    case .pan:
+                        knob("Side", Binding(get: { fx.position ?? -0.6 }, set: { fx.position = $0 }), -1...1,
+                             label: abs(fx.position ?? -0.6) < 0.1 ? "center" : String(format: "%.0f%% %@", abs(fx.position ?? -0.6) * 100,
+                                                                                         (fx.position ?? -0.6) < 0 ? "left" : "right"))
+                        HStack {
+                            Text("").frame(width: 70)
+                            Toggle("Sweep side to side", isOn: Binding(get: { fx.autoPan ?? false }, set: { fx.autoPan = $0 }))
+                            if fx.autoPan == true {
+                                Picker("", selection: $fx.note) {
+                                    Text("Fast (1/4)").tag("quarter")
+                                    Text("Slow (1/2)").tag("half")
+                                }
+                                .labelsHidden().frame(width: 130)
+                                .onAppear { if !["quarter", "half"].contains(fx.note) { fx.note = "half" } }
+                            }
+                        }
+                    case .tone:
+                        knob("Bass", Binding(get: { fx.bass ?? 0 }, set: { fx.bass = $0 }), -12...12,
+                             label: String(format: "%+.0f dB", fx.bass ?? 0))
+                        knob("Treble", Binding(get: { fx.treble ?? 0 }, set: { fx.treble = $0 }), -12...12,
+                             label: String(format: "%+.0f dB", fx.treble ?? 0))
+                    case .beatPump, .volume:
+                        EmptyView()   // uses the knob below
                     case .vocalGain, .beatMute:
                         EmptyView()   // uses the Amount knob below
                     case .filterSweep:
@@ -144,7 +221,16 @@ struct VocalFXEditorView: View {
                         knob("Change", $fx.amount, -12...12, label: String(format: "%+.0f dB", fx.amount))
                     case .beatMute:
                         knob("Beat level", $fx.amount, -60...0, label: fx.amount <= -59 ? "gone" : String(format: "%.0f dB", fx.amount))
-                    case .radio, .tapeStop, .fadeIn, .fadeOut, .filterSweep:
+                    case .beatPump:
+                        knob("Duck", $fx.amount, -18...(-2), label: String(format: "%.0f dB", fx.amount))
+                    case .volume:
+                        knob("Change", $fx.amount, -12...12, label: String(format: "%+.0f dB", fx.amount))
+                        Picker("Turn up", selection: Binding(get: { fx.part ?? "all" }, set: { fx.part = $0 })) {
+                            Text("The whole song").tag("all")
+                            Text("Just the beat").tag("beat")
+                        }
+                        .pickerStyle(.segmented).frame(width: 320)
+                    case .radio, .tapeStop, .fadeIn, .fadeOut, .filterSweep, .autotune, .stutter, .pan, .tone:
                         EmptyView()
                     default:
                         knob("Amount", $fx.amount, -24...0, label: String(format: "%.0f dB", fx.amount))

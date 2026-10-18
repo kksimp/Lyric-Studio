@@ -33,7 +33,12 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
 2. {"type": "add_vocal_effect", "effect": E, "range": RANGE, "amount_db": A, "size": 0..1, "interval": I}
    E: reverb, echo, double, ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
       backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones),
-      radio (thin telephone/radio voice), vocal_gain (turn the vocal up/down: "gain_db": +4 or -4)
+      radio (thin telephone/radio voice), vocal_gain (turn the vocal up/down: "gain_db": +4 or -4),
+      autotune ("style": "hard" = robotic T-Pain, "natural" = subtle pitch fix; or "strength": 0..1),
+      stutter (repeats the start of the range: "s-s-s-stop"; "note": 32nd | 16th | 8th),
+      swell (reverse-reverb rush building INTO the range; "size": 0..1),
+      pan ("side": left | right | center | sweep, or "position": -1..1; sweep = auto-pan side to side),
+      tone ("bass_db": -12..12, "treble_db": -12..12; warmer = more bass/less treble, brighter = more treble)
    echo timing: "note": 16th | 8th-triplet | 8th | dotted-8th | quarter, or "delay_ms": 150 for an exact time
    ("faster/tighter echo" = 16th or a smaller delay_ms; "slower" = quarter).
    A word RANGE puts the effect on just that word (an echo then repeats only that word).
@@ -43,7 +48,11 @@ RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's su
 2b. {"type": "add_song_effect", "effect": F, "range": RANGE, "direction": "up" | "down", "depth_db": -60}
    F: beat_dropout (the beat cuts out, vocal stays, e.g. "drop the beat before the chorus"),
       filter_build (muffled beat opening up over the range = a build-up; direction "down" closes it),
-      tape_stop (everything slows to a stop at the end of the range), fade_in, fade_out
+      tape_stop (everything slows to a stop at the end of the range), fade_in, fade_out,
+      beat_pump (the beat ducks on every beat, sidechain pumping; "depth_db": -8),
+      volume (turn the whole song up/down over the range: "gain_db": +3 or -3; "part": "beat" to change only the beat)
+2c. {"type": "apply_preset", "preset": NAME, "range": RANGE}: a saved set of effects in one go. Use it when the
+    request names a preset or clearly matches one in the song map's "Presets" list.
 3. {"type": "stretch_word", "word": "rising", "line": 24, "seconds": 0.3}   (negative = shorter)
    An explicit tone: add "pitch_hz": 30 (the note's frequency; for 808/kick/bassdrop/impact).
 4. {"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3, "move_seconds": 0.5,
@@ -103,6 +112,17 @@ EXAMPLES = [
      {"reply": "The beat drops out on line 23, then a filter build-up leads into chorus 2.",
       "actions": [{"type": "add_song_effect", "effect": "beat_dropout", "range": {"line": 23}},
                   {"type": "add_song_effect", "effect": "filter_build", "range": {"line": 22}, "direction": "up"}]}),
+    ("hard autotune on the chorus and pan the ad-libs on line 9 to the right",
+     {"reply": "Hard auto-tune on the first chorus, and line 9 panned right.",
+      "actions": [{"type": "add_vocal_effect", "effect": "autotune", "style": "hard", "range": {"section": "Chorus", "occurrence": 1}},
+                  {"type": "add_vocal_effect", "effect": "pan", "side": "right", "range": {"line": 9}}]}),
+    ("make the beat pump through verse 2 and turn the whole song down 2 dB in the outro",
+     {"reply": "Sidechain pumping on the beat through verse 2, and the outro 2 dB quieter.",
+      "actions": [{"type": "add_song_effect", "effect": "beat_pump", "range": {"section": "Verse 2", "occurrence": 1}},
+                  {"type": "add_song_effect", "effect": "volume", "gain_db": -2, "range": {"section": "Outro", "occurrence": 1}}]}),
+    ("use my big hook preset on the last chorus",
+     {"reply": "The Big hook preset on the last chorus.",
+      "actions": [{"type": "apply_preset", "preset": "Big hook", "range": {"section": "Chorus", "occurrence": 3}}]}),
     ("make that drop louder",
      {"reply": "Turning the bass drop up 3 dB.",
       "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}),
@@ -121,6 +141,8 @@ def song_map(ctx):
         out += [f"  L{l['n']} {l['start']:.1f} {l['text'][:70]}" for l in ctx["lines"]]
     if ctx.get("take"):
         out.append(f"Take: {ctx['take']}  (anything after '+' in the name is already baked into its audio)")
+    if ctx.get("presets"):
+        out.append("Presets: " + ", ".join(ctx["presets"]))
     layers = ctx.get("layers") or []
     out.append("Current layers: " + (", ".join(f"{l['name']} ({'on' if l['visible'] else 'off'})" for l in layers)
                                      or "none (this take has no layers yet)"))

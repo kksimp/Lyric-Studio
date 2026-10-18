@@ -53,5 +53,20 @@ r = release.export(src, os.path.join(tmp, "out.wav"), bits=16)
 check("export: format", r["sample_rate"] == 44100 and r["bits"] == 16 and r["channels"] == 2, json.dumps(r)[:120])
 check("export: loudness", abs(r["lufs"] + 14) < 1.0 and r["true_peak"] <= -0.9, f"{r['lufs']} LUFS, {r['true_peak']} dBTP")
 
+# auto-tune: a voice-like tone 40 cents sharp of A (in D minor) is pulled onto A = 440 Hz
+import vocalfx  # noqa: E402
+t = np.arange(int(sr * 2.0)) / sr
+f = 440 * 2 ** (0.4 / 12) * (1 + 0.004 * np.sin(2 * np.pi * 5 * t))
+ph = 2 * np.pi * np.cumsum(f) / sr
+tone = sum(np.sin(k * ph) / k for k in range(1, 8)) * 0.2
+x = np.stack([tone, tone], 1).astype(np.float32)
+def med_hz(y):
+    f0, _ = vocalfx.track_f0(y, sr)
+    return float(np.median(f0[f0 > 0][10:-10]))
+before, after = med_hz(x), med_hz(vocalfx.autotune(x, sr, key="D minor", strength=1.0))
+check("pitch tracker hears the tone", abs(before - 450.3) < 3, f"{before:.1f} Hz")
+check("auto-tune snaps to the key", abs(1200 * np.log2(after / 440)) < 12, f"{before:.1f} -> {after:.1f} Hz")
+check("key parsing", vocalfx.scale_notes("D minor") == [0, 2, 4, 5, 7, 9, 10] and vocalfx.scale_notes("F# major")[0] == 1)
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

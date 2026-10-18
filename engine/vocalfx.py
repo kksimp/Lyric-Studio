@@ -5,6 +5,10 @@ top of the song as a "wet" layer:
   echo    tempo-synced repeats (8th or quarter note) with feedback, alternating left/right
   double  two slightly detuned, slightly late copies panned left and right (thicker vocal)
   backup  harmony copies pitched by an interval (3rd, 5th, octave...), quieter and spread wide
+  swell   a reverse-reverb rush that builds up *into* the range (the classic swell before a word)
+and, replacing the vocal in the range instead of adding to it:
+  radio, vocal_gain, autotune (snap to the song's key; hard = robotic, soft = natural),
+  stutter (the first 16th repeated, "s-s-s-stop"), pan (place or auto-pan the vocal), tone (bass/treble)
 
 All effects work on a time range with short fades, and return stereo audio at the stem's rate
 that is *added* to the mix (the dry vocal stays as it is).
@@ -86,7 +90,7 @@ def reverb(x, sr, size=0.5, **_):
 
 
 # echo repeat lengths in beats
-NOTES = {"16th": 0.25, "8th-triplet": 1 / 3, "8th": 0.5, "dotted-8th": 0.75, "quarter": 1.0, "half": 2.0}
+NOTES = {"32nd": 0.125, "16th": 0.25, "8th-triplet": 1 / 3, "8th": 0.5, "dotted-8th": 0.75, "quarter": 1.0, "half": 2.0}
 
 
 def echo(x, sr, bpm=90.0, note="8th", feedback=0.45, wash=0.0, delay_ms=None, **_):
@@ -143,9 +147,166 @@ def vocal_gain(x, sr, gain_db=3.0, **_):
     return (x * 10 ** (gain_db / 20)).astype(np.float32)
 
 
-EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup, "radio": radio, "vocal_gain": vocal_gain}
+# ---------------------------------------------------------------- pitch tracking + auto-tune
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+FLATS = {"Db": "C#", "Eb": "D#", "Gb": "F#", "Ab": "G#", "Bb": "A#"}
+MAJOR, MINOR = [0, 2, 4, 5, 7, 9, 11], [0, 2, 3, 5, 7, 8, 10]
+
+
+def scale_notes(key):
+    """Pitch classes allowed by a key like "D minor" / "F# major" / "Bb"; all 12 if unknown."""
+    if not key:
+        return list(range(12))
+    parts = key.replace("♯", "#").replace("♭", "b").split()
+    root = FLATS.get(parts[0][:2], parts[0][:2] if len(parts[0]) > 1 and parts[0][1] in "#b" else parts[0][:1])
+    root = FLATS.get(root, root).upper().replace("B#", "C")
+    if root not in NOTE_NAMES:
+        return list(range(12))
+    r = NOTE_NAMES.index(root)
+    minor = len(parts) > 1 and parts[1].lower().startswith("min") or parts[0].endswith("m")
+    return sorted((r + i) % 12 for i in (MINOR if minor else MAJOR))
+
+
+def track_f0(x, sr, hop_s=0.01, fmin=70.0, fmax=900.0):
+    """YIN pitch per hop (Hz, 0 = unvoiced) on a mono signal. Analysed at 16 kHz."""
+    mono = x.mean(1) if x.ndim == 2 else x
+    a_sr = 16000
+    n_out = int(len(mono) * a_sr / sr)
+    m = np.interp(np.linspace(0, len(mono) - 1, n_out), np.arange(len(mono)), mono).astype(np.float32)
+    W, hop = 1024, int(hop_s * a_sr)
+    tmin, tmax = int(a_sr / fmax), int(a_sr / fmin)
+    n = max(0, (len(m) - W) // hop)
+    f0 = np.zeros(n + 1, np.float32)
+    if n <= 0:
+        return f0, hop_s
+    idx = np.arange(W)[None, :] + hop * np.arange(n)[:, None]
+    frames = m[idx]
+    energy = np.sqrt((frames ** 2).mean(1))
+    gate = energy > max(1e-4, np.percentile(energy, 60) * 0.15)
+    for start in range(0, n, 2048):                       # batches keep memory small
+        fr = frames[start:start + 2048]
+        F = np.fft.rfft(fr, 2 * W, axis=1)
+        ac = np.fft.irfft(F * np.conj(F), axis=1)[:, :W // 2]
+        e = np.cumsum(fr ** 2, axis=1)
+        e0 = e[:, -1:]
+        tau = np.arange(W // 2)
+        # difference function d(tau) = r(0) + r_tau(0) - 2 r(tau), with the window's energy
+        d = e0 + (e0 - np.concatenate([np.zeros((len(fr), 1)), e[:, :W // 2 - 1]], 1)) - 2 * ac
+        d[:, 0] = 0
+        cm = d[:, 1:] * tau[1:] / np.maximum(np.cumsum(d[:, 1:], axis=1), 1e-9)
+        cm = np.concatenate([np.ones((len(fr), 1)), cm], 1)
+        for k in range(len(fr)):
+            if not gate[start + k]:
+                continue
+            row = cm[k, tmin:tmax]
+            below = np.where(row < 0.15)[0]
+            if not len(below):
+                continue
+            t = below[0]
+            while t + 1 < len(row) and row[t + 1] < row[t]:
+                t += 1
+            T = t + tmin
+            if 1 <= T < W // 2 - 1:                         # parabolic refinement
+                a_, b_, c_ = cm[k, T - 1], cm[k, T], cm[k, T + 1]
+                den = a_ - 2 * b_ + c_
+                T = T + (0.5 * (a_ - c_) / den if abs(den) > 1e-9 else 0)
+            f0[start + k] = a_sr / T
+    return f0, hop_s
+
+
+def autotune(x, sr, key=None, strength=0.8, **_):
+    """Snap the vocal's pitch to the key's notes, with the WORLD vocoder (pyworld: analyse pitch,
+    spectral envelope and breath separately, then resynthesise on the corrected pitch).
+    strength 1 = instant (hard, robotic "T-Pain"); lower = slower retune (natural pitch correction)."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        import pyworld as pw
+    mid = x.mean(1).astype(np.float64)
+    side = (x[:, 0] - x[:, 1]) / 2 if x.shape[1] == 2 else np.zeros(len(x))
+    period = 5.0
+    f0, t = pw.dio(mid, sr, f0_floor=60.0, f0_ceil=1000.0, frame_period=period)
+    f0 = pw.stonemask(mid, f0, t, sr)
+    sp = pw.cheaptrick(mid, f0, t, sr)
+    ap = pw.d4c(mid, f0, t, sr)
+    allowed = np.array(scale_notes(key))
+    voiced = f0 > 0
+    midi = 69 + 12 * np.log2(np.maximum(f0, 1e-3) / 440)
+    corr = np.zeros(len(f0))
+    for i in np.where(voiced)[0]:
+        d = (allowed - midi[i] % 12 + 6) % 12 - 6               # distance to each allowed pitch class
+        corr[i] = d[np.argmin(np.abs(d))]
+    # retune speed: hard snaps within ~5 ms, soft glides over ~150 ms
+    tau = 0.005 + (1 - float(strength)) * 0.15
+    a = np.exp(-period / 1000 / tau)
+    sm = np.zeros_like(corr)
+    for i in range(1, len(corr)):
+        sm[i] = a * sm[i - 1] + (1 - a) * (corr[i] if voiced[i] else 0.0)
+    f0_new = np.where(voiced, f0 * 2 ** (sm / 12), 0.0)
+    y = pw.synthesize(f0_new, sp, ap, sr, frame_period=period)[: len(mid)]
+    if len(y) < len(mid):
+        y = np.concatenate([y, np.zeros(len(mid) - len(y))])
+    return np.stack([y + side, y - side], 1).astype(np.float32)
+
+
+# ---------------------------------------------------------------- stutter, swell, pan, tone
+
+def stutter(x, sr, bpm=90.0, note="16th", **_):
+    """The range's first slice (a 16th by default) repeated across the range, gated: "s-s-s-stop"."""
+    step = max(0.03, 60.0 / bpm * NOTES.get(note, 0.25))
+    k = int(step * sr)
+    if k < 8 or len(x) < k:
+        return x
+    chunk = x[:k].copy()
+    f = min(int(0.004 * sr), k // 4)
+    env = np.ones(k, np.float32)
+    gate = int(k * 0.8)                                       # 80% on: choppy, not smeared
+    env[gate:] = 0
+    env[:f] = np.linspace(0, 1, f)
+    env[max(0, gate - f):gate] = np.linspace(1, 0, gate - max(0, gate - f))
+    chunk *= env[:, None]
+    reps = int(np.ceil(len(x) / k))
+    return np.tile(chunk, (reps, 1))[: len(x)].astype(np.float32)
+
+
+def swell(x, sr, size=0.6, **_):
+    """Reverse reverb: the range played backwards into a reverb, then reversed, so its tail rushes
+    up into the range's start. Returns audio that *ends* where the range starts (see wet_track)."""
+    rv = reverb(x[::-1].copy(), sr, size=size)                 # (len + tail)
+    return rv[::-1].copy()
+
+
+def pan(x, sr, position=0.0, auto=False, bpm=90.0, note="half", **_):
+    """Place the vocal left (-1) to right (+1), or sweep it side to side (auto, one sweep per `note`)."""
+    mono = x.mean(1)
+    if auto:
+        period = 60.0 / bpm * NOTES.get(note, 2.0) * 2
+        t = np.arange(len(mono)) / sr
+        p = np.sin(2 * np.pi * t / period) * max(0.3, abs(position) or 0.8)
+    else:
+        p = np.full(len(mono), float(np.clip(position, -1, 1)))
+    ang = (p + 1) * np.pi / 4                                 # constant power
+    return (np.stack([mono * np.cos(ang), mono * np.sin(ang)], 1) * np.sqrt(2)).astype(np.float32)
+
+
+def tone(x, sr, bass=0.0, treble=0.0, **_):
+    """Bass and treble shelves (dB): + below ~200 Hz / above ~4 kHz."""
+    n = len(x)
+    X = np.fft.rfft(x, axis=0)
+    f = np.fft.rfftfreq(n, 1 / sr)[:, None]
+    lo = 1 / (1 + (f / 200.0) ** 2)                            # 1 at the bottom, 0 up high
+    hi = 1 / (1 + (4000.0 / np.maximum(f, 1)) ** 2)            # 0 at the bottom, 1 up high
+    g = 10 ** ((bass * lo + treble * hi) / 20)
+    return np.fft.irfft(X * g, n=n, axis=0).astype(np.float32)
+
+
+EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup, "radio": radio, "vocal_gain": vocal_gain,
+           "autotune": autotune, "stutter": stutter, "swell": swell, "pan": pan, "tone": tone}
 # These replace the vocal in the range instead of adding a wet layer on top of it.
-REPLACE = {"radio", "vocal_gain"}
+REPLACE = {"radio", "vocal_gain", "autotune", "stutter", "pan", "tone"}
+# These sound *before* the range (they lead into it).
+LEADS_IN = {"swell"}
 
 
 def sung_end(vocals, sr, start, end, limit=None, max_hold=1.2):
@@ -212,8 +373,26 @@ def wet_track(vocals, sr, fx):
     seg *= _fade(len(seg), sr)[:, None]
     wet = EFFECTS[fx["kind"]](seg, sr, **params)
     out = np.zeros((n + sr * 4, 2), np.float32)
-    out[s0:s0 + len(wet)] += wet[: len(out) - s0]
+    if fx["kind"] in LEADS_IN:
+        # the swell's reversed tail comes first and its last len(seg) samples sit on the range:
+        # keep the lead-up and only a short fade past the range start
+        lead = len(wet) - len(seg)
+        keep = lead + int(0.06 * sr)
+        wet = wet[:keep].copy()
+        k_ = min(int(0.06 * sr), len(wet))
+        wet[-k_:] *= np.linspace(1, 0, k_)[:, None]
+        a_ = s0 - lead
+        if a_ < 0:
+            wet, a_ = wet[-a_:], 0
+        out[a_:a_ + len(wet)] += wet
+    else:
+        out[s0:s0 + len(wet)] += wet[: len(out) - s0]
     out = out[:n]
+    if fx["kind"] in LEADS_IN:
+        dry_rms = np.sqrt(np.mean(seg ** 2)) + 1e-9
+        loud = np.abs(out).max(1) > 1e-4
+        wet_rms = np.sqrt(np.mean(out[loud] ** 2)) + 1e-9 if loud.any() else 1e-9
+        return (out * (dry_rms / wet_rms) * 10 ** (fx.get("amount", -6.0) / 20)).astype(np.float32)
     # level: match the dry vocal's loudness in the range, then apply amount (dB). Measure the wet
     # over its own audible part, not just [s0, s1]: an echo on a 0.2 s word starts after the word
     # ends, and measuring inside the word made it look silent and boosted it ~20 dB.

@@ -18,13 +18,31 @@ for name, a, b in secs:
     st = [l["start"] for l in lines if l["n"] == a][0]
     en = [l["start"] for l in lines if l["n"] == b][0] + 3
     sections.append({"name": name, "occurrence": occ[name], "first_line": a, "last_line": b, "start": st, "end": en})
-CTX = {"bpm": 81, "duration": 195.4, "playhead": 60.0, "playhead_line": 20, "sections": sections, "lines": lines,
+PRESETS = ["Hard auto-tune (T-Pain)", "Natural pitch fix", "Big hook", "Spacey ad-lib", "Phone call", "Stutter drop",
+           "Swell in", "Club pump", "Warm vocal", "Bright vocal"]
+CTX = {"presets": PRESETS, "bpm": 81, "duration": 195.4, "playhead": 60.0, "playhead_line": 20, "sections": sections, "lines": lines,
        "take": "Final 2026-10-17 20.15.00",
        "layers": [{"name": "808 Half notes at 1:16.0, 52 Hz, -3 dB", "visible": True},
                   {"name": "Echo 0:23.0", "visible": True}]}
 
 CASES = [
     # (request, check(actions) -> bool, what we expect)
+    ("put auto-tune on the second chorus, the robotic kind",
+     lambda a: any(x.get("effect") == "autotune" for x in a), "autotune"),
+    ("stutter the word 'Kankakee' every time",
+     lambda a: any(x.get("effect") == "stutter" for x in a), "stutter"),
+    ("give me a reverse reverb swell into the first chorus",
+     lambda a: any(x.get("effect") == "swell" for x in a), "swell"),
+    ("pan line 12 hard left",
+     lambda a: any(x.get("effect") == "pan" and (x.get("side") == "left" or float(x.get("position", 0)) < 0) for x in a), "pan left"),
+    ("make the vocal brighter on verse 1",
+     lambda a: any(x.get("effect") == "tone" and float(x.get("treble_db", 0)) > 0 for x in a), "tone brighter"),
+    ("sidechain pump the beat in the last chorus",
+     lambda a: any(x.get("effect") == "beat_pump" for x in a), "beat_pump"),
+    ("turn just the beat down 3 dB on line 40",
+     lambda a: any(x.get("effect") == "volume" and float(x.get("gain_db", 0)) < 0 for x in a), "volume down"),
+    ("use the spacey ad-lib preset on line 6",
+     lambda a: any(x.get("type") == "apply_preset" and "spacey" in str(x.get("preset", "")).lower() for x in a), "apply_preset"),
     ("drop the beat out for line 23 right before the chorus",
      lambda a: any(x.get("type") == "add_song_effect" and x.get("effect") == "beat_dropout" for x in a), "beat_dropout"),
     ("add a filter build up over verse 2's last line into the chorus",

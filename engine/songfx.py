@@ -5,6 +5,8 @@
   tape_stop     the song slows to a stop, ending at the range's end
   fade_in       the song fades in over the range
   fade_out      the song fades out over the range
+  beat_pump     the beat ducks on every beat and swells back (sidechain "pumping"), vocal untouched
+  volume        turn the whole song (or just the beat) up or down over the range
 
 Each returns a *contribution*: what to add to the mix so that range sounds changed (outside the
 range it's zero). The beat is mix - vocal, using the separated vocal stem.
@@ -117,12 +119,45 @@ def fade(mix, vocal, sr, fx, direction):
     return out
 
 
+def beat_pump(mix, vocal, sr, fx):
+    """depth dB (default -8): how far the beat ducks on each beat; needs bpm and phase (first beat, s)."""
+    a, b = _range(fx, len(mix), sr)
+    out = np.zeros_like(mix)
+    if b - a < int(0.2 * sr):
+        return out
+    beat_s = 60.0 / float(fx.get("bpm") or 90.0)
+    phase = float(fx.get("phase") or 0.0)
+    t = np.arange(a, b) / sr
+    since = np.mod(t - phase, beat_s)                         # time since the last beat
+    rec = 0.65 * beat_s
+    d = 1 - 10 ** (float(fx.get("depth", -8.0)) / 20)
+    g = 1 - d * np.clip(1 - since / rec, 0, 1) ** 2           # dip on the beat, curve back up
+    g = np.where(since < 0.004, 1 - d * since / 0.004, g)     # 4 ms attack: no click
+    beat = mix[a:b] - vocal[a:b]
+    out[a:b] = (beat * (g - 1)[:, None]) * _edges(b - a, sr, 0.03)[:, None]
+    return out
+
+
+def volume(mix, vocal, sr, fx):
+    """gain_db over the range (30 ms ramps); part "beat" changes only the beat, "all" the whole mix."""
+    a, b = _range(fx, len(mix), sr)
+    out = np.zeros_like(mix)
+    if b - a < int(0.05 * sr):
+        return out
+    g = 10 ** (float(fx.get("gain_db", 0.0)) / 20) - 1
+    src = mix[a:b] - vocal[a:b] if fx.get("part") == "beat" else mix[a:b]
+    out[a:b] = src * g * _edges(b - a, sr, 0.03)[:, None]
+    return out
+
+
 EFFECTS = {
     "beat_mute": beat_mute,
     "filter_sweep": filter_sweep,
     "tape_stop": tape_stop,
     "fade_in": lambda m, v, sr, fx: fade(m, v, sr, fx, "in"),
     "fade_out": lambda m, v, sr, fx: fade(m, v, sr, fx, "out"),
+    "beat_pump": beat_pump,
+    "volume": volume,
 }
 
 

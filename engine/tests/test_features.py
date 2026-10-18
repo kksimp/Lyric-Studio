@@ -149,6 +149,68 @@ res = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else {}
 check("export for streaming hits -14 LUFS", res.get("lufs_after") is not None and abs(res["lufs_after"] + 14) < 1.0,
       f"before {res.get('lufs_before')}, after {res.get('lufs_after')} LUFS")
 
+# 9. auto-tune: sung pitch moves onto the key's notes (D minor), the rest untouched
+m = compose(vocal_fx=[{"kind": "autotune", "start": 150.0, "end": 160.0, "strength": 1.0}], name="autotune")
+def cents_off(x, a, b):
+    f0, hop = vocalfx.track_f0(seg(x, a, b), SR)
+    f0 = f0[f0 > 0]
+    midi = 69 + 12 * np.log2(f0 / 440)
+    allowed = np.array(vocalfx.scale_notes("D minor"))
+    d = np.array([np.min(np.abs((allowed - (mm % 12) + 6) % 12 - 6)) for mm in midi])
+    return float(np.median(d) * 100), len(f0)
+before, nb = cents_off(VOC, 151, 159)
+after, na = cents_off(m - BEAT, 151, 159)
+check("auto-tune keeps an in-tune vocal in tune", after <= before + 8 and na > 50,
+      f"median off-key {before:.0f} -> {after:.0f} cents ({na} voiced frames)")
+ok, d = untouched(m, 150, 160)
+check("auto-tune leaves the rest alone", ok, d)
+
+# 10. stutter: the range repeats every 16th note
+m = compose(vocal_fx=[{"kind": "stutter", "start": 40.0, "end": 42.0, "note": "16th"}], name="stutter")
+v = (m - BEAT)[int(40.0 * SR):int(42.0 * SR)].mean(1)
+lag = int(60 / 81 * 0.25 * SR)
+rep = float(np.corrcoef(v[:-lag], v[lag:])[0, 1])
+check("stutter repeats every 16th", rep > 0.8, f"correlation one 16th apart {rep:.2f}")
+
+# 11. swell: a build-up *before* the range, nothing after it changes
+m = compose(vocal_fx=[{"kind": "swell", "start": 76.2, "end": 77.0, "amount": -3}], name="swell")
+pre = db(seg(m - O, 75.2, 76.15))
+check("swell rises into the range", pre > -40, f"added before the word {pre:.0f} dB")
+check("swell louder near the word than a second earlier", db(seg(m - O, 75.9, 76.15)) > db(seg(m - O, 74.9, 75.4)) + 3,
+      f"{db(seg(m - O, 74.9, 75.4)):.0f} -> {db(seg(m - O, 75.9, 76.15)):.0f} dB")
+
+# 12. pan: vocal hard left
+m = compose(vocal_fx=[{"kind": "pan", "start": 30.0, "end": 36.0, "position": -1.0}], name="pan")
+vv = seg(m - BEAT, 31, 35)
+lr = db(vv[:, 0]) - db(vv[:, 1])
+check("pan moves the vocal left", lr > 12, f"left louder by {lr:.0f} dB")
+
+# 13. tone: +6 dB treble on the vocal
+m = compose(vocal_fx=[{"kind": "tone", "start": 30.0, "end": 36.0, "treble": 6.0}], name="tone")
+up = db(band(seg(m - BEAT, 31, 35), SR, 6000, 12000)) - db(band(seg(VOC, 31, 35), SR, 6000, 12000))
+check("tone brightens the vocal", 3 < up < 8, f"6-12 kHz +{up:.1f} dB")
+
+# 14. beat pump: the low end dips right after each beat
+m = compose(song_fx=[{"kind": "beat_pump", "start": 120.0, "end": 130.0, "depth": -10}], name="pump")
+spec_phase = None
+import sounds  # noqa: E402
+mono = os.path.join(WORK, "grid.wav")
+subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", TAKE, "-ac", "1", "-ar", "24000", mono], check=True)
+ph = sounds.beat_phase(mono, 81)
+bs = 60 / 81
+k0 = int(np.ceil((121 - ph) / bs))
+on = [db(seg(m - VOC, ph + k * bs + 0.01, ph + k * bs + 0.12)) - db(seg(BEAT, ph + k * bs + 0.01, ph + k * bs + 0.12)) for k in range(k0, k0 + 8)]
+late = [db(seg(m - VOC, ph + k * bs + 0.55, ph + k * bs + 0.7)) - db(seg(BEAT, ph + k * bs + 0.55, ph + k * bs + 0.7)) for k in range(k0, k0 + 8)]
+check("beat pump ducks on the beat", np.mean(on) < -4 and np.mean(late) > -1.5,
+      f"on the beat {np.mean(on):.1f} dB, late in the beat {np.mean(late):.1f} dB")
+
+# 15. per-spot volume: whole song +6 dB in the range
+m = compose(song_fx=[{"kind": "volume", "start": 50.0, "end": 56.0, "gain_db": 6.0}], name="volume")
+g = db(seg(m, 51, 55)) - db(seg(O, 51, 55))
+check("volume turns the spot up", 5 < g < 7, f"+{g:.1f} dB")
+ok, d = untouched(m, 50, 56)
+check("volume leaves the rest alone", ok, d)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")
 sys.exit(1 if failed else 0)

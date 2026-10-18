@@ -46,20 +46,24 @@ struct SoundLayer: Codable, Identifiable, Equatable {
 struct VocalFXLayer: Codable, Identifiable, Equatable {
     enum Kind: String, Codable, CaseIterable, Identifiable {
         case reverb, echo, double, backup, aiBackup, radio, vocalGain
-        case beatMute, filterSweep, tapeStop, fadeIn, fadeOut
+        case autotune, stutter, swell, pan, tone
+        case beatMute, filterSweep, tapeStop, fadeIn, fadeOut, beatPump, volume
         var id: String { rawValue }
-        static let vocal: [Kind] = [.reverb, .echo, .double, .aiBackup, .backup, .radio, .vocalGain]
-        static let song: [Kind] = [.beatMute, .filterSweep, .tapeStop, .fadeIn, .fadeOut]
+        static let vocal: [Kind] = [.reverb, .echo, .double, .aiBackup, .backup, .autotune, .stutter, .swell, .pan, .tone,
+                                    .radio, .vocalGain]
+        static let song: [Kind] = [.beatMute, .filterSweep, .beatPump, .volume, .tapeStop, .fadeIn, .fadeOut]
         var isSong: Bool { Kind.song.contains(self) }
         var title: String {
             ["reverb": "Reverb", "echo": "Echo", "double": "Double", "backup": "Quick backup (robotic)", "aiBackup": "AI backup vocals",
              "radio": "Radio voice", "vocalGain": "Vocal volume", "beatMute": "Beat drop-out", "filterSweep": "Filter build-up",
-             "tapeStop": "Tape stop", "fadeIn": "Fade in", "fadeOut": "Fade out"][rawValue]!
+             "tapeStop": "Tape stop", "fadeIn": "Fade in", "fadeOut": "Fade out", "autotune": "Auto-tune",
+             "stutter": "Stutter", "swell": "Swell (reverse reverb)", "pan": "Pan", "tone": "Vocal tone",
+             "beatPump": "Beat pump", "volume": "Song volume"][rawValue]!
         }
         /// The engine's name for it.
         var engineName: String {
             ["vocalGain": "vocal_gain", "beatMute": "beat_mute", "filterSweep": "filter_sweep", "tapeStop": "tape_stop",
-             "fadeIn": "fade_in", "fadeOut": "fade_out"][rawValue] ?? rawValue
+             "fadeIn": "fade_in", "fadeOut": "fade_out", "beatPump": "beat_pump"][rawValue] ?? rawValue
         }
         var help: String {
             switch self {
@@ -75,6 +79,13 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
             case .tapeStop: return "Everything slows down to a stop, ending at the end of the range."
             case .fadeIn: return "The song fades in over the range (silent before it)."
             case .fadeOut: return "The song fades out over the range (silent after it)."
+            case .autotune: return "Snaps the vocal onto the song's key. Hard = the robotic T-Pain sound, soft = natural pitch fixing."
+            case .stutter: return "Repeats the first slice of the range on the beat: “s-s-s-stop”."
+            case .swell: return "A reverse-reverb rush that builds up into the start of the range."
+            case .pan: return "Moves the vocal left or right, or sweeps it side to side."
+            case .tone: return "More or less bass and treble on the vocal (warmer or brighter)."
+            case .beatPump: return "The beat ducks on every beat and swells back (sidechain pumping); the vocal stays steady."
+            case .volume: return "Turns the whole song, or just the beat, up or down here."
             }
         }
         var describe: String {
@@ -97,6 +108,12 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
     var toHz: Double? = nil
     var interval: String = "third-up" // backup
     var bpm: Double = 90
+    var strength: Double? = nil      // auto-tune: 0 natural ... 1 hard
+    var position: Double? = nil      // pan: -1 left ... +1 right
+    var autoPan: Bool? = nil         // pan: sweep side to side
+    var bass: Double? = nil          // tone, dB
+    var treble: Double? = nil        // tone, dB
+    var part: String? = nil          // song volume: "all" or "beat"
     var enabled = true
     /// AI harmonies: the generated vocal stem and the range it was made for.
     var stemPath: String?
@@ -146,6 +163,15 @@ struct VocalFXLayer: Codable, Identifiable, Equatable {
         case .vocalGain: d["gain_db"] = amount
         case .beatMute: d["depth"] = amount
         case .filterSweep: d["from_hz"] = fromHz ?? 300; d["to_hz"] = toHz ?? 18000
+        case .autotune: d["strength"] = strength ?? 0.8
+        case .stutter: d["note"] = note; d["bpm"] = bpm
+        case .swell: d["size"] = size
+        case .pan:
+            d["position"] = position ?? -0.6; d["auto"] = autoPan ?? false; d["bpm"] = bpm
+            if autoPan == true { d["note"] = note }
+        case .tone: d["bass"] = bass ?? 0; d["treble"] = treble ?? 0
+        case .beatPump: d["depth"] = amount; d["bpm"] = bpm
+        case .volume: d["gain_db"] = amount; d["part"] = part ?? "all"
         case .double, .aiBackup, .radio, .tapeStop, .fadeIn, .fadeOut: break
         }
         return d

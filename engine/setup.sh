@@ -63,6 +63,8 @@ fi
 .venv-llm/bin/python -c "import demucs_mlx, mlx_whisper" 2>/dev/null || uv pip install --python .venv-llm/bin/python demucs-mlx mlx-whisper
 
 .venv-llm/bin/python -c "import PIL" 2>/dev/null || uv pip install --python .venv-llm/bin/python "pillow<12"
+# auto-tune: WORLD vocoder (pyworld, MIT; WORLD is modified BSD). It still imports pkg_resources.
+.venv-llm/bin/python -W ignore -c "import pyworld" 2>/dev/null || uv pip install --python .venv-llm/bin/python pyworld "setuptools<81"
 
 # Album art and TikTok backgrounds: mflux + FLUX.2 klein 4B (Apache-2.0, 4-bit, 4.6 GB) and
 # Real-ESRGAN (BSD-3) to sharpen to 3000x3000. Pillow is pinned: 12+ needs Python 3.13.

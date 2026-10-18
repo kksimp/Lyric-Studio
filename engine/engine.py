@@ -663,6 +663,7 @@ def _compose(spec, out_wav):
         cur = cur2
         vocal_stem = warped
         regions += [tuple(r) for r in res.get("regions") or [(res["start"], res["end"])]]
+    _fx_defaults(spec, work)
     fx_list = [f for f in spec.get("vocal_fx") or []]
     if fx_list:
         import vocalfx, wordedit as we
@@ -741,6 +742,30 @@ def _compose(spec, out_wav):
     shutil.move(cur, out_wav)
     shutil.rmtree(work, ignore_errors=True)
     return regions
+
+
+def _fx_defaults(spec, work):
+    """Fill in what an effect needs from the song itself: the key for auto-tune, the tempo for
+    tempo-synced ones, and where the beats fall for the beat pump (from the take's plan)."""
+    base = re.sub(r"\.(wav|mp3)$", "", spec.get("take", ""))
+    try:
+        plan = json.load(open(base + ".plan.json"))
+    except (OSError, ValueError):
+        plan = {}
+    bpm = float(plan.get("bpm") or 0) or None
+    phase = None
+    for fx in (spec.get("vocal_fx") or []) + (spec.get("song_fx") or []):
+        if fx.get("kind") == "autotune" and not fx.get("key") and plan.get("keyscale"):
+            fx["key"] = plan["keyscale"]
+        if bpm and not fx.get("bpm"):
+            fx["bpm"] = bpm
+        if fx.get("kind") == "beat_pump" and fx.get("phase") is None and fx.get("bpm"):
+            if phase is None:
+                import sounds
+                mono = os.path.join(work, "grid.wav")
+                _ff("-i", spec["take"], "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", mono)
+                phase = sounds.beat_phase(mono, float(fx["bpm"]))
+            fx["phase"] = phase
 
 
 def _merge_regions(regions, gap=2 * BLEND_PAD):
