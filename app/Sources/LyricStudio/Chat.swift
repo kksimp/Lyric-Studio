@@ -24,6 +24,30 @@ final class ChatModel {
     /// For follow-ups ("make it louder"): previous requests and the AI's raw answers.
     var history: [[String: String]] = []
 
+    /// One "Do it" from the chat: what was asked, the layers before and after, and in words what
+    /// changed, so "what did you do?" can answer and "undo" can take exactly that back.
+    struct Change: Identifiable {
+        let id = UUID()
+        let request: String
+        let before: LayerStack
+        let after: LayerStack
+        let made: [String]
+        var undone = false
+    }
+    var changes: [Change] = []
+    /// The request the current proposal answers.
+    var request = ""
+
+    /// Layers the chat added (and that haven't been undone), to mark them in the Layers panel.
+    var madeIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        for c in changes where !c.undone {
+            ids.formUnion(c.after.sounds.map(\.id).filter { id in !c.before.sounds.contains { $0.id == id } })
+            ids.formUnion(c.after.vocalFX.map(\.id).filter { id in !c.before.vocalFX.contains { $0.id == id } })
+        }
+        return ids
+    }
+
     /// Ask the local model (Qwen3.5 4B via `engine.py chat`). It only proposes; nothing changes
     /// until the steps are confirmed.
     @MainActor
@@ -37,11 +61,19 @@ final class ChatModel {
             let input = Pipe(), output = Pipe()
             p.standardInput = input
             p.standardOutput = output
-            p.standardError = FileHandle.nullDevice
+            let errPipe = Pipe(), errTail = TailBuffer()
+            p.standardError = errPipe
+            errPipe.fileHandleForReading.readabilityHandler = { h in errTail.feed(h.availableData) }
             p.terminationHandler = { proc in
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                errTail.feed(errPipe.fileHandleForReading.readDataToEndOfFile())
                 let d = output.fileHandleForReading.readDataToEndOfFile()
                 if proc.terminationStatus == 0 { cont.resume(returning: d) }
-                else { cont.resume(throwing: EngineError.failed("The chat model stopped (exit \(proc.terminationStatus)).")) }
+                else {
+                    let why = Engine.explainExit(status: proc.terminationStatus, signaled: proc.terminationReason == .uncaughtSignal,
+                                                 cancelled: false, output: errTail.lines)
+                    cont.resume(throwing: EngineError.failed("The chat model stopped. " + why.message))
+                }
             }
             do {
                 try p.run()
@@ -66,6 +98,9 @@ final class ChatModel {
 struct ChatBar: View {
     @Bindable var chat: ChatModel
     var send: (String) -> Void
+    /// Carry out the confirmed steps (the edit view records them as one undoable chat change).
+    var perform: ([ChatModel.Step]) -> Void = { $0.forEach { $0.apply() } }
+    var undo: (() -> Void)?
 
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -106,13 +141,23 @@ struct ChatBar: View {
                         Button("Do it") {
                             let steps = chat.proposal
                             chat.proposal = []
-                            steps.forEach { $0.apply() }
+                            perform(steps)
                         }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                     }
                 }
                 .padding(10)
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if let undo, let last = chat.changes.last, !last.undone, chat.proposal.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").foregroundStyle(.secondary).font(.caption)
+                    Text("Last chat change: \(last.made.isEmpty ? "“\(last.request)”" : last.made.joined(separator: ", "))")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Button("Undo it", action: undo).controlSize(.small)
+                        .help("Take back just what the chat did (say “undo” works too)")
+                }
             }
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").foregroundStyle(.secondary)

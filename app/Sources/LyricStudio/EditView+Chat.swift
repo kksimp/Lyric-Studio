@@ -68,8 +68,15 @@ extension EditView {
 
     func sendChat(_ text: String) {
         chat.messages.append(.init(fromUser: true, text: text))
+        // "undo" and "what did you do?" are answered right here, without the AI
+        switch Self.localIntent(text) {
+        case .undo?: undoChat(); return
+        case .explain?: explainChat(); return
+        case nil: break
+        }
         chat.thinking = true
         chat.proposal = []
+        chat.request = text
         Task { @MainActor in
             defer { chat.thinking = false }
             do {
@@ -596,5 +603,123 @@ extension EditView {
         let idx = timing.words.indices.filter { timing.words[$0].line == line && !timing.words[$0].isSkipped }
         guard let a = idx.first, let b = idx.last else { return nil }
         return max(0, edits.spans[a].start - 0.15)...min(timing.duration, edits.spans[b].end + 0.15)
+    }
+
+    // MARK: Chat changes: name them, explain them, undo them
+
+    enum ChatIntent { case undo, explain }
+
+    static func localIntent(_ text: String) -> ChatIntent? {
+        let q = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let undo = ["undo", "undo that", "undo it", "undo this", "undo the last change", "undo last change", "take that back",
+                    "take it back", "revert that", "revert it", "go back", "put it back", "never mind", "nevermind"]
+        if undo.contains(q) { return .undo }
+        let explain = ["what did you do", "what did you change", "what changed", "what have you done", "what did you just do",
+                       "what did you add", "what was that"]
+        if explain.contains(where: { q.hasPrefix($0) }) { return .explain }
+        return nil
+    }
+
+    /// Carry out the confirmed steps as one chat change, and say which layers it made.
+    func applyChat(_ steps: [ChatModel.Step]) {
+        let before = stack
+        steps.forEach { $0.apply() }
+        let after = stack
+        let made = describeChange(before: before, after: after)
+        if before != after {
+            chat.changes.append(.init(request: chat.request, before: before, after: after, made: made))
+            if chat.changes.count > 30 { chat.changes.removeFirst() }
+        }
+        let rest = steps.map(\.text).filter { $0.hasPrefix("Have the AI") || $0.hasPrefix("Bake") || $0.hasPrefix("Play") }
+        var answer = made.isEmpty ? "" : "Done: " + made.joined(separator: "; ") + "."
+        if !made.isEmpty { answer += " They're in Layers, marked with ✨. Say “undo” to take this back." }
+        if !rest.isEmpty { answer += (answer.isEmpty ? "" : " ") + "Also started: " + rest.joined(separator: "; ").lowercased() + "." }
+        if !answer.isEmpty { chat.messages.append(.init(fromUser: false, text: answer)) }
+    }
+
+    /// In words, what changed between two layer stacks: “added Bass drop at 0:42”, “hid Reverb”.
+    func describeChange(before: LayerStack, after: LayerStack) -> [String] {
+        var out: [String] = []
+        func soundName(_ l: SoundLayer) -> String { "“\(l.title)” at \(time(l.kind == "riser" ? max(0, l.at - l.length) : l.at))" }
+        func fxName(_ f: VocalFXLayer) -> String { "“\(f.title)” \(f.target.map { "on \($0)" } ?? "at \(time(f.start))")" }
+        for l in after.sounds {
+            guard let o = before.sounds.first(where: { $0.id == l.id }) else { out.append("added \(soundName(l))"); continue }
+            if o == l { continue }
+            out.append(o.enabled != l.enabled ? "\(l.enabled ? "showed" : "hid") \(soundName(l))" : "changed \(soundName(l))")
+        }
+        for l in before.sounds where !after.sounds.contains(where: { $0.id == l.id }) { out.append("removed \(soundName(l))") }
+        for f in after.vocalFX {
+            guard let o = before.vocalFX.first(where: { $0.id == f.id }) else { out.append("added \(fxName(f))"); continue }
+            if o == f { continue }
+            out.append(o.enabled != f.enabled ? "\(f.enabled ? "showed" : "hid") \(fxName(f))" : "changed \(fxName(f))")
+        }
+        for f in before.vocalFX where !after.vocalFX.contains(where: { $0.id == f.id }) { out.append("removed \(fxName(f))") }
+        if before.words != after.words || before.hiddenWords != after.hiddenWords {
+            let changed = Set(after.words.map(\.i)).symmetricDifference(Set(before.words.map(\.i)))
+                .union(after.words.filter { w in !before.words.contains(w) }.map(\.i))
+            let names = changed.sorted().prefix(3).compactMap { i in timing.map { "“\($0.words[min(i, $0.words.count - 1)].word)”" } }
+            out.append("changed the timing of " + (names.isEmpty ? "some words" : names.joined(separator: ", "))
+                       + (changed.count > 3 ? " and \(changed.count - 3) more" : ""))
+        }
+        return out
+    }
+
+    /// Take back the last chat change that's still in effect. If you changed things by hand since,
+    /// only what the chat did is put back (layers you touched yourself stay as they are).
+    func undoChat() {
+        guard let k = chat.changes.lastIndex(where: { !$0.undone }) else {
+            chat.messages.append(.init(fromUser: false, text: "There's no chat change to undo. (⌘Z undoes any change.)"))
+            return
+        }
+        let c = chat.changes[k]
+        var st = stack
+        if st == c.after {
+            st = c.before
+        } else {
+            st.sounds = Self.putBack(st.sounds, before: c.before.sounds, after: c.after.sounds)
+            st.vocalFX = Self.putBack(st.vocalFX, before: c.before.vocalFX, after: c.after.vocalFX)
+            if st.words == c.after.words && st.hiddenWords == c.after.hiddenWords {
+                st.words = c.before.words
+                st.hiddenWords = c.before.hiddenWords
+            }
+        }
+        future.append(stack)   // like ⌘Z: ⇧⌘Z brings it back
+        restore(st)
+        chat.changes[k].undone = true
+        let what = c.made.isEmpty ? "" : ": " + c.made.joined(separator: "; ")
+        chat.messages.append(.init(fromUser: false, text: "Undid “\(c.request)”\(what). ⌘⇧Z brings it back."))
+        autoMix(focus: nil)
+    }
+
+    /// `now` with every layer the change touched put back the way it was before (added ones removed).
+    static func putBack<T: Identifiable & Equatable>(_ now: [T], before: [T], after: [T]) -> [T] where T.ID == UUID {
+        var out = now
+        let touched = Set(after.map(\.id)).union(before.map(\.id))
+        for id in touched {
+            let b = before.first { $0.id == id }
+            let a = after.first { $0.id == id }
+            if a == b { continue }
+            if let b {
+                if let i = out.firstIndex(where: { $0.id == id }) { out[i] = b } else { out.append(b) }
+            } else {
+                out.removeAll { $0.id == id }
+            }
+        }
+        return out
+    }
+
+    /// "What did you do?": the last few chat changes in plain words.
+    func explainChat() {
+        let recent = chat.changes.suffix(3)
+        guard !recent.isEmpty else {
+            chat.messages.append(.init(fromUser: false, text: "I haven't changed anything on this take yet."))
+            return
+        }
+        let lines = recent.map { c in
+            "You asked “\(c.request)”: I " + (c.made.isEmpty ? "started it (it isn't a layer)" : c.made.joined(separator: "; "))
+                + (c.undone ? " (undone since)" : "") + "."
+        }
+        chat.messages.append(.init(fromUser: false, text: lines.joined(separator: "\n")
+                                   + "\nLayers the chat added are marked ✨ in Layers. Say “undo” to take back the last one."))
     }
 }

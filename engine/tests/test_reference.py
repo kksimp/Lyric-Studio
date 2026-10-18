@@ -79,7 +79,7 @@ def test_too_short_is_a_plain_error():
     try:
         reference.analyze(write(np.zeros(SR * 2)))
     except ValueError as e:
-        assert "too short" in str(e)
+        assert "5 seconds" in str(e)
     else:
         raise AssertionError("expected an error")
 

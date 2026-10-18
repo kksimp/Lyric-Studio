@@ -5,6 +5,8 @@ import SwiftUI
 struct LayersPanel: View {
     @Binding var stack: LayerStack
     let timing: WordTiming?
+    /// Layers the chat added: marked ✨.
+    var chatMade: Set<UUID> = []
     var onAdd: () -> Void
     var onEdit: (SoundLayer) -> Void
     var onToggleWord: (Int) -> Void
@@ -29,7 +31,7 @@ struct LayersPanel: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach($stack.sounds) { $l in
-                        row(enabled: Binding(get: { l.enabled }, set: { v in l.enabled = v; onToggleSound(l) }), title: l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
+                        row(enabled: Binding(get: { l.enabled }, set: { v in l.enabled = v; onToggleSound(l) }), title: (chatMade.contains(l.id) ? "✨ " : "") + l.title, subtitle: "at \(time(l.at)) · \(String(format: "%+.0f", l.gain)) dB",
                             icon: SoundEditorView.Kind.drums.contains(where: { $0.rawValue == l.kind }) ? "drum" : "waveform",
                             onTitle: { onEdit(l) }, onEdit: { onEdit(l) },
                             onDelete: { stack.sounds.removeAll { $0.id == l.id } })
@@ -40,7 +42,7 @@ struct LayersPanel: View {
                     }
                     ForEach($stack.vocalFX) { $f in
                         row(enabled: Binding(get: { f.enabled }, set: { v in f.enabled = v; onToggleFX(f) }),
-                            title: f.title,
+                            title: (chatMade.contains(f.id) ? "✨ " : "") + f.title,
                             subtitle: (f.target.map { "on \($0) (\(f.ranges?.count ?? 0)×)" } ?? "\(time(f.start))–\(time(f.end))")
                                 + " · \(String(format: "%.0f", f.amount)) dB",
                             icon: f.kind.isSong ? "dial.medium" : "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },

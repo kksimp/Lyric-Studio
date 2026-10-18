@@ -96,6 +96,7 @@ extension EditView {
         selected = nil
         loadedTake = nil
         chat.proposal = []   // a plan made for another take would point at the wrong words
+        chat.changes = []
         guard let take else { timing = nil; edits = nil; stack = LayerStack(); return }
         stack = LayerStack.load(for: take)
         history.removeAll()

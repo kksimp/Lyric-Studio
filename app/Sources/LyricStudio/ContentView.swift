@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(Library.self) private var library
     @State private var showVoice = false
+    @State private var showQueue = false
 
     var body: some View {
         @Bindable var library = library
@@ -17,10 +18,18 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
             .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
+            .sheet(isPresented: $showQueue) { QueueView() }
             .toolbar {
                 ToolbarItem {
                     Button { library.newSong() } label: { Label("New Song", systemImage: "plus") }
                         .help("New song")
+                }
+                ToolbarItem {
+                    Button { showQueue = true } label: {
+                        Label(RenderQueue.shared.isRunning ? "Queue (rendering)" : "Queue",
+                              systemImage: RenderQueue.shared.isRunning ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+                    }
+                    .help("Render queue: renders lined up to run one after another (overnight is fine)")
                 }
                 ToolbarItem {
                     Button { showVoice = true } label: { Label("My voice", systemImage: "waveform.badge.mic") }

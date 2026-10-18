@@ -63,14 +63,14 @@ struct EditView: View {
                 }
                 mixControls
                 Spacer(minLength: 0)
-                ChatBar(chat: chat, send: sendChat)
+                ChatBar(chat: chat, send: sendChat, perform: applyChat, undo: undoChat)
                 HStack {
                     Button(action: onBack) { Label("Back to beat", systemImage: "arrow.left") }
                     Spacer()
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
             }
-            LayersPanel(stack: $stack, timing: timing,
+            LayersPanel(stack: $stack, timing: timing, chatMade: chat.madeIDs,
                         onAdd: { addingLayer = true },
                         onEdit: { editingLayer = $0 },
                         onToggleWord: { g in toggleWordLayer(g); autoMix(focus: edits?.spans[g].start) },

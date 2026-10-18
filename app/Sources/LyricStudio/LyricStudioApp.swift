@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct LyricStudioApp: App {
@@ -36,16 +37,24 @@ struct LyricStudioApp: App {
 }
 
 /// Receives `.lyric` files double-clicked in Finder or dropped on the Dock icon.
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         urls.filter { $0.pathExtension == "lyric" }.forEach(Library.shared.open)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Notifier.available { UNUserNotificationCenter.current().delegate = self }
+        _ = RenderQueue.shared   // a queue planned for tonight picks up its start time
         // previews and mixes from earlier runs (~37 MB each) live in the temp folder: clear them
         let tmp = FileManager.default.temporaryDirectory
         let old = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
         for u in old where u.lastPathComponent.hasPrefix("LyricStudio-") { try? FileManager.default.removeItem(at: u) }
+    }
+
+    /// Show "queue done" even while the app is in front.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 
     func applicationWillTerminate(_ notification: Notification) {

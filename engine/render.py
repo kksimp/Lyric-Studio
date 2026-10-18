@@ -59,6 +59,7 @@ def render(args):
     req = json.load(open(req_path))
     if args.style:
         req["caption"] = args.style
+    style = req["caption"]
     req.update(inference_steps=mode["steps"], guidance_scale=mode["guidance"], shift=mode["shift"])
     json.dump(req, open(req_path, "w"), indent=1)
     duration = float(req.get("duration") or 120)
@@ -157,7 +158,9 @@ def render(args):
     name = f"{args.mode.capitalize()} {stamp}"
     wav = os.path.join(args.out, name + ".wav")
     shutil.move(wav_tmp, wav)
-    shutil.move(plan_path, os.path.join(args.out, name + ".plan.json"))
+    plan["style"] = style   # the words you typed (the planner may rewrite "caption"); the taste index reads it
+    json.dump(plan, open(os.path.join(args.out, name + ".plan.json"), "w"), indent=1)
+    os.remove(plan_path)
     mp3 = None
     ff = find_ffmpeg()
     if ff:

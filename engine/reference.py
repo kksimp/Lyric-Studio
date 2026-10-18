@@ -159,9 +159,11 @@ def words_for(bpm, key_name, t):
 
 
 def analyze(path):
+    if not os.path.exists(path):
+        raise ValueError("That file isn't there any more.")
     x = load(path)
     if len(x) < SR * 5:
-        raise ValueError("That file is too short to measure (it needs at least 5 seconds of audio).")
+        raise ValueError("I couldn't hear at least 5 seconds of audio in that file.")
     bpm, bconf = tempo(x)
     k, kconf = key(x)
     t = tone(x)
@@ -170,5 +172,9 @@ def analyze(path):
 
 
 def reference_cmd(args):
-    print(json.dumps(analyze(args.song)))
-    return 0
+    try:
+        res = analyze(args.song)
+    except ValueError as e:
+        res = {"event": "error", "kind": "input", "message": str(e)}
+    print(json.dumps(res))
+    return 0 if res["event"] == "done" else 1
