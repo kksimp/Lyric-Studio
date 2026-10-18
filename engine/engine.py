@@ -401,7 +401,7 @@ def sound_cmd(args):
     if args.kind not in ("bassdrop", "808"):
         params.pop("drop", None)
     if args.rhythm != "one":
-        params.update(bpm=args.bpm, bars=args.bars, swing=args.swing, humanize=args.humanize)
+        params.update(bpm=args.bpm, bars=args.bars, swing=args.swing, humanize=args.humanize, phase_beats=args.phase_beats)
     sounds.write_wav(args.out, sounds.render(args.kind, args.rhythm, **params))
     print(json.dumps({"event": "done", "wav": args.out, "seconds": round(_duration(args.out), 3),
                       "ends_at_point": args.kind in sounds.ENDS_AT_POINT and args.rhythm == "one"}))
@@ -416,7 +416,8 @@ def beatgrid_cmd(args):
         src = os.path.join(tempfile.mkdtemp(), "take.wav")
         _ff("-i", args.take, "-ac", "1", "-ar", "24000", src)
     phase = sounds.beat_phase(src, args.bpm)
-    res = {"bpm": args.bpm, "phase": round(phase, 4), "beat": round(60.0 / args.bpm, 4)}
+    bar = sounds.bar_phase(src, args.bpm, phase)
+    res = {"bpm": args.bpm, "phase": round(phase, 4), "beat": round(60.0 / args.bpm, 4), "bar_phase": round(bar, 4)}
     if args.at is not None:
         res["snapped"] = round(sounds.snap(args.at, args.bpm, phase, args.division), 4)
     print(json.dumps(res))
@@ -676,7 +677,8 @@ def _compose(spec, out_wav):
             params.pop("drop", None)
         rhythm = snd.get("rhythm", "one")
         if rhythm != "one":
-            params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0))
+            params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0),
+                          phase_beats=snd.get("phase_beats", 0.0))
         sw = os.path.join(work, f"sound{k}.wav")
         audio = sounds.render(snd["kind"], rhythm, **params)
         # optional total length (e.g. "until the next verse") and fades
@@ -880,6 +882,7 @@ def main():
     so.add_argument("--bars", type=int, default=4)
     so.add_argument("--swing", type=float, default=0.0, help="0..0.5")
     so.add_argument("--humanize", type=float, default=0.3, help="0..1")
+    so.add_argument("--phase-beats", type=float, default=0.0, help="how far into the bar the pattern starts (beats)")
     so.add_argument("--out", required=True)
     bg = sub.add_parser("beatgrid", help="find the beat grid of a take (and snap a time to it)")
     bg.add_argument("take")

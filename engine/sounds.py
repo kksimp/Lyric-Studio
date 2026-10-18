@@ -204,17 +204,26 @@ def _hits(rhythm, bars, rng):
     return out
 
 
-def pattern(kind, rhythm="one", bpm=90.0, bars=1, swing=0.0, humanize=0.3, **params):
+def pattern(kind, rhythm="one", bpm=90.0, bars=1, swing=0.0, humanize=0.3, phase_beats=0.0, **params):
     """One hit (rhythm='one') or a rhythm repeated for `bars` bars at `bpm`.
-    The first hit lands at t=0 of the returned audio."""
+    t=0 of the returned audio is where the pattern starts. `phase_beats` says how far into the
+    song's bar that is (0 = on the downbeat, 1 = on beat 2 ...), so hits stay on the song's real
+    beats (half notes on 1 and 3) even when the pattern starts mid-bar."""
     hit = one(kind, **params)
     if rhythm == "one":
         return hit
     rng = np.random.default_rng(7)
     beat = 60.0 / bpm
+    phase_beats = float(phase_beats) % 4
     total = int((bars * 4 * beat) * SR) + len(hit)
     y = np.zeros(total)
-    for pos, vel in _hits(rhythm, bars, rng):
+    hits = [(p - phase_beats, v) for p, v in _hits(rhythm, bars + 1, rng)]
+    hits = [(p, v) for p, v in hits if -1e-6 <= p < bars * 4 - 1e-6]
+    # sparse booms (half/whole) starting between their beats: hit right away too, so the first boom
+    # lands where it was asked for (e.g. with the drop), then the pattern locks to the bar
+    if rhythm in ("half", "whole") and hits and hits[0][0] > 0.5:
+        hits.insert(0, (0.0, 1.0))
+    for pos, vel in hits:
         frac = pos - np.floor(pos)
         # swing pushes the off-8th (and off-16th) notes late
         if swing and (abs(frac - 0.5) < 1e-6 or abs(frac - 0.25) < 1e-6 or abs(frac - 0.75) < 1e-6):
@@ -255,6 +264,47 @@ def beat_phase(path, bpm):
         if score > best_score:
             best, best_score = off, score
     return best * hop / sr
+
+
+def bar_phase(path, bpm, phase):
+    """Where bars start (the downbeat): of the 4 beats, the one where low-end hits (kick/808/bass,
+    under 150 Hz) are strongest across the song. Returns the time of the first downbeat."""
+    import wave
+    with wave.open(path) as w:
+        sr, n, ch = w.getframerate(), w.getnframes(), w.getnchannels()
+        a = np.frombuffer(w.readframes(n), dtype="<i2").astype(np.float32)
+    mono = a.reshape(-1, ch).mean(axis=1) / 32768
+    low = _band_long(mono, sr, 150)
+    hop = 512
+    frames = len(low) // hop
+    e = np.sqrt(np.add.reduceat(low[: frames * hop] ** 2, np.arange(0, frames * hop, hop)) / hop)
+    onset = np.maximum(0, np.diff(np.log1p(100 * e), prepend=0))
+    beat = 60.0 / bpm
+    best, best_score = phase, -1.0
+    for k in range(4):
+        start = phase + k * beat
+        idx = np.round(np.arange(start, len(mono) / sr - 0.1, 4 * beat) * sr / hop).astype(int)
+        idx = idx[(idx >= 1) & (idx < frames - 1)]
+        if len(idx) == 0:
+            continue
+        sc = onset[idx].mean() + 0.5 * onset[np.clip(idx + 1, 0, frames - 1)].mean()
+        if sc > best_score:
+            best, best_score = start, sc
+    return best % (4 * beat)
+
+
+def _band_long(x, sr, hi):
+    """Low-pass a long signal in 30 s blocks (FFT per block keeps memory small)."""
+    out = np.empty_like(x)
+    blk = int(30 * sr)
+    pad = int(0.5 * sr)
+    for i in range(0, len(x), blk):
+        a, b = max(0, i - pad), min(len(x), i + blk + pad)
+        X = np.fft.rfft(x[a:b])
+        f = np.fft.rfftfreq(b - a, 1 / sr)
+        y = np.fft.irfft(X / (1 + (f / hi) ** 8), n=b - a)
+        out[i:min(len(x), i + blk)] = y[i - a:i - a + min(blk, len(x) - i)]
+    return out
 
 
 def snap(t, bpm, phase, division=4):

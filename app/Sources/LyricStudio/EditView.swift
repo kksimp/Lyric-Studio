@@ -29,6 +29,7 @@ struct EditView: View {
     @State private var editingFX: VocalFXLayer?
     @State private var chat = ChatModel()
     @State private var gridPhase: Double?
+    @State private var barPhase: Double?
     @State private var addingFX = false
     @State private var addingLayer = false
     @State private var loadedTake: URL?
@@ -474,9 +475,25 @@ struct EditView: View {
         return nil
     }
 
-    private func snap(_ t: Double, beats: Bool) -> Double {
-        guard let phase = gridPhase, let bpm = planBPM, bpm > 0 else { return t }
-        let step = 60 / bpm / (beats ? 1 : 4)
+    /// How many beats into the song's bar time `t` is (0 = downbeat), for locking patterns to it.
+    private func phaseInBar(_ t: Double) -> Double? {
+        guard let bpm = planBPM, bpm > 0, let bar = barPhase ?? gridPhase else { return nil }
+        let beats = (t - bar) / (60 / bpm)
+        return ((beats.truncatingRemainder(dividingBy: 4)) + 4).truncatingRemainder(dividingBy: 4).rounded()
+    }
+
+    enum Grid { case bar, beat, sixteenth }
+
+    /// Beat-aware placement: nearest bar start, beat or 16th of the song's own grid.
+    private func snap(_ t: Double, to grid: Grid) -> Double {
+        guard let bpm = planBPM, bpm > 0 else { return t }
+        let beat = 60 / bpm
+        let (phase, step): (Double?, Double) = switch grid {
+        case .bar: (barPhase ?? gridPhase, 4 * beat)
+        case .beat: (gridPhase, beat)
+        case .sixteenth: (gridPhase, beat / 4)
+        }
+        guard let phase else { return t }
         return max(0, phase + ((t - phase) / step).rounded() * step)
     }
 
@@ -508,11 +525,14 @@ struct EditView: View {
             var pattern = a["pattern"] as? String ?? (range != nil ? "every-beat" : "one")
             if SoundEditorView.Rhythm(rawValue: pattern) == nil { pattern = "one" }
             let beat = 60 / (planBPM ?? 90)
-            let at = snap(t, beats: pattern != "one")
+            let free = (a["free_timing"] as? Bool) == true
+            // beat-aware unless asked: patterns start on a bar, single hits on a beat (a riser ends on one)
+            let at = free ? t : snap(t, to: .beat)
             var span: Double?
             var bars = a["bars"] as? Int ?? 4
             if let range, pattern != "one" {
-                span = max(beat, range.1 - at)
+                let end = free ? range.1 : snap(range.1, to: .beat)
+                span = max(beat, end - at)
                 bars = max(1, Int((span! / (4 * beat)).rounded(.up)))
             }
             let gain = (a["volume_db"] as? Double) ?? (a["volume_db"] as? Int).map(Double.init) ?? (SoundEditorView.Kind.drums.contains(kind) ? -6 : -4)
@@ -530,6 +550,7 @@ struct EditView: View {
                                    drive: kind.defaultDrive, gain: gain,
                                    describe: pattern == "one" ? kind.describe : "\(kind.describe) playing \(pattern)")
             layer.span = span
+            layer.phaseBeats = phaseInBar(at)
             if let f = (a["fade_out_seconds"] as? Double) ?? (a["fade_out_seconds"] as? Int).map(Double.init), f > 0 { layer.fadeOut = f }
             let rtitle = SoundEditorView.Rhythm(rawValue: pattern)?.title.lowercased() ?? pattern
             let what = pattern == "one" ? kind.title : (span != nil ? "\(kind.title) \(rtitle)" : "\(kind.title) \(rtitle) for \(bars) bars")
@@ -924,11 +945,13 @@ struct EditView: View {
             note = nil
         }
         gridPhase = nil
+        barPhase = nil
         if let bpm = planBPM {
             let path = take.path
             Task { @MainActor in
                 if let r = try? await Engine.quick(["beatgrid", path, "--bpm", "\(bpm)"]), self.take?.path == path {
                     gridPhase = r["phase"] as? Double
+                    barPhase = r["bar_phase"] as? Double
                 }
             }
         }

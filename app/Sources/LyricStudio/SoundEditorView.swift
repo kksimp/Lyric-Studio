@@ -161,6 +161,7 @@ struct SoundEditorView: View {
 
     @State private var bpm: Double = 0
     @State private var gridPhase: Double?
+    @State private var barPhase: Double?
     @State private var snapToBeat = true
     @State private var duration: Double = 0
     @State private var busy: String?
@@ -215,7 +216,7 @@ struct SoundEditorView: View {
                         Button("−0.1s") { nudge(-0.1) }.controlSize(.small)
                         Button("+0.1s") { nudge(0.1) }.controlSize(.small)
                         Spacer()
-                        Toggle("Snap to beat", isOn: $snapToBeat).controlSize(.small).disabled(gridPhase == nil)
+                        Toggle("Snap to the beat", isOn: $snapToBeat).controlSize(.small).disabled(gridPhase == nil)
                             .onChange(of: snapToBeat) { _, on in if on { snapIfNeeded() } }
                     }
                     // pattern
@@ -347,6 +348,10 @@ struct SoundEditorView: View {
         l.fadeOut = fadeOut > 0.05 ? fadeOut : nil
         l.span = isPattern ? span.map { min($0, patternSeconds) } : nil
         l.fadeIn = layer?.fadeIn
+        if isPattern, let bar = barPhase ?? gridPhase, bpm > 0 {
+            let b = (at - bar) / beat
+            l.phaseBeats = ((b.truncatingRemainder(dividingBy: 4)) + 4).truncatingRemainder(dividingBy: 4).rounded()
+        }
         return l
     }
 
@@ -385,14 +390,13 @@ struct SoundEditorView: View {
     }
 
     private func nudge(_ d: Double) {
-        at = min(max(0, at + d), duration)
-        if abs(d) >= beat * 0.99 { snapIfNeeded() }
+        at = min(max(0, at + d), duration)  // beat nudges stay on the beat grid but may leave the bar start
     }
 
-    /// Patterns snap to whole beats; single hits to 16th notes.
+    /// Patterns snap to a beat and lock to the song's bars (see phaseBeats); single hits to 16ths.
     private func snapIfNeeded() {
         guard snapToBeat, let phase = gridPhase, bpm > 0 else { return }
-        let step = beat / (mode == .pattern ? 1 : 4)
+        let step = beat / (mode == .pattern && kind != .riser ? 1 : 4)
         let snapped = phase + ((at - phase) / step).rounded() * step
         at = min(max(0, snapped), duration)
     }
@@ -418,7 +422,9 @@ struct SoundEditorView: View {
 
     private func loadGrid() async {
         guard bpm > 0 else { return }
-        gridPhase = (try? await quick(["beatgrid", take.path, "--bpm", "\(bpm)"]))?["phase"] as? Double
+        let r = try? await quick(["beatgrid", take.path, "--bpm", "\(bpm)"])
+        gridPhase = r?["phase"] as? Double
+        barPhase = r?["bar_phase"] as? Double
     }
 
     private func makeSound() async throws {
@@ -427,6 +433,7 @@ struct SoundEditorView: View {
         if kind.hasSlide { args += ["--drop", "\(drop)"] }
         if mode == .pattern && kind != .riser {
             args += ["--rhythm", rhythm.rawValue, "--bpm", "\(bpm > 0 ? bpm : 90)", "--bars", "\(bars)", "--swing", "\(swing)"]
+            if let p = makeLayer().phaseBeats { args += ["--phase-beats", "\(p)"] }
         }
         _ = try await quick(args)
     }

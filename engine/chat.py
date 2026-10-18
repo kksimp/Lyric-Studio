@@ -36,6 +36,10 @@ RANGE: {"line": 24} | {"lines": [24, 31]} | {"section": "Chorus", "occurrence": 
 6. {"type": "hear_mix"}
 7. {"type": "bake", "quality": "best" | "fast"}
 
+Timing: everything you add lands on the song's beat by default (patterns start on the first beat of a bar,
+single hits on a beat). Only if the user asks for exact or off-beat timing ("exactly at 1:16.2", "off the
+beat", "between beats") add "free_timing": true to that action.
+
 Layers: only the layers listed in the song map can be adjusted, hidden or removed. Sounds that are already in
 the take's audio (e.g. a bass drop that was baked in earlier) are NOT layers: to build on them, add new layers
 (use match_bass_at to match their note). Never adjust a layer that isn't listed.

@@ -22,6 +22,8 @@ struct SoundLayer: Codable, Identifiable, Equatable {
     var span: Double? = nil
     var fadeIn: Double? = nil
     var fadeOut: Double? = nil
+    /// Beats into the song's bar where the pattern starts, so it locks to the real downbeats.
+    var phaseBeats: Double? = nil
 
     var title: String {
         let name = SoundEditorView.Kind(rawValue: kind)?.title ?? kind
@@ -35,6 +37,7 @@ struct SoundLayer: Codable, Identifiable, Equatable {
         if let span { d["span"] = span }
         if let fadeIn { d["fade_in"] = fadeIn }
         if let fadeOut { d["fade_out"] = fadeOut }
+        if let phaseBeats { d["phase_beats"] = phaseBeats }
         return d
     }
 }
