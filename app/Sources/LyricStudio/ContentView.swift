@@ -4,6 +4,7 @@ struct ContentView: View {
     @Environment(Library.self) private var library
     @State private var showVoice = false
     @State private var showQueue = false
+    @State private var showDisk = false
 
     var body: some View {
         @Bindable var library = library
@@ -19,6 +20,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
             .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
             .sheet(isPresented: $showQueue) { QueueView() }
+            .sheet(isPresented: $showDisk) { DiskView() }
             .toolbar {
                 ToolbarItem {
                     Button { library.newSong() } label: { Label("New Song", systemImage: "plus") }
@@ -34,6 +36,10 @@ struct ContentView: View {
                 ToolbarItem {
                     Button { showVoice = true } label: { Label("My voice", systemImage: "waveform.badge.mic") }
                         .help("Voice copier: record yourself talking so takes can be sung in your voice")
+                }
+                ToolbarItem {
+                    Button { showDisk = true } label: { Label("Disk and models", systemImage: "internaldrive") }
+                        .help("See what's taking space: AI models, each song's files, tools")
                 }
             }
             .overlay {
@@ -97,6 +103,7 @@ struct SongView: View {
     // `open -a "Lyric Studio" --args -startStep beat` opens songs on the beat step (for testing).
     @State private var step: Step = ["beat": .beat, "edit": .edit][UserDefaults.standard.string(forKey: "startStep") ?? ""] ?? .lyrics
     @State private var editTake: URL?
+    @State private var showHistory = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,6 +112,9 @@ struct SongView: View {
                     .textFieldStyle(.plain)
                     .font(.title2.weight(.semibold))
                 Spacer()
+                Button { showHistory = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+                    .buttonStyle(.borderless)
+                    .help("Earlier versions of this song, with Restore")
                 StepIndicator(step: step)
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
@@ -118,6 +128,7 @@ struct SongView: View {
                 EditView(song: song, take: $editTake) { step = .beat }
             }
         }
+        .sheet(isPresented: $showHistory) { HistoryView(song: song) }
         .onChange(of: song.file) { _, _ in scheduleSave() }
         .onDisappear { library.save(song) }
     }
