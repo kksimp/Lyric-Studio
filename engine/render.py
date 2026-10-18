@@ -1,12 +1,39 @@
 """`engine.py render`: a .lyric file -> a full song (planner LM, then the music model)."""
 import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
-from common import BIN, DECODE_SEC_PER_TILE, Guarded, HERE, MODELS, MODES, VAE_ARGS, WEIGHTS, _on_term, emit, find_ffmpeg
+from common import (BIN, DECODE_SEC_PER_TILE, LIGHT_VAE_ARGS, Guarded, HERE, MODELS, MODES, VAE_ARGS, WEIGHTS, _on_term,
+                    emit, fail, find_ffmpeg)
+
+
+def planner_attempts(mode_name):
+    """Planner models to try, best first: after a memory-guard kill the next, lighter one runs."""
+    lms = [MODES[mode_name]["lm"]]
+    if MODES["draft"]["lm"] not in lms:
+        lms.append(MODES["draft"]["lm"])
+    return lms
+
+
+def music_attempts(mode_name):
+    """(settings, what changed) for the music step, best first. A memory-guard kill moves to the next:
+    half-size decode tiles first (same sound, a little slower), then the Draft music model."""
+    mode = MODES[mode_name]
+    out = [(dict(synth=mode["synth"], steps=mode["steps"], guidance=mode["guidance"], shift=mode["shift"], vae=VAE_ARGS), ""),
+           (dict(synth=mode["synth"], steps=mode["steps"], guidance=mode["guidance"], shift=mode["shift"], vae=LIGHT_VAE_ARGS),
+            "smaller audio-decode pieces (same sound, a little slower)")]
+    d = MODES["draft"]
+    if d["synth"] != mode["synth"]:
+        out.append((dict(synth=d["synth"], steps=d["steps"], guidance=d["guidance"], shift=d["shift"], vae=LIGHT_VAE_ARGS),
+                    "the quicker Draft music model (less detailed)"))
+    return out
 
 
 def render(args):
     mode = MODES[args.mode]
     w = WEIGHTS[args.mode]
+    missing = [b for b in ("ace-lm", "ace-synth") if not os.path.exists(os.path.join(BIN, b))]
+    if missing:
+        return fail("The music engine isn't built yet (missing " + ", ".join(missing) + "). Run engine/setup.sh.",
+                    kind="missing")
     os.makedirs(args.out, exist_ok=True)
     work = tempfile.mkdtemp(prefix="render-", dir=args.out)
     t_start = time.time()
@@ -28,8 +55,7 @@ def render(args):
             "--lm", mode["lm"], "--synth", mode["synth"], "--seed", str(args.seed)]
     r = subprocess.run(conv, capture_output=True, text=True)
     if r.returncode:
-        emit(event="error", message="Couldn't read the lyric file: " + (r.stderr.strip() or r.stdout.strip()))
-        return 1
+        return fail("Couldn't read the lyric file: " + (r.stderr.strip() or r.stdout.strip())[-300:], kind="input")
     req = json.load(open(req_path))
     if args.style:
         req["caption"] = args.style
@@ -52,15 +78,27 @@ def render(args):
         elif "[LM-Phase1] Step" in line or "[LM-Phase1] Prefill" in line:
             progress("plan", 0.08, "Reading your lyrics")
 
-    rc = g.run([os.path.join(BIN, "ace-lm"), "--models", MODELS, "--request", req_path,
-                "--device", "MTL0", "--max-seq", "4096"], on_lm, env=env, log=log)
     plan_path = os.path.join(work, "request0.json")
+    retried = []   # what was made lighter after a memory-guard kill (told to the app with "done")
+    lms = planner_attempts(args.mode)
+    for k, lm in enumerate(lms):
+        if k:
+            note = "a smaller planner (the melody may be a bit simpler)"
+            retried.append(note)
+            emit(event="retry", stage="plan", message=f"The planner ran out of memory, so I'm trying again with {note}.")
+            req["lm_model"] = lm
+            json.dump(req, open(req_path, "w"), indent=1)
+            progress("plan", 0, "Planning the song again (lighter)")
+        rc = g.run([os.path.join(BIN, "ace-lm"), "--models", MODELS, "--request", req_path,
+                    "--device", "MTL0", "--max-seq", "4096"], on_lm, env=env, log=log)
+        if not g.killed_for_memory:
+            break
     if g.killed_for_memory:
-        emit(event="error", message="Stopped: the planner went over the memory limit.")
-        return 1
+        return fail("The planner ran out of memory, even with the smaller planner. Close other apps and try again.",
+                    log, kind="memory", retried=retried)
     if rc or not os.path.exists(plan_path) or not json.load(open(plan_path)).get("audio_codes"):
-        emit(event="error", message=f"The planner failed (exit {rc}). See {log.name}")
-        return 1
+        return fail(f"The planner stopped without writing a song plan (exit {rc}).", log,
+                    kind="missing" if rc == 127 else "crash")
     plan = json.load(open(plan_path))
     emit(event="plan", bpm=plan.get("bpm"), key=plan.get("keyscale"), duration=plan.get("duration"),
          caption=plan.get("caption"))
@@ -89,19 +127,29 @@ def render(args):
 
     tk = threading.Thread(target=ticker, daemon=True)
     tk.start()
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--request", plan_path] + VAE_ARGS,
-               on_synth, log=log)
+    wav_tmp = None
+    for k, (s, note) in enumerate(music_attempts(args.mode)):
+        if k:
+            retried.append(note)
+            emit(event="retry", stage="music", message=f"The music step ran out of memory, so I'm trying again with {note}.")
+            plan.update(synth_model=s["synth"], inference_steps=s["steps"], guidance_scale=s["guidance"], shift=s["shift"])
+            json.dump(plan, open(plan_path, "w"), indent=1)
+            st["decode_start"] = None
+            progress("music", 0, "Making the music again (lighter)")
+        rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--request", plan_path] + s["vae"],
+                   on_synth, log=log)
+        wav_tmp = os.path.join(work, "request00.wav")
+        if not os.path.exists(wav_tmp):
+            cand = [f for f in os.listdir(work) if f.endswith(".wav")]
+            wav_tmp = os.path.join(work, cand[0]) if cand else None
+        if not g.killed_for_memory:
+            break
     ticker_stop.set()
-    wav_tmp = os.path.join(work, "request00.wav")
-    if not os.path.exists(wav_tmp):
-        cand = [f for f in os.listdir(work) if f.endswith(".wav")]
-        wav_tmp = os.path.join(work, cand[0]) if cand else None
     if g.killed_for_memory:
-        emit(event="error", message="Stopped: the music model went over the memory limit.")
-        return 1
+        return fail("The music step ran out of memory, even with lighter settings. Close other apps and try again.",
+                    log, kind="memory", retried=retried)
     if rc or not wav_tmp:
-        emit(event="error", message=f"The music step failed (exit {rc}). See {log.name}")
-        return 1
+        return fail(f"The music step stopped before the song was finished (exit {rc}).", log, kind="crash")
 
     # 4. export
     progress("export", 0, "Saving")
@@ -120,5 +168,5 @@ def render(args):
     shutil.rmtree(work, ignore_errors=True)
     progress("export", 1, "Done")
     emit(event="done", wav=wav, mp3=mp3, seconds=round(time.time() - t_start, 1),
-         peak_gb=round(g.peak / 1024 ** 3, 2), mode=args.mode)
+         peak_gb=round(g.peak / 1024 ** 3, 2), mode=args.mode, retried=retried)
     return 0

@@ -1,6 +1,6 @@
 """Shared engine plumbing: paths and model choices, JSON events, the memory-guarded child
 process runner, ffmpeg and plain WAV helpers. Every feature module builds on these."""
-import json, os, shutil, signal, subprocess, sys, threading, time
+import json, os, re, shutil, signal, subprocess, sys, threading, time
 
 import numpy as np
 
@@ -12,6 +12,8 @@ MODELS = os.path.join(HERE, "models", "gguf")
 LLM_DIR = os.path.join(HERE, "models", "llm", "Qwen3.5-4B-MLX-4bit")
 BIN = os.path.join(HERE, "acestep.cpp", "build")
 VAE_ARGS = ["--vae-chunk", "256", "--vae-overlap", "32"]  # default tiles hit Metal OOM on 8 GB
+# After a memory-guard kill, jobs retry once with half-size decode tiles (less memory, a little slower).
+LIGHT_VAE_ARGS = ["--vae-chunk", "128", "--vae-overlap", "16"]
 
 # Draft = fast; Final = best quality (Kaleb's picks, 2026-10-17).
 MODES = {
@@ -28,6 +30,38 @@ DECODE_SEC_PER_TILE = 5.3   # measured: 26 tiles of 256 frames in ~138 s
 
 def emit(**kw):
     print(json.dumps(kw), flush=True)
+
+
+def log_tail(path, n=8):
+    """The last few lines of a log worth showing a person (no per-step progress spam)."""
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.read().splitlines()
+    except (OSError, TypeError):
+        return []
+    keep = [l.strip() for l in lines if l.strip() and not re.search(r"\[(DiT|LM-Phase\d)\] Step|footprint=", l)]
+    return [l[:300] for l in keep[-n:]]
+
+
+def fail(message, log=None, kind="crash", **extra):
+    """Report a failure the app shows as-is: one plain sentence, plus the log's last lines and where
+    the log is. kind: memory (the guard stopped it), crash, missing (setup incomplete), input (bad file)."""
+    path = getattr(log, "name", log)
+    if hasattr(log, "flush"):
+        log.flush()
+    emit(event="error", message=message, kind=kind, log=path, detail=log_tail(path), **extra)
+    return 1
+
+
+def run_lighter(g, make_cmd, on_line, log=None, env=None, on_retry=None):
+    """g.run(make_cmd(VAE_ARGS)); after a memory-guard kill, once more with half-size decode tiles.
+    on_retry() is called before the second try (to tell the app)."""
+    rc = g.run(make_cmd(VAE_ARGS), on_line, env=env, log=log)
+    if g.killed_for_memory:
+        if on_retry:
+            on_retry()
+        rc = g.run(make_cmd(LIGHT_VAE_ARGS), on_line, env=env, log=log)
+    return rc
 
 
 def find_ffmpeg():
@@ -56,6 +90,7 @@ class Guarded:
         self.killed_for_memory = False
 
     def run(self, cmd, on_line, env=None, log=None):
+        self.killed_for_memory = False   # per run: a retry starts clean (peak keeps the max)
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      env=env, bufsize=1, text=True, errors="replace")
         ACTIVE.add(self)

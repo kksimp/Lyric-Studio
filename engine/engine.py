@@ -18,7 +18,7 @@
 Every model process runs under the memory guard (see guard.py): it is killed when its
 phys_footprint passes --limit-gb (default 7). Only one model is resident at a time.
 """
-import argparse, os, sys, time
+import argparse, os, sys, time, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -131,10 +131,24 @@ def main():
     a = ap.parse_args()
     if a.cmd == "render" and a.seed < 0:
         a.seed = int(time.time()) % 100000
-    return {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
-            "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
-            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
-            "bassnote": bassnote_cmd, "master": master_cmd}[a.cmd](a)
+    cmd = {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
+           "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
+           "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
+           "bassnote": bassnote_cmd, "master": master_cmd}[a.cmd]
+    try:
+        return cmd(a)
+    except Exception as ex:  # noqa: BLE001 - a crash becomes a plain message, never a stuck progress bar
+        tb = traceback.format_exc().strip().splitlines()
+        print("\n".join(tb), file=sys.stderr, flush=True)
+        if isinstance(ex, ModuleNotFoundError):
+            kind, msg = "missing", f"Part of the engine isn't installed ({ex.name}). Run engine/setup.sh again."
+        elif isinstance(ex, FileNotFoundError):
+            kind, msg = "input", f"A file it needed isn't there any more: {ex.filename or ex}"
+        else:
+            last = (str(ex).strip().splitlines() or [type(ex).__name__])[-1][:200]
+            kind, msg = "crash", f"The engine hit a problem while running “{a.cmd}”: {last}"
+        emit(event="error", kind=kind, message=msg, detail=tb[-6:])
+        return 1
 
 
 if __name__ == "__main__":

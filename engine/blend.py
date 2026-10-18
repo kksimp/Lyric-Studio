@@ -2,7 +2,7 @@
 short window around it with the AI (`sound`, `beatgrid`, `layer`, `blend`)."""
 import json, os, shutil, signal, tempfile, time
 
-from common import BIN, Guarded, MODELS, MODES, VAE_ARGS, _duration, _ff, _mix_add, _on_term, _to_sr, emit
+from common import BIN, Guarded, MODELS, MODES, _duration, _ff, _mix_add, _on_term, _to_sr, emit, run_lighter
 
 
 # ---------------------------------------------------------------------------------------------
@@ -124,13 +124,14 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
         if "[VAE] Tiled decode:" in line:
             progress(0.6, "Turning it into audio")
 
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--ref-audio", win,
-                "--request", req_path] + VAE_ARGS, on_line, log=log)
+    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+                                     "--ref-audio", win, "--request", req_path] + vae, on_line, log=log,
+                     on_retry=lambda: progress(0.3, "Out of memory: blending again in smaller pieces"))
     blended = os.path.join(work, "request0.wav")
     if g.killed_for_memory:
-        return False, "Stopped: the blend went over the memory limit.", g.peak
+        return False, "The AI blend ran out of memory, even in smaller pieces. Close other apps and try again.", g.peak
     if rc or not os.path.exists(blended):
-        return False, f"The blend failed (exit {rc}). See {log.name}", g.peak
+        return False, f"The AI blend stopped before it finished (exit {rc}). Its log: {log.name}", g.peak
 
     # Splice at exact samples: layered[0 : W0+CF] x blended x layered[W1-CF : end], crossfaded,
     # so everything outside the window stays bit-identical.

@@ -4,7 +4,7 @@ import json, os, re, shutil, signal, tempfile, time
 import numpy as np
 
 from blend import BLEND_PAD
-from common import BIN, Guarded, MODELS, VAE_ARGS, _duration, _ff, _on_term, _to_sr, _wav_read, _wav_write, emit
+from common import BIN, Guarded, MODELS, _duration, _ff, _on_term, _to_sr, _wav_read, _wav_write, emit, run_lighter
 
 
 def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, work, progress):
@@ -33,12 +33,12 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
             progress(int(m.group(1)) / int(m.group(2)))
 
     log = open(os.path.join(sub, "engine.log"), "w")
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
-               on_line, log=log)
+    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+                                     "--request", req_path] + vae, on_line, log=log)
     log.close()
     gen = os.path.join(sub, "request0.wav")
     if g.killed_for_memory or rc or not os.path.exists(gen):
-        return None, ("Stopped: over the memory limit." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
+        return None, ("The harmonies ran out of memory, even in smaller pieces. Close other apps and try again." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
     zone = os.path.join(sub, "zone.wav")
     _ff("-i", gen, "-af", f"atrim=start={r0 - w0:.3f}:end={r1 - w0:.3f}", "-c:a", "pcm_s16le", zone)
     stems = align.separate(zone, os.path.join(sub, "stems"))
@@ -96,11 +96,13 @@ def harmonize_cmd(args):
                  message=f"Writing harmonies (step {m.group(1)} of {m.group(2)})")
 
     log = open(os.path.join(work, "engine.log"), "w")
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
-               on_line, log=log)
+    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+                                     "--request", req_path] + vae, on_line, log=log,
+                     on_retry=lambda: emit(event="retry", stage="harmony",
+                                           message="Out of memory: writing the harmonies again in smaller pieces."))
     gen = os.path.join(work, "request0.wav")
     if g.killed_for_memory or rc or not os.path.exists(gen):
-        emit(event="error", message="Stopped: over the memory limit." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
+        emit(event="error", message="The harmonies ran out of memory, even in smaller pieces. Close other apps and try again." if g.killed_for_memory else f"The harmony step failed (exit {rc}).")
         return 1
     emit(event="progress", stage="harmony", fraction=0.75, overall=0.75, message="Keeping just the voices")
     zone = os.path.join(work, "zone.wav")

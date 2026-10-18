@@ -21,23 +21,55 @@ enum Engine {
     static func quick(_ args: [String]) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { cont in
             let p = process(args)
-            let out = Pipe()
+            let out = Pipe(), err = Pipe()
             p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
+            p.standardError = err
+            let errTail = TailBuffer()
+            err.fileHandleForReading.readabilityHandler = { h in errTail.feed(h.availableData) }
             p.terminationHandler = { proc in
                 Engine.forget(proc)
+                err.fileHandleForReading.readabilityHandler = nil
+                errTail.feed(err.fileHandleForReading.readDataToEndOfFile())
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 let last = data.split(separator: 0x0A).last.map { Data($0) } ?? Data()
                 let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any]
                 if proc.terminationStatus == 0, let obj, obj["event"] as? String != "error" {
                     cont.resume(returning: obj)
                 } else {
-                    let msg = obj?["message"] as? String ?? "The engine tool failed (exit \(proc.terminationStatus))."
+                    let msg = obj?["message"] as? String
+                        ?? Engine.explainExit(status: proc.terminationStatus, signaled: proc.terminationReason == .uncaughtSignal,
+                                              cancelled: false, output: errTail.lines).message
                     cont.resume(throwing: EngineError.failed(msg))
                 }
             }
-            do { try p.run(); Engine.remember(p) } catch { cont.resume(throwing: error) }
+            do { try p.run(); Engine.remember(p) } catch { cont.resume(throwing: EngineError.failed(Engine.cantStart(error))) }
         }
+    }
+
+    /// Plain words for an engine process that ended without saying what went wrong.
+    /// `output`: its last lines of stderr. kind: memory, missing, crash or cancelled.
+    static func explainExit(status: Int32, signaled: Bool, cancelled: Bool, output: [String]) -> (message: String, kind: String) {
+        if cancelled { return ("Cancelled.", "cancelled") }
+        let text = output.joined(separator: "\n")
+        if let m = text.range(of: #"No module named '([^']+)'"#, options: .regularExpression) {
+            return ("Part of the engine isn't installed (\(text[m].split(separator: "'").dropFirst().first ?? "a Python module")). "
+                    + "Run engine/setup.sh again.", "missing")
+        }
+        if status == 137 || text.contains("GUARD:") || (signaled && status == 9) {
+            return ("It ran out of memory and was stopped, so the Mac doesn't freeze. Close other apps and try again, "
+                    + "or try a Draft.", "memory")
+        }
+        if signaled {
+            return ("The engine was stopped by macOS (signal \(status)) before it finished.", "crash")
+        }
+        let hint = output.last { !$0.hasPrefix(" ") && !$0.hasPrefix("Traceback") }.map { " Its last words: “\($0.prefix(160))”." } ?? ""
+        return ("The engine stopped before it finished (code \(status)).\(hint)", "crash")
+    }
+
+    /// The engine's Python couldn't even start.
+    static func cantStart(_ error: Error) -> String {
+        isInstalled ? "Couldn't start the engine: \(error.localizedDescription)"
+                    : "The music engine isn't set up at \(folder.path). Run engine/setup.sh, or pick its folder in Settings."
     }
 
     // Every engine process the app started, so quitting the app stops them (a model left running
@@ -190,6 +222,34 @@ final class LineSplitter: @unchecked Sendable {
     }
 }
 
+/// Keeps the last lines of a process's stderr, to explain a crash in plain words.
+final class TailBuffer: @unchecked Sendable {
+    private var buffer = Data()
+    private var kept: [String] = []
+    private let lock = NSLock()
+    private let limit: Int
+
+    init(limit: Int = 30) { self.limit = limit }
+
+    func feed(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = String(decoding: buffer[buffer.startIndex..<nl], as: UTF8.self)
+            buffer.removeSubrange(buffer.startIndex...nl)
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty { kept.append(line) }
+            if kept.count > limit { kept.removeFirst(kept.count - limit) }
+        }
+    }
+
+    var lines: [String] {
+        lock.lock(); defer { lock.unlock() }
+        let rest = String(decoding: buffer, as: UTF8.self)
+        return rest.trimmingCharacters(in: .whitespaces).isEmpty ? kept : kept + [rest]
+    }
+}
+
 /// One render job's live state. The engine streams JSON lines; see engine.py.
 @Observable
 final class RenderJob {
@@ -199,8 +259,17 @@ final class RenderJob {
     var planSummary: String?
     var finishedFile: URL?
     var error: String?
+    /// memory, missing, crash, input or cancelled (nil while all is well).
+    var errorKind: String?
+    /// The engine's last log lines when it failed, and where its whole log is.
+    var errorDetail: [String] = []
+    var logPath: String?
+    /// What was made lighter after the memory guard stopped a step ("smaller audio-decode pieces…").
+    var retryNotes: [String] = []
     var isRunning = true
     let started = Date()
+    /// When the engine last said anything: a long silence shows as "no progress for N min".
+    var lastActivity = Date()
     /// The engine's whole "done" line (checklists, video lists…).
     @ObservationIgnored var result: [String: Any] = [:]
     /// false: no big model (ffmpeg work), so it doesn't wait for or block the AI.
@@ -234,6 +303,7 @@ final class RenderJob {
                 HeavyJob.release()
                 isRunning = false
                 error = "Cancelled."
+                errorKind = "cancelled"
                 onDone(self)
                 onFinish?(self)
                 return
@@ -249,21 +319,29 @@ final class RenderJob {
     private func launch(args: [String], onDone: @escaping @MainActor (RenderJob) -> Void) {
         message = "Starting…"
         let p = Engine.process(args)
-        let pipe = Pipe()
+        let pipe = Pipe(), errPipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
+        p.standardError = errPipe
+        let errTail = TailBuffer()
+        errPipe.fileHandleForReading.readabilityHandler = { h in errTail.feed(h.availableData) }
         let lines = LineSplitter { obj in DispatchQueue.main.async { self.handle(obj) } }
         pipe.fileHandleForReading.readabilityHandler = { h in lines.feed(h.availableData) }
         p.terminationHandler = { proc in
             pipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
             // the last lines ("done") may still be in the pipe when the process ends
             lines.feed(pipe.fileHandleForReading.readDataToEndOfFile())
+            errTail.feed(errPipe.fileHandleForReading.readDataToEndOfFile())
             Engine.forget(proc)
+            let status = proc.terminationStatus, signaled = proc.terminationReason == .uncaughtSignal
             DispatchQueue.main.async {
                 self.isRunning = false
                 if self.finishedFile == nil && self.error == nil {
-                    self.error = proc.terminationReason == .uncaughtSignal || proc.terminationStatus == 130
-                        ? "Cancelled." : "The engine stopped unexpectedly (exit \(proc.terminationStatus))."
+                    let why = Engine.explainExit(status: status, signaled: signaled, cancelled: self.cancelled || status == 130,
+                                                 output: errTail.lines)
+                    self.error = why.message
+                    self.errorKind = why.kind
+                    if self.errorDetail.isEmpty { self.errorDetail = Array(errTail.lines.suffix(8)) }
                 }
                 onDone(self)
                 self.onFinish?(self)
@@ -276,9 +354,11 @@ final class RenderJob {
             Engine.remember(p)
             if cancelled { p.terminate() }
         } catch {
-            self.error = "Couldn't start the engine: \(error.localizedDescription)"
+            self.error = Engine.cantStart(error)
+            errorKind = "missing"
             isRunning = false
             onDone(self)
+            onFinish?(self)
         }
     }
 
@@ -289,7 +369,11 @@ final class RenderJob {
         process?.terminate()
     }
 
+    /// A Final render that failed for a reason a lighter Draft might get past.
+    var canTryDraft: Bool { mode == .final && error != nil && errorKind != "cancelled" && errorKind != "missing" }
+
     func handle(_ obj: [String: Any]) {
+        lastActivity = Date()
         switch obj["event"] as? String {
         case "progress":
             overall = obj["overall"] as? Double ?? overall
@@ -306,8 +390,14 @@ final class RenderJob {
                 ?? (obj["folder"] as? String) ?? (obj["file"] as? String)
             finishedFile = path.map { URL(fileURLWithPath: $0) }
             result = obj
+            if let notes = obj["retried"] as? [String] { retryNotes = notes }
+        case "retry":
+            if let m = obj["message"] as? String { message = m; retryNotes.append(m) }
         case "error":
             error = obj["message"] as? String ?? "Something went wrong."
+            errorKind = obj["kind"] as? String ?? "crash"
+            errorDetail = obj["detail"] as? [String] ?? []
+            logPath = obj["log"] as? String
         default: break
         }
     }
