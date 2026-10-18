@@ -126,13 +126,43 @@ def backup(x, sr, interval="third-up", **_):
 EFFECTS = {"reverb": reverb, "echo": echo, "double": double, "backup": backup}
 
 
+def sung_end(vocals, sr, start, end, limit=None, max_hold=1.2):
+    """Where a sung word actually stops: from `end`, walk on while the vocal stays within 14 dB of
+    the word's loudest moment (stop after 60 ms of quiet, `max_hold` s, or `limit`)."""
+    hop = int(0.01 * sr)
+    mono = vocals.mean(1) if vocals.ndim == 2 else vocals
+    a = int(start * sr)
+    b = int(min(len(mono) / sr, start + max(end - start, 0) + max_hold, limit if limit else 1e9) * sr)
+    if b - a < hop * 3:
+        return max(end, start + 0.12)
+    seg = mono[a:b]
+    n = len(seg) // hop
+    env = np.sqrt((seg[: n * hop].reshape(n, hop) ** 2).mean(1)) + 1e-9
+    w_end = max(1, int((end - start) / 0.01))
+    peak = env[: max(w_end, 3)].max()
+    thr = peak * 10 ** (-14 / 20)
+    quiet, i = 0, w_end
+    while i < n:
+        quiet = quiet + 1 if env[i] < thr else 0
+        if quiet >= 6:
+            i -= 5
+            break
+        i += 1
+    return max(end, start + 0.12, start + i * 0.01)
+
+
 def wet_track(vocals, sr, fx):
     """vocals: (n, ch) float32 stem. fx: {"kind", "start", "end", "amount" (dB), ...params}, or
     "ranges": [[s, e], ...] to apply it on several short spots (e.g. every time a word is sung).
     Returns a full-length stereo wet track to add to the mix."""
     if fx.get("ranges"):
         total = None
-        for s, e in fx["ranges"]:
+        spots = sorted(fx["ranges"])
+        for k, (s, e) in enumerate(spots):
+            # word timing marks where a word starts; a held word ("Ooo") keeps sounding after that.
+            # Follow the vocal until it falls quiet, so the effect gets the whole sung word.
+            nxt = spots[k + 1][0] if k + 1 < len(spots) else None
+            e = sung_end(vocals, sr, s, e, limit=nxt)
             one = dict(fx, start=s, end=e)
             one.pop("ranges")
             w = wet_track(vocals, sr, one)

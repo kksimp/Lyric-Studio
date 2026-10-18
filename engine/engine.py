@@ -907,6 +907,22 @@ def _harmonize_words(args, src, work, t_start):
         else:
             groups.append([(s_, e_)])
     out = np.zeros((int(round(total * 48000)), 2), np.float32)
+    # word timing marks where a word starts; held words keep sounding: extend each to its sung end
+    lead = (timing or {}).get("stems", {}).get("vocals")
+    if lead and os.path.exists(lead):
+        import vocalfx
+        lv, lsr = _wav_read(lead)
+        ext = []
+        for k, (s_, e_) in enumerate(words):
+            nxt = words[k + 1][0] if k + 1 < len(words) else None
+            ext.append((s_, vocalfx.sung_end(lv, lsr, s_, e_, limit=nxt)))
+        words = ext
+        groups = []
+        for s_, e_ in words:
+            if groups and s_ - groups[-1][0][0] <= 8.0:
+                groups[-1].append((s_, e_))
+            else:
+                groups.append([(s_, e_)])
     peak = 0
     for gi, grp in enumerate(groups):
         first, last = grp[0][0], grp[-1][1]
