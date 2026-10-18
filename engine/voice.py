@@ -1,0 +1,294 @@
+"""Voice copier: sing a take's vocal in your own voice, from recordings of you *talking*.
+
+  voice.py prepare <voice dir>          clips/*.wav (your recordings) -> ref.wav (best ~20 s) + voice.json
+  voice.py convert <take> --voice <voice dir> --out-dir D --name N [--shift 0|12|-12] [--steps 30]
+                                        -> D/N.wav + .mp3 + .words.json + .plan.json (a new take)
+  voice.py list <voices folder>
+
+Model: Seed-VC v1, the 44.1 kHz singing model with pitch (f0) conditioning (engine/seed-vc, its own
+.venv-vc). GPL-3.0 code and weights: the songs you make are yours to sell; only redistributing
+Seed-VC itself carries GPL terms. Zero-shot: it copies the voice from ~20 s of reference audio, so
+the best ~10 s of your recordings are picked as the reference; the rest are kept for fine-tuning later.
+
+Memory on 8 GB: the model's attention covers reference + chunk together, so the reference is ~10 s and
+the vocal goes in ≤12 s pieces (peak ~6.4 GB); its vocoder runs in short pieces (see vc_run.py).
+About 7x real time: a 3-minute song takes ~20 minutes at 30 steps.
+
+The melody and timing come from the take (the AI's vocal), the voice from you. auto-f0-adjust is
+never used (it would drag the melody down to talking pitch); --shift is 0 or a whole octave so the
+vocal stays in key with the beat.
+"""
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from engine import Guarded, _ff, _wav_read, emit  # noqa: E402
+
+VC_PY = os.path.join(HERE, ".venv-vc", "bin", "python")
+SR = 44100
+REF_SECONDS = 10.0      # reference + chunk share the model's attention (memory grows with the square)
+CHUNK_SECONDS = 12.0
+
+
+def _read(path, sr=SR):
+    tmp = tempfile.mkdtemp()
+    out = os.path.join(tmp, "x.wav")
+    _ff("-i", path, "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s32le", out)
+    x, _ = _wav_read(out)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return x[:, 0].astype(np.float32)
+
+
+def _write(path, x, sr=SR):
+    import wave
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1 if x.ndim == 1 else x.shape[1])
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).round().astype("<i2").tobytes())
+
+
+def _env_db(x, sr, hop=0.02):
+    h = int(hop * sr)
+    n = len(x) // h
+    return 20 * np.log10(np.sqrt((x[: n * h].reshape(n, h) ** 2).mean(1)) + 1e-9)
+
+
+def _speech_parts(x, sr):
+    """[(a, b)] sample ranges where someone is talking (quiet gaps >= 0.35 s split them)."""
+    e = _env_db(x, sr)
+    on = e > max(e.max() - 40, np.percentile(e, 30) + 6)
+    parts, start, quiet = [], None, 0
+    for i, v in enumerate(on):
+        if v:
+            if start is None:
+                start = i
+            quiet = 0
+        elif start is not None:
+            quiet += 1
+            if quiet >= 18:
+                parts.append((start, i - quiet + 1))
+                start, quiet = None, 0
+    if start is not None:
+        parts.append((start, len(on)))
+    h = int(0.02 * sr)
+    return [(max(0, a * h - int(0.08 * sr)), min(len(x), b * h + int(0.12 * sr))) for a, b in parts if b - a >= 10]
+
+
+# ---------------------------------------------------------------- prepare
+
+def prepare(vdir):
+    """Pick the reference: the most lively ~10 s of talking (loud, varied pitch), cleanly joined."""
+    import vocalfx
+    clips = sorted(glob.glob(os.path.join(vdir, "clips", "*.wav")))
+    if not clips:
+        raise RuntimeError("No recordings yet: record a few lines first.")
+    pieces, total = [], 0.0
+    for c in clips:
+        x = _read(c)
+        peak = np.abs(x).max()
+        if peak < 1e-3:
+            continue
+        x = x / peak * 0.7
+        for a, b in _speech_parts(x, SR):
+            seg = x[a:b]
+            if len(seg) < 0.8 * SR:
+                continue
+            f0, _ = vocalfx.track_f0(seg, SR)
+            v = f0[f0 > 0]
+            if len(v) < 20:
+                continue
+            semis = 12 * np.log2(v / np.median(v))
+            loud = float(np.median(_env_db(seg, SR)))
+            pieces.append({"clip": c, "a": a, "b": b, "len": (b - a) / SR, "spread": float(np.std(semis)),
+                           "loud": loud, "median_hz": float(np.median(v)), "audio": seg})
+            total += (b - a) / SR
+    if not pieces:
+        raise RuntimeError("Couldn't hear clear talking in the recordings. Try again closer to the mic.")
+    # lively = varied pitch and strong level (ranked within this voice)
+    sp = np.array([p["spread"] for p in pieces])
+    ld = np.array([p["loud"] for p in pieces])
+    score = (sp - sp.mean()) / (sp.std() + 1e-9) + (ld - ld.mean()) / (ld.std() + 1e-9)
+    order = np.argsort(-score)
+    ref, length = [], 0.0
+    gap = np.zeros(int(0.25 * SR), np.float32)
+    for i in order:
+        if length >= REF_SECONDS:
+            break
+        ref += [pieces[i]["audio"], gap]
+        length += pieces[i]["len"] + 0.25
+    ref = np.concatenate(ref)[: int(REF_SECONDS * SR)]
+    ref = ref / (np.abs(ref).max() + 1e-9) * 0.8
+    _write(os.path.join(vdir, "ref.wav"), ref)
+    info = {"name": os.path.basename(vdir.rstrip("/")), "clips": len(clips), "talking_seconds": round(total, 1),
+            "ref_seconds": round(len(ref) / SR, 1), "speaking_hz": round(float(np.median([p["median_hz"] for p in pieces])), 1)}
+    json.dump(info, open(os.path.join(vdir, "voice.json"), "w"), indent=2)
+    return info
+
+
+# ---------------------------------------------------------------- convert
+
+def _chunks(v, sr, target=CHUNK_SECONDS):
+    """Split a vocal stem at its quietest moments into pieces of at most ~`target` s."""
+    e = _env_db(v, sr)
+    hop = int(0.02 * sr)
+    n = len(v)
+    cuts, pos = [0], 0
+    while n - pos > target * sr:
+        lo, hi = pos + int(target * 0.6 * sr), pos + int(target * sr)
+        a, b = lo // hop, min(len(e), hi // hop)
+        k = a + int(np.argmin(e[a:b])) if b > a else hi // hop
+        pos = k * hop
+        cuts.append(pos)
+    cuts.append(n)
+    return list(zip(cuts[:-1], cuts[1:]))
+
+
+def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
+    import align
+    if not os.path.exists(VC_PY):
+        raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
+    ref = os.path.join(vdir, "ref.wav")
+    if not os.path.exists(ref):
+        prepare(vdir)
+    base = re.sub(r"\.(wav|mp3)$", "", take)
+    src = base + ".wav" if os.path.exists(base + ".wav") else take
+    emit(event="progress", stage="voice", overall=0.03, message="Finding the vocal")
+    stems = align.separate(src, os.path.join(os.path.dirname(src), ".stems"))
+    work = tempfile.mkdtemp(prefix="voice-", dir=out_dir)
+    try:
+        v = _read(stems["vocals"])
+        pieces = _chunks(v, SR)
+        jobs = {"ref": ref, "steps": steps, "shift": shift, "chunks": []}
+        keep = []
+        e_all = _env_db(v, SR)
+        floor = e_all.max() - 45
+        for k, (a, b) in enumerate(pieces):
+            seg = v[a:b]
+            if _env_db(seg, SR).max() < floor:      # nothing sung here: leave it silent
+                keep.append(None)
+                continue
+            p = os.path.join(work, f"in{k:03d}.wav")
+            # every piece exactly CHUNK_SECONDS long (silence-padded): same-sized GPU buffers each time,
+            # so the memory cache reuses them instead of growing past the guard
+            _write(p, np.concatenate([seg, np.zeros(max(0, int(CHUNK_SECONDS * SR) - len(seg)), np.float32)]))
+            od = os.path.join(work, f"out{k:03d}")
+            jobs["chunks"].append([p, od])
+            keep.append(od)
+        jp = os.path.join(work, "jobs.json")
+        json.dump(jobs, open(jp, "w"))
+        g = Guarded(limit_gb)
+        n = max(1, len(jobs["chunks"]))
+
+        def on_line(line):
+            if line.startswith("{"):
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    return
+                if d.get("event") == "chunk":
+                    emit(event="progress", stage="voice", overall=round(0.1 + 0.8 * d["done"] / n, 3),
+                         message=f"Singing it in your voice ({d['done']} of {n})")
+        emit(event="progress", stage="voice", overall=0.08, message="Loading the voice model")
+        env = dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="1")
+        log = open(os.path.join(work, "vc.log"), "w")
+        rc = g.run([VC_PY, os.path.join(HERE, "vc_run.py"), jp], on_line, env=env, log=log)
+        log.close()
+        if g.killed_for_memory:
+            raise RuntimeError("Stopped: the voice model went over the memory limit.")
+        if rc:
+            tail = open(os.path.join(work, "vc.log")).read().strip().splitlines()[-3:]
+            raise RuntimeError("The voice model failed: " + " ".join(tail))
+        # put the converted pieces back where they were, matched to the original's level
+        emit(event="progress", stage="voice", overall=0.92, message="Putting it back in the song")
+        out = np.zeros_like(v)
+        fade = int(0.01 * SR)
+        for (a, b), od in zip(pieces, keep):
+            if od is None:
+                continue
+            f = (glob.glob(os.path.join(od, "*.wav")) or [None])[0]
+            if not f:
+                continue
+            y = _read(f)[: b - a]
+            if len(y) < b - a:
+                y = np.concatenate([y, np.zeros(b - a - len(y), np.float32)])
+            ro, rn = np.sqrt(np.mean(v[a:b] ** 2)) + 1e-9, np.sqrt(np.mean(y ** 2)) + 1e-9
+            y *= ro / rn
+            y[:fade] *= np.linspace(0, 1, fade)
+            y[-fade:] *= np.linspace(1, 0, fade)
+            out[a:b] += y
+        conv = os.path.join(work, "voice.wav")
+        _write(conv, out)
+        # the take with its vocal swapped: mix - AI vocal + your voice (beat untouched)
+        mix48 = os.path.join(work, "mix48.wav")
+        _ff("-i", src, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", mix48)
+        voc48 = os.path.join(work, "voc48.wav")
+        _ff("-i", stems["vocals"], "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", voc48)
+        new48 = os.path.join(work, "new48.wav")
+        _ff("-i", conv, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", new48)
+        m, _ = _wav_read(mix48)
+        ov, _ = _wav_read(voc48)
+        nv, _ = _wav_read(new48)
+        L = len(m)
+        pad = lambda z: np.vstack([z, np.zeros((max(0, L - len(z)), 2), np.float32)])[:L]
+        res = m - pad(ov) + pad(nv)
+        import limiter
+        res = limiter.limit(res, 48000)
+        os.makedirs(out_dir, exist_ok=True)
+        wav = os.path.join(out_dir, name + ".wav")
+        from engine import _wav_write
+        _wav_write(wav, res, 48000)
+        mp3 = os.path.join(out_dir, name + ".mp3")
+        _ff("-i", wav, "-c:a", "libmp3lame", "-b:a", "320k", mp3)
+        # same words at the same times; the new take needs its own vocal split
+        if os.path.exists(base + ".words.json"):
+            t = json.load(open(base + ".words.json"))
+            t["take"] = wav
+            t.pop("stems", None)
+            json.dump(t, open(os.path.join(out_dir, name + ".words.json"), "w"))
+        if os.path.exists(base + ".plan.json"):
+            shutil.copyfile(base + ".plan.json", os.path.join(out_dir, name + ".plan.json"))
+        shutil.copyfile(conv, os.path.join(out_dir, name + ".voice.wav"))   # your-voice vocal alone
+        return {"wav": wav, "mp3": mp3, "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("prepare")
+    p.add_argument("voice")
+    c = sub.add_parser("convert")
+    c.add_argument("take")
+    c.add_argument("--voice", required=True)
+    c.add_argument("--out-dir", required=True)
+    c.add_argument("--name", required=True)
+    c.add_argument("--shift", type=int, choices=(-12, 0, 12), default=0)
+    c.add_argument("--steps", type=int, default=30)
+    c.add_argument("--limit-gb", type=float, default=7.5)   # measured peak 6.3 GB
+    ls = sub.add_parser("list")
+    ls.add_argument("folder")
+    a = ap.parse_args()
+    try:
+        if a.cmd == "prepare":
+            emit(event="done", **prepare(a.voice))
+        elif a.cmd == "convert":
+            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb))
+        elif a.cmd == "list":
+            out = []
+            for d in sorted(glob.glob(os.path.join(a.folder, "*", ""))):
+                info = os.path.join(d, "voice.json")
+                n = len(glob.glob(os.path.join(d, "clips", "*.wav")))
+                out.append(dict(json.load(open(info)) if os.path.exists(info) else {}, path=d.rstrip("/"), recordings=n))
+            emit(event="done", voices=out)
+    except Exception as ex:  # noqa: BLE001
+        emit(event="error", message=str(ex))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

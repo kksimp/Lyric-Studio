@@ -1,0 +1,105 @@
+"""Convert a .lyric file into an acestep.cpp request JSON.
+
+A .lyric file is plain text, one lyric line per line. Optional header lines at the
+top set metadata, e.g.:
+    #style: chicago drill, dark piano, sliding 808s
+    #bpm: 0            (0 = let the planner LM choose)
+    #duration: 190     (seconds; 0 = planner chooses)
+    #key: F# minor
+Lines already tagged like "[Chorus]" are kept as-is. Untagged files get sections
+inferred: the most-repeated block of >= 4 consecutive lines becomes [Chorus], text
+before the first chorus is [Intro], between choruses [Verse N], after the last [Outro].
+
+usage: python3 lyric2req.py <file.lyric> <out.json> [--synth MODEL] [--lm MODEL] [--seed N]
+"""
+import json, re, sys
+
+DEFAULT_STYLE = ("chicago drill rap, storytelling male rapper, dark menacing piano, "
+                 "sliding 808 bass, hard hi-hats, ad-libs, gritty energetic delivery")
+
+
+def parse_header(lines):
+    meta, body = {}, []
+    for ln in lines:
+        m = re.match(r"^#\s*(\w+)\s*:\s*(.*)$", ln)
+        if m and not body:
+            meta[m.group(1).lower()] = m.group(2).strip()
+        else:
+            body.append(ln)
+    return meta, body
+
+
+def find_chorus(lines, min_len=4):
+    """Longest block (>= min_len lines) that occurs at least twice; returns its start indices."""
+    # compare without parenthetical ad-libs, which vary between repeats of a hook
+    norm = [re.sub(r"\W+", " ", re.sub(r"\(.*?\)", "", l).lower()).strip() for l in lines]
+    best = (0, [])
+    n = len(norm)
+    for size in range(min_len, n // 2 + 1):
+        seen = {}
+        for i in range(n - size + 1):
+            seen.setdefault(tuple(norm[i:i + size]), []).append(i)
+        for key, starts in seen.items():
+            # keep non-overlapping occurrences
+            occ = []
+            for s in starts:
+                if not occ or s >= occ[-1] + size:
+                    occ.append(s)
+            # prefer the block covering the most lines overall, then the longer block
+            if len(occ) >= 2 and (size * len(occ), size) > (best[0] * len(best[1]), best[0]):
+                best = (size, occ)
+    return best
+
+
+def tag_sections(lines):
+    if any(re.match(r"^\s*\[.+\]\s*$", l) for l in lines):
+        return "\n".join(lines)
+    size, starts = find_chorus([l for l in lines])
+    if not size:
+        return "[Verse]\n" + "\n".join(lines)
+    out, i, verse = [], 0, 1
+    for s in starts:
+        if s > i:
+            label = "[Intro]" if i == 0 and s - i <= 4 else f"[Verse {verse}]"
+            if label != "[Intro]":
+                verse += 1
+            out += [label] + lines[i:s] + [""]
+        out += ["[Chorus]"] + lines[s:s + size] + [""]
+        i = s + size
+    if i < len(lines):
+        out += ["[Outro]"] + lines[i:]
+    return "\n".join(out).strip()
+
+
+def main():
+    a = sys.argv[1:]
+    src, dst = a[0], a[1]
+    opts = dict(zip(a[2::2], a[3::2]))
+    raw = [l.rstrip() for l in open(src, encoding="utf-8").read().splitlines()]
+    meta, body = parse_header(raw)
+    body = [l for l in body if l.strip()]
+    lyrics = tag_sections(body)
+    dur = float(meta.get("duration", 0) or 0)
+    if not dur:  # rough rap pacing: ~3 s per line, plus intro/outro room
+        dur = min(600, max(30, round(len(body) * 3.0 + 10)))
+    req = {
+        "caption": meta.get("style", DEFAULT_STYLE),
+        "lyrics": lyrics,
+        "bpm": int(meta.get("bpm", 0) or 0),
+        "duration": dur,
+        "keyscale": meta.get("key", ""),
+        "timesignature": meta.get("timesig", ""),
+        "vocal_language": meta.get("language", "en"),
+        "seed": int(opts.get("--seed", 42)),
+        "inference_steps": 8, "guidance_scale": 1.0, "shift": 3.0,
+        "lm_model": opts.get("--lm", "acestep-5Hz-lm-0.6B-Q8_0.gguf"),
+        "synth_model": opts.get("--synth", "acestep-v15-xl-turbo-Q6_K.gguf"),
+        "output_format": "wav16",
+    }
+    json.dump(req, open(dst, "w"), indent=1)
+    secs = re.findall(r"^\[(.+)\]$", lyrics, re.M)
+    print(f"{len(body)} lines -> sections {secs}; duration {dur}s; bpm {req['bpm'] or 'planner'}")
+
+
+if __name__ == "__main__":
+    main()
