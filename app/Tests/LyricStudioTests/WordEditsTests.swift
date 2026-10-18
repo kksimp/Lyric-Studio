@@ -47,3 +47,35 @@ final class WordEditsTests: XCTestCase {
         XCTAssertEqual(t.index(at: 3.1), 4)
     }
 }
+
+final class KaraokeFocusTests: XCTestCase {
+    let spans: [WordEdits.Span] = [.init(start: 1.0, end: 1.5), .init(start: 1.5, end: 2.0), .init(start: 4.0, end: 4.5)]
+    let lines = [0, 0, 1]
+
+    func testInAPauseShowsTheNextLineWithProgress() {
+        let f = KaraokeLine.focus(spans: spans, lines: lines, time: 3.0, current: nil, selected: nil)
+        XCTAssertEqual(f.line, 1)
+        XCTAssertEqual(f.pause ?? -1, 0.5, accuracy: 1e-9)   // halfway through the 2..4 s pause
+    }
+
+    func testBeforeTheFirstWordShowsLineOne() {
+        let f = KaraokeLine.focus(spans: spans, lines: lines, time: 0.5, current: nil, selected: nil)
+        XCTAssertEqual(f.line, 0)
+        XCTAssertEqual(f.pause ?? -1, 0.5, accuracy: 1e-9)
+    }
+
+    func testWhileSingingShowsThatLine() {
+        let f = KaraokeLine.focus(spans: spans, lines: lines, time: 1.7, current: 1, selected: nil)
+        XCTAssertEqual(f.line, 0)
+        XCTAssertNil(f.pause)
+    }
+}
+
+final class KaraokeShortGapTests: XCTestCase {
+    func testShortGapInsideALineIsNotAPause() {
+        let spans: [WordEdits.Span] = [.init(start: 1.0, end: 1.4), .init(start: 1.6, end: 2.0), .init(start: 4.0, end: 4.5)]
+        let f = KaraokeLine.focus(spans: spans, lines: [0, 0, 1], time: 1.5, current: nil, selected: nil)
+        XCTAssertEqual(f.line, 0)
+        XCTAssertNil(f.pause)
+    }
+}

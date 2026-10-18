@@ -29,7 +29,8 @@ struct EditView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if let timing, let edits {
-                KaraokeLine(timing: timing, spans: edits.spans, current: currentWord, selected: selected)
+                KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.currentTime,
+                            current: currentWord, selected: selected)
                 timeline(timing, edits)
                 NowPlayingBar(player: player)
                 actions(edits)
@@ -92,6 +93,12 @@ struct EditView: View {
     }
 
     // MARK: Timeline
+
+    /// Word times for what's playing: edited times while hearing the edit, original otherwise.
+    private var activeSpans: [WordEdits.Span] {
+        guard let edits else { return [] }
+        return preview?.url == player.url && player.url != nil ? edits.spans : edits.original
+    }
 
     private var currentWord: Int? {
         guard let timing, player.url != nil else { return nil }
@@ -383,30 +390,68 @@ struct EditView: View {
 
 // MARK: - Pieces
 
-/// The current line, big, with the sung word lit up.
-private struct KaraokeLine: View {
+/// The current line, big, with the sung word lit up. In a pause it shows the *next* line with
+/// three dots in front that fill up as the pause runs out (like Apple Music's lyrics).
+struct KaraokeLine: View {
     let timing: WordTiming
     let spans: [WordEdits.Span]
+    let time: Double?
     let current: Int?
     let selected: Int?
 
+    /// Which line to show, and how far through the pause before it we are (nil = not in a pause).
+    static func focus(spans: [WordEdits.Span], lines: [Int], time: Double?, current: Int?, selected: Int?) -> (line: Int, pause: Double?) {
+        if let c = current { return (lines[c], nil) }
+        if let t = time, !spans.isEmpty {
+            let next = spans.firstIndex { $0.start > t } ?? (spans.count - 1)
+            let prevEnd = next > 0 ? spans[next - 1].end : 0
+            let gap = spans[next].start - prevEnd
+            // a short gap between words of the same line is not a pause: keep showing that line
+            if next > 0 && (lines[next] == lines[next - 1] || gap < 0.6) && t < spans[next].start {
+                return (lines[next - 1], nil)
+            }
+            let p = gap > 0 ? min(1, max(0, (t - prevEnd) / gap)) : 1
+            return (lines[next], t < spans[next].start ? p : nil)
+        }
+        if let s = selected { return (lines[s], nil) }
+        return (lines.first ?? 0, nil)
+    }
+
     var body: some View {
-        let focus = current ?? selected ?? 0
-        let line = timing.words.isEmpty ? 0 : timing.words[min(focus, timing.words.count - 1)].line
+        let (line, pause) = Self.focus(spans: spans, lines: timing.words.map(\.line), time: time, current: current, selected: selected)
         let idx = timing.words.indices.filter { timing.words[$0].line == line }
         let text = idx.reduce(Text("")) { acc, i in
             let w = Text(timing.words[i].word + " ")
             if i == current { return acc + w.foregroundColor(.accentColor).bold() }
-            if i == selected { return acc + w.underline() }
-            return acc + w.foregroundColor(i < (current ?? -1) ? .primary : .secondary)
+            if i == selected && time == nil { return acc + w.underline() }
+            let sung = current.map { i < $0 } ?? false
+            return acc + w.foregroundColor(sung ? .primary : .secondary)
         }
-        return HStack(alignment: .firstTextBaseline) {
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("L\(line + 1)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+            if let pause { PauseDots(progress: pause) }
             text.font(.title3).lineLimit(2)
             Spacer()
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .animation(.easeOut(duration: 0.15), value: line)
+    }
+}
+
+/// ● ● ● that light up one by one as a pause runs out.
+private struct PauseDots: View {
+    let progress: Double
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3) { k in
+                let lit = min(1, max(0, progress * 3 - Double(k)))
+                Circle().fill(Color.accentColor.opacity(0.25 + 0.75 * lit))
+                    .frame(width: 9, height: 9)
+                    .scaleEffect(0.8 + 0.25 * lit)
+            }
+        }
+        .animation(.linear(duration: 0.1), value: progress)
     }
 }
 
