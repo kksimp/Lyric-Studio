@@ -21,6 +21,8 @@ struct WordTiming: Codable, Equatable {
     var duration: Double
     var stems: [String: String]?
     var take: String
+    /// Parts the AI re-sang (bake, redo) whose word timing is still the old take's: relearn them.
+    var resung: [[Double]]?
 
     static func url(for take: URL) -> URL {
         take.deletingPathExtension().appendingPathExtension("words.json")

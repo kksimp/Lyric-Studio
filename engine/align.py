@@ -79,6 +79,32 @@ def find_adlibs(lines, words, hyp, duration):
     return found
 
 
+def merge_region(path, old_words, start, end, resung=None):
+    """After relearning a whole take, keep the old timing everywhere except [start, end] (the part
+    that was re-sung): words outside it stay exactly where they were, so edits there don't move."""
+    t = json.load(open(path))
+    new = t["words"]
+    inside = lambda w: start - 0.05 <= w["start"] <= end + 0.05
+    key = lambda w: (w["line"], w["index"])
+    new_main = {key(w): w for w in new if not w.get("adlib")}
+    out = []
+    for w in old_words:
+        if w.get("adlib"):
+            if not inside(w):
+                out.append(w)
+            continue
+        nw = new_main.get(key(w))
+        out.append(nw if (inside(w) or (nw and inside(nw))) and nw else w)
+    out += [w for w in new if w.get("adlib") and inside(w)]
+    out.sort(key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
+    main = [w for w in out if not w.get("adlib")]
+    t["words"] = out
+    t["match_rate"] = round(sum(1 for w in main if w.get("matched")) / max(1, len(main)), 3)
+    # this part has been relearned: it's no longer an un-timed re-sung part
+    t["resung"] = [r for r in (resung or []) if not (r[0] >= start - 0.5 and r[1] <= end + 0.5)] or None
+    json.dump(t, open(path, "w"), indent=1)
+
+
 def remap_layers(take, old_words, new_words):
     """Re-finding words changes word numbers (ad-libs are now in the list): move a take's word-edit
     layers onto the new numbering by matching each word's line, text and time."""
@@ -240,6 +266,8 @@ def main():
     ap.add_argument("--lyrics", required=True, help=".lyric file or plain text")
     ap.add_argument("--stems-dir", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--region", nargs=2, type=float, metavar=("START", "END"),
+                    help="relearn only the words sung in this stretch (a re-sung part); the rest keep their timing")
     a = ap.parse_args()
 
     sys.path.insert(0, HERE)
@@ -260,7 +288,8 @@ def main():
              for (l, j, w), (s, e), m in zip(ref, times, matched)]
     adlibs = find_adlibs(lines, words, hyp, duration)
     words = sorted(words + adlibs, key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
-    old_words = json.load(open(a.out)).get("words") if os.path.exists(a.out) else None
+    old = json.load(open(a.out)) if os.path.exists(a.out) else {}
+    old_words, old_resung = old.get("words"), old.get("resung")
     rate = sum(matched) / max(1, len(matched))   # main lyric words only
     out = dict(words=words, lines=lines, match_rate=round(rate, 3), duration=round(duration, 3), stems=stems,
                take=os.path.abspath(a.take))
@@ -275,6 +304,8 @@ def main():
                 print(json.dumps({"event": "progress", "stage": "words", "overall": 0.95,
                                   "message": "Fine alignment failed; using rough timing"}), flush=True)
             break
+    if a.region and old_words:
+        merge_region(a.out, old_words, *a.region, resung=old_resung)
     # word numbers changed (ad-libs are in the list now): move existing word-edit layers over
     remap_layers(a.take, old_words, json.load(open(a.out))["words"])
     print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words)}), flush=True)

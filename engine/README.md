@@ -37,6 +37,11 @@ For instrument edits like "add a bass drop here", there's the 2B base model with
 `render` streams JSON lines (`progress`, `plan`, `done`, `error`) on stdout.
 `suggest` runs an instant repeat-finder, then Qwen3.5 4B (local, ~25 s, ~3 GB). Repeated blocks found by the repeat-finder always win for choruses.
 
+## Relearning words
+`words ... --region A B` re-times only the words sung in [A, B] (a part the AI re-sang); every other word keeps
+its timing (`align.merge_region`), so layers there don't move. Takes record AI re-sung parts in `words.json` "resung"
+(bakes add their blended regions); Edit mix → Relearn words offers them, the line at the playhead, or everything.
+
 ## Word editor (step 3)
 - `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
   The transcript is globally aligned to the known lyrics (edit distance, so a repeated chorus can't lock onto the wrong repeat). Every lyric word gets a time.

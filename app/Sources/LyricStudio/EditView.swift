@@ -974,6 +974,59 @@ struct EditView: View {
         }
     }
 
+    /// Relearn the words of a take: the parts the AI re-sang, the line at the playhead, or everything.
+    /// Only the chosen stretch is re-timed, so edits elsewhere stay put.
+    private var relearnMenu: some View {
+        Menu {
+            if let parts = timing?.resung, !parts.isEmpty {
+                Section("Re-sung by the AI") {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { _, r in
+                        if r.count >= 2 {
+                            Button("\(time(r[0]))–\(time(r[1]))") { relearnWords(r[0], r[1]) }
+                        }
+                    }
+                    if parts.count > 1 {
+                        Button("All re-sung parts") {
+                            relearnWords(parts.compactMap(\.first).min() ?? 0, parts.compactMap(\.last).max() ?? 0)
+                        }
+                    }
+                }
+            }
+            if let r = lineRange(at: player.currentTime) {
+                Button("The line at the playhead (\(time(r.lowerBound)))") { relearnWords(r.lowerBound - 0.3, r.upperBound + 0.3) }
+            }
+            Button("Around the playhead (±10 s)") {
+                relearnWords(max(0, player.currentTime - 10), player.currentTime + 10)
+            }
+            Divider()
+            Button("The whole song") { relearnWords(nil, nil) }
+        } label: {
+            Label("Relearn words", systemImage: (timing?.resung?.isEmpty == false) ? "text.badge.exclamationmark" : "text.word.spacing")
+        }
+        .fixedSize()
+        .disabled(take == nil || busy != nil || job?.isRunning == true)
+        .help((timing?.resung?.isEmpty == false)
+              ? "Parts of this take were re-sung by the AI: relearn their words so effects and edits land right"
+              : "Listen again and re-time the words (only the part you pick changes)")
+    }
+
+    private func relearnWords(_ a: Double?, _ b: Double?) {
+        guard let take else { return }
+        library.save(song)
+        let j = RenderJob(mode: .draft)
+        job = j
+        busy = "words"
+        var args = ["words", take.path, "--lyrics", song.url.path, "--stems-dir", stemsDir.path,
+                    "--out", WordTiming.url(for: take).path]
+        if let a, let b { args += ["--region", String(format: "%.2f", a), String(format: "%.2f", b)] }
+        note = a == nil ? "Relearning every word (about a minute)…" : "Relearning the words from \(time(a!)) to \(time(b!))…"
+        j.run(args: args) { j in
+            busy = nil
+            loadTake()
+            if j.error == nil { note = a == nil ? "Words relearned." : "Words relearned from \(time(a!)) to \(time(b!)); the rest kept their timing." }
+        }
+    }
+
     private var mixControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -985,6 +1038,7 @@ struct EditView: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if let busy, busy != "words" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+                relearnMenu
                 Button("Hear mix") { Task { await hearMix() } }
                     .disabled(!stack.hasActiveChanges || busy != nil)
                     .help("The take with every visible layer, in a few seconds (no AI)")
@@ -1284,8 +1338,9 @@ struct EditView: View {
     }
 
     /// Timing for a take made from this one: same words, at the edited times if word edits are on.
-    private func timingForNewTake(at url: URL) {
+    private func timingForNewTake(at url: URL, resung: [[Double]]? = nil) {
         guard var t = timing, let edits else { return }
+        if let resung, !resung.isEmpty { t.resung = (t.resung ?? []) + resung }
         if stack.wordsEnabled {
             for i in t.words.indices { t.words[i].start = edits.spans[i].start; t.words[i].end = edits.spans[i].end }
         }
@@ -1338,7 +1393,9 @@ struct EditView: View {
             busy = nil
             guard let f = j.finishedFile else { return }
             let wav = f.deletingPathExtension().appendingPathExtension("wav")
-            timingForNewTake(at: wav)
+            // the AI re-sang the blended spots: their words need relearning (offered in Edit mix)
+            let regions = (j.result["regions"] as? [[Double]]) ?? []
+            timingForNewTake(at: wav, resung: regions)
             note = "Baked “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
             loadRenders()
             self.take = wav

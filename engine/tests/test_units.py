@@ -79,5 +79,17 @@ engine._fx_defaults(sp, tmpd)
 check("word spots stop at the next word", sp["vocal_fx"][0]["ranges"] == [[1.0, 1.2, 1.3], [1.3, 1.5, 1.45]],
       str(sp["vocal_fx"][0]["ranges"]))
 
+# relearning one re-sung part keeps every other word (and other re-sung parts) as it was
+import align  # noqa: E402
+oldw = [{"line": 0, "index": 0, "word": "a", "start": 1.0, "end": 1.2, "matched": True},
+        {"line": 0, "index": 1, "word": "b", "start": 5.0, "end": 5.2, "matched": True},
+        {"line": 0, "index": 2, "word": "(x)", "start": 1.5, "end": 1.6, "matched": True, "adlib": True}]
+newp = os.path.join(tmpd, "new.words.json")
+json.dump({"words": [dict(oldw[0], start=1.3, end=1.5), dict(oldw[1], start=5.4, end=5.6)], "lines": ["a b"]}, open(newp, "w"))
+align.merge_region(newp, oldw, 0.0, 2.0, resung=[[0.0, 2.0], [4.0, 6.0]])
+m = json.load(open(newp))
+check("relearn a part: inside re-timed, outside kept",
+      [w["start"] for w in m["words"]] == [1.3, 5.0] and m["resung"] == [[4.0, 6.0]], str([w["start"] for w in m["words"]]))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
