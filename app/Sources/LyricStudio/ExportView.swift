@@ -101,21 +101,26 @@ struct ExportView: View {
     private var quickExport: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Export this take").font(.headline)
-            Toggle(isOn: $streaming) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Ready for Spotify / Apple Music")
-                    Text("44.1 kHz WAV, loudness −14 LUFS, true peak −1 dB: what the stores and Amuse want.")
-                        .font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .center) {
+                Toggle(isOn: $streaming) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Ready for Spotify / Apple Music")
+                        Text("44.1 kHz WAV, loudness −14 LUFS, true peak −1 dB: what the stores and Amuse want.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
+                .toggleStyle(.switch)
+                Spacer()
+                Button("Export…") { quick() }.buttonStyle(.borderedProminent).disabled(job?.isRunning == true)
             }
-            .toggleStyle(.switch)
             HStack(spacing: 16) {
                 Picker("Version", selection: $version) {
                     Text("Main").tag("main")
-                    Text("Clean (swears muted)").tag("clean")
+                    Text("Clean").tag("clean")
                     Text("Instrumental").tag("instrumental")
                 }
                 .fixedSize()
+                .help("Clean: swears muted in the vocal. Instrumental: the beat without the vocal.")
                 if streaming {
                     Picker("Quality", selection: $bits) {
                         Text("16-bit (standard)").tag(16)
@@ -123,10 +128,9 @@ struct ExportView: View {
                     }
                     .fixedSize()
                     .help("24-bit counts as Hi-Res: Amuse only delivers it on paid plans. 16-bit works everywhere.")
-                    Toggle("MP3 instead", isOn: $mp3).help("320 kbps MP3, for sharing (not for stores)")
+                    Toggle("MP3 for sharing", isOn: $mp3).fixedSize().help("320 kbps MP3 (not for stores)")
                 }
                 Spacer()
-                Button("Export…") { quick() }.buttonStyle(.borderedProminent).disabled(job?.isRunning == true)
             }
         }
     }

@@ -93,6 +93,8 @@ struct BeatView: View {
             loadRenders()
             // `--args -openSoundEditor YES` opens the editor on the newest take (for testing).
             if UserDefaults.standard.bool(forKey: "openSoundEditor") { soundTake = renders.first }
+            // `--args -openExport YES` opens Export & release on the newest take (for testing).
+            if UserDefaults.standard.bool(forKey: "openExport") { exportTake = renders.first }
             // `--args -loadTakeAt 76` loads the newest take paused at 1:16 (for testing; silent).
             let t = UserDefaults.standard.double(forKey: "loadTakeAt")
             if t > 0, let first = renders.first { player.play(first, from: t); player.pause() }
