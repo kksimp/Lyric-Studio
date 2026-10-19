@@ -38,6 +38,7 @@ extension EditView {
                         .frame(width: max(4, len * pps), height: 10)
                         .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
                         .offset(x: start * pps, y: 152)
+                        .help("\(l.title): click to tune")
                         .onTapGesture { editingLayer = l }
                 }
                 ForEach(stack.vocalFX.filter(\.enabled)) { f in
@@ -46,6 +47,7 @@ extension EditView {
                             .frame(width: max(6, (r.upperBound - r.lowerBound) * pps), height: 10)
                             .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
                             .offset(x: r.lowerBound * pps, y: 162)
+                            .help("\(f.title): click to tune")
                             .onTapGesture { editingFX = f }
                     }
                 }
@@ -119,7 +121,7 @@ extension EditView {
         .onChange(of: pps) { _, _ in follow(player.currentTime, width: width) }
         .onAppear { follow(player.currentTime, width: width) }
         .onChange(of: selected) { _, i in
-            if let i { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
+            if let i, edits.spans.indices.contains(i) { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
         }
     }
 

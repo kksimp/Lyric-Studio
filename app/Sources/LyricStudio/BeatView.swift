@@ -16,6 +16,7 @@ struct BeatView: View {
     @State private var exportTake: URL?
     @State private var voiceTake: URL?
     @State private var showQueue = false
+    @State private var takeToTrash: URL?
     private let taste = TasteStore.shared
     private let queue = RenderQueue.shared
 
@@ -92,7 +93,7 @@ struct BeatView: View {
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                             Divider()
-                            Button("Move Take to Trash", role: .destructive) { trash(url) }
+                            Button("Move Take to Trash…", role: .destructive) { takeToTrash = url }
                         }
                 }
                 .listStyle(.inset)
@@ -107,10 +108,15 @@ struct BeatView: View {
                 if !song.file.sections.isEmpty {
                     Text(song.file.sections.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Button { player.stop(); onEdit(player.url ?? renders.first) } label: {
+                Button {
+                    let target = player.url ?? renders.first   // read before stop() clears it
+                    player.stop()
+                    onEdit(target)
+                } label: {
                     Label("Next: edit mix", systemImage: "arrow.right")
                 }
                 .disabled(renders.isEmpty)
+                .help("Open the take that's loaded in the player, or the newest one")
             }
         }
         .padding(20)
@@ -128,6 +134,13 @@ struct BeatView: View {
         .onDisappear { player.stop() }
         .onChange(of: queue.finishedCount) { _, _ in loadRenders() }
         .sheet(isPresented: $showQueue) { QueueView() }
+        .confirmationDialog("Move this take to the Trash?", isPresented: Binding(get: { takeToTrash != nil }, set: { if !$0 { takeToTrash = nil } }),
+                            titleVisibility: .visible, presenting: takeToTrash) { url in
+            Button("Move to Trash", role: .destructive) { trash(url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { url in
+            Text("“\(url.deletingPathExtension().lastPathComponent)” and its plan, words and layers go to the Trash. You can put them back from there.")
+        }
         .sheet(item: $voiceTake) { url in
             VoiceView(take: url, song: song, rendersFolder: library.rendersFolder(for: song), onNewTake: { _ in loadRenders() })
         }
@@ -211,6 +224,7 @@ private struct JobView: View {
                         Text(elapsed).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Button("Cancel") { job.cancel() }.controlSize(.small)
+                        .help("Stop this render. Nothing is kept from it.")
                 }
             }
             if let error = job.error {

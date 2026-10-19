@@ -10,6 +10,8 @@ final class Song: Identifiable, Hashable {
     var file: LyricFile
     /// Last text written to / read from disk, to skip no-op saves.
     private var savedText: String
+    /// Set once the file is trashed/forgotten, so a pending debounced save can't bring it back.
+    var removed = false
 
     init(url: URL, file: LyricFile) {
         self.id = url
@@ -25,7 +27,7 @@ final class Song: Identifiable, Hashable {
     /// Writes the song. With `backups`, the version being replaced is copied there first.
     func save(backups: SongBackups? = nil) throws {
         let text = file.text
-        guard text != savedText else { return }
+        guard !removed, text != savedText else { return }
         if let backups, let old = try? String(contentsOf: url, encoding: .utf8) { backups.record(previousText: old) }
         try text.write(to: url, atomically: true, encoding: .utf8)
         savedText = text
@@ -90,7 +92,11 @@ final class Library {
         var urls = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]))?
             .filter { $0.pathExtension == "lyric" } ?? []
         urls += externalPaths.map { URL(fileURLWithPath: $0) }.filter { fm.fileExists(atPath: $0.path) }
-        let existing = Dictionary(uniqueKeysWithValues: songs.map { ($0.id, $0) })
+        // The same file can show up twice (a "opened from elsewhere" file inside a newly chosen library
+        // folder): list it once, or the song list gets duplicate ids.
+        var seen = Set<URL>()
+        urls = urls.filter { seen.insert($0.standardizedFileURL).inserted }
+        let existing = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         songs = urls.compactMap { url in
             if let s = existing[url] { return s }
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
@@ -146,7 +152,14 @@ final class Library {
     }
 
     func save(_ song: Song) {
+        let before = song.file.title
         do { try song.save(backups: backups(for: song)) } catch { lastError = "Couldn't save \(song.file.title): \(error.localizedDescription)" }
+        // a renamed song moves to its place in the alphabetical list
+        if song.file.title != before || !isSorted { sortSongs() }
+    }
+
+    private var isSorted: Bool {
+        zip(songs, songs.dropFirst()).allSatisfy { $0.file.title.localizedStandardCompare($1.file.title) != .orderedDescending }
     }
 
     func saveAll() { songs.forEach(save) }
@@ -170,6 +183,7 @@ final class Library {
             } else {
                 try FileManager.default.trashItem(at: song.url, resultingItemURL: nil)
             }
+            song.removed = true
             songs.removeAll { $0.id == song.id }
             if selection == song.id { selection = nil }
         } catch { lastError = error.localizedDescription }

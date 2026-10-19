@@ -13,7 +13,8 @@ struct LyricChatBar: View {
         let lines: [String]       // new text
         var title: String {
             switch kind {
-            case "replace_line": return "Line \(line): “\(lines.first ?? "")”"
+            case "replace_line":
+                return "Line \(line): " + (original.map { "“\($0)” → " } ?? "") + "“\(lines.first ?? "")”"
             case "insert_after": return line == 0 ? "Add at the top: \(lines.joined(separator: " / "))"
                 : "After line \(line): \(lines.joined(separator: " / "))"
             case "delete_line": return "Delete line \(line)" + (original.map { ": “\($0)”" } ?? "")
@@ -32,6 +33,7 @@ struct LyricChatBar: View {
         VStack(alignment: .leading, spacing: 6) {
             if let last = chat.messages.last(where: { !$0.fromUser }) {
                 Text(last.text).font(.callout).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
+                    .help(last.text)
             }
             if !cards.isEmpty {
                 ScrollView {
@@ -50,9 +52,9 @@ struct LyricChatBar: View {
                 .frame(maxHeight: 150)
                 HStack {
                     if cards.count > 1 && !hasAlternatives {
-                        Button("Use all") { let all = cards; all.forEach(use) }.controlSize(.small)
+                        Button("Use all") { useAll() }.controlSize(.small)
                     }
-                    Button("Dismiss") { cards = [] }.controlSize(.small)
+                    Button("Dismiss") { cards = [] }.controlSize(.small).help("Clear these suggestions without changing the lyrics")
                     Spacer()
                 }
             }
@@ -65,7 +67,7 @@ struct LyricChatBar: View {
                     Button { if let prev = undoStack.popLast() { song.file.lyrics = prev } } label: {
                         Image(systemName: "arrow.uturn.backward")
                     }
-                    .buttonStyle(.borderless).help("Undo the last chat edit")
+                    .buttonStyle(.borderless).help("Undo the last chat edit (\(undoStack.count) to undo)")
                 }
                 if chat.thinking {
                     ProgressView().controlSize(.small)
@@ -85,6 +87,13 @@ struct LyricChatBar: View {
     private var hasAlternatives: Bool {
         let lines = cards.filter { $0.kind == "replace_line" }.map(\.line)
         return Set(lines).count < lines.count
+    }
+
+    /// Every card at once, as one step to undo.
+    private func useAll() {
+        let mark = undoStack.count
+        cards.forEach(use)
+        if undoStack.count > mark + 1 { undoStack.removeSubrange((mark + 1)...) }
     }
 
     private func send() {
@@ -134,7 +143,7 @@ struct LyricChatBar: View {
         func lyricRows() -> [Int] {
             rows.indices.filter { !rows[$0].trimmingCharacters(in: .whitespaces).isEmpty && !LyricFile.isTag(rows[$0]) }
         }
-        var lr = lyricRows()
+        let lr = lyricRows()
         func row(for n: Int, original: String?) -> Int? {
             if let o = original {
                 if n >= 1, n <= lr.count, rows[lr[n - 1]] == o { return lr[n - 1] }
@@ -144,24 +153,34 @@ struct LyricChatBar: View {
             return n >= 1 && n <= lr.count ? lr[n - 1] : nil
         }
         undoStack.append(song.file.lyrics)
+        func skip() {
+            undoStack.removeLast()
+            cards.removeAll { $0.id == c.id }
+            chat.messages.append(.init(fromUser: false, text: "Your lyrics changed since that suggestion, so I skipped it."))
+        }
         switch c.kind {
         case "replace_line":
-            guard let r = row(for: c.line, original: c.original) else { undoStack.removeLast(); return }
+            guard let r = row(for: c.line, original: c.original) else { skip(); return }
             rows[r] = c.lines[0]
             // the other options for this line are now moot
             cards.removeAll { $0.kind == "replace_line" && $0.line == c.line }
         case "insert_after":
-            let at = c.line == 0 ? 0 : (row(for: c.line, original: c.original).map { $0 + 1 } ?? rows.count)
+            var at = 0
+            if c.line != 0 {
+                if let r = row(for: c.line, original: c.original) { at = r + 1 }
+                else if c.original != nil { skip(); return }   // that line moved or changed: don't guess
+                else { at = rows.count }
+            }
             rows.insert(contentsOf: c.lines, at: at)
         case "delete_line":
-            guard let r = row(for: c.line, original: c.original) else { undoStack.removeLast(); return }
+            guard let r = row(for: c.line, original: c.original) else { skip(); return }
             rows.remove(at: r)
         default:
+            if c.original != nil && row(for: c.line, original: c.original) == nil { skip(); return }
             let at = row(for: c.line, original: c.original) ?? rows.count
             rows.insert("[\(c.lines[0])]", at: at)
         }
         cards.removeAll { $0.id == c.id }
         song.file.lyrics = rows.joined(separator: "\n")
-        lr = lyricRows()
     }
 }

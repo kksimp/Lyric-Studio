@@ -61,17 +61,18 @@ struct ReferenceRow: View {
                 Spacer()
                 settings
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             if let info {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top) {
                         Text("From “\(info.file)”: \(info.summary)").font(.callout)
                         Spacer()
-                        Button { self.info = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Not now")
+                        Button { self.info = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Not now").accessibilityLabel("Dismiss")
                     }
                     HStack {
                         if !info.styleWords.isEmpty {
                             Button("Add the feel to my style") { song.file.addStyle(info.styleWords) }
+                            .help("Adds these words to the song's style box")
                         }
                         if let bpm = info.bpm, song.file.header("bpm") != "\(bpm)" {
                             Button("Use \(bpm) BPM") { song.file.setHeader("bpm", "\(bpm)") }
@@ -81,11 +82,17 @@ struct ReferenceRow: View {
                         }
                     }
                     .controlSize(.small)
+                    if info.bpm == nil && info.key == nil && info.styleWords.isEmpty {
+                        Text("I couldn't hear a clear tempo or key in that file. Try a longer or cleaner clip.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(10)
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
         }
+        // a result for one song must not be offered on another
+        .onChange(of: song.url) { _, _ in info = nil; error = nil }
     }
 
     /// The tempo and key the planner is told to use (set from a reference, or by hand in the file).
@@ -105,6 +112,8 @@ struct ReferenceRow: View {
     private func pick() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
         panel.message = "Pick a song you like. Only its tempo, key and feel are measured."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         busy = true
@@ -116,7 +125,8 @@ struct ReferenceRow: View {
                 let d = try JSONSerialization.data(withJSONObject: r)
                 info = try JSONDecoder().decode(ReferenceInfo.self, from: d)
             } catch {
-                self.error = error.localizedDescription
+                info = nil
+                self.error = "Couldn't listen to “\(url.lastPathComponent)”: \(error.localizedDescription)"
             }
         }
     }

@@ -40,7 +40,10 @@ struct HistoryView: View {
         }
         .padding(18)
         .frame(width: 460, height: 400)
-        .onAppear(perform: reload)
+        .onAppear {
+            library.save(song)   // so the newest edits are in the list too
+            reload()
+        }
         .confirmationDialog(
             "Restore this version?",
             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
@@ -50,6 +53,7 @@ struct HistoryView: View {
             Button("Restore") {
                 library.restore(v, for: song)
                 reload()
+                dismiss()   // so you see the restored song right away
             }
             Button("Cancel", role: .cancel) {}
         } message: { v in

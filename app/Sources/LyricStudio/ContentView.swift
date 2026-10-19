@@ -24,7 +24,7 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem {
                     Button { library.newSong() } label: { Label("New Song", systemImage: "plus") }
-                        .help("New song")
+                        .help("New song (⌘N)")
                 }
                 ToolbarItem {
                     Button { showQueue = true } label: {
@@ -59,7 +59,8 @@ struct ContentView: View {
                                        description: Text("Or make a new one with the + button."))
             }
         }
-        .alert("Something went wrong", isPresented: .constant(library.lastError != nil)) {
+        .alert("Something went wrong",
+               isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
             Button("OK") { library.lastError = nil }
         } message: {
             Text(library.lastError ?? "")
@@ -73,7 +74,7 @@ private struct SongRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(song.file.title).lineLimit(1)
+            Text(song.file.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : song.file.title).lineLimit(1)
             let lines = song.file.lyricLines.count
             Text((lines == 0 ? "No lyrics yet" : "\(lines) lines" + (song.file.sections.isEmpty ? "" : " · \(song.file.sections.count) sections"))
                  + (library.isExternal(song) ? " · outside library" : ""))
@@ -89,7 +90,11 @@ private struct SongRow: View {
             }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([song.url]) }
             Divider()
-            Button("Move to Trash", role: .destructive) { library.moveToTrash(song) }
+            if library.isExternal(song) {
+                Button("Remove from List", role: .destructive) { library.moveToTrash(song) }
+            } else {
+                Button("Move to Trash", role: .destructive) { library.moveToTrash(song) }
+            }
         }
     }
 }
@@ -111,11 +116,12 @@ struct SongView: View {
                 TextField("Song title", text: $song.file.title)
                     .textFieldStyle(.plain)
                     .font(.title2.weight(.semibold))
+                    .help("Rename the song (the file keeps its name)")
                 Spacer()
                 Button { showHistory = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                     .buttonStyle(.borderless)
                     .help("Earlier versions of this song, with Restore")
-                StepIndicator(step: step)
+                StepIndicator(step: step, canSkip: !song.file.lyricLines.isEmpty) { step = $0 }
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
@@ -130,7 +136,7 @@ struct SongView: View {
         }
         .sheet(isPresented: $showHistory) { HistoryView(song: song) }
         .onChange(of: song.file) { _, _ in scheduleSave() }
-        .onDisappear { library.save(song) }
+        .onDisappear { saveTask?.cancel(); library.save(song) }
     }
 
     @State private var saveTask: Task<Void, Never>?
@@ -145,11 +151,17 @@ struct SongView: View {
 
 private struct StepIndicator: View {
     let step: SongView.Step
+    /// Beat is reachable once there are lyrics. Edit needs a take, so it is reached from the beat step.
+    let canSkip: Bool
+    var go: (SongView.Step) -> Void
     var body: some View {
         HStack(spacing: 6) {
-            label("1  Lyrics", active: step == .lyrics)
+            Button { go(.lyrics) } label: { label("1  Lyrics", active: step == .lyrics) }
+                .buttonStyle(.plain).help("Back to the lyrics")
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            label("2  Beat", active: step == .beat)
+            Button { go(.beat) } label: { label("2  Beat", active: step == .beat) }
+                .buttonStyle(.plain).disabled(!canSkip && step == .lyrics)
+                .help(canSkip || step != .lyrics ? "Go to the beat step" : "Add some lyrics first")
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             label("3  Edit", active: step == .edit)
         }

@@ -57,7 +57,10 @@ final class ChatModel {
         var payload: [String: Any] = ["message": text, "context": context, "history": history]
         if let mode { payload["mode"] = mode }
         let data = try JSONSerialization.data(withJSONObject: payload)
-        let out: Data = try await withCheckedThrowingContinuation { cont in
+        let out: Data = try await withCheckedThrowingContinuation { (rawCont: CheckedContinuation<Data, Error>) in
+            // resumed exactly once: a failed write and the exit handler can both fire
+            let cont = OnceResume(rawCont)
+            let outBox = OutputBox()
             let p = Engine.process(["chat"])
             let input = Pipe(), output = Pipe()
             p.standardInput = input
@@ -65,10 +68,14 @@ final class ChatModel {
             let errPipe = Pipe(), errTail = TailBuffer()
             p.standardError = errPipe
             errPipe.fileHandleForReading.readabilityHandler = { h in errTail.feed(h.availableData) }
+            // drain stdout as it arrives: a full pipe would stall the model before it can exit
+            output.fileHandleForReading.readabilityHandler = { h in outBox.append(h.availableData) }
             p.terminationHandler = { proc in
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 errTail.feed(errPipe.fileHandleForReading.readDataToEndOfFile())
-                let d = output.fileHandleForReading.readDataToEndOfFile()
+                output.fileHandleForReading.readabilityHandler = nil
+                outBox.append(output.fileHandleForReading.readDataToEndOfFile())
+                let d = outBox.data
                 if proc.terminationStatus == 0 { cont.resume(returning: d) }
                 else {
                     let why = Engine.explainExit(status: proc.terminationStatus, signaled: proc.terminationReason == .uncaughtSignal,
@@ -78,9 +85,13 @@ final class ChatModel {
             }
             do {
                 try p.run()
-                input.fileHandleForWriting.write(data)
+                // `write(contentsOf:)` throws if the model already quit; the old `write(_:)` raised a crash
+                try input.fileHandleForWriting.write(contentsOf: data)
                 try? input.fileHandleForWriting.close()
-            } catch { cont.resume(throwing: error) }
+            } catch {
+                if p.isRunning { p.terminate() }
+                cont.resume(throwing: error)
+            }
         }
         let last = out.split(separator: 0x0A).last.map { Data($0) } ?? Data()
         guard let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any] else {
@@ -93,6 +104,26 @@ final class ChatModel {
         if history.count > 6 { history.removeFirst() }
         return (reply, actions)
     }
+}
+
+/// Resumes a continuation at most once (later calls are ignored).
+private final class OnceResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Data, Error>?
+    init(_ c: CheckedContinuation<Data, Error>) { cont = c }
+    private func take() -> CheckedContinuation<Data, Error>? {
+        lock.lock(); defer { lock.unlock() }
+        let c = cont; cont = nil; return c
+    }
+    func resume(returning d: Data) { take()?.resume(returning: d) }
+    func resume(throwing e: Error) { take()?.resume(throwing: e) }
+}
+
+private final class OutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buf = Data()
+    func append(_ d: Data) { lock.lock(); buf.append(d); lock.unlock() }
+    var data: Data { lock.lock(); defer { lock.unlock() }; return buf }
 }
 
 /// The chat bar at the bottom of Edit mix: talk, see the proposed steps, tap "Do it".

@@ -78,6 +78,9 @@ struct VocalFXEditorView: View {
                 case .beatPump: fx.amount = -8
                 case .swell: fx.amount = -6; fx.size = 0.6
                 case .stutter: if !["32nd", "16th", "8th"].contains(fx.note) { fx.note = "16th" }
+                case .echo:
+                    fx.amount = fx.amount > 0 || fx.amount < -24 ? -8 : fx.amount
+                    if !["16th", "8th-triplet", "8th", "dotted-8th", "quarter"].contains(fx.note) { fx.note = "8th" }
                 default: if fx.amount > 0 || fx.amount < -24 { fx.amount = -8 }
                 }
             }
@@ -95,12 +98,18 @@ struct VocalFXEditorView: View {
                     } else {
                     HStack {
                         Text("From").frame(width: 70, alignment: .leading)
-                        Slider(value: $fx.start, in: 0...max(duration, 1)) { _ in fx.end = max(fx.end, fx.start + 0.5) }
+                        Slider(value: Binding(get: { fx.start }, set: { v in
+                            fx.start = v
+                            if fx.end < v + 0.5 { fx.end = min(max(duration, 1), v + 0.5) }   // never an upside-down range
+                        }), in: 0...max(duration, 1))
                         Text(time(fx.start)).monospacedDigit().frame(width: 56, alignment: .trailing)
                     }
                     HStack {
                         Text("To").frame(width: 70, alignment: .leading)
-                        Slider(value: $fx.end, in: 0...max(duration, 1)) { _ in fx.start = min(fx.start, fx.end - 0.5) }
+                        Slider(value: Binding(get: { fx.end }, set: { v in
+                            fx.end = v
+                            if fx.start > v - 0.5 { fx.start = max(0, v - 0.5) }
+                        }), in: 0...max(duration, 1))
                         Text(time(fx.end)).monospacedDigit().frame(width: 56, alignment: .trailing)
                     }
                     HStack(spacing: 6) {
@@ -135,7 +144,7 @@ struct VocalFXEditorView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if fx.delayMs != nil {
-                            knob("Delay", Binding(get: { fx.delayMs ?? 250 }, set: { fx.delayMs = $0 }), 40...800,
+                            knob("Delay", Binding(get: { fx.delayMs ?? 250 }, set: { fx.delayMs = $0 }), 40...1500,
                                  label: String(format: "%.0f ms", fx.delayMs ?? 250))
                         }
                         knob("Repeats", $fx.feedback, 0.1...0.8, label: fx.feedback < 0.3 ? "few" : fx.feedback < 0.6 ? "some" : "lots")
@@ -254,6 +263,7 @@ struct VocalFXEditorView: View {
                 Button(layer == nil ? "Add as layer" : "Update layer") { onDone(fx); dismiss() }
                     .buttonStyle(.borderedProminent)
                     .disabled(fx.kind == .aiBackup && !fx.stemIsCurrent)
+                    .help(fx.kind == .aiBackup && !fx.stemIsCurrent ? "Generate the harmonies first" : "")
             }
         }
         .padding(20)

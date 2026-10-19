@@ -13,6 +13,8 @@ struct LyricBuilderView: View {
     /// "[x2]" markers are written out as you type; Undo brings the marker back and stops that here.
     @State private var autoExpand = true
     @State private var beforeExpand: String?
+    /// The lyrics from before the last Accept (and what Accept made), so Accept can be taken back.
+    @State private var acceptUndo: (before: String, after: String)?
     @State private var suggestTask: Task<Void, Never>?
     @State private var lastSuggestedText = ""
     @State private var tab = Tab.sections
@@ -32,7 +34,7 @@ struct LyricBuilderView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
                     .overlay(alignment: .topLeading) {
                         if song.file.lyrics.isEmpty {
-                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(.leading, 50).padding(.top, 14)
+                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(.leading, 50).padding(.top, 12)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -59,12 +61,14 @@ struct LyricBuilderView: View {
                 }
                 .controlSize(.large).buttonStyle(.borderedProminent)
                 .disabled(song.file.lyricLines.isEmpty)
+                .help(song.file.lyricLines.isEmpty ? "Add some lyrics first" : "Go to the beat step")
             }
             .padding(20)
             .frame(width: 320)
         }
         .onAppear { if !song.file.lyricLines.isEmpty { runSuggestions(force: false) } }
         .onChange(of: song.file.lyrics) { old, new in
+            if let u = acceptUndo, u.after != new { acceptUndo = nil }   // edited since: nothing left to take back
             // "[x2]" / "(x3)" / "[Chorus x2]": written out right away, so you see exactly what gets sung
             let expanded = autoExpand ? LyricFile.expandRepeats(new, bare: new.count - old.count > 40) : new
             if expanded != new {
@@ -95,7 +99,7 @@ struct LyricBuilderView: View {
         }
         if let note {
             HStack {
-                Text(note).font(.caption).foregroundStyle(.secondary)
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let before = beforeExpand {
                     Button("Undo") {
                         autoExpand = false
@@ -104,6 +108,14 @@ struct LyricBuilderView: View {
                         self.note = "Kept the marker as you typed it (the AI still repeats it when it sings)."
                     }
                     .controlSize(.small)
+                } else if let u = acceptUndo, u.after == song.file.lyrics {
+                    Button("Undo") {
+                        song.file.lyrics = u.before
+                        acceptUndo = nil
+                        self.note = "Took that back."
+                    }
+                    .controlSize(.small)
+                    .help("Put the lyrics back the way they were before you accepted")
                 }
             }
         }
@@ -122,12 +134,22 @@ struct LyricBuilderView: View {
             }
         }
         if suggestions.count > 1 {
-            Button("Accept all \(suggestions.count)") { suggestions.forEach(accept) }
+            Button("Accept all \(suggestions.count)") { acceptAll() }
                 .frame(maxWidth: .infinity)
         }
     }
 
-    private func accept(_ s: SectionSuggestion) {
+    private func acceptAll() {
+        let before = song.file.lyrics
+        let all = suggestions
+        all.forEach { accept($0, remember: false) }
+        if song.file.lyrics != before {
+            acceptUndo = (before, song.file.lyrics)
+            note = "Added \(all.count) section tags."
+        }
+    }
+
+    private func accept(_ s: SectionSuggestion, remember: Bool = true) {
         let lines = song.file.lyricLines
         // Lines may have moved since the suggestion was made: only apply if it still matches.
         guard s.start < lines.count, lines[s.start] == s.first_line else {
@@ -135,19 +157,25 @@ struct LyricBuilderView: View {
             suggestions.removeAll { $0 == s }
             return
         }
+        let before = song.file.lyrics
         song.file.applySection(s.section, startingAt: s.start)
         suggestions.removeAll { $0 == s }
         lastSuggestedText = song.file.lyrics  // our own edit shouldn't trigger new suggestions
+        if remember {
+            acceptUndo = (before, song.file.lyrics)
+            note = "Added [\(s.section)]."
+        }
     }
 
     private func runSuggestions(force: Bool, delay: Double = 0) {
         let text = song.file.lyrics
         guard force || text != lastSuggestedText else { return }
         suggestTask?.cancel()
-        guard song.file.lyricLines.count >= 4 else { suggestions = []; return }
+        guard song.file.lyricLines.count >= 4 else { suggestions = []; aiThinking = false; return }
         suggestTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
+            aiThinking = false   // an older, cancelled pass may have left this on
             lastSuggestedText = text
             note = nil
             // Instant pass first, then the AI pass refines it.
@@ -157,7 +185,7 @@ struct LyricBuilderView: View {
             // The AI pass loads a ~3 GB model; skip it when the song is already fully tagged.
             guard force || !isFullyTagged else { return }
             aiThinking = true
-            defer { aiThinking = false }
+            defer { if !Task.isCancelled { aiThinking = false } }
             do {
                 let ai = try await Suggester.suggest(lyrics: text, fast: false)
                 guard !Task.isCancelled, song.file.lyrics == text else { return }

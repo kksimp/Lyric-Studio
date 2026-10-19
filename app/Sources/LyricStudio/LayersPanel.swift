@@ -27,6 +27,7 @@ struct LayersPanel: View {
                     Button("Effect (reverb, echo, backup vocals, beat drop-out, tape stop, fades…)…") { onAddFX() }
                 } label: { Label("Add", systemImage: "plus") }
                 .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+                .help("Add a sound or an effect as a new layer")
             }
             ScrollView {
                 VStack(spacing: 6) {
@@ -48,8 +49,8 @@ struct LayersPanel: View {
                             icon: f.kind.isSong ? "dial.medium" : "music.mic", onTitle: { onEditFX(f) }, onEdit: { onEditFX(f) },
                             onDelete: { stack.vocalFX.removeAll { $0.id == f.id } })
                     }
-                    if let timing {
-                        let layers = stack.wordLayers
+                    if let timing, !timing.words.isEmpty {
+                        let layers = stack.wordLayers.filter { $0.group < timing.words.count }
                         if !layers.isEmpty {
                             Text("Word edits").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
@@ -67,13 +68,13 @@ struct LayersPanel: View {
                             Text("Drag a word's edge on the timeline: each word you change becomes its own layer here.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                    } else if stack.sounds.isEmpty {
+                    } else if stack.sounds.isEmpty && stack.vocalFX.isEmpty {
                         Text("Add a sound, or find the words to stretch them.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             Text("Layers are rough and switchable: nothing is baked in until you press Save or Bake.")
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(12)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
@@ -82,6 +83,7 @@ struct LayersPanel: View {
     /// "0.25 s longer · moves 3 words"
     private func describe(_ layer: (group: Int, changes: [LayerStack.WordChange], visible: Bool), _ t: WordTiming) -> String {
         guard let main = layer.changes.first(where: { $0.i == layer.group }) ?? layer.changes.first else { return "" }
+        guard t.words.indices.contains(main.i) else { return "changed" }
         let o = t.words[main.i]
         let d = (main.end - main.start) - (o.end - o.start)
         var parts: [String] = []
@@ -108,8 +110,8 @@ struct LayersPanel: View {
             .contentShape(Rectangle())
             .onTapGesture { onTitle?() }
             Spacer()
-            if let onEdit { Button(action: onEdit) { Image(systemName: "slider.horizontal.3") }.buttonStyle(.borderless).help("Tune") }
-            if let onDelete { Button(action: onDelete) { Image(systemName: "trash") }.buttonStyle(.borderless).help("Remove") }
+            if let onEdit { Button(action: onEdit) { Image(systemName: "slider.horizontal.3") }.buttonStyle(.borderless).help("Tune this layer") }
+            if let onDelete { Button(action: onDelete) { Image(systemName: "trash") }.buttonStyle(.borderless).help("Remove this layer (⌘Z brings it back)") }
         }
         .padding(8)
         .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The controls under the timeline: the selected word, lyric picks, relearning words, the mix
@@ -8,8 +9,11 @@ extension EditView {
     func wordControls(_ edits: WordEdits) -> some View {
         HStack {
             // Space plays/pauses (the transport bar above has the visible button), arrows step words, ⌘B bakes
-            EditShortcutKeys(togglePlay: togglePlay, stepWord: stepWord,
+            // (not while you're typing in a text field: Space and the arrows belong to the field then)
+            EditShortcutKeys(togglePlay: { if !Self.typingInTextField { togglePlay() } },
+                             stepWord: { fwd in if !Self.typingInTextField { stepWord(forward: fwd) } },
                              canBake: stack.hasActiveChanges && busy == nil && job?.isRunning != true) { q in
+                guard !Self.typingInTextField else { return }
                 Task { await save(bake: true, quality: q) }
             }
             if let i = selected, let timing {
@@ -26,6 +30,9 @@ extension EditView {
             differencesNav
         }
     }
+
+    /// A text field (the chat bar, a BPM box...) is being edited: single-key shortcuts must leave it alone.
+    static var typingInTextField: Bool { NSApp.keyWindow?.firstResponder is NSText }
 
     /// Per word: your lyric, or what the AI actually sang (a different word, a word it left out, or
     /// one it added). Saved with the take; the karaoke line, TikToks and exported lyrics follow it.
@@ -98,7 +105,15 @@ extension EditView {
                 relearnWords(max(0, player.currentTime - 10), player.currentTime + 10)
             }
             Divider()
-            Button("The whole song") { relearnWords(nil, nil) }
+            Button("The whole song") {
+                // this re-times every word and drops the per-word lyric picks, so check first when there is something to lose
+                let picks = timing?.words.contains { $0.use != nil } == true
+                if picks || !stack.words.isEmpty || !stack.hiddenWords.isEmpty,
+                   !Self.confirm("Relearn every word?",
+                                 "This re-times all the words in this take. Your word-timing edits and “my lyric / what was sung” picks may no longer line up.",
+                                 button: "Relearn") { return }
+                relearnWords(nil, nil)
+            }
         } label: {
             Label("Relearn words", systemImage: (timing?.resung?.isEmpty == false) ? "text.badge.exclamationmark" : "text.word.spacing")
         }
@@ -122,7 +137,8 @@ extension EditView {
         j.run(args: args) { j in
             busy = nil
             loadTake()
-            if j.error == nil { note = a == nil ? "Words relearned." : "Words relearned from \(time(a!)) to \(time(b!)); the rest kept their timing." }
+            if let e = j.error { note = "Couldn't relearn the words: \(e)" }
+            else { note = a == nil ? "Words relearned." : "Words relearned from \(time(a!)) to \(time(b!)); the rest kept their timing." }
         }
     }
 
@@ -136,7 +152,10 @@ extension EditView {
                 Text(stack.hasActiveChanges ? "Mix: \(activeSummary)" : "No layers on yet. Stretch a word or add a sound.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                if let busy, busy != "words" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+                if let busy, busy != "words", busy != "bake" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+                if busy == "bake", let job, job.isRunning {
+                    Button("Cancel bake") { job.cancel() }.help("Stop the AI blend (nothing is saved)")
+                }
                 relearnMenu
                 Button("Hear mix") { Task { await hearMix() } }
                     .disabled(!stack.hasActiveChanges || busy != nil)
@@ -152,17 +171,26 @@ extension EditView {
                     .help("Blend every visible layer with the fast model (about 45 s per changed spot) · ⇧⌘B")
                 Button("Bake: Best quality (SFT)") { Task { await save(bake: true, quality: "best") } }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
                     .disabled(!stack.hasActiveChanges || busy != nil || job?.isRunning == true)
                     .help("Blend with the Final-quality SFT model (about 55 s per changed spot) · ⌘B")
             }
-            if let job, busy == "bake" || (job.error != nil && busy == nil && job.mode == .final) {
+            if let job, busy == "bake" || (busy == "words" && timing != nil) || (job.error != nil && busy == nil && job.mode == .final) {
                 ProgressView(value: job.overall)
                 Text(job.error ?? job.message).font(.caption).foregroundStyle(job.error == nil ? Color.secondary : Color.red)
             }
         }
         .padding(10)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// Ask before something that can't be taken back with ⌘Z.
+    static func confirm(_ title: String, _ message: String, button: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = message
+        a.addButton(withTitle: button)
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
     }
 
     /// Switch one word-edit layer off (its words go back to where they were sung) or on again.

@@ -79,8 +79,15 @@ struct SongBackups {
                 return (url, modified ?? .distantPast)
             }
             .sorted { a, b in
-                a.date != b.date ? a.date > b.date : a.url.lastPathComponent > b.url.lastPathComponent
+                a.date != b.date ? a.date > b.date : Self.sequence(a.url) > Self.sequence(b.url)
             }
+    }
+
+    /// The "2", "3"… on copies made in the same second (none = 1), so "… 10" sorts after "… 9".
+    static func sequence(_ url: URL) -> Int {
+        let name = url.deletingPathExtension().lastPathComponent
+        guard name.count > 19, let n = Int(name.dropFirst(19).trimmingCharacters(in: .whitespaces)) else { return 1 }
+        return n
     }
 
     private func prune() {

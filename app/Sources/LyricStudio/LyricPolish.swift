@@ -146,7 +146,7 @@ struct PolishPanel: View {
 
     private func check(after delay: Double) {
         checkTask?.cancel()
-        guard song.file.lyricLines.count >= 3 else { notes = []; checked = nil; return }
+        guard song.file.lyricLines.count >= 3 else { notes = []; checked = nil; checking = false; return }
         checkTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }

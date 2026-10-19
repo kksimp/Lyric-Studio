@@ -73,6 +73,8 @@ final class RenderQueue {
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id && $0.status != .running }
         save()
+        // Nothing left to start at the planned time: let the Mac sleep again.
+        if startAt != nil, !isRunning, waiting.isEmpty { cancelStart() }
     }
 
     func clearFinished() {
@@ -101,7 +103,10 @@ final class RenderQueue {
     func start(at date: Date? = nil) {
         timer?.invalidate()
         timer = nil
-        guard !waiting.isEmpty else { return }
+        guard !waiting.isEmpty else {
+            if startAt != nil { startAt = nil; if !isRunning { stayAwake(false) }; save() }
+            return
+        }
         if let date, date > Date() {
             startAt = date
             stayAwake(true)
@@ -151,6 +156,7 @@ final class RenderQueue {
         save()
         guard let song = Library.shared.songs.first(where: { $0.url.path == item.songPath }) else {
             end(item.id, .failed, note: "This song isn't in the library any more.", output: nil)
+            finishedCount += 1
             runNext()
             return
         }

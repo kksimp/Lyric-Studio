@@ -40,6 +40,7 @@ struct ExportView: View {
     @State private var checks: [[String: Any]] = []
     @State private var outFolder: URL?
     @State private var note: String?
+    @State private var noteFailed = false
     /// Where this song's release lives; everything below is saved into it.
     @State private var release: URL?
     @State private var asked = false
@@ -50,6 +51,10 @@ struct ExportView: View {
     private var plainCover: URL { out.appendingPathComponent("Cover (no text).jpg") }
     private var hasCover: Bool { release != nil && FileManager.default.fileExists(atPath: cover.path) }
     private var name: String { take.deletingPathExtension().lastPathComponent }
+    private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var notReadyHelp: String {
+        release == nil ? "Make the release folder first (step 1)." : job?.isRunning == true ? "Wait for the current job to finish, or cancel it." : ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -71,6 +76,14 @@ struct ExportView: View {
                     tiktokSection
                 }
                 .padding(20)
+            }
+            if let note, job?.isRunning != true {
+                Label(note, systemImage: noteFailed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .foregroundStyle(noteFailed ? Color.red : Color.green).font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(.quaternary.opacity(0.4))
             }
             if let job {
                 VStack(alignment: .leading, spacing: 4) {
@@ -97,6 +110,8 @@ struct ExportView: View {
         .frame(width: 640, height: 720)
         .onAppear {
             title = song.file.title
+            if bits != 16 && bits != 24 { bits = 16 }
+            hookCount = min(max(hookCount, 1), 6)
             loadMeta()
             // first time for this song: make the release folder before anything else
             if release == nil, !asked, !artist.isEmpty {
@@ -132,15 +147,14 @@ struct ExportView: View {
                     Spacer()
                     Button("Make release folder…") { chooseReleaseFolder() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(title.isEmpty)
+                        .disabled(cleanTitle.isEmpty)
+                        .help(cleanTitle.isEmpty ? "Type a song title first." : "Pick where the “Artist - Title” folder should go")
                 }
             }
         }
     }
 
-    private static func safe(_ s: String) -> String {
-        s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").trimmingCharacters(in: .whitespaces)
-    }
+    private static func safe(_ s: String) -> String { ExportNaming.safe(s) }
 
     /// Ask where the release goes, make "Artist - Title" there, and move over anything made earlier.
     private func chooseReleaseFolder() {
@@ -155,8 +169,12 @@ struct ExportView: View {
         p.directoryURL = release?.deletingLastPathComponent() ?? releases
         guard p.runModal() == .OK, let parent = p.url else { return }
         let fm = FileManager.default
-        let dest = parent.appendingPathComponent(Self.safe((artist.isEmpty ? "" : artist + " - ") + title), isDirectory: true)
-        try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        let dest = parent.appendingPathComponent(Self.safe((artist.isEmpty ? "" : artist + " - ") + cleanTitle), isDirectory: true)
+        do { try fm.createDirectory(at: dest, withIntermediateDirectories: true) }
+        catch {
+            show("Couldn't make the folder “\(dest.lastPathComponent)”: \(error.localizedDescription)", failed: true)
+            return
+        }
         // bring along what the old folder (or the song's renders folder) already has
         let old = release ?? folder
         if old != dest {
@@ -169,6 +187,34 @@ struct ExportView: View {
         }
         release = dest
         saveMeta()
+        show("Release folder ready: \(dest.lastPathComponent)", failed: false)
+    }
+
+    private func show(_ text: String, failed: Bool) {
+        note = text
+        noteFailed = failed
+    }
+
+    /// Ask before replacing a file that is already there.
+    private func confirmReplace(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        let a = NSAlert()
+        a.messageText = "Replace “\(url.lastPathComponent)”?"
+        a.informativeText = "A file with this name is already in the release folder. The old one will be replaced."
+        a.addButton(withTitle: "Replace")
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Move the current cover into "Old covers" so replacing it never loses a good one.
+    private func archiveCover() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: cover.path) else { return }
+        let olds = out.appendingPathComponent("Old covers", isDirectory: true)
+        try? fm.createDirectory(at: olds, withIntermediateDirectories: true)
+        var k = 1
+        while fm.fileExists(atPath: olds.appendingPathComponent("Cover \(k).jpg").path) { k += 1 }
+        try? fm.moveItem(at: cover, to: olds.appendingPathComponent("Cover \(k).jpg"))
     }
 
     // MARK: - quick export
@@ -187,6 +233,7 @@ struct ExportView: View {
                 .toggleStyle(.switch)
                 Spacer()
                 Button("Save to folder") { quick() }.buttonStyle(.borderedProminent).disabled(!ready)
+                    .help(ready ? "Save this take into the release folder" : notReadyHelp)
             }
             HStack(spacing: 16) {
                 Picker("Version", selection: $version) {
@@ -213,11 +260,20 @@ struct ExportView: View {
         guard let release else { return }
         let ext = streaming ? (mp3 ? "mp3" : "wav") : take.pathExtension
         let suffix = version == "instrumental" ? " (Instrumental)" : ""
-        let dest = release.appendingPathComponent(Self.safe(title.isEmpty ? name : title) + suffix + "." + ext)
+        let dest = release.appendingPathComponent(Self.safe(cleanTitle.isEmpty ? name : cleanTitle) + suffix + "." + ext)
+        guard confirmReplace(dest) else { return }
+        job = nil
+        note = nil
         if !streaming && version == "main" {
-            try? FileManager.default.removeItem(at: dest)
-            do { try FileManager.default.copyItem(at: take, to: dest); jobTitle = "Saved \(dest.lastPathComponent)" }
-            catch { note = error.localizedDescription }
+            do {
+                // copy next to it first so a failed copy never costs the old file
+                let tmp = dest.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
+                try FileManager.default.copyItem(at: take, to: tmp)
+                if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+                try FileManager.default.moveItem(at: tmp, to: dest)
+                outFolder = dest
+                show("Saved \(dest.lastPathComponent)", failed: false)
+            } catch { show("Couldn't save: \(error.localizedDescription)", failed: true) }
             return
         }
         let args = ["release", "export", take.path, "--out", dest.path, "--bits", "\(bits)", "--version", version]
@@ -252,9 +308,10 @@ struct ExportView: View {
                     Toggle("Write the artist and title on it (spelled exactly)", isOn: $letter)
                     HStack {
                         Button(hasCover ? "Make new album art" : "Make album art") { makeArt() }
-                            .disabled(!ready || prompt.isEmpty)
-                            .help("Painted on this Mac with FLUX.2 klein (free for commercial use), about 3 minutes, then sharpened to 3000×3000")
+                            .disabled(!ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help(!ready ? notReadyHelp : "Painted on this Mac with FLUX.2 klein (free for commercial use), about 3 minutes, then sharpened to 3000×3000")
                         Button("Choose image…") { chooseCover() }.disabled(!ready)
+                            .help(ready ? "Use a picture you already have (JPG or PNG). The old cover is kept in “Old covers”." : notReadyHelp)
                     }
                     Text("Covers can't show URLs, @handles, logos, dates or real people. Check it before you upload.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -262,15 +319,17 @@ struct ExportView: View {
             }
             HStack {
                 Toggle("Instrumental", isOn: $withInstrumental)
-                Picker("", selection: $bits) {
+                Picker("Quality", selection: $bits) {
                     Text("16-bit").tag(16)
                     Text("24-bit Hi-Res").tag(24)
                 }
                 .fixedSize()
+                .help("24-bit counts as Hi-Res: Amuse only delivers it on paid plans. 16-bit works everywhere.")
                 Spacer()
                 Button("Fill in the Amuse files") { makeRelease() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!ready || title.isEmpty)
+                    .disabled(!ready || cleanTitle.isEmpty || artist.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .help(!ready ? notReadyHelp : (cleanTitle.isEmpty || artist.trimmingCharacters(in: .whitespaces).isEmpty) ? "Amuse needs an artist and a title (step 1)." : "Master the song and write the cover, lyrics, credits and checklist into the release folder")
             }
             if !checks.isEmpty { checklist }
         }
@@ -292,6 +351,8 @@ struct ExportView: View {
         .frame(width: 150, height: 150)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .onTapGesture { if hasCover { NSWorkspace.shared.open(cover) } }
+        .help(hasCover ? "Click to open the cover full size" : "No album art yet")
+        .accessibilityLabel(hasCover ? "Album art" : "No album art yet")
     }
 
     private var checklist: some View {
@@ -313,7 +374,7 @@ struct ExportView: View {
 
     private func loadPrompt() async {
         guard prompt.isEmpty else { return }
-        if let r = try? await Engine.quick(["release", "prompt", song.url.path]), let p = r["prompt"] as? String {
+        if let r = try? await Engine.quick(["release", "prompt", song.url.path]), let p = r["prompt"] as? String, prompt.isEmpty {
             prompt = p
         }
     }
@@ -321,19 +382,20 @@ struct ExportView: View {
     private func makeArt() {
         saveMeta()
         guard release != nil else { return }
+        note = nil
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-cover-\(UUID().uuidString).jpg")
         var args = ["release", "art", "--prompt", prompt, "--out", tmp.path]
-        if letter { args += ["--letter", artist, title.isEmpty ? song.file.title : title] }
+        if letter { args += ["--letter", artist, cleanTitle.isEmpty ? song.file.title : cleanTitle] }
         run("Album art", args, heavy: true, out: cover) { r in
             let fm = FileManager.default
-            // keep the last cover (Cover 1.jpg, Cover 2.jpg…) so a new one never loses a good one
-            if fm.fileExists(atPath: cover.path) {
-                let olds = out.appendingPathComponent("Old covers", isDirectory: true)
-                try? fm.createDirectory(at: olds, withIntermediateDirectories: true)
-                var k = 1
-                while fm.fileExists(atPath: olds.appendingPathComponent("Cover \(k).jpg").path) { k += 1 }
-                try? fm.moveItem(at: cover, to: olds.appendingPathComponent("Cover \(k).jpg"))
+            // the engine said it was done but wrote nothing: leave the current cover alone
+            guard fm.fileExists(atPath: tmp.path) else {
+                job = nil
+                show("The album art didn't come out. Your current cover is unchanged. Try again.", failed: true)
+                return
             }
+            // keep the last cover (Cover 1.jpg, Cover 2.jpg…) so a new one never loses a good one
+            archiveCover()
             try? fm.removeItem(at: plainCover)
             try? fm.moveItem(at: tmp, to: cover)
             if let plain = r["plain"] as? String { try? fm.moveItem(at: URL(fileURLWithPath: plain), to: plainCover) }
@@ -346,21 +408,45 @@ struct ExportView: View {
     private func chooseCover() {
         let p = NSOpenPanel()
         p.allowedContentTypes = [.jpeg, .png]
+        p.message = "Pick the cover picture (square, at least 3000×3000 for Amuse)."
         guard release != nil, p.runModal() == .OK, let src = p.url else { return }
         let fm = FileManager.default
-        try? fm.removeItem(at: cover)
+        // Amuse wants a JPEG: a PNG is converted rather than just renamed
+        let staged = out.appendingPathComponent(".cover-\(UUID().uuidString).jpg")
+        do {
+            if src.pathExtension.lowercased() == "png" {
+                guard let img = NSImage(contentsOf: src), let tiff = img.tiffRepresentation,
+                      let jpg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.95])
+                else { throw CocoaError(.fileReadCorruptFile) }
+                try jpg.write(to: staged)
+            } else {
+                try fm.copyItem(at: src, to: staged)
+            }
+        } catch {
+            try? fm.removeItem(at: staged)
+            show("Couldn't use that picture: \(error.localizedDescription)", failed: true)
+            return
+        }
+        archiveCover()
         try? fm.removeItem(at: plainCover)
-        try? fm.copyItem(at: src, to: cover)
-        try? fm.copyItem(at: src, to: plainCover)
+        do {
+            try fm.copyItem(at: staged, to: plainCover)
+            try fm.moveItem(at: staged, to: cover)
+            show("Cover set from \(src.lastPathComponent)", failed: false)
+        } catch {
+            try? fm.removeItem(at: staged)
+            show("Couldn't save the cover: \(error.localizedDescription)", failed: true)
+        }
         coverVersion += 1
     }
 
     private func makeRelease() {
         guard let dest = release else { return }
         saveMeta()
+        note = nil
         let meta: [String: Any] = [
-            "title": title, "artist": artist, "genre": genre, "producer": producer, "performer": artist,
-            "songwriters": writers.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) },
+            "title": cleanTitle, "artist": artist, "genre": genre, "producer": producer, "performer": artist,
+            "songwriters": writers.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
         ]
         let metaURL = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-meta-\(UUID().uuidString).json")
         try? JSONSerialization.data(withJSONObject: meta).write(to: metaURL)
@@ -394,6 +480,7 @@ struct ExportView: View {
                 Button("Make TikToks") { makeTikToks() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!ready)
+                    .help(ready ? "Make the videos in the TikTok folder inside the release folder" : notReadyHelp)
             }
         }
     }
@@ -403,7 +490,7 @@ struct ExportView: View {
         guard let release else { return }
         let dest = release.appendingPathComponent("TikTok", isDirectory: true)
         var args = ["tiktok", take.path, "--out-dir", dest.path, "--count", "\(hookCount)", "--lyric", song.url.path,
-                    "--artist", artist, "--title", title]
+                    "--artist", artist, "--title", cleanTitle]
         if !hookText.isEmpty { args += ["--hook-text", hookText] }
         let needsArt = newBackground || !hasCover
         if needsArt {
@@ -420,6 +507,7 @@ struct ExportView: View {
     // MARK: - running and remembering
 
     private func run(_ label: String, _ args: [String], heavy: Bool, out: URL, done: @escaping ([String: Any]) -> Void) {
+        note = nil
         let j = RenderJob(mode: .final)
         j.heavy = heavy
         jobTitle = label
@@ -435,7 +523,7 @@ struct ExportView: View {
     private func loadMeta() {
         guard let d = try? Data(contentsOf: metaURL),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-        if let t = o["title"] as? String, !t.isEmpty { title = t }
+        if let t = o["title"] as? String, !t.trimmingCharacters(in: .whitespaces).isEmpty { title = t }
         if let p = o["prompt"] as? String { prompt = p }
         if let h = o["hook_text"] as? String { hookText = h }
         if let f = o["folder"] as? String, FileManager.default.fileExists(atPath: f) { release = URL(fileURLWithPath: f) }
@@ -446,5 +534,19 @@ struct ExportView: View {
         var o: [String: Any] = ["title": title, "prompt": prompt, "hook_text": hookText]
         if let release { o["folder"] = release.path }
         try? JSONSerialization.data(withJSONObject: o, options: .prettyPrinted).write(to: metaURL)
+    }
+}
+
+/// File-name rules for the release folder and the files in it.
+enum ExportNaming {
+    /// A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
+    /// (which would hide it in Finder), never empty.
+    static func safe(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        while t.hasPrefix(".") { t.removeFirst() }
+        t = t.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? "Untitled" : t
     }
 }

@@ -44,6 +44,8 @@ struct EditView: View {
     @State var scrollPos = ScrollPosition(edge: .leading)
     @State var viewWidth: Double = 0
     @State var autoMixTask: Task<Void, Never>?
+    /// Feedback to show once the take that was just saved/baked has finished loading (loading a take resets `note`).
+    @State var pendingNote: String?
 
     let peakStep = 0.02
 
@@ -106,7 +108,7 @@ struct EditView: View {
                 future.removeAll()
             }
         }
-        .onDisappear { player.stop() }
+        .onDisappear { autoMixTask?.cancel(); player.stop() }
         .sheet(isPresented: $addingLayer) {
             if let take {
                 SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
@@ -135,10 +137,12 @@ struct EditView: View {
                 ForEach(renders, id: \.self) { Text($0.deletingPathExtension().lastPathComponent).tag(Optional($0)) }
             }
             .labelsHidden().frame(maxWidth: 520)
+            .help("Which take you're editing. Saving or baking makes a new take; the original stays.")
+            .disabled(busy != nil || job?.isRunning == true)
             Spacer()
             if timing != nil {
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
-                Slider(value: $pps, in: 40...400).frame(width: 140)
+                Slider(value: $pps, in: 40...400).frame(width: 140).help("Zoom the word timeline")
                 Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
             }
         }
@@ -148,6 +152,9 @@ struct EditView: View {
         VStack(alignment: .leading, spacing: 10) {
             if take == nil {
                 Text("Make a take on the Beat step first, then come back to edit it.")
+                    .foregroundStyle(.secondary)
+            } else if song.file.lyricLines.isEmpty {
+                Text("This song has no lyrics yet. Add some on the Lyrics step so I can line the words up.")
                     .foregroundStyle(.secondary)
             } else if let job, job.isRunning, job.mode == .draft, busy == "words" {
                 Text("Finding when each word is sung…").font(.headline)
