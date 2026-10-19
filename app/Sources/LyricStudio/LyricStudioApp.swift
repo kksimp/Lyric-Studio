@@ -13,11 +13,17 @@ struct LyricStudioApp: App {
             ContentView()
                 .environment(library)
                 .frame(minWidth: 900, minHeight: 600)
+                .tint(Theme.accent)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Song") { library.newSong() }.keyboardShortcut("n")
                 Button("Open…") { openPanel() }.keyboardShortcut("o")
+            }
+            CommandMenu("Step") {
+                Button("Lyrics") { Navigation.shared.go(0) }.keyboardShortcut("1")
+                Button("Beat") { Navigation.shared.go(1) }.keyboardShortcut("2")
+                Button("Edit") { Navigation.shared.go(2) }.keyboardShortcut("3")
             }
             CommandGroup(after: .saveItem) {
                 Button("Save") { library.saveAll() }.keyboardShortcut("s")

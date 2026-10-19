@@ -57,7 +57,10 @@ final class ChatModel {
         var payload: [String: Any] = ["message": text, "context": context, "history": history]
         if let mode { payload["mode"] = mode }
         let data = try JSONSerialization.data(withJSONObject: payload)
-        let out: Data = try await withCheckedThrowingContinuation { cont in
+        let out: Data = try await withCheckedThrowingContinuation { (rawCont: CheckedContinuation<Data, Error>) in
+            // resumed exactly once: a failed write and the exit handler can both fire
+            let cont = OnceResume(rawCont)
+            let outBox = OutputBox()
             let p = Engine.process(["chat"])
             let input = Pipe(), output = Pipe()
             p.standardInput = input
@@ -65,10 +68,14 @@ final class ChatModel {
             let errPipe = Pipe(), errTail = TailBuffer()
             p.standardError = errPipe
             errPipe.fileHandleForReading.readabilityHandler = { h in errTail.feed(h.availableData) }
+            // drain stdout as it arrives: a full pipe would stall the model before it can exit
+            output.fileHandleForReading.readabilityHandler = { h in outBox.append(h.availableData) }
             p.terminationHandler = { proc in
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 errTail.feed(errPipe.fileHandleForReading.readDataToEndOfFile())
-                let d = output.fileHandleForReading.readDataToEndOfFile()
+                output.fileHandleForReading.readabilityHandler = nil
+                outBox.append(output.fileHandleForReading.readDataToEndOfFile())
+                let d = outBox.data
                 if proc.terminationStatus == 0 { cont.resume(returning: d) }
                 else {
                     let why = Engine.explainExit(status: proc.terminationStatus, signaled: proc.terminationReason == .uncaughtSignal,
@@ -78,9 +85,13 @@ final class ChatModel {
             }
             do {
                 try p.run()
-                input.fileHandleForWriting.write(data)
+                // `write(contentsOf:)` throws if the model already quit; the old `write(_:)` raised a crash
+                try input.fileHandleForWriting.write(contentsOf: data)
                 try? input.fileHandleForWriting.close()
-            } catch { cont.resume(throwing: error) }
+            } catch {
+                if p.isRunning { p.terminate() }
+                cont.resume(throwing: error)
+            }
         }
         let last = out.split(separator: 0x0A).last.map { Data($0) } ?? Data()
         guard let obj = try? JSONSerialization.jsonObject(with: last) as? [String: Any] else {
@@ -93,6 +104,26 @@ final class ChatModel {
         if history.count > 6 { history.removeFirst() }
         return (reply, actions)
     }
+}
+
+/// Resumes a continuation at most once (later calls are ignored).
+private final class OnceResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Data, Error>?
+    init(_ c: CheckedContinuation<Data, Error>) { cont = c }
+    private func take() -> CheckedContinuation<Data, Error>? {
+        lock.lock(); defer { lock.unlock() }
+        let c = cont; cont = nil; return c
+    }
+    func resume(returning d: Data) { take()?.resume(returning: d) }
+    func resume(throwing e: Error) { take()?.resume(throwing: e) }
+}
+
+private final class OutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buf = Data()
+    func append(_ d: Data) { lock.lock(); buf.append(d); lock.unlock() }
+    var data: Data { lock.lock(); defer { lock.unlock() }; return buf }
 }
 
 /// The chat bar at the bottom of Edit mix: talk, see the proposed steps, tap "Do it".
@@ -111,30 +142,35 @@ struct ChatBar: View {
             if !chat.messages.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             ForEach(chat.messages) { m in
                                 HStack {
                                     if m.fromUser { Spacer(minLength: 60) }
                                     Text(m.text)
                                         .font(.callout)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(m.fromUser ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.15),
-                                                    in: RoundedRectangle(cornerRadius: 10))
+                                        .padding(.horizontal, 12).padding(.vertical, 7)
+                                        .background(m.fromUser ? Theme.accent.opacity(0.22) : Color.primary.opacity(0.07),
+                                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                         .textSelection(.enabled)
                                     if !m.fromUser { Spacer(minLength: 60) }
                                 }
                                 .id(m.id)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
-                    .frame(maxHeight: 130)
+                    .frame(maxHeight: 150)
                     .onChange(of: chat.messages) { _, m in if let last = m.last { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
             }
             if !chat.proposal.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
+                    SectionTitle(title: "Here's what I'll do")
                     ForEach(chat.proposal) { s in
                         Label(s.text, systemImage: "checkmark.circle").font(.callout)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     HStack {
                         Spacer()
@@ -144,15 +180,14 @@ struct ChatBar: View {
                             chat.proposal = []
                             perform(steps)
                         }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.filled).keyboardShortcut(.return, modifiers: .command)
                     }
                 }
-                .padding(10)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .card(padding: 10, emphasized: true)
             }
             if let undo, let last = chat.changes.last, !last.undone, chat.proposal.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles").foregroundStyle(.secondary).font(.caption)
+                    Image(systemName: "sparkles").foregroundStyle(Theme.accent).font(.caption)
                     Text("Last chat change: \(last.made.isEmpty ? "“\(last.request)”" : last.made.joined(separator: ", "))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
@@ -161,7 +196,7 @@ struct ChatBar: View {
                 }
             }
             HStack(spacing: 8) {
-                Image(systemName: "sparkles").foregroundStyle(.secondary)
+                Image(systemName: "sparkles").foregroundStyle(Theme.accent)
                 TextField("Tell me what to change… e.g. “add a bass drop at the start of chorus 2 and reverb on the hook”",
                           text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -172,13 +207,18 @@ struct ChatBar: View {
                     ProgressView().controlSize(.small)
                     Text("Thinking…").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                        .buttonStyle(.borderless).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    let empty = text.trimmingCharacters(in: .whitespaces).isEmpty
+                    Button(action: submit) {
+                        Image(systemName: "arrow.up.circle.fill").font(.title2)
+                            .foregroundStyle(empty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.accent))
+                    }
+                    .buttonStyle(.borderless).disabled(empty)
                 }
             }
-            .padding(10)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? Color.accentColor : Color.secondary.opacity(0.3)))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(focused ? Theme.accent : Color.primary.opacity(0.12), lineWidth: focused ? 1.5 : 1))
         }
     }
 

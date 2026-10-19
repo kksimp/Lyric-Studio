@@ -55,56 +55,52 @@ struct ReferenceRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button { pick() } label: { Label("Match a song I like…", systemImage: "waveform.badge.magnifyingglass") }
+                    .buttonStyle(.bordered)
                     .disabled(busy)
                     .help("Pick an MP3 or WAV: I'll measure its tempo, key and feel and offer them as style words")
                 if busy { ProgressView().controlSize(.small); Text("Listening…").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                settings
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             if let info {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top) {
                         Text("From “\(info.file)”: \(info.summary)").font(.callout)
                         Spacer()
-                        Button { self.info = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Not now")
+                        Button { self.info = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Not now").accessibilityLabel("Dismiss")
                     }
                     HStack {
                         if !info.styleWords.isEmpty {
                             Button("Add the feel to my style") { song.file.addStyle(info.styleWords) }
+                            .help("Adds these words to the song's style box")
                         }
                         if let bpm = info.bpm, song.file.header("bpm") != "\(bpm)" {
                             Button("Use \(bpm) BPM") { song.file.setHeader("bpm", "\(bpm)") }
+                                .help("Sets the tempo in Song settings")
                         }
                         if let key = info.key, (info.key_confidence ?? 0) >= 0.1, song.file.header("key") != key {
                             Button("Use \(key)") { song.file.setHeader("key", key) }
                         }
                     }
                     .controlSize(.small)
+                    if info.bpm == nil && info.key == nil && info.styleWords.isEmpty {
+                        Text("I couldn't hear a clear tempo or key in that file. Try a longer or cleaner clip.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(10)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
         }
-    }
-
-    /// The tempo and key the planner is told to use (set from a reference, or by hand in the file).
-    @ViewBuilder private var settings: some View {
-        let bpm = song.file.header("bpm")
-        let key = song.file.header("key")
-        if bpm != nil || key != nil {
-            HStack(spacing: 4) {
-                Text([bpm.map { "\($0) BPM" }, key].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                Button { song.file.setHeader("bpm", nil); song.file.setHeader("key", nil) } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Let the AI choose the tempo and key again")
-            }
-        }
+        // a result for one song must not be offered on another
+        .onChange(of: song.url) { _, _ in info = nil; error = nil }
     }
 
     private func pick() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
         panel.message = "Pick a song you like. Only its tempo, key and feel are measured."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         busy = true
@@ -116,7 +112,8 @@ struct ReferenceRow: View {
                 let d = try JSONSerialization.data(withJSONObject: r)
                 info = try JSONDecoder().decode(ReferenceInfo.self, from: d)
             } catch {
-                self.error = error.localizedDescription
+                info = nil
+                self.error = "Couldn't listen to “\(url.lastPathComponent)”: \(error.localizedDescription)"
             }
         }
     }

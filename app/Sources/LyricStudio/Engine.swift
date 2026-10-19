@@ -336,7 +336,12 @@ final class RenderJob {
             let status = proc.terminationStatus, signaled = proc.terminationReason == .uncaughtSignal
             DispatchQueue.main.async {
                 self.isRunning = false
-                if self.finishedFile == nil && self.error == nil {
+                if self.cancelled && self.finishedFile == nil {
+                    // You pressed Cancel: say so, whatever the stopped engine printed on its way out.
+                    self.error = "Cancelled."
+                    self.errorKind = "cancelled"
+                    self.errorDetail = []
+                } else if self.finishedFile == nil && self.error == nil {
                     let why = Engine.explainExit(status: status, signaled: signaled, cancelled: self.cancelled || status == 130,
                                                  output: errTail.lines)
                     self.error = why.message
@@ -365,7 +370,9 @@ final class RenderJob {
     private var cancelled = false
 
     func cancel() {
+        guard isRunning else { return }
         cancelled = true
+        message = "Cancelling…"
         process?.terminate()
     }
 
@@ -376,7 +383,8 @@ final class RenderJob {
         lastActivity = Date()
         switch obj["event"] as? String {
         case "progress":
-            overall = obj["overall"] as? Double ?? overall
+            // Never move the bar backwards (a lighter retry restarts its steps), and keep it in 0...1.
+            if let o = obj["overall"] as? Double { overall = min(1, max(overall, o)) }
             message = obj["message"] as? String ?? message
         case "plan":
             var parts: [String] = []

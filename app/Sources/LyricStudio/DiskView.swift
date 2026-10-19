@@ -10,6 +10,8 @@ struct DiskView: View {
     @State private var free: Int64?
     @State private var pending: DiskItem?
     @State private var failure: String?
+    /// Only the newest scan may show its results (a slow older one must not overwrite them).
+    @State private var scanID = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -19,6 +21,10 @@ struct DiskView: View {
                 if scanning { ProgressView().controlSize(.small) }
             }
             Text(summary).font(.caption).foregroundStyle(.secondary)
+            if items.isEmpty && !scanning {
+                ContentUnavailableView("Nothing found", systemImage: "internaldrive",
+                                       description: Text("No models or song files were found. If the engine lives somewhere else, set its folder in Settings."))
+            }
             List {
                 ForEach(DiskItem.Group.allCases, id: \.self) { group in
                     let rows = items.filter { $0.group == group }
@@ -30,7 +36,7 @@ struct DiskView: View {
                 }
             }
             HStack {
-                Button("Rescan") { scan() }.disabled(scanning)
+                Button("Rescan") { scan() }.disabled(scanning).help("Measure everything again")
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -92,12 +98,15 @@ struct DiskView: View {
 
     private func scan() {
         scanning = true
+        scanID += 1
+        let myScan = scanID
         let engine = Engine.folder, appData = library.appDataFolder
         let home = FileManager.default.homeDirectoryForCurrentUser
         Task {
             let found = await Task.detached(priority: .utility) {
                 DiskUsage.scan(engine: engine, appData: appData, home: home)
             }.value
+            guard myScan == scanID else { return }
             items = found
             free = DiskUsage.freeSpace(at: appData)
             scanning = false

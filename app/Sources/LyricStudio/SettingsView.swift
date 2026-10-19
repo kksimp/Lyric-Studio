@@ -6,27 +6,45 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            LabeledContent("Songs folder") {
+            Section("Library folder") {
+                LabeledContent("Songs") {
+                    Text(library.folder.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
                 HStack {
-                    Text(library.folder.path).lineLimit(1).truncationMode(.middle)
-                    Button("Change…") {
-                        if let url = pickFolder() { library.folder = url }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.folder]) }
+                    Button("Choose…") { if let url = pickFolder() { library.folder = url } }
+                }
+                Text("Your songs live here as plain .lyric files. Renders, backups and releases are kept next to this folder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Engine folder") {
+                LabeledContent("Music engine") {
+                    Text(engineFolder).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+                HStack {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: engineFolder)]) }
+                    Button("Choose…") { if let url = pickFolder() { engineFolder = url.path } }
+                }
+                Label(Engine.isInstalled ? "Engine found." : "Engine not found in that folder (needs engine.py and .venv-llm).",
+                      systemImage: Engine.isInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Engine.isInstalled ? Color.secondary : Color.orange)
+            }
+            Section("Notifications") {
+                HStack {
+                    Button("Allow Notifications") { Notifier.askPermission() }
+                        .disabled(!Notifier.available)
+                    Button("Open System Settings") {
+                        if let u = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(u) }
                     }
                 }
+                Text("Lyric Studio tells you when a render queue finishes, even if you have switched to another app.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            LabeledContent("Music engine") {
-                HStack {
-                    Text(engineFolder).lineLimit(1).truncationMode(.middle)
-                    Button("Change…") {
-                        if let url = pickFolder() { engineFolder = url.path }
-                    }
-                }
-            }
-            Text(Engine.isInstalled ? "Engine found." : "Engine not found in that folder (needs engine.py and .venv-llm).")
-                .font(.caption).foregroundStyle(Engine.isInstalled ? Color.secondary : Color.orange)
         }
-        .padding(20)
+        .formStyle(.grouped)
         .frame(width: 560)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func pickFolder() -> URL? {

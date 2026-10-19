@@ -69,6 +69,7 @@ struct PolishPanel: View {
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    syllableCounts
                     ForEach(notes) { n in card(n) }
                     if notes.isEmpty && !checking && checked != nil {
                         Label("Every line sits well with its neighbours.", systemImage: "checkmark.circle")
@@ -83,6 +84,37 @@ struct PolishPanel: View {
         .onDisappear { checkTask?.cancel() }
     }
 
+    /// Every lyric line with its syllable count and section color, so uneven lines stand out.
+    @ViewBuilder private var syllableCounts: some View {
+        let rows = song.file.lyrics.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let sections = LyricFile.sectionNames(forRows: rows)
+        let items: [(text: String, section: String?)] = rows.indices
+            .filter { LineNumberRuler.isLyric(rows[$0]) }
+            .map { (rows[$0], sections[$0]) }
+        if !items.isEmpty {
+            DisclosureGroup {
+                VStack(spacing: 3) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { i, item in
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(item.section.map { Theme.sectionColor($0) } ?? Color.secondary.opacity(0.3))
+                                .frame(width: 3, height: 14)
+                            Text("\(i + 1)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                                .frame(width: 24, alignment: .trailing)
+                            Text(item.text).font(.caption).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text("\(LyricFile.syllables(in: item.text))").font(.caption.monospacedDigit().weight(.semibold))
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                SectionTitle(title: "Syllables per line", subtitle: "A rough count, to spot lines that run long or short.")
+            }
+            .card()
+        }
+    }
+
     private func line(_ n: Int) -> String? {
         let lines = song.file.lyricLines
         return n < lines.count ? lines[n] : nil
@@ -90,7 +122,10 @@ struct PolishPanel: View {
 
     private func card(_ n: PolishNote) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("L\(n.line + 1)  “\(line(n.line) ?? "")”").font(.callout.weight(.semibold)).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Badge(text: "L\(n.line + 1)", color: Theme.accent)
+                Text("“\(line(n.line) ?? "")”").font(.callout.weight(.semibold)).lineLimit(2)
+            }
             Text(n.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button(n.kind == "rhyme" ? "Suggest a rhyming line" : "Suggest a better fit") {
@@ -122,9 +157,8 @@ struct PolishPanel: View {
             }
             if let r = rhymes[n.line] { RhymeReplyView(model: r) }
         }
-        .padding(10)
+        .card(padding: 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func lastWord(_ n: Int) -> String? {
@@ -146,7 +180,7 @@ struct PolishPanel: View {
 
     private func check(after delay: Double) {
         checkTask?.cancel()
-        guard song.file.lyricLines.count >= 3 else { notes = []; checked = nil; return }
+        guard song.file.lyricLines.count >= 3 else { notes = []; checked = nil; checking = false; return }
         checkTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }

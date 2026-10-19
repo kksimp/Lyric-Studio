@@ -125,7 +125,14 @@ def find_chorus(lines, min_len=4):
 
 def tag_sections(lines):
     if any(re.match(r"^\s*\[.+\]\s*$", l) for l in lines):
-        return "\n".join(lines)
+        out, seen_tag = [], False
+        for l in lines:   # ACE-Step lyrics put a blank line before each section tag
+            if re.match(r"^\s*\[.+\]\s*$", l):
+                if seen_tag and out and out[-1] != "":
+                    out.append("")
+                seen_tag = True
+            out.append(l)
+        return "\n".join(out)
     size, starts = find_chorus([l for l in lines])
     if not size:
         return "[Verse]\n" + "\n".join(lines)

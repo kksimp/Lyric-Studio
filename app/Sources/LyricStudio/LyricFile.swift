@@ -193,3 +193,97 @@ struct LyricFile: Equatable {
         }
     }
 }
+
+// MARK: - Pure helpers for the lyrics editor (stats, section map, syllables)
+
+/// What the footer under the lyrics editor shows.
+struct LyricStats: Equatable {
+    var lines = 0
+    var words = 0
+    var sections = 0
+    var seconds = 0
+
+    /// "80 lines · 612 words · 7 sections · about 3:40"
+    var summary: String {
+        if lines == 0 { return "No lyrics yet" }
+        var parts = ["\(lines) \(lines == 1 ? "line" : "lines")", "\(words) \(words == 1 ? "word" : "words")"]
+        if sections > 0 { parts.append("\(sections) \(sections == 1 ? "section" : "sections")") }
+        parts.append("about \(clockString(Double(seconds)))")
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension LyricFile {
+    /// The name inside a section tag line (`[Verse 1]` gives "Verse 1"), nil for any other line.
+    static func tagName(_ line: String) -> String? {
+        guard isTag(line) else { return nil }
+        let t = line.trimmingCharacters(in: .whitespaces)
+        return String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// For every row of `lyrics` (split on newlines, blanks kept) the section it belongs to:
+    /// the tag row itself and every row below it up to the next tag. nil before the first tag.
+    static func sectionNames(forRows rows: [String]) -> [String?] {
+        var current: String?
+        return rows.map { row in
+            if let n = tagName(row) { current = n }
+            return current
+        }
+    }
+
+    /// Words per second when singing: about 2.6 for rap, 1.8 for sung vocals.
+    static func isRapStyle(_ style: String) -> Bool {
+        let s = style.lowercased()
+        return ["rap", "drill", "trap", "hip hop", "hip-hop", "hiphop", "grime", "boom bap"].contains { s.contains($0) }
+    }
+
+    /// The `#bpm:` header, when it is a real number (0 means "let the planner choose").
+    var bpm: Double? {
+        guard let v = otherHeaders.first(where: { $0.key == "bpm" })?.value, let d = Double(v), d > 0 else { return nil }
+        return d
+    }
+
+    static func wordCount(_ line: String) -> Int {
+        line.split(whereSeparator: { $0.isWhitespace }).filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }.count
+    }
+
+    /// Rough length: words at 2.6 per second for rap or 1.8 for sung, nudged by the BPM
+    /// (faster songs get through words faster, within 30 percent either way of a 90 BPM feel).
+    static func estimatedSeconds(words: Int, bpm: Double?, rap: Bool) -> Int {
+        guard words > 0 else { return 0 }
+        var wps = rap ? 2.6 : 1.8
+        if let bpm { wps *= min(max(bpm / 90, 0.7), 1.3) }
+        return Int((Double(words) / wps).rounded())
+    }
+
+    var stats: LyricStats {
+        let lyric = lyricLines
+        let words = lyric.reduce(0) { $0 + Self.wordCount($1) }
+        return LyricStats(lines: lyric.count, words: words, sections: sections.count,
+                          seconds: Self.estimatedSeconds(words: words, bpm: bpm, rap: Self.isRapStyle(style)))
+    }
+
+    /// A simple syllable count: groups of vowels per word, a silent final "e" not counted.
+    /// Good enough to see which lines run long; the engine's own count stays the one it sends.
+    static func syllables(in line: String) -> Int {
+        var total = 0
+        let vowels = Set("aeiouyáàâäãéèêëíìîïóòôöõúùûüý")
+        for raw in line.lowercased().split(whereSeparator: { !($0.isLetter || $0 == "'" || $0 == "’") }) {
+            let w = raw.filter { $0 != "'" && $0 != "’" }
+            guard !w.isEmpty else { continue }
+            var groups = 0
+            var prev = false
+            for ch in w {
+                let v = vowels.contains(ch)
+                if v && !prev { groups += 1 }
+                prev = v
+            }
+            if w.count > 2, w.hasSuffix("e"), !w.hasSuffix("le"), groups > 1,
+               let before = w.dropLast().last, !vowels.contains(before) { groups -= 1 }
+            if w.hasSuffix("es") || w.hasSuffix("ed"), w.count > 3, groups > 1,
+               let c = w.dropLast(2).last, !"tdsxzc".contains(c), !vowels.contains(c) { groups -= 1 }
+            total += max(groups, 1)
+        }
+        return total
+    }
+}

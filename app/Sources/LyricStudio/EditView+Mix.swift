@@ -91,13 +91,14 @@ extension EditView {
     }
 
     func loadTake() {
+        autoMixTask?.cancel()   // a mix being built for the old take must not start playing over this one
         player.stop()
         preview = nil
         selected = nil
         loadedTake = nil
         chat.proposal = []   // a plan made for another take would point at the wrong words
         chat.changes = []
-        guard let take else { timing = nil; edits = nil; stack = LayerStack(); return }
+        guard let take else { timing = nil; edits = nil; stack = LayerStack(); peaks = []; return }
         stack = LayerStack.load(for: take)
         history.removeAll()
         future.removeAll()
@@ -117,12 +118,15 @@ extension EditView {
                     + (added > 0 && left > 0 ? "," : "") + (left > 0 ? " \(left) left out (crossed out)" : "") + "."
             }
             note = "\(t.words.count) words, \(rate)% heard clearly. Dimmed words are best guesses between their neighbours.\(creative)"
+            peaks = []
             loadPeaks(t)
         } else {
             timing = nil
             edits = nil
+            peaks = []
             note = nil
         }
+        if let p = pendingNote { note = p; pendingNote = nil }   // "Saved/Baked …" must survive the reload
         gridPhase = nil
         barPhase = nil
         if let bpm = planBPM {
@@ -153,6 +157,7 @@ extension EditView {
     func loadPeaks(_ t: WordTiming) {
         let path = t.stems?["vocals"] ?? t.take
         let step = peakStep
+        let forTake = take
         Task.detached(priority: .userInitiated) {
             guard let f = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
                   let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
@@ -166,7 +171,7 @@ extension EditView {
                 out[k] = m
             }
             let result = out
-            await MainActor.run { peaks = result }
+            await MainActor.run { if self.take == forTake { peaks = result } }   // a slow load for the previous take must not win
         }
     }
 
@@ -214,7 +219,7 @@ extension EditView {
                 let spec = try specFile()
                 let out = spec.deletingLastPathComponent().appendingPathComponent("mix.wav")
                 let r = try await Engine.quick(["compose", spec.path, "--out", out.path])
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.take == take else { return }
                 let starts = (r["regions"] as? [[Double]])?.compactMap(\.first) ?? []
                 preview = (url: out, start: starts.min() ?? 0)
                 player.play(out, from: from)
@@ -226,6 +231,7 @@ extension EditView {
 
     /// `engine.py compose`: the take plus every visible layer, no AI (a few seconds).
     func hearMix() async {
+        let mixFor = take
         if let p = preview { player.play(p.url, from: max(0, p.start - 1.5)); return }
         busy = "Mixing the layers…"
         defer { busy = nil }
@@ -233,6 +239,7 @@ extension EditView {
             let spec = try specFile()
             let out = spec.deletingLastPathComponent().appendingPathComponent("mix.wav")
             let r = try await Engine.quick(["compose", spec.path, "--out", out.path])
+            guard take == mixFor else { return }   // you switched takes while it mixed
             let starts = (r["regions"] as? [[Double]])?.compactMap(\.first) ?? []
             let p = (url: out, start: starts.min() ?? 0)
             preview = p
@@ -251,7 +258,7 @@ extension EditView {
         }
         t.take = url.path
         t.stems = nil  // the new take needs its own vocal split before it can be word-edited again
-        if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url)) }
+        if let d = try? JSONEncoder().encode(t) { try? d.write(to: WordTiming.url(for: url), options: .atomic) }
     }
 
     /// `name`, or "name 2", "name 3"… so a new take never replaces an earlier one (or inherits its
@@ -284,7 +291,8 @@ extension EditView {
                 _ = try await Engine.quick(["compose", spec.path, "--out", dest.path])
                 if let plan = planURL { try? FileManager.default.copyItem(at: plan, to: folder.appendingPathComponent(name + ".plan.json")) }
                 timingForNewTake(at: dest)
-                note = "Saved “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
+                pendingNote = "Saved “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
+                note = pendingNote
                 loadRenders()
                 self.take = dest
             } catch { note = error.localizedDescription }
@@ -296,12 +304,16 @@ extension EditView {
         j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--quality", quality, "--style", song.file.style,
                      "--name", name, "--out", folder.path]) { j in
             busy = nil
-            guard let f = j.finishedFile else { return }
+            guard let f = j.finishedFile else {
+                if j.errorKind == "cancelled" { note = "Bake cancelled. Nothing was saved." }
+                return
+            }
             let wav = f.deletingPathExtension().appendingPathExtension("wav")
             // the AI re-sang the blended spots: their words need relearning (offered in Edit mix)
             let regions = (j.result["regions"] as? [[Double]]) ?? []
             timingForNewTake(at: wav, resung: regions)
-            note = "Baked “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
+            pendingNote = "Baked “\(name)”. The original take and its layers are untouched: pick it under Take to go back."
+            note = pendingNote
             loadRenders()
             self.take = wav
         }

@@ -7,7 +7,9 @@ start/end times accurate to a few hundredths of a second.
 Runs in the engine's PyTorch env:  ACE-Step-1.5/.venv/bin/python fa.py timing.json
 (rewrites the timing file in place; keeps the old time for any word it can't align).
 """
-import json, re, sys
+import json, re, sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import spell_number
 import numpy as np
 import torch, torchaudio
 import torchaudio.functional as F
@@ -50,7 +52,9 @@ def main():
         we = min(total, words[idx[-1]]["end"] + PAD, (words[idx[-1]]["end"] + next_start) / 2 + 0.15)
         if we - ws < 0.3:
             continue
-        clean = [re.sub(r"[^A-Z']", "", w["word"].upper()) for w in (words[i] for i in idx)]
+        # spell digits out first ("808" -> eight oh eight) so numbers get aligned instead of keeping Whisper's timing
+        clean = [re.sub(r"[^A-Z']", "", re.sub(r"\d+", lambda m: " " + spell_number(m.group(0)) + " ", w["word"]).upper())
+                 for w in (words[i] for i in idx)]
         keep = [k for k, c in enumerate(clean) if c]
         if not keep:
             continue

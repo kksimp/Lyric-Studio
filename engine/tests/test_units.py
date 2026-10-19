@@ -154,5 +154,22 @@ check("repeats: line, header, standalone, none",
       and E(["[Chorus]", "a", "b", "[x2]", "[Verse]", "c"]) == ["[Chorus]", "a", "b", "", "[Chorus]", "a", "b", "[Verse]", "c"]
       and E(["Max2 is my name", "Six x six", "[Intro]"]) == ["Max2 is my name", "Six x six", "[Intro]"])
 
+# blank line before every section tag (but not before the first); untagged path unchanged in shape
+T = lyric2req.tag_sections
+check("tag_sections: tagged input gets blank lines between sections",
+      T(["[Verse]", "a", "b", "[Chorus]", "c", "", "[Outro]", "d"]) == "[Verse]\na\nb\n\n[Chorus]\nc\n\n[Outro]\nd"
+      and T(["[Verse]", "a"]) == "[Verse]\na")
+u = T(["a", "b", "c", "d", "x", "y", "z", "w", "e", "f", "c", "d", "x", "y", "z", "w", "g"])
+check("tag_sections: untagged has blank before each tag", "\n\n[Chorus]" in u and u.startswith("["), u)
+
+# JSON answer parsing + number spelling
+import polish  # noqa: E402
+check("_json_list takes the last array", polish._json_list('e.g. ["x","y"]\n["a", "b"]') == ["a", "b"]
+      and polish._json_list("none") == [])
+import common  # noqa: E402
+SN = common.spell_number
+check("spell_number", SN("2") == "two" and SN("21") == "twenty one" and SN("808") == "eight oh eight"
+      and SN("1999") == "one thousand nine hundred ninety nine" and SN("100") == "one hundred", SN("808"))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

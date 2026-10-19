@@ -52,6 +52,7 @@ final class TasteStore {
         events.append(e)
         if events.count > 5000 { events.removeFirst(events.count - 5000) }
         guard let file else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let d = try? JSONEncoder().encode(events) { try? d.write(to: file, options: .atomic) }
     }
 

@@ -77,10 +77,16 @@ extension EditView {
         chat.thinking = true
         chat.proposal = []
         chat.request = text
+        let askedAbout = take
         Task { @MainActor in
             defer { chat.thinking = false }
             do {
                 let (reply, actions) = try await chat.ask(text, context: songContext())
+                // a plan for another take would point at the wrong words
+                guard self.take == askedAbout else {
+                    chat.messages.append(.init(fromUser: false, text: "You switched takes while I was thinking, so I dropped that plan. Ask me again here."))
+                    return
+                }
                 var steps: [ChatModel.Step] = []
                 var skipped: [String] = []
                 for a in actions {
@@ -415,15 +421,16 @@ extension EditView {
                 autoMix(focus: s)
             }
         case "stretch_word":
-            guard let word = a["word"] as? String, let timing, let edits else { return nil }
+            guard let word = a["word"] as? String, let timing else { return nil }
             let secs = (a["seconds"] as? Double) ?? (a["seconds"] as? Int).map(Double.init) ?? 0.2
             let line = a["line"] as? Int
             guard let i = timing.words.indices.first(where: { norm(timing.words[$0].word) == norm(word) && (line == nil || timing.words[$0].line == line! - 1) })
                     ?? timing.words.indices.first(where: { norm(timing.words[$0].word) == norm(word) }) else { return nil }
-            let newEnd = edits.spans[i].end + secs
             return .init(text: "Make “\(timing.words[i].word)” (L\(timing.words[i].line + 1)) \(String(format: "%.2f", abs(secs))) s \(secs >= 0 ? "longer" : "shorter")") {
-                resize(i, edge: .end, to: newEnd)
-                autoMix(focus: edits.spans[i].start)
+                // measured when you press Do it, not when the plan was made (you may have nudged the word since)
+                guard let live = self.edits, live.spans.indices.contains(i) else { return }
+                resize(i, edge: .end, to: live.spans[i].end + secs)
+                autoMix(focus: self.edits?.spans[i].start)
             }
         case "adjust_layer":
             guard let name = a["layer"] as? String, let ref = findLayer(name) else { return nil }
@@ -624,6 +631,8 @@ extension EditView {
     func applyChat(_ steps: [ChatModel.Step]) {
         let before = stack
         steps.forEach { $0.apply() }
+        // word edits reach the layer stack one update later: sync now so this change is recorded (and "undo" can find it)
+        if let e = edits, loadedTake == take { stack.words = e.layerChanges(groupOf: groupOf) }
         let after = stack
         let made = describeChange(before: before, after: after)
         if before != after {
