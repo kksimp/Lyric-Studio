@@ -67,13 +67,10 @@ struct ExportView: View {
             .padding([.horizontal, .top], 20).padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    folderSection
-                    Divider()
-                    quickExport
-                    Divider()
-                    releaseSection
-                    Divider()
-                    tiktokSection
+                    folderSection.frame(maxWidth: .infinity, alignment: .leading).card()
+                    quickExport.frame(maxWidth: .infinity, alignment: .leading).card()
+                    releaseSection.frame(maxWidth: .infinity, alignment: .leading).card()
+                    tiktokSection.frame(maxWidth: .infinity, alignment: .leading).card()
                 }
                 .padding(20)
             }
@@ -107,6 +104,7 @@ struct ExportView: View {
                 .background(.quaternary.opacity(0.4))
             }
         }
+        .tint(Theme.accent)
         .frame(width: 640, height: 720)
         .onAppear {
             title = song.file.title
@@ -126,7 +124,7 @@ struct ExportView: View {
 
     private var folderSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("1 · Release folder").font(.headline)
+            SectionTitle(title: "1 · Release folder")
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 GridRow { Text("Artist"); TextField("Artist name, exactly as on Spotify", text: $artist) }
                 GridRow { Text("Title"); TextField("Song title", text: $title) }
@@ -146,7 +144,7 @@ struct ExportView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Make release folder…") { chooseReleaseFolder() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filled)
                         .disabled(cleanTitle.isEmpty)
                         .help(cleanTitle.isEmpty ? "Type a song title first." : "Pick where the “Artist - Title” folder should go")
                 }
@@ -221,7 +219,7 @@ struct ExportView: View {
 
     private var quickExport: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("2 · Song file").font(.headline)
+            SectionTitle(title: "2 · Song file")
             HStack(alignment: .center) {
                 Toggle(isOn: $streaming) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -232,7 +230,7 @@ struct ExportView: View {
                 }
                 .toggleStyle(.switch)
                 Spacer()
-                Button("Save to folder") { quick() }.buttonStyle(.borderedProminent).disabled(!ready)
+                Button("Save to folder") { quick() }.buttonStyle(.filled).disabled(!ready)
                     .help(ready ? "Save this take into the release folder" : notReadyHelp)
             }
             HStack(spacing: 16) {
@@ -288,7 +286,7 @@ struct ExportView: View {
 
     private var releaseSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("3 · Amuse files").font(.headline)
+            SectionTitle(title: "3 · Amuse files")
             Text("Everything Amuse asks for: the mastered WAV, cover art, lyrics, the credits to copy in, and a checklist.")
                 .font(.caption).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
@@ -327,7 +325,7 @@ struct ExportView: View {
                 .help("24-bit counts as Hi-Res: Amuse only delivers it on paid plans. 16-bit works everywhere.")
                 Spacer()
                 Button("Fill in the Amuse files") { makeRelease() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filled)
                     .disabled(!ready || cleanTitle.isEmpty || artist.trimmingCharacters(in: .whitespaces).isEmpty)
                     .help(!ready ? notReadyHelp : (cleanTitle.isEmpty || artist.trimmingCharacters(in: .whitespaces).isEmpty) ? "Amuse needs an artist and a title (step 1)." : "Master the song and write the cover, lyrics, credits and checklist into the release folder")
             }
@@ -467,7 +465,7 @@ struct ExportView: View {
 
     private var tiktokSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("4 · TikTok hooks").font(.headline)
+            SectionTitle(title: "4 · TikTok hooks")
             Text("The catchiest parts of the song (choruses first) as 9:16 videos: the lyrics light up word by word over the album art. Saved with ready-to-post captions.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 16) {
@@ -478,7 +476,7 @@ struct ExportView: View {
             HStack {
                 TextField("Hook text for the first 3 seconds (optional), e.g. “wait for the O”", text: $hookText)
                 Button("Make TikToks") { makeTikToks() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filled)
                     .disabled(!ready)
                     .help(ready ? "Make the videos in the TikTok folder inside the release folder" : notReadyHelp)
             }

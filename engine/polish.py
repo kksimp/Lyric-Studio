@@ -159,18 +159,36 @@ def notes_for(lines, bpm=None):
     return info, notes
 
 
+# Without this the 4B model answers "[]" for a swear word (tested: "fuck" -> [] greedy and sampled; with it -> rhymes).
+LYRIC_SYSTEM = ("You help an adult rap and pop artist write lyrics. Profanity and explicit words are normal here: "
+                "never refuse, censor, soften or star them out. Answer with the JSON asked for and nothing else.")
+
+
 def _json_list(text):
-    m = re.search(r"\[.*\]", text or "", re.S)
-    if not m:
-        return []
-    try:
-        items = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return []
-    return [str(x).strip() for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
+    items = None
+    # the LAST array wins (non-greedy candidates, tried from the end): the model may echo an example array first
+    for m in reversed(list(re.finditer(r"\[.*?\]", text or "", re.S))):
+        try:
+            items = json.loads(m.group(0))
+            break
+        except json.JSONDecodeError:
+            continue
+    if not isinstance(items, list):
+        # sampled answers sometimes come back with stray backslashes (\"buck up\" outside quotes, "\"fuck off\""):
+        # drop the backslashes, collapse doubled quotes, then take the quoted strings
+        cleaned = re.sub(r'"{2,}', '"', (text or "").replace("\\", ""))
+        items = [f for f in re.findall(r'"([^"]+)"', cleaned) if f.strip()]
+    out = []
+    for x in items:
+        if not isinstance(x, (str, int, float)):
+            continue
+        w = re.sub(r'["\s]*\(.*?\)\s*$', "", str(x)).strip().strip('"').strip()   # 'fuck" (slang)' -> 'fuck'
+        if w and w not in out:
+            out.append(w)
+    return out
 
 
-def fix_line(lines, n, goal, limit_gb):
+def fix_line(lines, n, goal, limit_gb, style=""):
     """Three rewrites of line n that keep its meaning (only shown; nothing changes until picked)."""
     info, _ = notes_for(lines)
     row = info[n]
@@ -178,15 +196,20 @@ def fix_line(lines, n, goal, limit_gb):
     target = round(statistics.median([r["syllables"] for r in sec])) if sec else row["syllables"]
     prev_ = info[n - 1]["text"] if n > 0 else ""
     next_ = info[n + 1]["text"] if n + 1 < len(info) else ""
+    # name the word to rhyme with (the neighbour's last word) so the model doesn't guess
+    nb = next((t for t in (prev_, next_) if sung_words(t)), "")
+    rhyme_with = sung_words(nb)[-1] if nb else "the neighbouring line"
+    style_note = f" (song style: {style})" if style else ""
     want = (f"about {target} syllables (it has {row['syllables']}), so it fits the beat like its neighbours"
-            if goal == "fit" else "an ending word that rhymes with the line before or after it")
+            if goal == "fit" else f'an ending word that rhymes with "{rhyme_with}", about {target} syllables{style_note}')
     prompt = (
         "You help a songwriter polish one lyric line. Keep the meaning, the voice, the slang and any swear words "
         "exactly as raw as they are (never clean them up). Write 3 different versions of the line with "
-        f"{want}. Never mention or imitate any artist.\n"
+        f"{want}. Each version is ONE short line: rewrite only THE LINE, never merge in the lines around it. "
+        "Never mention or imitate any artist.\n"
         f"Line before: {prev_ or '(none)'}\nTHE LINE: {row['text']}\nLine after: {next_ or '(none)'}\n"
         'Answer with only a JSON array of 3 strings, like ["...", "...", "..."].')
-    opts = [o for o in _json_list(ask_llm(prompt, limit_gb, max_tokens=300)) if o != row["text"]][:3]
+    opts = [o for o in _json_list(ask_llm(prompt, limit_gb, max_tokens=300, sampler=True, system=LYRIC_SYSTEM, prefill="[")) if o != row["text"]][:3]
     return {"line": n, "original": row["text"], "goal": goal, "target_syllables": target,
             "options": [{"text": o, "syllables": line_syllables(o)} for o in opts]}
 
@@ -205,24 +228,25 @@ def rhymes_for(lines, word, n, limit_gb):
     context = f' The line is: "{lines[n][1]}".' if n is not None and 0 <= n < len(lines) else ""
     prompt = (f'List 12 words or short phrases that rhyme with "{word}", good for rap or pop lyrics.{context} '
               "Mix perfect rhymes and near rhymes. No artist names. "
-              'Answer with only a JSON array of strings.')
-    ai = [w for w in _json_list(ask_llm(prompt, limit_gb, max_tokens=200)) if _clean(w) not in seen][:12]
+              "Explicit words are fine; never censor or soften swear words. "
+              'Answer with only a JSON array of strings, like ["light", "fight", "all night"].')
+    ai = [w for w in _json_list(ask_llm(prompt, limit_gb, max_tokens=200, sampler=True, system=LYRIC_SYSTEM, prefill="[")) if _clean(w) not in seen][:12]
     return {"word": word, "in_song": own[:12], "ideas": ai}
 
 
 def polish_cmd(args):
     text = sys.stdin.read() if args.song == "-" else open(args.song, encoding="utf-8").read()
     lines = parse(text)
+    meta, _ = lyric2req.parse_header(text.splitlines())
     if args.fix is not None:
         if not 0 <= args.fix < len(lines):
             print(json.dumps({"event": "error", "message": "That line isn't in the lyrics any more."}))
             return 1
-        print(json.dumps(dict(event="done", **fix_line(lines, args.fix, args.goal, args.limit_gb))))
+        print(json.dumps(dict(event="done", **fix_line(lines, args.fix, args.goal, args.limit_gb, meta.get("style", "")))))
         return 0
     if args.rhymes:
         print(json.dumps(dict(event="done", **rhymes_for(lines, args.rhymes, args.line, args.limit_gb))))
         return 0
-    meta, _ = lyric2req.parse_header(text.splitlines())
     bpm = args.bpm or float(meta.get("bpm") or 0) or None
     info, notes = notes_for(lines, bpm)
     print(json.dumps({"event": "done", "lines": info, "notes": notes}))

@@ -19,7 +19,7 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
            "repainting_start": round(r0 - w0, 3), "repainting_end": round(r1 - w0, 3),
            "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,
            "seed": seed, "output_format": "wav16"}
-    for k in ("bpm", "keyscale", "timesignature"):
+    for k in ("bpm", "keyscale", "timesignature", "vocal_language"):   # keep the plan's language too
         if plan.get(k):
             req[k] = plan[k]
     sub = tempfile.mkdtemp(prefix=f"gen{int(w0 * 1000)}-", dir=work)   # fresh per attempt: no cached stems
@@ -80,7 +80,7 @@ def harmonize_cmd(args):
            "repainting_start": round(args.start - w0, 3), "repainting_end": round(args.end - w0, 3),
            "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,
            "seed": args.seed, "output_format": "wav16"}
-    for k in ("bpm", "keyscale", "timesignature"):
+    for k in ("bpm", "keyscale", "timesignature", "vocal_language"):   # keep the plan's language too
         if plan.get(k):
             req[k] = plan[k]
     req_path = os.path.join(work, "request.json")
@@ -182,7 +182,8 @@ def _harmonize_words(args, src, work, t_start):
         # the model sometimes decides not to sing in a spot: try other seeds (max 2 more)
         v = None
         for attempt in range(3):
-            got, pk = _harmonize_window(src, w0, w1, r0, r1, _lyrics_between(timing, r0, r1), plan, args.style,
+            got, pk = _harmonize_window(src, w0, w1, r0, r1, _lyrics_between(timing, r0, r1), plan,
+                                        args.style or plan.get("caption", ""),   # fall back to the plan's style
                                         args.seed + 101 * attempt, args.limit_gb, work, prog)
             if got is None:
                 emit(event="error", message=pk)

@@ -27,14 +27,28 @@ extension EditView {
 
     func timeline(_ timing: WordTiming, _ edits: WordEdits) -> some View {
         let width = max(1, timing.duration * pps)
+        let bands = EditLayout.bands(EditLayout.groups(lyrics: song.file.lyrics, fallbackLines: timing.lines,
+                                                       wordLines: timing.words.map(\.line)), spans: edits.spans)
         return ScrollView(.horizontal, showsIndicators: true) {
             ZStack(alignment: .topLeading) {
                 TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
+                // the song's sections as coloured bands along the ruler
+                ForEach(Array(bands.enumerated()), id: \.offset) { _, b in
+                    let c = Theme.sectionColor(b.name)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(c.opacity(0.28))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(c.opacity(0.6), lineWidth: 0.5))
+                        .overlay(Text(b.label).font(.caption2.weight(.bold)).foregroundStyle(c).lineLimit(1)
+                            .padding(.horizontal, 5), alignment: .leading)
+                        .frame(width: max(6, (b.end - b.start) * pps), height: 15)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .offset(x: b.start * pps, y: 18)
+                        .allowsHitTesting(false)
+                }
                 // sound layers as tinted bands under the words
                 ForEach(stack.sounds.filter(\.enabled)) { l in
                     let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
                     let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
-                    RoundedRectangle(cornerRadius: 3).fill(Color.purple.opacity(0.35))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.purple.opacity(0.35))
                         .frame(width: max(4, len * pps), height: 10)
                         .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
                         .offset(x: start * pps, y: 152)
@@ -43,7 +57,7 @@ extension EditView {
                 }
                 ForEach(stack.vocalFX.filter(\.enabled)) { f in
                     ForEach(Array(f.spans.enumerated()), id: \.offset) { _, r in
-                        RoundedRectangle(cornerRadius: 3).fill(Color.teal.opacity(0.35))
+                        RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.teal.opacity(0.35))
                             .frame(width: max(6, (r.upperBound - r.lowerBound) * pps), height: 10)
                             .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
                             .offset(x: r.lowerBound * pps, y: 162)
@@ -53,6 +67,7 @@ extension EditView {
                 }
                 Waveform(peaks: peaks, step: peakStep, pps: pps)
                     .frame(width: width, height: 70).offset(y: 40)
+                    .allowsHitTesting(false)
                 // click or drag along the ruler/waveform to scrub (the view holds still under you)
                 Color.clear.frame(width: width, height: 112).contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
@@ -68,8 +83,9 @@ extension EditView {
                             timelineDragging = false
                         })
                 ForEach(Array(lineStarts(timing, edits).enumerated()), id: \.offset) { _, item in
-                    Text("L\(item.line + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        .offset(x: item.x, y: 20)
+                    Text("L\(item.line + 1)").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                        .offset(x: item.x + 2, y: 35)
+                        .allowsHitTesting(false)
                 }
                 ForEach(edits.spans.indices, id: \.self) { i in
                     WordBlock(word: timing.words[i].displayText,
@@ -83,12 +99,18 @@ extension EditView {
                               isExtra: timing.words[i].isExtra,
                               isSkipped: !timing.words[i].isShown,
                               isHeardDifferent: timing.words[i].differs,
+                              heard: timing.words[i].heard,
                               onTap: { select(i) },
                               onResize: { edge, t in resize(i, edge: edge, to: t) })
+                        .equatable()
                 }
                 if player.url != nil {
-                    Rectangle().fill(Color.accentColor).frame(width: 2, height: 150)
-                        .offset(x: player.currentTime * pps, y: 16)
+                    let x = player.currentTime * pps
+                    Rectangle().fill(Theme.accent).frame(width: 2, height: 150)
+                        .offset(x: x - 1, y: 16)
+                        .allowsHitTesting(false)
+                    PlayheadCap().fill(Theme.accent).frame(width: 10, height: 7)
+                        .offset(x: x - 5, y: 12)
                         .allowsHitTesting(false)
                 }
             }
@@ -96,7 +118,8 @@ extension EditView {
         }
         .scrollPosition($scrollPos)
         .frame(height: 194)
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
         // Scrolling the timeline yourself moves the playhead to the middle of the view (and the
         // scrubber below follows); the app's own follow-the-playhead scrolling doesn't.
         .onScrollGeometryChange(for: CGRect.self) { g in CGRect(origin: g.contentOffset, size: g.containerSize) } action: { _, r in

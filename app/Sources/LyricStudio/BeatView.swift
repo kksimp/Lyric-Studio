@@ -23,103 +23,20 @@ struct BeatView: View {
     static let defaultStyle = "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Style").font(.headline)
-                Text("Describe the sound in your own words: genre, instruments, mood, tempo.")
-                    .font(.callout).foregroundStyle(.secondary)
-                TextEditor(text: $song.file.style)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(height: 70)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
-                tasteRow
-                ReferenceRow(song: song)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    styleCard
+                    SongSettingsCard(song: song)
+                    ReferenceRow(song: song).card()
+                    renderSection
+                    takesSection
+                }
+                .padding(20)
             }
-
-            HStack(spacing: 12) {
-                ForEach(RenderMode.allCases) { mode in
-                    Button { start(mode) } label: {
-                        VStack(spacing: 2) {
-                            Text(mode.title).font(.headline)
-                            Text(mode.detail).font(.caption)
-                        }
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(mode == .final ? .accentColor : .gray)
-                    .disabled(job?.isRunning == true || !Engine.isInstalled)
-                }
-                Menu {
-                    Button("Queue a Final") { queue.add(song, mode: .final) }
-                    Button("Queue 3 Finals (pick the best)") { queue.add(song, mode: .final, count: 3) }
-                    Button("Queue a Draft") { queue.add(song, mode: .draft) }
-                    Divider()
-                    Button("Open the queue…") { showQueue = true }
-                } label: {
-                    VStack(spacing: 2) {
-                        Text("Queue").font(.headline)
-                        Text(queue.waiting.isEmpty ? "Render later, e.g. tonight" : "\(queue.waiting.count) waiting").font(.caption)
-                    }
-                }
-                .menuStyle(.button)
-                .fixedSize()
-                .disabled(!Engine.isInstalled)
-                .help("Line up renders to run one after another (overnight is fine); you get a notification when they're done")
-            }
-            if !Engine.isInstalled {
-                Label("The music engine isn't set up at \(Engine.folder.path). See engine/README.md, or change the folder in Settings.",
-                      systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(.orange)
-            }
-
-            if let job { JobView(job: job, tryDraft: { start(.draft) }) }
-
-            Divider()
-            Text("Takes").font(.headline)
-            if renders.isEmpty {
-                Text("Nothing yet. Start with a Draft to hear how it's shaping up.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                List(renders, id: \.self) { url in
-                    RenderRow(url: url, player: player, addSound: { soundTake = url },
-                              editWords: { player.stop(); taste.record(.edited, take: url, song: song); onEdit(url) },
-                              exportTake: { taste.record(.released, take: url, song: song); exportTake = url },
-                              voiceTake: { player.stop(); voiceTake = url },
-                              rating: taste.rating(of: url),
-                              rate: { r in taste.record(taste.rating(of: url) == r ? .cleared : r, take: url, song: song) })
-                        .contextMenu {
-                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                            Divider()
-                            Button("Move Take to Trash…", role: .destructive) { takeToTrash = url }
-                        }
-                }
-                .listStyle(.inset)
-                if player.url != nil {
-                    NowPlayingBar(player: player).padding(.top, 14)
-                }
-            }
-            Spacer(minLength: 0)
-            HStack {
-                Button(action: onBack) { Label("Back to lyrics", systemImage: "arrow.left") }
-                Spacer()
-                if !song.file.sections.isEmpty {
-                    Text(song.file.sections.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Button {
-                    let target = player.url ?? renders.first   // read before stop() clears it
-                    player.stop()
-                    onEdit(target)
-                } label: {
-                    Label("Next: edit mix", systemImage: "arrow.right")
-                }
-                .disabled(renders.isEmpty)
-                .help("Open the take that's loaded in the player, or the newest one")
-            }
+            if player.url != nil { NowPlayingBar(player: player).padding(.horizontal, 20).padding(.top, 8) }
+            footer.padding(.horizontal, 20).padding(.vertical, 12)
         }
-        .padding(20)
         .onAppear {
             if song.file.style.isEmpty { song.file.style = Self.defaultStyle }
             loadRenders()
@@ -154,12 +71,113 @@ struct BeatView: View {
         }
     }
 
+    private var styleCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(title: "Style", subtitle: "Describe the sound in your own words: genre, instruments, mood, tempo.")
+            TextEditor(text: $song.file.style)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(height: 70)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+            StyleChipsRow(song: song)
+            tasteRow
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private var renderSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionTitle(title: "Make a beat")
+                Spacer()
+                Menu {
+                    Button("Queue a Final") { queue.add(song, mode: .final) }
+                    Button("Queue 3 Finals (pick the best)") { queue.add(song, mode: .final, count: 3) }
+                    Button("Queue a Draft") { queue.add(song, mode: .draft) }
+                    Divider()
+                    Button("Open the queue…") { showQueue = true }
+                } label: {
+                    Label(queue.waiting.isEmpty ? "Queue" : "Queue (\(queue.waiting.count) waiting)", systemImage: "list.bullet.rectangle")
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .disabled(!Engine.isInstalled)
+                .help("Line up renders to run one after another (overnight is fine); you get a notification when they're done")
+            }
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(RenderMode.allCases) { mode in
+                    ModeCard(mode: mode, job: job?.mode == mode ? job : nil, busy: job?.isRunning == true,
+                             enabled: Engine.isInstalled,
+                             render: { start(mode) }, queue: { queue.add(song, mode: mode) },
+                             tryDraft: { start(.draft) })
+                }
+            }
+            if !Engine.isInstalled {
+                Label("The music engine isn't set up at \(Engine.folder.path). See engine/README.md, or change the folder in Settings.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var takesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionTitle(title: "Takes")
+                if !renders.isEmpty { Badge(text: "\(renders.count)") }
+            }
+            if renders.isEmpty {
+                Text("Nothing yet. Start with a Draft to hear how it's shaping up.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).card()
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(renders, id: \.self) { url in
+                        TakeRowView(url: url, player: player, addSound: { soundTake = url },
+                                    editWords: { player.stop(); taste.record(.edited, take: url, song: song); onEdit(url) },
+                                    exportTake: { taste.record(.released, take: url, song: song); exportTake = url },
+                                    voiceTake: { player.stop(); voiceTake = url },
+                                    trash: { takeToTrash = url },
+                                    rating: taste.rating(of: url),
+                                    rate: { r in taste.record(taste.rating(of: url) == r ? .cleared : r, take: url, song: song) })
+                            .contextMenu {
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                Divider()
+                                Button("Move Take to Trash…", role: .destructive) { takeToTrash = url }
+                            }
+                    }
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Button(action: onBack) { Label("Back to lyrics", systemImage: "arrow.left") }
+            Spacer()
+            if !song.file.sections.isEmpty {
+                Text(song.file.sections.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Button {
+                let target = player.url ?? renders.first   // read before stop() clears it
+                player.stop()
+                onEdit(target)
+            } label: {
+                Label("Next: edit mix", systemImage: "arrow.right")
+            }
+            .disabled(renders.isEmpty)
+            .help("Open the take that's loaded in the player, or the newest one")
+        }
+    }
+
     /// Style phrases you liked before that aren't in the style box yet: tap one to add it.
     @ViewBuilder private var tasteRow: some View {
         let profile = taste.profile
         let ideas = TasteStore.suggestions(profile, for: song.file.style)
         if !ideas.isEmpty || profile.bpm != nil {
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
                 Text("Your taste:").font(.caption).foregroundStyle(.secondary)
                 ForEach(ideas, id: \.self) { p in
                     Button("+ \(p)") { song.file.addStyle([p]) }.buttonStyle(.bordered).controlSize(.small)
@@ -167,7 +185,6 @@ struct BeatView: View {
                 if let bpm = profile.bpm {
                     Text("you tend to keep songs around \(bpm) BPM").font(.caption).foregroundStyle(.tertiary)
                 }
-                Spacer(minLength: 0)
             }
             .help("Learned from your thumbs up and down, the takes you edit and release, and the ones you delete")
         }
@@ -205,116 +222,8 @@ struct BeatView: View {
         func made(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
         renders = byName.values.compactMap { group in group.first { $0.pathExtension == "mp3" } ?? group.first }
             .sorted { made($0) > made($1) }
+        library.refreshInfo(for: song)   // sidebar and header take counts follow right away
     }
-}
-
-private struct JobView: View {
-    let job: RenderJob
-    var tryDraft: (() -> Void)?
-    @State private var showDetail = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("\(job.mode.title) render").font(.subheadline.weight(.semibold))
-                if let p = job.planSummary { Text(p).font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                if job.isRunning {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(elapsed).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Button("Cancel") { job.cancel() }.controlSize(.small)
-                        .help("Stop this render. Nothing is kept from it.")
-                }
-            }
-            if let error = job.error {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                if job.errorKind != "cancelled" {
-                    HStack {
-                        if job.canTryDraft, let tryDraft {
-                            Button("Try a Draft instead", action: tryDraft).buttonStyle(.borderedProminent)
-                        }
-                        if !job.errorDetail.isEmpty {
-                            Button(showDetail ? "Hide details" : "What happened?") { showDetail.toggle() }.buttonStyle(.link)
-                        }
-                        if let log = job.logPath {
-                            Button("Show the log") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: log)]) }
-                                .buttonStyle(.link)
-                        }
-                    }
-                    .controlSize(.small)
-                    if showDetail {
-                        Text(job.errorDetail.joined(separator: "\n"))
-                            .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(6).background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-                    }
-                }
-            } else {
-                ProgressView(value: job.overall)
-                Text(job.message).font(.caption).foregroundStyle(.secondary)
-                if job.isRunning {
-                    TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        let quiet = Int(ctx.date.timeIntervalSince(job.lastActivity) / 60)
-                        if quiet >= 5 {
-                            Text("No word from the engine for \(quiet) min. It may still be working (the audio step is quiet); Cancel if it seems stuck.")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
-            }
-            if !job.retryNotes.isEmpty && job.error == nil {
-                Label(job.isRunning ? job.retryNotes.last! : "Ran out of memory once, so it used " + job.retryNotes.joined(separator: " and ") + ".",
-                      systemImage: "memorychip").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(12)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var elapsed: String {
-        let s = Int(Date().timeIntervalSince(job.started))
-        return String(format: "%d:%02d", s / 60, s % 60)
-    }
-}
-
-private struct RenderRow: View {
-    let url: URL
-    let player: Player
-    var addSound: () -> Void
-    var editWords: () -> Void
-    var exportTake: () -> Void
-    var voiceTake: () -> Void = {}
-    var rating: TasteEvent.Signal?
-    var rate: (TasteEvent.Signal) -> Void = { _ in }
-
-    var body: some View {
-        HStack {
-            Button { player.toggle(url) } label: {
-                Image(systemName: player.playing == url ? "pause.circle.fill" : "play.circle.fill").font(.title2)
-                    .foregroundStyle(player.url == url ? Color.accentColor : Color.primary)
-            }
-            .buttonStyle(.borderless)
-            Text(url.deletingPathExtension().lastPathComponent)
-            Spacer()
-            Button { rate(.liked) } label: { Image(systemName: rating == .liked ? "hand.thumbsup.fill" : "hand.thumbsup") }
-                .buttonStyle(.borderless).help("I like this one (teaches your taste)")
-            Button { rate(.disliked) } label: { Image(systemName: rating == .disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
-                .buttonStyle(.borderless).help("Not for me (teaches your taste)")
-            Button("Edit mix…", action: editWords).controlSize(.small)
-                .help("Word timeline and layers: stretch words, add and switch sounds, bake")
-            Button("Add sound…", action: addSound).controlSize(.small)
-                .help("Drop in a bass drop, impact or riser, tune it, then let the AI blend it")
-            Button("My voice…", action: voiceTake).controlSize(.small)
-                .help("Sing this take in your own voice (record yourself talking first)")
-            Button("Export & release…", action: exportTake).controlSize(.small)
-                .help("Streaming-ready WAV, a release folder for Amuse, album art and TikTok hooks")
-            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
-                .buttonStyle(.borderless).help("Show in Finder")
-        }
-    }
-
 }
 
 /// Plays one take at a time, at 0.25x to 2x speed (pitch kept). Pausing keeps the position;
@@ -439,47 +348,73 @@ final class Player {
     }
 }
 
-/// Transport for the loaded take: play/pause, ±10 s, and a scrubber you can drag.
+/// Transport for the loaded take: play/pause, ±10 s, a scrubbable waveform and the speed.
+/// Space plays or pauses unless a text field is being edited.
 struct NowPlayingBar: View {
     let player: Player
+    private let store = TakeMetaStore.shared
+
+    /// A text field is being edited: Space belongs to it.
+    static var typingInTextField: Bool { NSApp.keyWindow?.firstResponder is NSText }
 
     var body: some View {
-        @Bindable var player = player
-        HStack(spacing: 10) {
-            Button { player.skip(-10) } label: { Image(systemName: "gobackward.10") }
-                .buttonStyle(.borderless).help("Back 10 seconds")
-            Button { player.isPlaying ? player.pause() : player.resume() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
-            }
-            .buttonStyle(.borderless).help(player.isPlaying ? "Pause" : "Play")
-            Button { player.skip(10) } label: { Image(systemName: "goforward.10") }
-                .buttonStyle(.borderless).help("Forward 10 seconds")
-            Text(Self.time(player.currentTime)).monospacedDigit().font(.caption).frame(width: 42, alignment: .trailing)
-            Slider(value: $player.currentTime, in: 0...max(player.duration, 0.1)) { editing in
-                player.isScrubbing = editing
-                if !editing { player.seek(to: player.currentTime) }
-            }
-            Text(Self.time(player.duration)).monospacedDigit().font(.caption).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
-            Menu {
-                ForEach(Player.speeds, id: \.self) { r in
-                    Button { player.rate = r } label: {
-                        if r == player.rate { Label(Self.speed(r), systemImage: "checkmark") } else { Text(Self.speed(r)) }
-                    }
-                }
-            } label: {
-                Text(Self.speed(player.rate)).monospacedDigit().font(.caption)
-            }
-            .menuStyle(.borderlessButton).fixedSize().help("Playback speed (pitch stays the same)")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(alignment: .topLeading) {
+        let peaks = player.url.flatMap { store.meta(for: $0)?.peaks } ?? []
+        VStack(alignment: .leading, spacing: 4) {
             if let url = player.url {
                 Text(url.deletingPathExtension().lastPathComponent)
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    .padding(.horizontal, 12).offset(y: -14)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            HStack(spacing: 10) {
+                Button { player.skip(-10) } label: { Image(systemName: "gobackward.10") }
+                    .buttonStyle(.borderless).help("Back 10 seconds")
+                Button { toggle() } label: {
+                    Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 30))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.borderless).help(player.isPlaying ? "Pause (Space)" : "Play (Space)")
+                Button { player.skip(10) } label: { Image(systemName: "goforward.10") }
+                    .buttonStyle(.borderless).help("Forward 10 seconds")
+                Text(clockString(player.currentTime)).monospacedDigit().font(.caption).frame(width: 40, alignment: .trailing)
+                GeometryReader { geo in
+                    WaveformView(peaks: peaks, progress: player.duration > 0 ? player.currentTime / player.duration : 0)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .onChanged { g in
+                                player.isScrubbing = true
+                                player.currentTime = fraction(g.location.x, geo.size.width) * player.duration
+                            }
+                            .onEnded { g in
+                                player.currentTime = fraction(g.location.x, geo.size.width) * player.duration
+                                player.isScrubbing = false
+                                player.seek(to: player.currentTime)
+                            })
+                }
+                .frame(height: 36)
+                .help("Click or drag to jump to a spot")
+                Text(clockString(player.duration)).monospacedDigit().font(.caption).foregroundStyle(.secondary).frame(width: 40, alignment: .leading)
+                Menu {
+                    ForEach(Player.speeds, id: \.self) { r in
+                        Button { player.rate = r } label: {
+                            if r == player.rate { Label(Self.speed(r), systemImage: "checkmark") } else { Text(Self.speed(r)) }
+                        }
+                    }
+                } label: {
+                    Text(Self.speed(player.rate)).monospacedDigit().font(.caption)
+                }
+                .menuStyle(.borderlessButton).fixedSize().help("Playback speed (pitch stays the same)")
+                Button("") { if !Self.typingInTextField { toggle() } }
+                    .keyboardShortcut(.space, modifiers: []).frame(width: 0).opacity(0).accessibilityHidden(true)
             }
         }
+        .card(padding: 10)
+        .task(id: player.url) { if let u = player.url { await store.load(u) } }
+    }
+
+    private func toggle() { player.isPlaying ? player.pause() : player.resume() }
+
+    private func fraction(_ x: CGFloat, _ width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return Double(min(max(0, x / width), 1))
     }
 
     static func speed(_ r: Float) -> String {

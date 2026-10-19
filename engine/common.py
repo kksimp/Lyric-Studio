@@ -64,18 +64,51 @@ def run_lighter(g, make_cmd, on_line, log=None, env=None, on_retry=None):
     return rc
 
 
-def ask_llm(prompt, limit_gb=7.0, max_tokens=900):
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def spell_number(s):
+    """'21' -> 'twenty one', '808' -> 'eight oh eight' (digit strings read out), '2' -> 'two'. For forced alignment."""
+    if not s.isdigit() or len(s) > 4:
+        return " ".join(_ONES[int(c)] for c in s if c.isdigit())   # long strings: digit by digit
+    if (len(s) == 3 and s[1] == "0" and s[2] != "0") or (len(s) > 1 and s[0] == "0"):
+        return " ".join("oh" if c == "0" else _ONES[int(c)] for c in s)   # 808, 007: read out
+    n = int(s)
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + (" " + _ONES[n % 10] if n % 10 else "")
+    if n < 1000:
+        return _ONES[n // 100] + " hundred" + (" " + spell_number(str(n % 100)) if n % 100 else "")
+    return _ONES[n // 1000] + " thousand" + (" " + spell_number(str(n % 1000)) if n % 1000 else "")
+
+
+ANS_MARK = "<<<ANS>>>"   # the child prints this before the answer: Guarded merges stderr, so warnings can precede it
+
+
+def ask_llm(prompt, limit_gb=7.0, max_tokens=900, sampler=False, system=None, prefill=None):
     """One answer from the local Qwen3.5 4B (~25 s, ~3 GB), in a memory-guarded child process.
+    sampler=True samples (temp 0.7, top_p 0.8, top_k 20, presence penalty 1.2) for varied options; default is greedy.
+    system: an optional system prompt (the 4B model soft-refuses swear words without one; polish sets it).
+    prefill: text the answer starts with, e.g. "[" for a JSON list: the model then continues the list instead of
+    writing a refusal paragraph (tested: rhymes for "shit" went from a refusal to a list).
     Returns the text, or None when the model isn't installed or the run failed."""
     if not os.path.isdir(LLM_DIR):
         return None
+    extra = ""
+    if sampler:
+        extra = ",sampler=make_sampler(temp=0.7,top_p=0.8,top_k=20),logits_processors=make_logits_processors(presence_penalty=1.2)"
     code = (
         "import sys\n"
         "from mlx_lm import load, generate\n"
+        "from mlx_lm.sample_utils import make_sampler, make_logits_processors\n"
         f"m,t=load({LLM_DIR!r})\n"
-        "msgs=[{'role':'user','content':sys.stdin.read()}]\n"
+        f"msgs=([{{'role':'system','content':{system!r}}}] if {system!r} else [])+[{{'role':'user','content':sys.stdin.read()}}]\n"
         "p=t.apply_chat_template(msgs,add_generation_prompt=True,tokenize=False,enable_thinking=False)\n"
-        f"print(generate(m,t,p,max_tokens={int(max_tokens)}))\n")
+        f"p=p+{(prefill or '')!r}\n"
+        f"print({ANS_MARK!r})\n"
+        f"print({(prefill or '')!r}+generate(m,t,p,max_tokens={int(max_tokens)}{extra}))\n")
     py = os.path.join(HERE, ".venv-llm", "bin", "python")
     g = Guarded(limit_gb)
     out_lines = []
@@ -84,7 +117,10 @@ def ask_llm(prompt, limit_gb=7.0, max_tokens=900):
     # stdin via shell redirect keeps Guarded's single pipe for output
     rc = g.run(["/bin/sh", "-c", f'"{py}" -c "$0" < "{f.name}"', code], out_lines.append)
     os.unlink(f.name)
-    return None if rc else "\n".join(out_lines)
+    if rc:
+        return None
+    text = "\n".join(out_lines)
+    return text.split(ANS_MARK, 1)[1].strip("\n") if ANS_MARK in text else text   # only what follows the marker
 
 
 def find_ffmpeg():

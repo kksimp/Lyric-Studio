@@ -10,7 +10,7 @@ struct HistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Version history").font(.headline)
+            SectionTitle(title: "Version history")
             Text("The app keeps a copy of this song as you work. Restoring one keeps today's version in this list too, so you can change your mind.")
                 .font(.caption).foregroundStyle(.secondary)
             if versions.isEmpty {
@@ -19,14 +19,18 @@ struct HistoryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(versions) { v in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(v.date.formatted(date: .abbreviated, time: .shortened))
-                            Text(summary(v)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(Self.relativeDate(v.date, now: Date())).font(.callout.weight(.semibold))
+                            Text(v.firstLine.isEmpty ? "No lyrics" : "“\(v.firstLine)”")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
+                        Badge(text: v.lineCount == 1 ? "1 line" : "\(v.lineCount) lines", color: v.lineCount == 0 ? .secondary : Theme.accent)
                         Button("Restore…") { pending = v }
                     }
+                    .padding(.vertical, 3)
+                    .help(v.date.formatted(date: .complete, time: .standard))
                 }
             }
             HStack {
@@ -61,9 +65,12 @@ struct HistoryView: View {
         }
     }
 
-    private func summary(_ v: SongBackup) -> String {
-        let lines = v.lineCount == 0 ? "No lyrics" : "\(v.lineCount) lines"
-        return v.firstLine.isEmpty ? lines : "\(lines) · “\(v.firstLine)”"
+    /// "Yesterday, 9:12 PM", "Today, 3:05 PM", or "Oct 3, 9:12 PM" for older copies.
+    static func relativeDate(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
+        if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: y) { return "Yesterday, \(time)" }
+        return date.formatted(.dateTime.month(.abbreviated).day()) + ", " + time
     }
 
     private func reload() { versions = library.backups(for: song).list() }

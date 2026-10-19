@@ -219,7 +219,7 @@ struct VocalFXEditorView: View {
                                 Button("Make new ones") { generate() }.controlSize(.small)
                             } else {
                                 Button(fx.ranges == nil ? "Generate harmonies (about 1 min)" : "Generate backing vocals (a few min)") { generate() }
-                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                                    .buttonStyle(.filled).controlSize(.small)
                                 if fx.stemPath != nil { Text("Range changed: make them again").font(.caption).foregroundStyle(.orange) }
                             }
                             if let e = job?.error { Text(e).font(.caption).foregroundStyle(.red).lineLimit(2) }
@@ -261,7 +261,7 @@ struct VocalFXEditorView: View {
                 Button("Cancel") { dismiss() }
                 Spacer()
                 Button(layer == nil ? "Add as layer" : "Update layer") { onDone(fx); dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filled)
                     .disabled(fx.kind == .aiBackup && !fx.stemIsCurrent)
                     .help(fx.kind == .aiBackup && !fx.stemIsCurrent ? "Generate the harmonies first" : "")
             }

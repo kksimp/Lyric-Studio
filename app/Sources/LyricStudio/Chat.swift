@@ -142,30 +142,35 @@ struct ChatBar: View {
             if !chat.messages.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             ForEach(chat.messages) { m in
                                 HStack {
                                     if m.fromUser { Spacer(minLength: 60) }
                                     Text(m.text)
                                         .font(.callout)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(m.fromUser ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.15),
-                                                    in: RoundedRectangle(cornerRadius: 10))
+                                        .padding(.horizontal, 12).padding(.vertical, 7)
+                                        .background(m.fromUser ? Theme.accent.opacity(0.22) : Color.primary.opacity(0.07),
+                                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                         .textSelection(.enabled)
                                     if !m.fromUser { Spacer(minLength: 60) }
                                 }
                                 .id(m.id)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
-                    .frame(maxHeight: 130)
+                    .frame(maxHeight: 150)
                     .onChange(of: chat.messages) { _, m in if let last = m.last { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
             }
             if !chat.proposal.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
+                    SectionTitle(title: "Here's what I'll do")
                     ForEach(chat.proposal) { s in
                         Label(s.text, systemImage: "checkmark.circle").font(.callout)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     HStack {
                         Spacer()
@@ -175,15 +180,14 @@ struct ChatBar: View {
                             chat.proposal = []
                             perform(steps)
                         }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.filled).keyboardShortcut(.return, modifiers: .command)
                     }
                 }
-                .padding(10)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .card(padding: 10, emphasized: true)
             }
             if let undo, let last = chat.changes.last, !last.undone, chat.proposal.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles").foregroundStyle(.secondary).font(.caption)
+                    Image(systemName: "sparkles").foregroundStyle(Theme.accent).font(.caption)
                     Text("Last chat change: \(last.made.isEmpty ? "“\(last.request)”" : last.made.joined(separator: ", "))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
@@ -192,7 +196,7 @@ struct ChatBar: View {
                 }
             }
             HStack(spacing: 8) {
-                Image(systemName: "sparkles").foregroundStyle(.secondary)
+                Image(systemName: "sparkles").foregroundStyle(Theme.accent)
                 TextField("Tell me what to change… e.g. “add a bass drop at the start of chorus 2 and reverb on the hook”",
                           text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -203,13 +207,18 @@ struct ChatBar: View {
                     ProgressView().controlSize(.small)
                     Text("Thinking…").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                        .buttonStyle(.borderless).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    let empty = text.trimmingCharacters(in: .whitespaces).isEmpty
+                    Button(action: submit) {
+                        Image(systemName: "arrow.up.circle.fill").font(.title2)
+                            .foregroundStyle(empty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.accent))
+                    }
+                    .buttonStyle(.borderless).disabled(empty)
                 }
             }
-            .padding(10)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? Color.accentColor : Color.secondary.opacity(0.3)))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(focused ? Theme.accent : Color.primary.opacity(0.12), lineWidth: focused ? 1.5 : 1))
         }
     }
 

@@ -40,7 +40,10 @@ def llm_suggestions(lines, limit_gb):
         "You label song sections. Lines are numbered from 0. Group consecutive lines into sections "
         f"using only these names: {', '.join(SECTION_NAMES)} (verses may be numbered, e.g. 'Verse 2'). "
         "Repeated blocks are usually the Chorus or Hook. Do not change any words. "
-        'Answer with only a JSON array like [{"start":0,"end":3,"section":"Intro","reason":"short reason"}].\n\n'
+        'Cover every line exactly once, no gaps or overlaps, in order. '
+        'Answer with only a JSON array in exactly this shape (example for 8 lines):\n'
+        '[{"start":0,"end":3,"section":"Verse 1","reason":"story lines"},\n'
+        ' {"start":4,"end":7,"section":"Chorus","reason":"repeated hook"}]\n\n'
         + numbered)
     text = ask_llm(prompt, limit_gb, max_tokens=900)
     if text is None:

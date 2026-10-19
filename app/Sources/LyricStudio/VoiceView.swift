@@ -84,7 +84,7 @@ struct VoiceView: View {
                         Label(rec.isRecording ? "Stop" : "Record", systemImage: rec.isRecording ? "stop.circle.fill" : "record.circle")
                             .frame(width: 110)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filled)
                     .tint(rec.isRecording ? .red : .accentColor)
                     .keyboardShortcut(.space, modifiers: [])
                     Button { prompt = min(prompts.count - 1, prompt + 1) } label: { Image(systemName: "chevron.right") }
@@ -145,7 +145,7 @@ struct VoiceView: View {
                         .fixedSize()
                         Spacer()
                         Button("Make it") { convert(take) }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.filled)
                             .disabled(!ready || job?.isRunning == true)
                     }
                     Text("Makes a new take next to this one; the beat is untouched. Leave it running: about 7–10× the song's length.")

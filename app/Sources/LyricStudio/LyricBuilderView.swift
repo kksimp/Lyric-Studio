@@ -24,9 +24,7 @@ struct LyricBuilderView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Lyrics").font(.headline)
-                Text("Paste or type your lyrics. One line per line. Blank lines are fine.")
-                    .font(.callout).foregroundStyle(.secondary)
+                SectionTitle(title: "Lyrics", subtitle: "Paste or type your lyrics. One line per line. Blank lines are fine.")
                 LyricTextView(text: $song.file.lyrics)
                     .padding(4)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -34,10 +32,14 @@ struct LyricBuilderView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
                     .overlay(alignment: .topLeading) {
                         if song.file.lyrics.isEmpty {
-                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(.leading, 50).padding(.top, 12)
+                            Text("Paste lyrics here…").foregroundStyle(.tertiary).padding(.leading, 56).padding(.top, 12)
                                 .allowsHitTesting(false)
                         }
                     }
+                Text(song.file.stats.summary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .help("The length is a rough guess from the word count\(song.file.bpm.map { " and \(Int($0)) BPM" } ?? "").")
                 LyricChatBar(song: song)
             }
             .padding(20)
@@ -59,7 +61,7 @@ struct LyricBuilderView: View {
                     Label("Next: make the beat", systemImage: "arrow.right")
                         .frame(maxWidth: .infinity)
                 }
-                .controlSize(.large).buttonStyle(.borderedProminent)
+                .controlSize(.large).buttonStyle(.filled)
                 .disabled(song.file.lyricLines.isEmpty)
                 .help(song.file.lyricLines.isEmpty ? "Add some lyrics first" : "Go to the beat step")
             }
@@ -87,7 +89,7 @@ struct LyricBuilderView: View {
     /// The AI's section suggestions, tap to accept.
     @ViewBuilder private var sectionsPanel: some View {
         HStack {
-            Text("Suggestions").font(.headline)
+            SectionTitle(title: "Suggestions")
             Spacer()
             if aiThinking {
                 ProgressView().controlSize(.small)
@@ -121,20 +123,21 @@ struct LyricBuilderView: View {
         }
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(suggestions) { s in
-                    SuggestionCard(s: s) { accept(s) } dismiss: { suggestions.removeAll { $0 == s } }
+                ForEach(Array(suggestions.enumerated()), id: \.element.id) { i, s in
+                    SuggestionCard(s: s, isFirst: i == 0) { accept(s) } dismiss: { suggestions.removeAll { $0 == s } }
                 }
                 if suggestions.isEmpty && !aiThinking {
-                    Text(song.file.lyricLines.count < 4
-                         ? "Paste at least a few lines and I'll suggest where the verses and chorus go."
-                         : isFullyTagged ? "Every line already has a section." : "No suggestions right now.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                    SuggestionsEmptyState(
+                        text: song.file.lyricLines.count < 4
+                            ? "Paste your lyrics and I'll suggest where the chorus and verses are."
+                            : isFullyTagged ? "Every line already has a section." : "No suggestions right now.",
+                        systemImage: song.file.lyricLines.count < 4 ? "text.append" : "checkmark.seal")
                 }
             }
         }
         if suggestions.count > 1 {
             Button("Accept all \(suggestions.count)") { acceptAll() }
+                .buttonStyle(.bordered).controlSize(.large)
                 .frame(maxWidth: .infinity)
         }
     }
@@ -226,23 +229,59 @@ struct LyricBuilderView: View {
 
 private struct SuggestionCard: View {
     let s: SectionSuggestion
+    var isFirst = false
     var accept: () -> Void
     var dismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                Text(s.question).font(.callout.weight(.semibold))
-                Spacer()
+            HStack(alignment: .top, spacing: 6) {
+                Text(s.question).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Badge(text: s.section, color: Theme.sectionColor(s.section))
                 Button(action: dismiss) { Image(systemName: "xmark") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("Not now")
             }
             Text("“\(s.first_line)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if s.end > s.start {
+                Text("…").font(.caption).foregroundStyle(.tertiary)
+                Text("“\(s.last_line)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if !s.reason.isEmpty { Text(s.reason).font(.caption).foregroundStyle(.tertiary).lineLimit(2) }
-            Button("Accept", action: accept).buttonStyle(.bordered).controlSize(.small)
+            acceptButton
         }
-        .padding(10)
+        .card(padding: 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var acceptButton: some View {
+        let b = Button(action: accept) { Text("Accept").frame(minWidth: 56) }
+            .buttonStyle(.filled).controlSize(.small)
+        if isFirst {
+            // Return accepts the top card (a text editor that has focus keeps its own Return)
+            b.keyboardShortcut(.defaultAction).help("Add this section tag (Return)")
+        } else {
+            b.help("Add this section tag")
+        }
+    }
+}
+
+/// Shown when there is nothing to suggest: a soft gradient tile and one plain sentence.
+private struct SuggestionsEmptyState: View {
+    let text: String
+    let systemImage: String
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                LinearGradient(colors: [Theme.accent.opacity(0.85), .pink.opacity(0.7), .purple.opacity(0.7)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: systemImage).font(.system(size: 26, weight: .semibold)).foregroundStyle(.white.opacity(0.95))
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text(text).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 18).padding(.horizontal, 10)
     }
 }

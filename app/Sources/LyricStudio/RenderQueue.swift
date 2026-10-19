@@ -281,21 +281,28 @@ struct QueueView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Image(systemName: "list.bullet.rectangle").font(.title2).foregroundStyle(Theme.accent)
                 Text("Render queue").font(.title2.weight(.semibold))
+                if !queue.waiting.isEmpty { Badge(text: "\(queue.waiting.count) waiting", color: Theme.accent) }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("Queued renders run one after another, so you can line up Finals and sleep. The Mac stays awake "
                  + "while the queue runs (keep it plugged in with the lid open), and you get a notification when it's done.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .card()
             if queue.items.isEmpty {
                 ContentUnavailableView("Nothing queued", systemImage: "list.bullet.rectangle",
                                        description: Text("On the Beat step, use Queue to line up Draft or Final renders."))
             } else {
-                List(queue.items) { item in
-                    QueueRow(item: item, job: item.status == .running ? queue.current : nil)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(queue.items) { item in
+                            QueueRow(item: item, job: item.status == .running ? queue.current : nil)
+                                .card(padding: 10, emphasized: item.status == .running)
+                        }
+                    }
                 }
-                .listStyle(.inset)
             }
             Divider()
             controls
@@ -317,7 +324,7 @@ struct QueueView: View {
                 Text("Starts at \(at.formatted(date: .omitted, time: .shortened))").font(.callout)
                 Spacer()
                 Button("Don't start") { queue.cancelStart() }
-                Button("Start now") { queue.start() }.buttonStyle(.borderedProminent)
+                Button("Start now") { queue.start() }.buttonStyle(.filled)
             } else {
                 Button("Clear finished") { queue.clearFinished() }
                     .disabled(!queue.items.contains { $0.status != .waiting && $0.status != .running })
@@ -326,7 +333,7 @@ struct QueueView: View {
                 Button("Start at this time") { queue.start(at: nextOccurrence(of: when)) }
                     .disabled(queue.waiting.isEmpty)
                 Button("Start now") { queue.start() }
-                    .buttonStyle(.borderedProminent).disabled(queue.waiting.isEmpty)
+                    .buttonStyle(.filled).disabled(queue.waiting.isEmpty)
             }
         }
     }
@@ -346,9 +353,13 @@ private struct QueueRow: View {
         HStack(alignment: .top, spacing: 10) {
             icon.frame(width: 18).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(item.title) · \(item.renderMode.title)").font(.callout.weight(.medium))
+                HStack(spacing: 6) {
+                    Text(item.title).font(.callout.weight(.medium))
+                    Badge(text: item.renderMode.title, color: item.renderMode == .final ? Theme.accent : .gray)
+                    if item.status == .running { Badge(text: "Rendering", color: Theme.accent) }
+                }
                 if let job, item.status == .running {
-                    ProgressView(value: job.overall)
+                    ProgressView(value: job.overall).tint(Theme.accent)
                     Text(job.message).font(.caption).foregroundStyle(.secondary)
                 } else if let note = item.note {
                     Text(note).font(.caption).foregroundStyle(item.status == .failed ? Color.red : Color.secondary)
@@ -367,7 +378,7 @@ private struct QueueRow: View {
     @ViewBuilder private var icon: some View {
         switch item.status {
         case .waiting: Image(systemName: "clock").foregroundStyle(.secondary)
-        case .running: Image(systemName: "waveform").foregroundStyle(Color.accentColor)
+        case .running: Image(systemName: "waveform").foregroundStyle(Theme.accent)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         case .cancelled: Image(systemName: "xmark.circle").foregroundStyle(.secondary)

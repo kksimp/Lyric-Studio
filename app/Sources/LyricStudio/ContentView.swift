@@ -5,19 +5,32 @@ struct ContentView: View {
     @State private var showVoice = false
     @State private var showQueue = false
     @State private var showDisk = false
+    @State private var query = ""
+
+    private func matches(_ song: Song) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty { return true }
+        return song.file.title.localizedCaseInsensitiveContains(q) || song.file.text.localizedCaseInsensitiveContains(q)
+    }
+
+    @ViewBuilder private func group(_ title: String, _ status: LyricFile.Status) -> some View {
+        let all = library.songs(with: status).filter(matches)
+        if !all.isEmpty || query.isEmpty {
+            Section("\(title) · \(all.count)") {
+                ForEach(all) { SongRow(song: $0) }
+            }
+        }
+    }
 
     var body: some View {
         @Bindable var library = library
         NavigationSplitView {
             List(selection: $library.selection) {
-                Section("In progress") {
-                    ForEach(library.songs(with: .inProgress)) { SongRow(song: $0) }
-                }
-                Section("Released") {
-                    ForEach(library.songs(with: .released)) { SongRow(song: $0) }
-                }
+                group("In progress", .inProgress)
+                group("Released", .released)
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            .searchable(text: $query, placement: .sidebar, prompt: "Search titles and lyrics")
+            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showDisk) { DiskView() }
@@ -44,21 +57,23 @@ struct ContentView: View {
             }
             .overlay {
                 if library.songs.isEmpty {
-                    ContentUnavailableView {
-                        Label("No songs yet", systemImage: "music.note.list")
-                    } actions: {
-                        Button("New Song") { library.newSong() }
-                    }
+                    Text("No songs yet").font(.callout).foregroundStyle(.secondary)
+                } else if !query.isEmpty && !library.songs.contains(where: matches) {
+                    ContentUnavailableView.search(text: query)
                 }
             }
         } detail: {
             if let song = library.selectedSong {
                 SongView(song: song).id(song.id)
+            } else if library.songs.isEmpty {
+                EmptyHero(title: "Write your first song", hint: "Start with the words. Lyric Studio turns them into a beat, then lets you polish it.",
+                          buttonTitle: "New Song") { library.newSong() }
             } else {
-                ContentUnavailableView("Pick a song", systemImage: "music.mic",
-                                       description: Text("Or make a new one with the + button."))
+                EmptyHero(title: "Pick a song", hint: "Choose one from the list, or start a fresh one.",
+                          buttonTitle: "New Song") { library.newSong() }
             }
         }
+        .tint(Theme.accent)
         .alert("Something went wrong",
                isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
             Button("OK") { library.lastError = nil }
@@ -68,18 +83,33 @@ struct ContentView: View {
     }
 }
 
+private func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+
+/// "80 lines · 7 sections · 2 takes"
+private func summary(_ song: Song, takes: Int) -> String {
+    let lines = song.file.lyricLines.count
+    if lines == 0 && takes == 0 { return "No lyrics yet" }
+    var parts = [lines == 0 ? "No lyrics yet" : plural(lines, "line")]
+    if !song.file.sections.isEmpty { parts.append(plural(song.file.sections.count, "section")) }
+    if takes > 0 { parts.append(plural(takes, "take")) }
+    return parts.joined(separator: " · ")
+}
+
 private struct SongRow: View {
     @Environment(Library.self) private var library
     let song: Song
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(song.file.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : song.file.title).lineLimit(1)
-            let lines = song.file.lyricLines.count
-            Text((lines == 0 ? "No lyrics yet" : "\(lines) lines" + (song.file.sections.isEmpty ? "" : " · \(song.file.sections.count) sections"))
-                 + (library.isExternal(song) ? " · outside library" : ""))
-                .font(.caption).foregroundStyle(.secondary)
-                .help(song.url.path)
+        let _ = library.infoRevision   // redraw when takes / cover are refreshed
+        let info = library.info(for: song)
+        HStack(spacing: 10) {
+            CoverThumb(title: song.file.title, image: info.cover, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.file.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : song.file.title).lineLimit(1)
+                Text(summary(song, takes: info.takes) + (library.isExternal(song) ? " · outside library" : ""))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .help(song.url.path)
+            }
         }
         .tag(song.id)
         .contextMenu {
@@ -107,21 +137,30 @@ struct SongView: View {
     @Bindable var song: Song
     // `open -a "Lyric Studio" --args -startStep beat` opens songs on the beat step (for testing).
     @State private var step: Step = ["beat": .beat, "edit": .edit][UserDefaults.standard.string(forKey: "startStep") ?? ""] ?? .lyrics
-    @State private var editTake: URL?
+    // `--args -startStep edit -editTake /path/take.mp3` opens that take on the Edit step (for testing).
+    @State private var editTake: URL? = UserDefaults.standard.string(forKey: "editTake").map { URL(fileURLWithPath: $0) }
     @State private var showHistory = false
 
     var body: some View {
+        let _ = library.infoRevision
+        let info = library.info(for: song)
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                TextField("Song title", text: $song.file.title)
-                    .textFieldStyle(.plain)
-                    .font(.title2.weight(.semibold))
-                    .help("Rename the song (the file keeps its name)")
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Song title", text: $song.file.title)
+                        .textFieldStyle(.plain)
+                        .font(.title.weight(.semibold))
+                        .help("Rename the song (the file keeps its name)")
+                    TimelineView(.everyMinute) { _ in
+                        Text(subtitle(info)).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 Button { showHistory = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                     .buttonStyle(.borderless)
                     .help("Earlier versions of this song, with Restore")
-                StepIndicator(step: step, canSkip: !song.file.lyricLines.isEmpty) { step = $0 }
+                StepIndicator(step: step, lyricsDone: hasLyrics, beatDone: info.takes > 0,
+                              canBeat: hasLyrics || step != .lyrics, canEdit: info.newestTake != nil || step == .edit) { go($0) }
             }
             .padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
@@ -136,7 +175,37 @@ struct SongView: View {
         }
         .sheet(isPresented: $showHistory) { HistoryView(song: song) }
         .onChange(of: song.file) { _, _ in scheduleSave() }
+        .onChange(of: step) { _, _ in library.refreshInfo(for: song) }
+        .onChange(of: Navigation.shared.nonce) { _, _ in
+            if let s = Step(rawValue: Navigation.shared.requested) { go(s) }
+        }
+        .onAppear { library.refreshInfo(for: song) }
         .onDisappear { saveTask?.cancel(); library.save(song) }
+    }
+
+    private var hasLyrics: Bool { !song.file.lyricLines.isEmpty }
+
+    private func subtitle(_ info: SongInfo) -> String {
+        let lines = song.file.lyricLines.count
+        var parts = [plural(song.file.sections.count, "section"), plural(lines, "line"), plural(info.takes, "take")]
+        if let d = info.modified {
+            let f = RelativeDateTimeFormatter()
+            f.unitsStyle = .full
+            parts.append("last saved " + f.localizedString(for: d, relativeTo: Date()))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Move to a step if it makes sense right now (beat needs lyrics, edit needs a take).
+    private func go(_ target: Step) {
+        switch target {
+        case .lyrics: step = .lyrics
+        case .beat: if hasLyrics { step = .beat }
+        case .edit:
+            if step == .edit { return }
+            let newest = library.info(for: song).newestTake
+            if let newest { editTake = newest; step = .edit }
+        }
     }
 
     @State private var saveTask: Task<Void, Never>?
@@ -151,25 +220,41 @@ struct SongView: View {
 
 private struct StepIndicator: View {
     let step: SongView.Step
-    /// Beat is reachable once there are lyrics. Edit needs a take, so it is reached from the beat step.
-    let canSkip: Bool
+    let lyricsDone: Bool
+    let beatDone: Bool
+    let canBeat: Bool
+    let canEdit: Bool
     var go: (SongView.Step) -> Void
+
     var body: some View {
-        HStack(spacing: 6) {
-            Button { go(.lyrics) } label: { label("1  Lyrics", active: step == .lyrics) }
-                .buttonStyle(.plain).help("Back to the lyrics")
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            Button { go(.beat) } label: { label("2  Beat", active: step == .beat) }
-                .buttonStyle(.plain).disabled(!canSkip && step == .lyrics)
-                .help(canSkip || step != .lyrics ? "Go to the beat step" : "Add some lyrics first")
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            label("3  Edit", active: step == .edit)
+        HStack(spacing: 2) {
+            segment(.lyrics, "Lyrics", 1, done: lyricsDone, enabled: true, help: "Back to the lyrics (⌘1)")
+            segment(.beat, "Beat", 2, done: beatDone, enabled: canBeat,
+                    help: canBeat ? "Go to the beat step (⌘2)" : "Add some lyrics first")
+            segment(.edit, "Edit", 3, done: false, enabled: canEdit,
+                    help: canEdit ? "Edit the newest take (⌘3)" : "Make a take on the beat step first")
         }
+        .padding(3)
+        .background(.quaternary.opacity(0.5), in: Capsule())
     }
-    private func label(_ s: String, active: Bool) -> some View {
-        Text(s).font(.callout.weight(active ? .semibold : .regular))
-            .foregroundStyle(active ? Color.primary : Color.secondary)
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
+
+    private func segment(_ s: SongView.Step, _ name: String, _ n: Int, done: Bool, enabled: Bool, help: String) -> some View {
+        let active = step == s
+        return Button { go(s) } label: {
+            HStack(spacing: 5) {
+                if done && !active { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
+                else { Text("\(n)").font(.caption.weight(.bold)) }
+                Text(name)
+            }
+            .font(.callout.weight(active ? .semibold : .regular))
+            .foregroundStyle(active ? Color.black.opacity(0.85) : (done ? Color.primary : Color.secondary))
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(active ? Theme.accent : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled || active ? 1 : 0.45)
+        .help(help)
     }
 }

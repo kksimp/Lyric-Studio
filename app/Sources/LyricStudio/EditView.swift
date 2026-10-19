@@ -57,14 +57,14 @@ struct EditView: View {
                     KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.currentTime,
                                 current: currentWord, selected: selected)
                     timeline(timing, edits)
-                    NowPlayingBar(player: player)
-                    wordControls(edits)
+                    controlsCard(edits)
+                    lyricSheet(timing, edits)
                 } else {
                     emptyState
                     if player.url != nil { NowPlayingBar(player: player) }
+                    mixControls.card()
+                    Spacer(minLength: 0)
                 }
-                mixControls
-                Spacer(minLength: 0)
                 ChatBar(chat: chat, send: sendChat, perform: applyChat, undo: undoChat)
                 HStack {
                     Button(action: onBack) { Label("Back to beat", systemImage: "arrow.left") }
@@ -130,9 +130,24 @@ struct EditView: View {
 
     // MARK: Header / empty
 
+    /// Every lyric line under its section; the sung line is lit and followed. Click a line to jump to it.
+    func lyricSheet(_ timing: WordTiming, _ edits: WordEdits) -> some View {
+        let spans = activeSpans
+        let wordLines = timing.words.map(\.line)
+        let pos = player.url == nil ? nil : EditLayout.position(at: player.currentTime, starts: spans.map(\.start), wordLines: wordLines)
+        return LyricSheet(lyrics: song.file.lyrics, timing: timing, spans: spans, hasPlayer: player.url != nil,
+                          position: pos, active: currentWord, selected: selected,
+                          onSelectLine: { line in
+                              let l = EditLayout.Line(id: line, text: "", words: timing.words.indices.filter { timing.words[$0].line == line })
+                              if let w = EditLayout.firstWord(of: l, shown: { timing.words[$0].isShown }) { select(w) }
+                          })
+            .equatable()
+            .frame(minHeight: 140, maxHeight: .infinity)
+    }
+
     var header: some View {
         HStack {
-            Text("Take").font(.headline)
+            Label("Take", systemImage: "waveform").font(.headline)
             Picker("", selection: $take) {
                 ForEach(renders, id: \.self) { Text($0.deletingPathExtension().lastPathComponent).tag(Optional($0)) }
             }
@@ -149,29 +164,42 @@ struct EditView: View {
     }
 
     var emptyState: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 10) {
             if take == nil {
-                Text("Make a take on the Beat step first, then come back to edit it.")
-                    .foregroundStyle(.secondary)
+                emptyTile("music.note.list", "Make a take on the Beat step first, then come back to edit it.")
             } else if song.file.lyricLines.isEmpty {
-                Text("This song has no lyrics yet. Add some on the Lyrics step so I can line the words up.")
-                    .foregroundStyle(.secondary)
+                emptyTile("text.alignleft", "This song has no lyrics yet. Add some on the Lyrics step so I can line the words up.")
             } else if let job, job.isRunning, job.mode == .draft, busy == "words" {
-                Text("Finding when each word is sung…").font(.headline)
-                ProgressView(value: job.overall)
-                Text(job.message).font(.caption).foregroundStyle(.secondary)
-                Text("First time per take only: about a minute (splits the vocals, then lines up every word).")
-                    .font(.caption).foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionTitle(title: "Finding when each word is sung…")
+                    ProgressView(value: job.overall).tint(Theme.accent)
+                    Text(job.message).font(.caption).foregroundStyle(.secondary)
+                    Text("First time per take only: about a minute (splits the vocals, then lines up every word).")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Text("To edit words, I first need to find when each one is sung in this take. (Sound layers work without it.)")
-                if let e = job?.error, busy == nil { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
-                Button("Find the words (about 1 min)") { findWords() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(take == nil || song.file.lyricLines.isEmpty || job?.isRunning == true)
+                emptyTile("waveform.and.magnifyingglass",
+                          "To edit words, I first need to find when each one is sung in this take. (Sound layers work without it.)") {
+                    if let e = job?.error, busy == nil { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout) }
+                    Button("Find the words (about 1 min)") { findWords() }
+                        .buttonStyle(.filled)
+                        .disabled(take == nil || song.file.lyricLines.isEmpty || job?.isRunning == true)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity)
+        .card(padding: 20)
+    }
+
+    private func emptyTile<Extra: View>(_ icon: String, _ text: String, @ViewBuilder extra: () -> Extra = { EmptyView() }) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 52, height: 52)
+                .background(Theme.placeholderGradient(for: song.file.title), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(text).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            extra()
+        }
+        .frame(maxWidth: .infinity)
     }
 }

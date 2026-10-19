@@ -35,7 +35,7 @@ struct KaraokeLine: View {
             let ad = timing.words[i].isAdlib
             let shown = timing.words[i].displayText
             let w = ad ? Text(shown + " ").italic() : Text(shown + " ")
-            if i == current { return acc + w.foregroundColor(.accentColor).bold() }
+            if i == current { return acc + w.foregroundColor(Theme.accent).bold() }
             if i == selected && time == nil { return acc + w.underline() }
             let sung = current.map { i < $0 } ?? false
             return acc + w.foregroundColor(sung ? .primary : .secondary)
@@ -46,8 +46,7 @@ struct KaraokeLine: View {
             text.font(.title3).lineLimit(2)
             Spacer()
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .card(padding: 12)
         .animation(.easeOut(duration: 0.15), value: line)
     }
 }
@@ -59,7 +58,7 @@ private struct PauseDots: View {
         HStack(spacing: 5) {
             ForEach(0..<3) { k in
                 let lit = min(1, max(0, progress * 3 - Double(k)))
-                Circle().fill(Color.accentColor.opacity(0.25 + 0.75 * lit))
+                Circle().fill(Theme.accent.opacity(0.25 + 0.75 * lit))
                     .frame(width: 9, height: 9)
                     .scaleEffect(0.8 + 0.25 * lit)
             }
@@ -68,7 +67,7 @@ private struct PauseDots: View {
     }
 }
 
-struct WordBlock: View {
+struct WordBlock: View, Equatable {
     enum Edge { case start, end }
     let word: String
     let span: WordEdits.Span
@@ -81,23 +80,33 @@ struct WordBlock: View {
     var isExtra: Bool = false
     var isSkipped: Bool = false
     var isHeardDifferent: Bool = false
+    var heard: String? = nil
     var onTap: () -> Void
     var onResize: (Edge, Double) -> Void
 
     @State private var dragBase: Double?
 
+    /// Closures are ignored: a block redraws only when what it shows changes (one tick touches two blocks).
+    static func == (a: WordBlock, b: WordBlock) -> Bool {
+        a.word == b.word && a.span == b.span && a.pps == b.pps && a.isCurrent == b.isCurrent
+            && a.isSelected == b.isSelected && a.isChanged == b.isChanged && a.isGuess == b.isGuess
+            && a.isAdlib == b.isAdlib && a.isExtra == b.isExtra && a.isSkipped == b.isSkipped
+            && a.isHeardDifferent == b.isHeardDifferent && a.heard == b.heard
+    }
+
     var body: some View {
         let w = max(4, (span.end - span.start) * pps)
+        let shape = RoundedRectangle(cornerRadius: min(6, w / 2), style: .continuous)
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(fill)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
+            shape.fill(fill)
+                .overlay(outline(shape))
                 .overlay(alignment: .topTrailing) {   // a dot: the AI sang something else here
                     if isHeardDifferent && !isExtra && !isSkipped { Circle().fill(.orange).frame(width: 5, height: 5).padding(2) }
                 }
             Text(isExtra ? "+" + word : word).font(.caption).lineLimit(1).padding(.horizontal, 4)
                 .strikethrough(isSkipped)
-                .foregroundStyle(isGuess || isSkipped ? .secondary : .primary)
+                .foregroundStyle(isCurrent ? AnyShapeStyle(Color.black.opacity(0.85))
+                                 : (isGuess || isSkipped ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
                 .frame(width: w, alignment: .leading).clipped()
             if isSelected {
                 handle(.start).frame(width: 7).frame(maxWidth: .infinity, alignment: .leading)
@@ -107,23 +116,42 @@ struct WordBlock: View {
         .frame(width: w, height: isAdlib ? 18 : 30)
         .offset(x: span.start * pps, y: isAdlib ? 100 : 118)   // ad-libs ride just above the main line
         .onTapGesture(perform: onTap)
-        .opacity(isSkipped ? 0.45 : 1)
-        .help(isSkipped ? "\(word): in your lyrics, but the AI didn't sing it"
-              : isExtra ? "\(word): the AI sang this, it isn't in your lyrics"
-              : "\(word): \(String(format: "%.2f", span.end - span.start)) s")
+        .opacity(isSkipped ? 0.6 : 1)
+        .help(tooltip)
     }
 
+    private var tooltip: String {
+        let len = String(format: "%.2f", span.end - span.start)
+        let times = "\(Self.stamp(span.start)) – \(Self.stamp(span.end))  (\(len) s)"
+        var lines = ["“\(word)”  \(times)"]
+        if isSkipped { lines.append("In your lyrics, but the AI didn't sing it") }
+        else if isExtra { lines.append("The AI sang this; it isn't in your lyrics") }
+        else if let heard, !heard.isEmpty { lines.append("Heard: “\(heard)”") }
+        if isChanged { lines.append("You moved or stretched this word") }
+        return lines.joined(separator: "\n")
+    }
+
+    static func stamp(_ t: Double) -> String { String(format: "%d:%05.2f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60)) }
+
     private var fill: Color {
-        if isCurrent { return .yellow.opacity(0.75) }
-        if isChanged { return .orange.opacity(0.55) }
-        if isAdlib { return .purple.opacity(0.35) }
-        if isExtra { return .green.opacity(0.35) }
-        if isSkipped { return .red.opacity(0.15) }
-        return isGuess ? Color.gray.opacity(0.25) : Color.accentColor.opacity(0.28)
+        if isCurrent { return Theme.accent.opacity(0.9) }
+        if isChanged { return Theme.accent.opacity(0.5) }
+        if isAdlib { return .purple.opacity(0.32) }
+        if isExtra { return .green.opacity(0.3) }
+        if isSkipped { return .red.opacity(0.1) }
+        return isGuess ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.26)
+    }
+
+    @ViewBuilder private func outline(_ shape: RoundedRectangle) -> some View {
+        if isSelected { shape.strokeBorder(Color.primary, lineWidth: 2) }
+        else if isSkipped { shape.strokeBorder(Color.red.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 2])) }
+        else if isExtra { shape.strokeBorder(Color.green.opacity(0.7), lineWidth: 1) }
+        else if isChanged { shape.strokeBorder(Theme.accent, lineWidth: 1.5) }
     }
 
     private func handle(_ edge: Edge) -> some View {
-        Rectangle().fill(Color.accentColor.opacity(0.9))
+        Capsule().fill(Color.primary.opacity(0.85))
+            .padding(.vertical, 5)
             .contentShape(Rectangle())
             .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
             .gesture(DragGesture(minimumDistance: 1)
@@ -133,6 +161,18 @@ struct WordBlock: View {
                     onResize(edge, base + g.translation.width / pps)
                 }
                 .onEnded { _ in dragBase = nil })
+    }
+}
+
+/// The playhead's little triangle (pointing down onto the line).
+struct PlayheadCap: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -154,7 +194,7 @@ struct Waveform: View {
                 path.addRect(CGRect(x: x, y: mid - h, width: max(1, px * Double(stride) - 0.5), height: max(1, 2 * h)))
                 k += stride
             }
-            ctx.fill(path, with: .color(.secondary.opacity(0.35)))
+            ctx.fill(path, with: .color(Theme.accent.opacity(0.7)))
         }
     }
 }

@@ -11,6 +11,14 @@ struct LyricChatBar: View {
         let line: Int             // lyric line number (1-based; 0 = top)
         let original: String?     // the line's text when suggested (to find it again after other edits)
         let lines: [String]       // new text
+        var badge: (text: String, color: Color) {
+            switch kind {
+            case "replace_line": return ("Replace", .blue)
+            case "insert_after": return ("Insert", .green)
+            case "delete_line": return ("Delete", .red)
+            default: return ("Section", .purple)
+            }
+        }
         var title: String {
             switch kind {
             case "replace_line":
@@ -37,29 +45,30 @@ struct LyricChatBar: View {
             }
             if !cards.isEmpty {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(cards) { c in
-                            HStack(alignment: .firstTextBaseline) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Badge(text: c.badge.text, color: c.badge.color)
                                 Text(c.title).font(.callout).lineLimit(3).textSelection(.enabled)
                                 Spacer()
-                                Button("Use") { use(c) }.controlSize(.small)
+                                Button("Use") { use(c) }
+                                    .buttonStyle(.filled).controlSize(.small)
                             }
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                            .card(padding: 8)
                         }
                     }
                 }
                 .frame(maxHeight: 150)
                 HStack {
                     if cards.count > 1 && !hasAlternatives {
-                        Button("Use all") { useAll() }.controlSize(.small)
+                        Button("Use all") { useAll() }.buttonStyle(.bordered).controlSize(.small)
                     }
                     Button("Dismiss") { cards = [] }.controlSize(.small).help("Clear these suggestions without changing the lyrics")
                     Spacer()
                 }
             }
             HStack(spacing: 8) {
-                Image(systemName: "sparkles").foregroundStyle(.secondary)
+                Image(systemName: "sparkles").foregroundStyle(Theme.accent)
                 TextField("Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”",
                           text: $text, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...3).focused($focused).onSubmit(send)
@@ -73,13 +82,13 @@ struct LyricChatBar: View {
                     ProgressView().controlSize(.small)
                     Text("Writing…").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2).foregroundStyle(Theme.accent) }
                         .buttonStyle(.borderless).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .padding(10)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? Color.accentColor : Color.secondary.opacity(0.3)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? Theme.accent : Color.secondary.opacity(0.3)))
         }
     }
 

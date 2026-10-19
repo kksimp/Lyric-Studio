@@ -34,6 +34,14 @@ final class Song: Identifiable, Hashable {
     }
 }
 
+/// Cheap-to-read facts about a song's files, cached so lists don't hit the disk on every redraw.
+struct SongInfo {
+    var takes = 0
+    var newestTake: URL?
+    var modified: Date?
+    var cover: NSImage?
+}
+
 /// The song library: every `.lyric` file in the library folder, plus files opened from Finder.
 @Observable
 final class Library {
@@ -44,6 +52,9 @@ final class Library {
         didSet { defaults.set(selection?.path, forKey: "lastSong") }
     }
     var lastError: String?
+    /// Bumped whenever cached file facts (takes, cover, saved time) are refreshed, so views redraw.
+    private(set) var infoRevision = 0
+    @ObservationIgnored private var infoCache: [URL: SongInfo] = [:]
 
     private let defaults = UserDefaults.standard
 
@@ -64,6 +75,57 @@ final class Library {
         appDataFolder
             .appendingPathComponent("Renders", isDirectory: true)
             .appendingPathComponent(song.url.deletingPathExtension().lastPathComponent, isDirectory: true)
+    }
+
+    /// The cover picture a render writes next to the takes.
+    func coverURL(for song: Song) -> URL { rendersFolder(for: song).appendingPathComponent("Cover.jpg") }
+
+    /// When the song file was last written to disk.
+    func modificationDate(for song: Song) -> Date? {
+        (try? song.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// How many takes (mp3 or wav, one per name) the song has rendered.
+    func takeCount(for song: Song) -> Int { scanTakes(for: song).count }
+
+    /// Cached takes, newest take, saved time and cover. Filled on first ask; `refreshInfo` re-reads it.
+    func info(for song: Song) -> SongInfo {
+        if let c = infoCache[song.id] { return c }
+        let i = loadInfo(for: song)
+        infoCache[song.id] = i
+        return i
+    }
+
+    func refreshInfo(for song: Song) {
+        infoCache[song.id] = loadInfo(for: song)
+        infoRevision += 1
+    }
+
+    /// One URL per take name (mp3 preferred), newest first.
+    private func scanTakes(for song: Song) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: rendersFolder(for: song), includingPropertiesForKeys: [.creationDateKey])) ?? []
+        let audio = files.filter { ["mp3", "wav"].contains($0.pathExtension) }
+        let byName = Dictionary(grouping: audio) { $0.deletingPathExtension().lastPathComponent }
+        func made(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
+        return byName.values.compactMap { g in g.first { $0.pathExtension == "mp3" } ?? g.first }
+            .sorted { made($0) > made($1) }
+    }
+
+    private func loadInfo(for song: Song) -> SongInfo {
+        let takes = scanTakes(for: song)
+        var cover: NSImage?
+        if let full = NSImage(contentsOf: coverURL(for: song)) {
+            // keep only a small copy in memory: rows show it at 36 pt
+            let side: CGFloat = 96
+            let small = NSImage(size: NSSize(width: side, height: side))
+            small.lockFocus()
+            let r = min(full.size.width, full.size.height)
+            let from = NSRect(x: (full.size.width - r) / 2, y: (full.size.height - r) / 2, width: r, height: r)
+            full.draw(in: NSRect(x: 0, y: 0, width: side, height: side), from: from, operation: .copy, fraction: 1)
+            small.unlockFocus()
+            cover = small
+        }
+        return SongInfo(takes: takes.count, newestTake: takes.first, modified: modificationDate(for: song), cover: cover)
     }
 
     /// Where earlier versions of a song are kept: <library>/../Backups/<file name>/
@@ -153,6 +215,8 @@ final class Library {
 
     func save(_ song: Song) {
         let before = song.file.title
+        let wasDirty = song.isDirty
+        defer { if wasDirty && !song.isDirty { refreshInfo(for: song) } }
         do { try song.save(backups: backups(for: song)) } catch { lastError = "Couldn't save \(song.file.title): \(error.localizedDescription)" }
         // a renamed song moves to its place in the alphabetical list
         if song.file.title != before || !isSorted { sortSongs() }

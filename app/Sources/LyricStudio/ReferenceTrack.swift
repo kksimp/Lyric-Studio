@@ -55,11 +55,11 @@ struct ReferenceRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button { pick() } label: { Label("Match a song I like…", systemImage: "waveform.badge.magnifyingglass") }
+                    .buttonStyle(.bordered)
                     .disabled(busy)
                     .help("Pick an MP3 or WAV: I'll measure its tempo, key and feel and offer them as style words")
                 if busy { ProgressView().controlSize(.small); Text("Listening…").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                settings
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             if let info {
@@ -76,6 +76,7 @@ struct ReferenceRow: View {
                         }
                         if let bpm = info.bpm, song.file.header("bpm") != "\(bpm)" {
                             Button("Use \(bpm) BPM") { song.file.setHeader("bpm", "\(bpm)") }
+                                .help("Sets the tempo in Song settings")
                         }
                         if let key = info.key, (info.key_confidence ?? 0) >= 0.1, song.file.header("key") != key {
                             Button("Use \(key)") { song.file.setHeader("key", key) }
@@ -88,25 +89,11 @@ struct ReferenceRow: View {
                     }
                 }
                 .padding(10)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
         }
         // a result for one song must not be offered on another
         .onChange(of: song.url) { _, _ in info = nil; error = nil }
-    }
-
-    /// The tempo and key the planner is told to use (set from a reference, or by hand in the file).
-    @ViewBuilder private var settings: some View {
-        let bpm = song.file.header("bpm")
-        let key = song.file.header("key")
-        if bpm != nil || key != nil {
-            HStack(spacing: 4) {
-                Text([bpm.map { "\($0) BPM" }, key].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                Button { song.file.setHeader("bpm", nil); song.file.setHeader("key", nil) } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Let the AI choose the tempo and key again")
-            }
-        }
     }
 
     private func pick() {

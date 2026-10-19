@@ -240,7 +240,8 @@ def main():
     prompt = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False, enable_thinking=False)
     # lyric ideas get a little variety; mix edits stay deterministic
     sampler = make_sampler(temp=0.7, top_p=0.9) if lyrics else make_sampler(temp=0.0)
-    text = generate(model, tok, prompt, max_tokens=700 if lyrics else 500, sampler=sampler)
+    # 800 for both modes: mix edits were cut off at 500
+    text = generate(model, tok, prompt, max_tokens=800, sampler=sampler)
     print(json.dumps(parse(text)))
 
 

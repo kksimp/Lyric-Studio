@@ -110,7 +110,7 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
            "audio_cover_strength": 1.0, "cover_noise_strength": BLEND[strength],
            "inference_steps": q["steps"], "guidance_scale": q["guidance"], "shift": q["shift"],
            "seed": seed, "output_format": "wav16"}
-    for k in ("bpm", "keyscale", "timesignature"):
+    for k in ("bpm", "keyscale", "timesignature", "vocal_language"):   # keep the plan's language too
         if plan.get(k):
             req[k] = plan[k]
     req_path = os.path.join(work, "request.json")
