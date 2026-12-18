@@ -70,7 +70,7 @@ enum BeatLogic {
         guard let plus = name.range(of: " + ") else { return first == "Draft" ? .draft : .final }
         let tail = String(name[plus.upperBound...])
         // blends and layer renders name what was added ("... at 1.16.0", "(AI blend)", "layers")
-        let editWords = ["(AI blend)", " at ", "layers", "baked", "edit", "mix"]
+        let editWords = ["(AI blend)", " at ", "layers", "baked", "edit", "mix", "re-sung"]
         if editWords.contains(where: { tail.localizedCaseInsensitiveContains($0) }) { return .edited }
         return .voice
     }
