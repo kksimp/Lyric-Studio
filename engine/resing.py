@@ -11,7 +11,9 @@ How it keeps the song intact:
      original mix - old vocal + new vocal, so the beat under the line is the original audio.
   3. The swap fades in and out inside the pauses, and the new vocal is matched in loudness.
   4. Up to --tries versions are made; each is checked by ear (Whisper) against the line's words
-     and the best one is used. It stops early when every word is right.
+     and the best one is used. It stops early when a try is right.
+  5. It never makes the line worse: if no try is heard better than the line as it is, nothing is
+     written and the done line says kept_original (use --force to take the best try anyway).
 
 Writes a new take (DIR/NAME.wav + .mp3 + .plan.json); the take you started from is untouched.
 Prints progress lines, then {"event": "done", "wav", "mp3", "line", "region": [a, b],
@@ -78,18 +80,33 @@ def ref_words(text):
 
 
 def score_line(ref, heard):
-    """(score 0-1, words right): share of the line's words heard in order, minus a little for
-    extra words the AI added. `ref` and `heard` are lists of words."""
+    """(score 0-1, words right): how much of the line was heard, in order. Spelling isn't singing:
+    "egg nog" heard as "eggnog" counts as both words, and the score also looks at the line letter by
+    letter, so "Scene" heard as "Seen" costs little. Extra words the AI added cost a little."""
     ref, heard = [_norm(w) for w in ref if _norm(w)], [_norm(w) for w in heard if _norm(w)]
     if not ref:
         return 0.0, 0
+    # split a heard word that is two lyric words run together, and the other way round
+    lyric_pairs = {ref[i] + ref[i + 1]: (ref[i], ref[i + 1]) for i in range(len(ref) - 1)}
+    h2 = []
+    for h in heard:
+        h2 += list(lyric_pairs[h]) if h in lyric_pairs and h not in ref else [h]
+    heard, k, h3 = h2, 0, []
+    while k < len(heard):
+        if k + 1 < len(heard) and heard[k] + heard[k + 1] in ref and heard[k] not in ref:
+            h3.append(heard[k] + heard[k + 1])
+            k += 2
+        else:
+            h3.append(heard[k])
+            k += 1
+    heard = h3
     sm = difflib.SequenceMatcher(a=ref, b=heard, autojunk=False)
-    right = sum(b.size for b in sm.get_matching_blocks())
-    # near misses ("chillin" / "chilling") count as right
-    used_a = {b.a + k for b in sm.get_matching_blocks() for k in range(b.size)}
-    used_b = {b.b + k for b in sm.get_matching_blocks() for k in range(b.size)}
+    blocks = sm.get_matching_blocks()
+    right = sum(b.size for b in blocks)
+    used_a = {b.a + k for b in blocks for k in range(b.size)}
+    used_b = {b.b + k for b in blocks for k in range(b.size)}
     spare = [h for j, h in enumerate(heard) if j not in used_b]
-    for i, r in enumerate(ref):
+    for i, r in enumerate(ref):                       # near misses ("chillin" / "chilling") count as right
         if i in used_a:
             continue
         for h in spare:
@@ -98,7 +115,9 @@ def score_line(ref, heard):
                 spare.remove(h)
                 break
     extra = max(0, len(heard) - len(ref))
-    return round(max(0.0, right / len(ref) - 0.25 * extra / len(ref)), 3), right
+    by_word = max(0.0, right / len(ref) - 0.25 * extra / len(ref))
+    by_letter = difflib.SequenceMatcher(a="".join(ref), b="".join(heard), autojunk=False).ratio()
+    return round(0.5 * by_word + 0.5 * by_letter, 3), right
 
 
 def swap_vocal(mix, old_v, new_v, a, b, sr, fade=FADE, match=True):
@@ -126,6 +145,22 @@ def swap_vocal(mix, old_v, new_v, a, b, sr, fade=FADE, match=True):
         out[a:b] = mix[a:b] + env[:, None] * (gain * (1 - min(0.9, over)) * v - o)
         np.clip(out[a:b], -1, 1, out=out[a:b])
     return out, gain
+
+
+def write_keeping_rest(src_wav, out_wav, new, a, b):
+    """Write `out_wav` as a copy of the 16-bit `src_wav` in which only samples a..b come from the
+    float array `new`: every sample outside the line is the very same number as before."""
+    import wave
+    with wave.open(src_wav) as w:
+        ch, sr, n = w.getnchannels(), w.getframerate(), w.getnframes()
+        pcm = np.frombuffer(w.readframes(n), dtype="<i2").reshape(-1, ch).copy()
+    a, b = max(0, a), min(len(pcm), b, len(new))
+    pcm[a:b] = (np.clip(new[a:b, :ch], -1, 1) * 32767).round().astype("<i2")
+    with wave.open(out_wav, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm.tobytes())
 
 
 def _separate_vocal(clip, work, tag):
@@ -197,6 +232,11 @@ def resing_cmd(args):
         n = min(len(old_zone_v), z1 - z0)                 # the splitter can hand back a sample more or less
         old_v[z0:z0 + n] = old_zone_v[:n]
 
+        try:
+            was_heard = _hear(old_v[R0:R1], SR, work, "old")
+        except Exception:  # noqa: BLE001
+            was_heard = []
+        was_score, was_right = score_line(ref, was_heard)
         tries = max(1, args.tries)
         seed = args.seed if args.seed is not None and args.seed >= 0 else int(time.time()) % 100000
         best, results, peak = None, [], 0
@@ -250,15 +290,23 @@ def resing_cmd(args):
             if best is None or score > best[0]:
                 best = (score, right, new_v, " ".join(heard), k)
             shutil.rmtree(sub, ignore_errors=True)
-            if ref and right >= len(ref) and score >= 0.999:
+            if ref and (right >= len(ref) or score >= 0.92):
                 break
         log.close()
 
-        progress(0.93, "Putting the new voice on the original beat")
         score, right, new_v, heard, pick = best
+        if not args.force and was_heard and score <= was_score:
+            # never make it worse: none of the tries beat the line as it is, so nothing is written
+            emit(event="progress", stage="resing", fraction=1, overall=1, message="Done")
+            emit(event="done", kept_original=True, file=args.take, line=args.line, region=[r0, r1], score=score, words_right=right,
+                 words=len(ref), tries=len(results), heard=heard, results=results, was_score=was_score,
+                 was_right=was_right, was_heard=" ".join(was_heard), seconds=round(time.time() - t_start, 1),
+                 peak_gb=round(peak / 1024 ** 3, 2))
+            return 0
+        progress(0.93, "Putting the new voice on the original beat")
         out, gain = swap_vocal(mix, old_v, new_v, R0, R1, SR)
         out_wav = os.path.join(args.out, args.name + ".wav")
-        _wav_write(out_wav, out, SR)
+        write_keeping_rest(src, out_wav, out, R0, R1)
         mp3 = os.path.join(args.out, args.name + ".mp3")
         _ff("-i", out_wav, "-b:a", "192k", mp3)
         if args.plan and os.path.exists(args.plan):
@@ -266,6 +314,7 @@ def resing_cmd(args):
         emit(event="progress", stage="resing", fraction=1, overall=1, message="Done")
         emit(event="done", wav=out_wav, mp3=mp3, line=args.line, region=[r0, r1], regions=[[r0, r1]],
              score=score, words_right=right, words=len(ref), tries=len(results), picked=pick + 1, heard=heard,
+             was_score=was_score, was_right=was_right, was_heard=" ".join(was_heard),
              results=results, gain=round(gain, 2), seconds=round(time.time() - t_start, 1),
              peak_gb=round(peak / 1024 ** 3, 2))
         return 0

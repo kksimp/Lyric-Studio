@@ -14,7 +14,15 @@ and reports, in plain words, the closest catalog song for each with a verdict:
   too_close  a long stretch matches: change that part before releasing
 
 Only numbers about each catalog song are cached (<library>/Safety/catalog-cache), never audio.
-Rapped parts have no tune to copy, so they are left out of the melody check (words are yours).
+
+What it can and can't see (measured on Kaleb's 10 catalog songs, 2026-12-18, `safety calibrate`):
+  - Different songs score at most 0.70 on melody. A copy of a SUNG song, moved 2 semitones and made
+    5% faster, scores 0.81-0.88: caught. The thresholds sit between those.
+  - Rapped parts have no steady tune, so a copied rap flow is NOT caught (copies of the four
+    rap-heavy songs scored 0.53-0.64, the same as unrelated songs). The words are yours anyway.
+  - The recording check only sees the same audio at the same pitch and speed. A sample that was
+    pitched or sped up is not caught (a key/speed-shifted chroma match was tried and could not tell
+    copies, 0.70-0.84, from different songs, up to 0.69).
 
   {"event": "done", "verdict": "clear", "songs": 10, "closest": {...}, "results": [...]}
 """
@@ -26,9 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FPS = 10                 # melody frames per second
 WIN = 10.0               # seconds of tune compared at a time
 HOP = 2.0
-MELODY_LOOK, MELODY_CLOSE = 0.72, 0.85      # share of a WIN-second stretch sung on the same notes
+MELODY_LOOK, MELODY_CLOSE = 0.74, 0.80      # share of a WIN-second stretch sung on the same notes
 AUDIO_LOOK, AUDIO_CLOSE = 0.955, 0.985      # how alike two stretches of the mix are (1 = identical)
-SHIFT_LOOK, SHIFT_CLOSE = 0.93, 0.97        # the same, after trying every key and a few speeds
 MIN_VOICED = 0.3          # share of a stretch that must be sung for its tune to be compared
 CHROMA_FPS = 2
 TOL = 0.6                 # semitones two notes may differ and still count as the same note
@@ -246,19 +253,6 @@ def audio_match(a, b, seconds=10.0):
     return best
 
 
-def shifted_match(a, b, ratios=(1.0,), seconds=10.0):
-    """audio_match after trying song `b` in all 12 keys and at each speed in `ratios`: catches a
-    stretch that was lifted and then pitched or sped up. Returns the best, with "key" (semitones) and "ratio"."""
-    best = {"score": 0.0, "at": 0.0, "there": 0.0, "key": 0, "ratio": 1.0}
-    for r in ratios:
-        br = _rescale(b, r)
-        for k in range(12):
-            m = audio_match(a, np.roll(br, k, axis=1), seconds)
-            if m["score"] > best["score"]:
-                best = dict(m, there=round(m["there"] * r, 1), key=k if k <= 6 else k - 12, ratio=round(r, 3))
-    return best
-
-
 def usable_windows(c):
     """How many stretches of a tune can be compared (enough singing, more than one note)."""
     L, hop, n = int(WIN * FPS), int(HOP * FPS), 0
@@ -281,14 +275,9 @@ def compare(take_ft, cat):
     results = []
     for name, ft in cat:
         mel = melody_match(take_ft["contour"], ft["contour"], tempo_ratios(take_ft.get("bpm"), ft.get("bpm")))
-        ratios = tempo_ratios(take_ft.get("bpm"), ft.get("bpm"))
         aud = audio_match(take_ft["chroma"], ft["chroma"])
-        shf = shifted_match(take_ft["chroma"], ft["chroma"], ratios)
         lv_m, lv_a = _level(mel["score"], MELODY_LOOK, MELODY_CLOSE), _level(aud["score"], AUDIO_LOOK, AUDIO_CLOSE)
-        lv_s = _level(shf["score"], SHIFT_LOOK, SHIFT_CLOSE)
-        if order[lv_s] > order[lv_a]:                        # report the stronger of the two audio findings
-            aud, lv_a = shf, lv_s
-        results.append({"song": os.path.splitext(name)[0], "melody": mel, "recording": aud, "shifted": shf["score"],
+        results.append({"song": os.path.splitext(name)[0], "melody": mel, "recording": aud,
                         "melody_verdict": lv_m, "recording_verdict": lv_a,
                         "verdict": max(lv_m, lv_a, key=order.get)})
     verdict = max([r["verdict"] for r in results] or ["clear"], key=order.get)
@@ -314,7 +303,7 @@ def explain(verdict, results):
             parts.append(f"the tune at {_clock(r['melody']['at'])} is {int(r['melody']['score'] * 100)}% like "
                          f"“{r['song']}” at {_clock(r['melody']['there'])}")
         if r["recording_verdict"] == verdict:
-            how = " (pitched or sped up)" if r["recording"].get("key") or abs(r["recording"].get("ratio", 1) - 1) > .01 else ""
+            how = ""
             parts.append(f"the sound at {_clock(r['recording']['at'])} is nearly the same audio as "
                          f"“{r['song']}” at {_clock(r['recording']['there'])}{how}")
     lead = "Too close: " if verdict == "too_close" else "Worth a listen: "
@@ -378,8 +367,7 @@ def calibrate(folder=None):
     for i, (na, fa) in enumerate(cat):
         for nb, fb in cat[i + 1:]:
             v, res = compare(fa, [(nb, fb)])
-            pairs.append({"a": na, "b": nb, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"],
-                          "shifted": res[0]["shifted"], "verdict": v})
+            pairs.append({"a": na, "b": nb, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"], "verdict": v})
     selfs = []
     for name, ft in cat:
         work = tempfile.mkdtemp(prefix="calib-")
@@ -388,16 +376,12 @@ def calibrate(folder=None):
             _ff("-ss", "30", "-t", "60", "-i", os.path.join(folder, name), "-af",
                 "asetrate=44100*1.12246,aresample=44100,atempo=0.9354", "-ac", "2", alt)
             v, res = compare(features(alt), [(name, ft)])
-            selfs.append({"song": name, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"],
-                          "shifted": res[0]["shifted"], "verdict": v})
+            selfs.append({"song": name, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"], "verdict": v})
         finally:
             shutil.rmtree(work, ignore_errors=True)
     mel = sorted(p["melody"] for p in pairs)
-    sh = sorted(p["shifted"] for p in pairs)
     emit(event="done", songs=len(cat), pairs=pairs, shifted_copies=selfs,
          tune_windows={n: [usable_windows(f["contour"]), round(float((~np.isnan(f["contour"])).mean()), 3)] for n, f in cat},
-         different_shifted_max=sh[-1] if sh else None, different_shifted_p90=sh[int(len(sh) * .9)] if sh else None,
-         copies_shifted_min=min([x["shifted"] for x in selfs] or [0]),
          different_melody_max=mel[-1] if mel else None, different_melody_median=mel[len(mel) // 2] if mel else None,
          different_recording_max=max([p["recording"] for p in pairs] or [0]),
          flagged_pairs=[p for p in pairs if p["verdict"] != "clear"])

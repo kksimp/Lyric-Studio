@@ -98,8 +98,8 @@ extension EditView {
         .tint(flagged ? .orange : nil)
         .disabled(!idle || take == nil)
         .help(flagged
-              ? "The AI didn't sing line \(line + 1) as written. Sing just this line again: only the voice changes, the beat stays exactly as it is. Up to 3 tries, the best one is kept (a few minutes). Makes a new take."
-              : "Sing line \(line + 1) again: only the voice on this line changes, the beat stays exactly as it is (a few minutes). Makes a new take.")
+              ? "The AI didn't sing line \(line + 1) as written. Sing just this line again: only the voice changes, the beat stays exactly as it is. Up to 3 tries of about 3 minutes each; the best is kept, and nothing changes if none is better. Makes a new take."
+              : "Sing line \(line + 1) again: only the voice on this line changes, the beat stays exactly as it is. Up to 3 tries of about 3 minutes each; nothing changes if none is better. Makes a new take.")
     }
 
     func resingLine(_ line: Int) {
@@ -125,10 +125,19 @@ extension EditView {
                 if j.errorKind == "cancelled" { note = "Cancelled. Nothing was saved." }
                 return
             }
-            let wav = f.deletingPathExtension().appendingPathExtension("wav")
-            let region = (j.result["region"] as? [Double]) ?? []
             let right = j.result["words_right"] as? Int ?? 0, total = j.result["words"] as? Int ?? 0
             let tries = j.result["tries"] as? Int ?? 1, picked = j.result["picked"] as? Int ?? 1
+            if j.result["kept_original"] as? Bool == true {
+                // never worse: no try was heard better than the line as it is, so nothing changed
+                busy = nil
+                let was = j.result["was_right"] as? Int ?? 0
+                note = "Line \(line + 1): \(tries) \(tries == 1 ? "try" : "tries"), none came out better than what you have"
+                    + (total > 0 ? " (best try \(right) of \(total) words, the line as it is \(was) of \(total))" : "")
+                    + ". Nothing was changed. Tap again for new tries."
+                return
+            }
+            let wav = f.deletingPathExtension().appendingPathExtension("wav")
+            let region = (j.result["region"] as? [Double]) ?? []
             var summary = "Line \(line + 1) re-sung"
             if total > 0 {
                 summary += right >= total

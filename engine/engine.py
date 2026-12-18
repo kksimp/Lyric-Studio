@@ -156,6 +156,7 @@ def main():
     rs.add_argument("--out", required=True)
     rs.add_argument("--name", required=True)
     rs.add_argument("--tries", type=int, default=3)
+    rs.add_argument("--force", action="store_true", help="use the best try even if the checker doesn't hear it as better")
     rs.add_argument("--plan")
     rs.add_argument("--style", default="")
     rs.add_argument("--seed", type=int, default=-1)

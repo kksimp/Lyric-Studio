@@ -120,9 +120,26 @@ except ValueError:
 check("resing: the model gets the lyrics of the stretch only", resing.window_lyrics(T, 0.5, 3.2) == "hello there my friend\n(yeah) second line here")
 S = resing.score_line
 check("resing: all words heard = 1.0", S(resing.ref_words("hello there my friend (yo)"), "Hello, there my friend!".split()) == (1.0, 4))
-check("resing: a wrong word lowers the score", S(["hello", "there", "my", "friend"], ["hello", "bear", "my", "friend"]) == (0.75, 3))
+wrong = S(["hello", "there", "my", "friend"], ["hello", "bear", "my", "friend"])
+check("resing: a wrong word lowers the score", wrong[1] == 3 and 0.7 < wrong[0] < 0.95, wrong)
 check("resing: chillin/chilling is the same word", S(["we", "chillin"], ["we", "chilling"])[1] == 2)
-check("resing: added words cost a little", S(["a", "b"], ["a", "b", "c", "d"])[0] == 0.75 and S(["a"], [])[0] == 0)
+check("resing: added words cost a little", S(["a", "b"], ["a", "b", "c", "d"])[0] < 0.8 and S(["a"], [])[0] == 0)
+line = resing.ref_words("It's Charlie Scene got egg nog in my flask")
+t1, t2, t3 = (S(line, x.split()) for x in ("Charlie Seen got eggnog getting in my flesh", "It's Charlie Senior at Egg. We all get more flax.",
+                                           "They see you got it! Get off left!"))
+was = S(line, "It's Charlie Scene got eggnog in my flags".split())
+check("resing: 'egg nog' heard as 'eggnog' is both words", was[1] == 8 and t1[1] == 6, (was, t1))
+check("resing: real tries rank the way a person would", was[0] > t1[0] > t2[0] > t3[0] and t3[0] < 0.4, (was, t1, t2, t3))
+import wave  # noqa: E402
+d = tempfile.mkdtemp()
+pcm = (rng.integers(-30000, 30000, (4800, 2))).astype("<i2")
+with wave.open(os.path.join(d, "a.wav"), "wb") as w:
+    w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000); w.writeframes(pcm.tobytes())
+resing.write_keeping_rest(os.path.join(d, "a.wav"), os.path.join(d, "b.wav"), np.zeros((4800, 2), np.float32), 1000, 2000)
+with wave.open(os.path.join(d, "b.wav")) as w:
+    got = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, 2)
+check("resing: the written file is sample-for-sample the original outside the line",
+      np.array_equal(got[:1000], pcm[:1000]) and np.array_equal(got[2000:], pcm[2000:]) and not got[1000:2000].any())
 sr = 48000
 mix = (rng.standard_normal((sr * 3, 2)) * .1).astype(np.float32)
 old = (rng.standard_normal((sr * 3, 2)) * .05).astype(np.float32)
