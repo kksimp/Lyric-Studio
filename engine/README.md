@@ -150,7 +150,16 @@ download into `seed-vc/checkpoints` on first use.
 Mixing: layers are added by plain addition; where a layer would push the mix over 0.94 a look-ahead limiter
 (`limiter.py`, zero latency) turns just that stretch down. (It replaced a per-sample soft knee, which distorted.)
 
-Tests (run after changes): `tests/test_voice.py` (voice copier, no model needed);
+Realism (`vocalpolish.py`, on by default; `--no-polish` to compare): the AI vocal is de-reverbed (Lebart late-reverb
+suppression) before conversion; after it the copy follows the source's 20 ms loudness (follow 0.75), breaths and
+S/T/K sounds blend 50 % of the source back in (like RVC protect), your own breaths (cut from your clips into
+<voice>/breaths/) go 50-200 ms before phrases at -14..-24 dB, then de-ess 5-8 kHz, -1.5 dB at 3.2 kHz, 2.5:1 slow
+compression and light tape. The watchdog measures air (6-12 kHz), fizz (10-16 kHz), loudness range and overall
+change, halves a step that goes past its limit (up to 3 times), and checks the CAMPPlus voice match to your reference
+(`vc_sim.py`): if polishing lowers it by > 0.02 everything is halved. A light room reverb (-18 dB) goes back on.
+Training clips are de-essed. Auto-tune (natural) leaves each held note's first 60 ms and last 150 ms free to scoop/drift.
+
+Tests (run after changes): `tests/test_voice.py` (voice copier, no model needed); `tests/test_polish_voice.py`;
 - `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).
 - `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
 - `tests/test_chat.py`: 10 typical requests, about 5 min.

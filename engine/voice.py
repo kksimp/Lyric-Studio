@@ -229,7 +229,26 @@ def _chunks(v, sr, target=CHUNK_SECONDS):
     return list(zip(cuts[:-1], cuts[1:]))
 
 
-def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=False, model="trained"):
+def _similarity(ref, work):
+    """similarity(raw, polished) -> how much each sounds like ref (CAMPPlus speaker model, vc_sim.py),
+    or None when the voice copier's Python isn't there."""
+    if not os.path.exists(VC_PY):
+        return None
+
+    def sim(raw, y):
+        live = np.where(np.abs(raw) > 1e-4)[0]
+        a, b = (live[0], live[-1] + 1) if len(live) else (0, len(raw))
+        pa, pb = os.path.join(work, "sim-raw.wav"), os.path.join(work, "sim-new.wav")
+        _write(pa, raw[a:b])
+        _write(pb, y[a:b])
+        r = subprocess.run([VC_PY, os.path.join(HERE, "vc_sim.py"), ref, pa, pb], capture_output=True, text=True, timeout=600)
+        line = [l for l in r.stdout.splitlines() if l.startswith("{")][-1]
+        s = json.loads(line)["sims"]
+        return s[0], s[1]
+    return sim
+
+
+def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=False, model="trained", polish=True):
     import align
     if not os.path.exists(VC_PY):
         raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
@@ -244,6 +263,10 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
     work = tempfile.mkdtemp(prefix="voice-", dir=out_dir)
     try:
         v = _read(stems["vocals"])
+        if polish:   # converting the AI singer's reverb is what sounds metallic: take it off first
+            import vocalpolish
+            emit(event="progress", stage="voice", overall=0.05, message="Taking the reverb off the AI vocal")
+            v = vocalpolish.dereverb(v, SR)
         pieces = _chunks(v, SR)
         if shift == "auto":
             import vocalfx
@@ -317,6 +340,13 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
             y[:fade] *= np.linspace(0, 1, fade)
             y[-fade:] *= np.linspace(1, 0, fade)
             out[a:b] += y
+        notes, n_breaths = [], 0
+        if polish:
+            emit(event="progress", stage="voice", overall=0.94, message="Making it sound human (breaths, dynamics, polish)")
+            out = vocalpolish.follow_dynamics(out, v, SR)
+            out = vocalpolish.protect(out, v, SR)
+            out, n_breaths = vocalpolish.add_breaths(out, v, SR, vocalpolish.breath_bank(vdir, SR, _read))
+            out, _, notes = vocalpolish.watchdog(out, SR, similarity=_similarity(ref, work))
         conv = os.path.join(work, "voice.wav")
         _write(conv, out)
         # the take with its vocal swapped: mix - AI vocal + your voice (beat untouched)
@@ -329,6 +359,9 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         m, _ = _wav_read(mix48)
         ov, _ = _wav_read(voc48)
         nv, _ = _wav_read(new48)
+        if polish:   # a little clean room back on the dry vocal, so it sits in the beat
+            import vocalfx
+            nv = nv + vocalfx.reverb(nv, 48000, size=0.2)[: len(nv)] * 10 ** (-18 / 20)
         L = len(m)
         pad = lambda z: np.vstack([z, np.zeros((max(0, L - len(z)), 2), np.float32)])[:L]
         res = m - pad(ov) + pad(nv)
@@ -346,7 +379,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
                 clip[-f:] *= np.linspace(1, 0, f)[:, None]
             wav = os.path.join(out_dir, name + ".wav")
             _wav_write(wav, clip, 48000)
-            return {"wav": wav, "preview": True, "shift": shift, "trained": bool(ck), "start": round(pieces[span[0]][0] / SR, 1),
+            return {"wav": wav, "preview": True, "shift": shift, "trained": bool(ck), "watchdog": notes, "breaths": n_breaths, "start": round(pieces[span[0]][0] / SR, 1),
                     "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
         wav = os.path.join(out_dir, name + ".wav")
         _wav_write(wav, res, 48000)
@@ -361,7 +394,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         if os.path.exists(base + ".plan.json"):
             shutil.copyfile(base + ".plan.json", os.path.join(out_dir, name + ".plan.json"))
         shutil.copyfile(conv, os.path.join(out_dir, name + ".voice.wav"))   # your-voice vocal alone
-        return {"wav": wav, "mp3": mp3, "shift": shift, "trained": bool(ck), "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
+        return {"wav": wav, "mp3": mp3, "shift": shift, "trained": bool(ck), "watchdog": notes, "breaths": n_breaths, "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -370,7 +403,8 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
 
 def training_set(vdir, out):
     """Clean training clips from a voice's recordings: distorted/noisy ones left out (when enough clean
-    talking remains), rumble cut, silences trimmed, all of it cut into equal TRAIN_CLIP_SECONDS pieces."""
+    talking remains), rumble cut, S sounds tamed, silences trimmed, all cut into equal TRAIN_CLIP_SECONDS pieces."""
+    import vocalpolish
     clips = sorted(glob.glob(os.path.join(vdir, "clips", "*.wav")))
     if not clips:
         raise RuntimeError("No recordings yet: record a few lines first.")
@@ -390,6 +424,7 @@ def training_set(vdir, out):
     for x in use:
         for a, b in _speech_parts(x, SR):
             seg = _low_cut(x[a:b], SR)
+            seg = vocalpolish.deess_eq(seg, SR, deess=1.0, harsh=0.0)   # so the model doesn't learn harsh S sounds
             stream += [seg / (np.abs(seg).max() + 1e-9) * 0.8, gap]
     x = np.concatenate(stream) if stream else np.zeros(0, np.float32)
     L = int(TRAIN_CLIP_SECONDS * SR)
@@ -489,6 +524,7 @@ def main():
     c.add_argument("--shift", choices=("auto", "-12", "0", "12"), default="auto")
     c.add_argument("--preview", action="store_true")
     c.add_argument("--model", choices=("trained", "base"), default="trained")   # base: the untrained copier
+    c.add_argument("--no-polish", action="store_true")   # skip dereverb, breaths, dynamics, polish (to compare)
     t = sub.add_parser("train")
     t.add_argument("voice")
     t.add_argument("--steps", type=int, default=600)
@@ -502,7 +538,7 @@ def main():
         if a.cmd == "prepare":
             emit(event="done", **prepare(a.voice))
         elif a.cmd == "convert":
-            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb, a.preview, a.model))
+            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb, a.preview, a.model, not a.no_polish))
         elif a.cmd == "train":
             emit(event="done", **train(a.voice, a.steps, a.limit_gb))
         elif a.cmd == "list":
