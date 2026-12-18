@@ -200,7 +200,10 @@ extension EditView {
                        grid: BeatGrid?, anyNote: Bool) -> LineCardModel {
         let idx = l.words.filter { edits.spans.indices.contains($0) && timing.words.indices.contains($0) }
         let sung = idx.filter { !timing.words[$0].isSkipped }
-        let rangeIdx = sung.isEmpty ? idx : sung
+        // The card's stretch of time comes from the line's own words. Backup words and words the
+        // AI added can sit far from the line (a repeat elsewhere) and must not stretch its card.
+        let own = sung.filter { !timing.words[$0].isAdlib && !timing.words[$0].isExtra }
+        let rangeIdx = !own.isEmpty ? own : (sung.isEmpty ? idx : sung)
         var a = Double.infinity
         var b = -Double.infinity
         for i in rangeIdx {
@@ -559,10 +562,13 @@ struct LinePageView: View {
 
     private var playingLine: Int? {
         guard let time else { return nil }
-        let all = cards
-        if let c = current, let hit = all.first(where: { $0.holds(c) }) { return hit.id }
-        let spans: [(id: Int, span: LineLayout.CardSpan)] = all.filter(\.hasWords).map { (id: $0.id, span: $0.span) }
-        return LineLayout.playingLine(at: time, lines: spans)
+        // One line at a time, by the clock alone: the line that started last. (Going by the lit
+        // word made the page jump, because a backup word can belong to a far-away line.)
+        var best: (id: Int, start: Double)?
+        for c in cards where c.hasWords && c.lineStart <= time + 0.05 {
+            if best == nil || c.lineStart >= best!.start { best = (c.id, c.lineStart) }
+        }
+        return best?.id ?? cards.first(where: \.hasWords)?.id
     }
 
     private var selectedLine: Int? {
@@ -577,7 +583,7 @@ struct LinePageView: View {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(sections) { s in
-                        sectionBlock(s)
+                        sectionBlock(s, playLine: playLine)
                     }
                 }
                 .padding(.trailing, 6)
@@ -588,7 +594,7 @@ struct LinePageView: View {
             }
             .onChange(of: playLine) { _, l in
                 guard playing, let l, Date().timeIntervalSince(lastUserScroll) > 3 else { return }
-                withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(l, anchor: .center) }
+                withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(l, anchor: UnitPoint(x: 0.5, y: 0.35)) }
             }
             .onChange(of: selLine) { _, l in
                 guard !playing, let l else { return }
@@ -597,19 +603,20 @@ struct LinePageView: View {
         }
     }
 
-    @ViewBuilder private func sectionBlock(_ s: LineSection) -> some View {
+    @ViewBuilder private func sectionBlock(_ s: LineSection, playLine: Int?) -> some View {
         if s.name != nil || !s.detail.isEmpty {
             LineSectionHeader(section: s)
         }
         ForEach(s.cards) { c in
-            card(c).id(c.id)
+            card(c, playLine: playLine).id(c.id)
         }
     }
 
-    private func card(_ c: LineCardModel) -> some View {
+    private func card(_ c: LineCardModel, playLine: Int?) -> some View {
         let isOpen = openID == c.id
         var head: Double?
-        if let t = time, c.hasWords, c.span.contains(t) { head = c.span.fraction(t) }
+        // the playhead shows on the playing line only, never on two cards at once
+        if let t = time, c.hasWords, c.id == playLine, c.span.contains(t) { head = c.span.fraction(t) }
         return LineCard(model: c, isOpen: isOpen, rows: isOpen ? Set(LineRow.allCases) : rows,
                         selected: c.holds(selected) ? selected : nil,
                         current: c.holds(current) ? current : nil,
