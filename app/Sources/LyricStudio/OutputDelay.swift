@@ -89,7 +89,8 @@ enum OutputDelay {
         }
         let presentation: Double = engine?.outputNode.presentationLatency ?? 0
         let extra: Double = pipeline?.latency ?? 0
-        let nodeOut: Double = player?.outputLatency ?? 0
+        _ = player   // the player node has no latency reading of its own on this SDK
+        let nodeOut: Double = 0
         let total = combine(deviceFrames: frames, sampleRate: rate, presentationLatency: presentation,
                             pipelineLatency: extra, nodeOutputLatency: nodeOut)
         return Reading(seconds: total, isBluetooth: bluetooth)
