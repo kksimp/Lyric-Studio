@@ -5,6 +5,8 @@
   engine.py suggest <lyrics.txt|->            (section suggestions as JSON on stdout)
   engine.py check                             (are binaries/models in place?)
   engine.py words <take> --lyrics L --stems-dir D --out T.json   (when is each word sung; align.py)
+  engine.py words-lock T.json --word I [--start S --end E] [--unlock]   (set a word's time by hand and lock it)
+  engine.py clicktest <take> --timing T.json --out X.wav [--start A --end B]   (the vocal with a tick at every word start)
   engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
   engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
   engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
@@ -46,6 +48,12 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
         import chat
         return chat.main() or 0
+    if len(sys.argv) > 1 and sys.argv[1] == "words-lock":   # set a word's time by hand and lock it
+        import align
+        return align.lock_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "clicktest":    # the vocal with a tick at every word start
+        import clicktest
+        return clicktest.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice", "safety"):
         mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok",
                           "voice": "voice", "safety": "safety"}[sys.argv[1]])
