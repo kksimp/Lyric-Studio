@@ -63,6 +63,7 @@ extension EditView {
                                           "last_line": $0.last, "start": $0.start, "end": $0.end] }
         ctx["layers"] = layerNames.map { ["name": $0.name, "visible": $0.visible] }
         if let take { ctx["take"] = take.deletingPathExtension().lastPathComponent }
+        if let fx = ProfileStore.load(song.file.profileName)?.effects, !fx.isEmpty { ctx["liked_effects"] = fx }
         return ctx
     }
 

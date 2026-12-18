@@ -233,6 +233,7 @@ def analyze(path, deep_listen=False):
     if extra.get("delivery"):
         words.append(extra["delivery"])
     words += [w for w in extra.get("tags", []) if w not in words]
+    words += [w for w in extra.get("effects", []) if " " in w and w not in words]   # sound words, not app effects
     return {"event": "done", "bpm": bpm, "bpm_confidence": round(bconf, 2), "key": k, "key_confidence": kconf,
             **t, **extra, "words": words, "file": os.path.basename(path)}
 

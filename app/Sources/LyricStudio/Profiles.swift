@@ -10,8 +10,27 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var bpm: Int? = nil             // a usual tempo, offered when a song has none
     var notes: String = ""
     var measured: [Measured] = []   // what each analyzed song suggested (file name for your memory only)
+    var effects: [String] = []      // effects you like (app names: echo, autotune, stutter…); chat uses them tastefully
 
     var id: String { name }
+
+    init(name: String, style: String = "", avoid: String = "", bpm: Int? = nil, notes: String = "",
+         measured: [Measured] = [], effects: [String] = []) {
+        self.name = name; self.style = style; self.avoid = avoid; self.bpm = bpm
+        self.notes = notes; self.measured = measured; self.effects = effects
+    }
+
+    // older profile files have no effects; missing keys get defaults
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        style = try c.decodeIfPresent(String.self, forKey: .style) ?? ""
+        avoid = try c.decodeIfPresent(String.self, forKey: .avoid) ?? ""
+        bpm = try c.decodeIfPresent(Int.self, forKey: .bpm)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        measured = try c.decodeIfPresent([Measured].self, forKey: .measured) ?? []
+        effects = try c.decodeIfPresent([String].self, forKey: .effects) ?? []
+    }
 
     struct Measured: Codable, Equatable, Identifiable {
         var file: String
@@ -19,6 +38,7 @@ struct SoundProfile: Codable, Identifiable, Equatable {
         var bpm: Int?
         var key: String?
         var delivery: String?
+        var effects: [String]? = nil
         var id: String { file }
     }
 
@@ -185,6 +205,16 @@ struct ProfilesView: View {
                     Text("used when a song has no tempo set").font(.caption).foregroundStyle(.secondary)
                 }
                 TextField("Notes for yourself", text: $draft.notes).textFieldStyle(.roundedBorder)
+                Text("Effects I like (the chat uses these tastefully: hooks, transitions, standout words; never everything at once)")
+                    .font(.caption).foregroundStyle(.secondary)
+                FlowLayout(spacing: 6) {
+                    ForEach(Self.allEffects, id: \.self) { e in
+                        let on = draft.effects.contains(e)
+                        Button(e) { if on { draft.effects.removeAll { $0 == e } } else { draft.effects.append(e) } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .tint(on ? Theme.accent : .gray)
+                    }
+                }
 
                 HStack {
                     Button { analyze() } label: { Label("Measure a song I own…", systemImage: "waveform.badge.magnifyingglass") }
@@ -231,11 +261,18 @@ struct ProfilesView: View {
             HStack {
                 if !fresh.isEmpty { Button("Add all") { add(fresh) }.controlSize(.small) }
                 if let bpm = m.bpm, draft.bpm != bpm { Button("Use \(bpm) BPM") { draft.bpm = bpm }.controlSize(.small) }
+                let fx = (m.effects ?? []).filter { Self.allEffects.contains($0) && !draft.effects.contains($0) }
+                if !fx.isEmpty {
+                    Button("Like its effects: \(fx.joined(separator: ", "))") { draft.effects += fx }.controlSize(.small)
+                }
             }
         }
         .padding(8)
         .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
+
+    static let allEffects = ["reverb", "echo", "autotune", "double", "ai_harmonies", "stutter", "swell", "radio",
+                             "pan", "beat_pump", "beat_dropout", "filter_build", "tape_stop", "riser"]
 
     private var learned: some View {
         let p = taste.profile
@@ -315,7 +352,8 @@ struct ProfilesView: View {
                 let m = SoundProfile.Measured(file: url.deletingPathExtension().lastPathComponent,
                                               words: (r["words"] as? [String]) ?? [],
                                               bpm: r["bpm"] as? Int, key: r["key"] as? String,
-                                              delivery: r["delivery"] as? String)
+                                              delivery: r["delivery"] as? String,
+                                              effects: r["effects"] as? [String])
                 draft.measured.removeAll { $0.file == m.file }
                 draft.measured.insert(m, at: 0)
                 var notes: [String] = []

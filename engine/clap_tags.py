@@ -26,6 +26,16 @@ TAGS = [
     "hip hop", "edm", "lo-fi hip hop", "rock ballad",
 ]
 
+# production effects: what CLAP hears -> the app's own effect it maps to (the chat can add those)
+EFFECTS = {
+    "heavy reverb on the vocals": "reverb", "vocal delay echoes": "echo", "auto-tuned vocals": "autotune",
+    "telephone radio filtered vocals": "radio", "stuttered vocal edits": "stutter",
+    "reverse reverb swells": "swell", "sidechain pumping": "beat_pump", "the beat drops out": "beat_dropout",
+    "filter sweep build-up": "filter_build", "tape stop effect": "tape_stop", "doubled vocals": "double",
+    "stacked vocal harmonies": "ai_harmonies", "risers and impacts": "riser", "vocals panning left and right": "pan",
+    "distorted vocals": "distorted vocals", "pitched down vocals": "pitched down vocals",
+}
+
 
 def main():
     path = sys.argv[1]
@@ -41,7 +51,8 @@ def main():
     starts = [int(n * f) for f in (0.2, 0.45, 0.7)] if n > 3 * win else [0]
     clips = [y[s:s + win] for s in starts if len(y[s:s + win]) > sr]
     with torch.no_grad():
-        t = proc(text=[f"a song with {x}" for x in TAGS], return_tensors="pt", padding=True)
+        names = TAGS + list(EFFECTS)
+        t = proc(text=[f"a song with {x}" for x in names], return_tensors="pt", padding=True)
         te = model.get_text_features(**t)
         a = proc(audios=clips, sampling_rate=sr, return_tensors="pt")
         ae = model.get_audio_features(**a)
@@ -49,9 +60,18 @@ def main():
         ae = ae / ae.norm(dim=-1, keepdim=True)
         s = (ae @ te.T).mean(0).numpy()
     z = (s - s.mean()) / (s.std() + 1e-9)
-    order = np.argsort(-z)
+    nt = len(TAGS)
+    order = [i for i in np.argsort(-z) if i < nt]
     tags = [TAGS[i] for i in order[:10] if z[i] > 1.0][:8]
-    print(json.dumps({"tags": tags, "scores": {TAGS[i]: round(float(z[i]), 2) for i in order[:15]}}), flush=True)
+    # effects scored against the same pool; a lower bar because effects are subtler than instruments
+    fx_order = [i for i in np.argsort(-z) if i >= nt]
+    effects = []
+    for i in fx_order:
+        e = EFFECTS[names[i]]
+        if z[i] > 0.6 and e not in effects:
+            effects.append(e)
+    print(json.dumps({"tags": tags, "effects": effects[:6],
+                      "scores": {names[i]: round(float(z[i]), 2) for i in np.argsort(-z)[:20]}}), flush=True)
 
 
 if __name__ == "__main__":
