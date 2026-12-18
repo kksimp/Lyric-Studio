@@ -416,7 +416,9 @@ struct VoiceView: View {
                     }
                     .buttonStyle(.filled(rec.isRecording ? .red : Theme.accent))
                     .keyboardShortcut(.space, modifiers: [])
-                    Button { failedClip != nil ? cantDo() : (prompt = min(prompts.count - 1, prompt + 1)) } label: { Image(systemName: "chevron.right") }
+                    Button {
+                        if failedClip != nil { cantDo() } else { prompt = min(prompts.count - 1, prompt + 1) }
+                    } label: { Image(systemName: "chevron.right") }
                         .disabled(rec.isRecording)
                         .help("Skip this line")
                     LevelMeter(level: rec.level).frame(width: 140, height: 8)
@@ -543,11 +545,15 @@ struct VoiceView: View {
             }
             g.good = "Nice slide: \(Int(spread.rounded())) notes."
         case .sing:
-            let pitched = s.reduce(0) { $0 + ($1.note == nil ? 0 : $1.seconds) }
+            var pitched = 0.0, inside = 0.0
+            for x in s {
+                guard let m = x.note else { continue }
+                pitched += x.seconds
+                if let r = range, r.color(m) == .green { inside += x.seconds }
+            }
             if pitched < 1.5 {
                 g.problems.append("That sounded spoken. Sing it: stretch the words into notes (any tune).")
-            } else if let r = range {
-                let inside = s.reduce(0) { $0 + ($1.note.map { r.color($0) == .green ? 1 : 0 } ?? 0) * $1.seconds }
+            } else if range != nil {
                 if inside / pitched < 0.6 {
                     g.problems.append("Most of it was outside your range. Try it in a more comfortable key.")
                     g.color = .yellow
