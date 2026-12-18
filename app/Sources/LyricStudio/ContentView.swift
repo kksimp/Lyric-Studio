@@ -2,7 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(Library.self) private var library
-    @State private var showVoice = false
+    enum Area: String, CaseIterable { case songs = "Songs", voice = "My voice", profiles = "Sound profiles" }
+    @State private var area: Area = .songs
     @State private var showQueue = false
     @State private var showDisk = false
     @State private var query = ""
@@ -29,9 +30,17 @@ struct ContentView: View {
                 group("In progress", .inProgress)
                 group("Released", .released)
             }
+            .safeAreaInset(edge: .top) {
+                Picker("", selection: $area) {
+                    ForEach(Area.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 10).padding(.top, 6)
+                .help("Songs, your voice, and your sound: each works on its own")
+            }
             .searchable(text: $query, placement: .sidebar, prompt: "Search titles and lyrics")
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showDisk) { DiskView() }
             .toolbar {
@@ -47,7 +56,7 @@ struct ContentView: View {
                     .help("Render queue: renders lined up to run one after another (overnight is fine)")
                 }
                 ToolbarItem {
-                    Button { showVoice = true } label: { Label("My voice", systemImage: "waveform.badge.mic") }
+                    Button { area = .voice } label: { Label("My voice", systemImage: "waveform.badge.mic") }
                         .help("Voice copier: record yourself talking so takes can be sung in your voice")
                 }
                 ToolbarItem {
@@ -63,6 +72,29 @@ struct ContentView: View {
                 }
             }
         } detail: {
+            switch area {
+            case .voice:
+                ScrollView {
+                    VoiceView(song: library.selectedSong, embedded: true)
+                        .frame(maxWidth: .infinity)
+                }
+            case .profiles:
+                ProfilesView()
+            case .songs:
+                songDetail
+            }
+        }
+        .onChange(of: library.selection) { _, s in if s != nil, area == .profiles { area = .songs } }
+        .tint(Theme.accent)
+        .alert("Something went wrong",
+               isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
+            Button("OK") { library.lastError = nil }
+        } message: {
+            Text(library.lastError ?? "")
+        }
+    }
+
+    @ViewBuilder private var songDetail: some View {
             if let song = library.selectedSong {
                 SongView(song: song).id(song.id)
             } else if library.songs.isEmpty {
@@ -72,13 +104,46 @@ struct ContentView: View {
                 EmptyHero(title: "Pick a song", hint: "Choose one from the list, or start a fresh one.",
                           buttonTitle: "New Song") { library.newSong() }
             }
+    }
+}
+
+/// Your sound, outside any one song. Today: what the taste index has learned from your takes.
+/// Named sound profiles (music-plan/05) come next.
+struct ProfilesView: View {
+    private let taste = TasteStore.shared
+
+    var body: some View {
+        let p = taste.profile
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sound profiles").font(.title2.weight(.semibold))
+                Text("Your sound, shared by every song. Named profiles (like “Kaleb's rap mix”) are next; for now this is what Lyric Studio has learned from your thumbs up and down, the takes you edit and release, and the ones you delete.")
+                    .foregroundStyle(.secondary)
+                GroupBox("What you keep going back to") {
+                    words(p.liked, empty: "Nothing yet. Give takes a thumbs up on the Beat step.")
+                }
+                GroupBox("What you skip") {
+                    words(p.disliked, empty: "Nothing yet.")
+                }
+                GroupBox("Tempo") {
+                    Text(p.bpm.map { "You tend to keep songs around \($0) BPM." } ?? "Not enough takes yet.")
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                }
+                Text("Learned from \(p.takes) take\(p.takes == 1 ? "" : "s").").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(24)
+            .frame(maxWidth: 680, alignment: .leading)
         }
-        .tint(Theme.accent)
-        .alert("Something went wrong",
-               isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
-            Button("OK") { library.lastError = nil }
-        } message: {
-            Text(library.lastError ?? "")
+    }
+
+    @ViewBuilder private func words(_ w: [String], empty: String) -> some View {
+        if w.isEmpty {
+            Text(empty).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        } else {
+            FlowLayout(spacing: 6) {
+                ForEach(w, id: \.self) { Text($0).padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule()) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(4)
         }
     }
 }

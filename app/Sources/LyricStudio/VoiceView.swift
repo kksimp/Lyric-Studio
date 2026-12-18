@@ -11,8 +11,30 @@ struct VoiceView: View {
     var take: URL?
     var song: Song?
     var rendersFolder: URL?
+    /// Shown as a main-screen tab (no Done button; pick any song's take in step 4).
+    var embedded = false
     var onNewTake: (URL) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
+    @Environment(Library.self) private var library
+    @State private var pickedTake: URL?
+    private var activeTake: URL? { take ?? pickedTake }
+    private var activeFolder: URL? { rendersFolder ?? pickedTake?.deletingLastPathComponent() }
+
+    /// Every take of every song, newest songs first ("Song title: take name").
+    private var allTakes: [(label: String, url: URL)] {
+        var out: [(String, URL)] = []
+        for song in library.songs {
+            let dir = library.rendersFolder(for: song)
+            let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            let audio = files.filter { ["mp3", "wav"].contains($0.pathExtension) && !$0.lastPathComponent.hasSuffix(".voice.wav") }
+            let byName = Dictionary(grouping: audio) { $0.deletingPathExtension().lastPathComponent }
+            let title = song.file.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : song.file.title
+            for (name, group) in byName.sorted(by: { $0.key > $1.key }) {
+                if let u = group.first(where: { $0.pathExtension == "mp3" }) ?? group.first { out.append(("\(title): \(name)", u)) }
+            }
+        }
+        return out
+    }
 
     enum Step: Int, CaseIterable {
         case setup, record, voice, song
@@ -182,7 +204,7 @@ struct VoiceView: View {
             HStack {
                 Text("Voice copier").font(.title2.weight(.semibold))
                 Spacer()
-                Button("Done") { stopAll(); dismiss() }.keyboardShortcut(.cancelAction)
+                if !embedded { Button("Done") { stopAll(); dismiss() }.keyboardShortcut(.cancelAction) }
             }
             StepBar(step: $step, done: stepDone, locked: rec.isRecording || checker.isRecording)
 
@@ -681,7 +703,15 @@ struct VoiceView: View {
     // MARK: 4. Try it on a song
 
     @ViewBuilder private var songStep: some View {
-        if let take {
+        if take == nil {
+            Picker("Song take", selection: $pickedTake) {
+                Text("Pick a take…").tag(URL?.none)
+                ForEach(allTakes, id: \.url) { t in Text(t.label).tag(Optional(t.url)) }
+            }
+            .frame(maxWidth: 520)
+            .help("Any take from any of your songs")
+        }
+        if let take = activeTake {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Sing “\(take.deletingPathExtension().lastPathComponent)” in your voice").font(.headline)
                 Text("The AI's melody and timing stay; your voice replaces its voice. The beat is untouched.")
@@ -761,7 +791,7 @@ struct VoiceView: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text(ready ? "Your voice is ready." : "Make your voice first (step 3).").font(.headline)
-                Text("To use it: press Done, open a song, and on the Beat step press “My voice…” next to a take. You'll come straight back here to sing that take in your voice.")
+                Text("Pick a take above to sing it in your voice. (On a song's Beat step, “My voice…” next to a take brings you here with it picked.)")
                     .foregroundStyle(.secondary)
             }
         }
@@ -824,7 +854,7 @@ struct VoiceView: View {
     }
 
     private func convert(_ take: URL, preview isPreview: Bool) {
-        guard let rendersFolder else { return }
+        guard let rendersFolder = activeFolder else { return }
         sample.stop()
         message = nil
         let shiftArg = shift == Self.autoShift ? "auto" : "\(shift)"
