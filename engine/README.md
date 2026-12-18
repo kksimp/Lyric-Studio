@@ -66,6 +66,25 @@ its timing (`align.merge_region`), so layers there don't move. Takes record AI r
   Only the edited window replaces the original take, so the rest is bit-identical. It also writes the new take's `.words.json`. About 7 s.
 - The app does the "ripple": a longer word pushes the rest of its line later, and the next pause absorbs it, so the beat never moves.
 
+## Tracks and rows for the line editor (`tracks.py`)
+```
+engine.py tracks split take.wav --stems-dir Renders/Song/.stems [--plan take.plan.json]   # once per take
+engine.py tracks rows  take.wav --stems-dir Renders/Song/.stems                         # rebuild rows.json only
+```
+File layout and JSON keys: [docs/plan/09-track-layout.md](../docs/plan/09-track-layout.md). Tracks go in `<stems-dir>/<take name>/`.
+- `split`: Demucs (`align.separate`, cached) makes vocals/drums/bass/other. The leftover of the split (take minus the
+  four, after resampling the take to 44.1 kHz stereo) is folded into `other.wav`, so the four add back up to the take
+  (`residual_db`, −120 = identical). Tempo: the plan's `bpm` (plan found next to the take when `--plan` is left out),
+  else measured (`reference.tempo`); grid from `sounds.beat_phase` / `bar_phase`. Skips what is already newer than the
+  take, stems and plan. A take with `original/vocals.wav` (a line was re-sung) is never split or refolded again.
+- `rows`: numpy only, no AI. `env` = peak per 20 ms scaled to each track's own loud level; `drums` = onsets per band
+  (30–150 Hz, 150 Hz–5 kHz, 6–16 kHz), kick when most new energy is under 150 Hz, hat when 6 kHz+ beats 1–5 kHz and dies
+  within ~50 ms, else snare (thresholds commented in `tracks.py`; tuned to miss a ghost note rather than draw noise);
+  `bass` = YIN at 4 kHz with a 100 ms window (30–250 Hz; `vocalfx.track_f0` can't hear under ~60 Hz), notes ≥ 80 ms;
+  `melody` = `vocalfx.track_f0` on the vocal, pieces of steady pitch ≥ 60 ms.
+- Synthetic checks: hits found with the right kind within 4 ms (kick + hat together = two hits), 55/82 Hz bass =
+  MIDI 33/40. A 3 minute song (without Demucs): split ~8 s, rows ~5 s, rows.json ~200 KB.
+
 ## Layers (Photoshop-style, per take)
 A take's rough changes live in `<take>.layers.json`: one word-edit layer plus any number of sound layers, each switchable.
 - `compose <spec.json> --out mix.wav`: applies the visible layers with no AI (word edits via `wordedit`, then each sound). About 12 s for words plus 2 sounds.

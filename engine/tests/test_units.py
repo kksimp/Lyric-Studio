@@ -180,5 +180,128 @@ SN = common.spell_number
 check("spell_number", SN("2") == "two" and SN("21") == "twenty one" and SN("808") == "eight oh eight"
       and SN("1999") == "one thousand nine hundred ninety nine" and SN("100") == "one hundred", SN("808"))
 
+# tracks + rows for the line editor (tracks.py): synthetic drums, bass, vocal; Demucs stubbed out
+import tracks  # noqa: E402
+trng = np.random.default_rng(7)
+
+
+def _bp(x, lo, hi):
+    return tracks._bands(x, sr, [(lo, hi)])[0]
+
+
+def _kick():   # low sine thump: 110 -> 55 Hz sweep, 80 ms decay
+    tt = np.arange(int(0.3 * sr)) / sr
+    return 0.8 * np.sin(2 * np.pi * np.cumsum(55 + 55 * np.exp(-tt / 0.03)) / sr) * np.exp(-tt / 0.08) * np.minimum(1, tt / 0.002)
+
+
+def _snare():  # noise burst (200 Hz - 5 kHz) with a 200 Hz body
+    tt = np.arange(int(0.25 * sr)) / sr
+    return (0.5 * _bp(trng.standard_normal(len(tt)), 200, 5000) + 0.3 * np.sin(2 * np.pi * 200 * tt)) * np.exp(-tt / 0.06)
+
+
+def _hat():    # short high-passed tick
+    tt = np.arange(int(0.06 * sr)) / sr
+    return 0.3 * _bp(trng.standard_normal(len(tt)), 7000, None) * np.exp(-tt / 0.01)
+
+
+def _place(buf, snd, t0):
+    j = int(round(t0 * sr))
+    buf[j:j + len(snd)] += snd[:len(buf) - j]
+
+
+dr = np.zeros(10 * sr)
+truth = []
+for i in range(18):
+    t0 = 0.25 + i * 0.5
+    kind = "kick" if i % 2 == 0 else "snare"
+    _place(dr, _kick() if kind == "kick" else _snare(), t0)
+    truth.append((t0, kind))
+    _place(dr, _hat(), t0 + 0.25)
+    truth.append((t0 + 0.25, "hat"))
+    if i % 4 == 0:                       # a hat on the same moment as a kick: two hits
+        _place(dr, _hat(), t0)
+        truth.append((t0, "hat"))
+hits = tracks.drum_hits(dr[:, None].repeat(2, 1), sr)
+got = [(h["t"], h["kind"]) for h in hits]
+miss = [x for x in truth if not any(abs(g[0] - x[0]) <= 0.015 and g[1] == x[1] for g in got)]
+extra = [g for g in got if not any(abs(g[0] - x[0]) <= 0.015 and g[1] == x[1] for x in truth)]
+check("drum hits: kick/snare/hat found at the right times (15 ms)", not miss and not extra,
+      f"{len(truth)} placed, {len(got)} found; missed {miss[:3]} extra {extra[:3]}")
+check("drum hits: kick + hat together give two hits", sum(1 for g in got if abs(g[0] - 0.25) <= 0.015) == 2,
+      str([g for g in got if g[0] < 0.4]))
+check("drum hits: levels 0..1", all(0 < h["level"] <= 1 for h in hits))
+check("drum hits: a silent track has none", tracks.drum_hits(np.zeros((sr * 2, 2)), sr) == [])
+
+tt = np.arange(sr) / sr
+bs = np.concatenate([np.zeros(sr // 2), 0.5 * np.sin(2 * np.pi * 55 * tt), np.zeros(sr // 4),
+                     0.5 * np.sin(2 * np.pi * 82.41 * tt), np.zeros(sr // 2)])
+bn = tracks.bass_notes(bs[:, None].repeat(2, 1), sr)
+check("bass notes: 55 Hz then 82 Hz = MIDI 33 then 40", [n["midi"] for n in bn] == [33, 40]
+      and abs(bn[0]["start"] - 0.5) < 0.05 and abs(bn[0]["end"] - 1.5) < 0.05 and abs(bn[1]["start"] - 1.75) < 0.05, str(bn))
+
+tm = np.arange(int(0.5 * sr)) / sr
+mel = np.concatenate([0.3 * np.sin(2 * np.pi * np.cumsum(f * (1 + 0.01 * np.sin(2 * np.pi * 5.5 * tm))) / sr)
+                      for f in (261.63, 293.66, 329.63)])
+mn = tracks.melody_notes(mel, sr)
+check("melody: three sung notes C D E (with vibrato)", [round(n["midi"]) for n in mn] == [60, 62, 64], str(mn))
+
+ev = tracks.envelope(bs[:, None].repeat(2, 1), sr)
+check("env: one value per 20 ms, 0..1, silence 0, notes near 1",
+      len(ev) == int(np.ceil(len(bs) / (0.02 * sr))) and ev.min() >= 0 and ev.max() <= 1 and ev[:20].max() == 0
+      and ev[40:60].min() > 0.9, f"{len(ev)} values, {ev.min()}..{ev.max()}")
+check("env: a very quiet track still draws full height", tracks.envelope(bs * 0.01, sr).max() == 1.0)
+
+# split with a stubbed Demucs: the stems miss a little of the take; the leftover goes into other.wav
+tdir = tempfile.mkdtemp()
+dur = 10 * sr
+voc_ = np.zeros(dur)
+voc_[2 * sr:4 * sr] = mel[:2 * sr] if len(mel) >= 2 * sr else np.resize(mel, 2 * sr)
+stems_ = {"vocals": voc_, "drums": dr[:dur] * 0.7, "bass": np.resize(bs, dur) * 0.5,
+          "other": 0.05 * np.sin(2 * np.pi * 440 * np.arange(dur) / sr)}
+leftover = 0.01 * trng.standard_normal(dur)                  # what a real split would lose
+take_ = sum(stems_.values()) + leftover
+take_path = os.path.join(tdir, "Take.wav")
+common._wav_write(take_path, np.repeat((take_ * 0.9)[:, None], 2, 1), sr)
+plan_path = os.path.join(tdir, "Take.plan.json")
+json.dump({"bpm": 120}, open(plan_path, "w"))
+stems_dir = os.path.join(tdir, ".stems")
+calls = []
+
+
+def fake_separate(take, out_dir):
+    calls.append(take)
+    d = os.path.join(out_dir, "Take")
+    os.makedirs(d, exist_ok=True)
+    for k, a in stems_.items():
+        common._wav_write(os.path.join(d, k + ".wav"), np.repeat((a * 0.9)[:, None], 2, 1), sr)
+    return {k: os.path.join(d, k + ".wav") for k in stems_}
+
+
+done = tracks.split(take_path, stems_dir, plan_path, separate=fake_separate, progress=lambda *a: None)
+tk = json.load(open(os.path.join(done["tracks"], "tracks.json")))
+rw = json.load(open(os.path.join(done["tracks"], "rows.json")))
+tsum = sum(common._wav_read(os.path.join(done["tracks"], f))[0] for f in tracks.FILES.values())
+tkw = common._wav_read(take_path)[0]
+resid = 20 * np.log10(np.sqrt(np.mean((tsum - tkw) ** 2)) / np.sqrt(np.mean(tkw ** 2)))
+check("split: the four tracks add back up to the take (< -60 dB)", resid < -60 and tk["residual_db"] < -60,
+      f"{resid:.1f} dB, tracks.json says {tk['residual_db']}")
+check("split: tracks.json has the documented keys",
+      set(tk) >= {"version", "take", "sample_rate", "duration", "tracks", "bpm", "beat", "beat_phase", "bar_phase",
+                  "beats_per_bar", "residual_db", "resung"}
+      and tk["tracks"] == {"vocals": "vocals.wav", "drums": "drums.wav", "bass": "bass.wav", "music": "other.wav"}
+      and tk["bpm"] == 120 and tk["beat"] == 0.5 and tk["sample_rate"] == 44100 and abs(tk["duration"] - 10) < 0.01
+      and tk["resung"] is False, json.dumps(tk)[:200])
+check("split: beat grid lines up with the kicks", abs(((tk["beat_phase"] - 0.25 + 0.25) % 0.5) - 0.25) < 0.02,
+      f"phase {tk['beat_phase']}, bars from {tk['bar_phase']}")
+check("rows.json has the documented keys",
+      set(rw) == {"version", "hop", "env", "drums", "bass", "melody"} and set(rw["env"]) == {"vocals", "drums", "bass", "music"}
+      and all(len(v) == 500 for v in rw["env"].values()) and rw["drums"] and set(rw["drums"][0]) == {"t", "kind", "level"}
+      and rw["bass"] and set(rw["bass"][0]) == {"start", "end", "midi"} and len(rw["melody"]) > 0, json.dumps(rw)[:200])
+again = tracks.split(take_path, stems_dir, plan_path, separate=fake_separate, progress=lambda *a: None)
+check("split: a second run skips work that is up to date", again["skipped"] and len(calls) == 1, str(again))
+os.remove(os.path.join(done["tracks"], "rows.json"))
+check("rows: rebuilt from the tracks on disk", tracks.rows(take_path, stems_dir, progress=lambda *a: None)["event"] == "done"
+      and json.load(open(os.path.join(done["tracks"], "rows.json"))) == rw)
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

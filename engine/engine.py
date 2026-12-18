@@ -8,6 +8,7 @@
   engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
   engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
   engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
+  engine.py tracks split|rows <take> --stems-dir D [--plan P]   (the take as 4 tracks + editor rows; tracks.py)
   engine.py voice prepare|convert|list ...                      (voice copier: your voice; voice.py)
   engine.py reference <song.mp3>                                (tempo, key and feel of a song you like, as style words)
   engine.py polish <song.lyric|-> [--fix N | --rhymes WORD]     (flow and rhyme notes; rewrite ideas only when asked)
@@ -43,9 +44,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
         import chat
         return chat.main() or 0
-    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice", "tracks"):
         mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok",
-                          "voice": "voice"}[sys.argv[1]])
+                          "voice": "voice", "tracks": "tracks"}[sys.argv[1]])
         sys.argv = [sys.argv[0]] + sys.argv[2:]
         return mod.main() or 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
