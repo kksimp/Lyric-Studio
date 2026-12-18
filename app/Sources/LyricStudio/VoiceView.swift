@@ -70,7 +70,8 @@ struct VoiceView: View {
     }
 
     private var prompts: [String] {
-        VoiceScript.opening + lyricPrompts + VoiceScript.sentences + VoiceScript.energy + VoiceScript.held + [VoiceScript.free]
+        VoiceScript.opening + lyricPrompts + VoiceScript.sentences + VoiceScript.energy + VoiceScript.held
+            + VoiceScript.rap + VoiceScript.moreSentences + [VoiceScript.free]
     }
 
     /// Which part of the script a line is in (shown above it).
@@ -85,6 +86,10 @@ struct VoiceView: View {
         if i < end { return "Big energy" }
         end += VoiceScript.held.count
         if i < end { return "Held notes (not singing, just stretching sounds)" }
+        end += VoiceScript.rap.count
+        if i < end { return "Rap delivery and ad-libs" }
+        end += VoiceScript.moreSentences.count
+        if i < end { return "More clear sentences (every sound again, in new words)" }
         return "Free talk (keep going as long as you like)"
     }
 
@@ -200,6 +205,9 @@ struct VoiceView: View {
                 tip("hand.raised", "Mouth about a hand-span (6–8 inches) from the mic. On a MacBook, the mic is near the top of the keyboard.")
                 tip("fan", "Turn off fans, the TV and music. Silence your phone.")
                 tip("slider.horizontal.3", "If a Mic Mode menu shows in Control Center while recording, pick Standard, not Voice Isolation.")
+                tip("calendar", "Record it all in one session, in the same spot at the same distance, so every take sounds alike.")
+                tip("waterbottle", "Warm up by talking for a minute first, sit up straight, and keep water nearby.")
+                tip("mouth", "Hard P and S sounds popping or hissing? Turn your head a little to the side of the mic.")
             }
             .font(.callout)
 
@@ -257,7 +265,7 @@ struct VoiceView: View {
                 Text(progressText).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 3) {
-                ProgressView(value: min(1, rec.totalSeconds / (10 * 60)))
+                ProgressView(value: min(1, rec.totalSeconds / (20 * 60)))
                 Text(goalText).font(.caption).foregroundStyle(.secondary)
             }
 
@@ -325,10 +333,10 @@ struct VoiceView: View {
 
     private var goalText: String {
         switch rec.totalSeconds {
-        case ..<60: "Goal: 1 minute to try it out, 5 minutes for a good copy, 10 minutes for the best one."
-        case ..<300: "Enough to try it. Keep going to 5 minutes for a good copy."
-        case ..<600: "Good amount. 10 minutes gives the copier the most to learn from."
-        default: "Plenty. You can move on whenever you like."
+        case ..<60: "Goal: 1 minute to try it out, 10 minutes for a good copy, 15–20 minutes for the best one."
+        case ..<600: "Enough to try it. Keep going to 10 minutes for a good copy."
+        case ..<900: "Good amount. 15–20 minutes gives training the most to learn from."
+        default: "Plenty. More than about 30 minutes doesn't help, so move on whenever you like."
         }
     }
 
@@ -372,7 +380,7 @@ struct VoiceView: View {
                     Spacer()
                     if isTrained { Label("Trained", systemImage: "checkmark.seal.fill").foregroundStyle(.green) }
                 }
-                Text("The copier practises on all your clean takes, so it learns how you really sound instead of copying a 10-second sample. Best with 5–10 minutes recorded. Keep the Mac plugged in and close other apps; it takes a while.")
+                Text("The copier practises on all your clean takes, so it learns how you really sound instead of copying a 10-second sample. Best with 15–20 minutes recorded (10 is fine). Keep the Mac plugged in and close other apps; it takes a while.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Picker("Practice", selection: $trainSteps) {
@@ -385,7 +393,7 @@ struct VoiceView: View {
                     Button(isTrained ? "Teach it again" : "Teach it my voice") { train() }
                         .buttonStyle(.borderedProminent)
                         .disabled(rec.totalSeconds < 60 || rec.isRecording || busy)
-                        .help(rec.totalSeconds < 60 ? "Record at least 1 minute first (5–10 is best)" : "")
+                        .help(rec.totalSeconds < 60 ? "Record at least 1 minute first (15–20 is best)" : "")
                     Spacer()
                 }
                 if let t = trained {
@@ -855,6 +863,63 @@ enum VoiceScript {
         "Call a long 'heyyyy' like you're getting a friend's attention across a park.",
         "Hold 'eeee' for 2 seconds, then 'ooooo' for 2 seconds.",
         "Hum with your mouth closed for 3 seconds: mmmmm.",
+        "Hold 'ahhh' on the lowest note that still feels easy, about 3 seconds.",
+        "Hold 'ahhh' on the highest note that still feels easy (no squeaking or falsetto), about 3 seconds.",
+        "Slide 'ooooh' slowly from your lowest easy note up to your highest, then back down.",
+        "Say 'a, e, i, o, u' slowly, holding each one for a second: ahh, ehh, eee, ohh, ooo.",
+    ]
+    /// Rap delivery: fast flow, hard consonants, ad-libs and breath, the way songs actually use the voice.
+    static let rap = [
+        "Rap it fast, clear on every word: Pick it up, pack it up, back it up, stack it up, never let up.",
+        "Hit the hard sounds: Big beats, bass kicks, pop, tick, top, check it, catch it, cut it.",
+        "Ad-libs, each one different: Uh! Yeah! Let's go! Ayy! Woo! Okay, okay!",
+        "Half-speed, heavy and slow: I been working, I been grinding, I been on it every night.",
+        "Double-time, as fast as you can stay clear: Step in, step up, step out, never stepping back.",
+        "Hype man, shouting: Make some noise! Hands up! One more time! Let me hear you!",
+        "Smooth and laid back, like the hook of a chill song: Yeah, we just riding, windows down, nothing to prove.",
+        "Breathy and close to the mic: Hey… you still up? I can't sleep either.",
+        "Angry, punchy, every word hit hard: Don't! Ever! Count! Me! Out!",
+        "Stretch the last word of each part: I been waiting so looong, now I'm finally hooome.",
+        "Say these 'S' and 'SH' words clearly: She sells shiny shoes, special sauce, six sharp swords.",
+        "Say these 'TH', 'V' and 'Z' words clearly: Those three thieves, very vivid views, zigzag buzzing bees.",
+    ]
+    /// More Harvard sentences (lists 4–10): each list of ten covers English sounds in natural proportions.
+    static let moreSentences = [
+        "Hoist the load to your left shoulder.", "Take the winding path to reach the lake.",
+        "Note closely the size of the gas tank.", "Wipe the grease off his dirty face.",
+        "Mend the coat before you go out.", "The wrist was badly strained and hung limp.",
+        "The stray cat gave birth to kittens.", "The young girl gave no clear response.",
+        "The meal was cooked before the bell rang.", "What joy there is in living.",
+        "A king ruled the state in the early days.", "The ship was torn apart on the sharp reef.",
+        "Sickness kept him home the third week.", "The wide road shimmered in the hot sun.",
+        "The lazy cow lay in the cool grass.", "Lift the square stone over the fence.",
+        "The rope will bind the seven books at once.", "Hop over the fence and plunge in.",
+        "The friendly gang left the drug store.", "Mesh wire keeps chicks inside.",
+        "The frosty air passed through the coat.", "The crooked maze failed to fool the mouse.",
+        "Adding fast leads to wrong sums.", "The show was a flop from the very start.",
+        "A saw is a tool used for making boards.", "The wagon moved on well oiled wheels.",
+        "March the soldiers past the next hill.", "A cup of sugar makes sweet fudge.",
+        "Place a rosebush near the porch steps.", "Both lost their lives in the raging storm.",
+        "We talked of the side show in the circus.", "Use a pencil to write the first draft.",
+        "He ran half way to the hardware store.", "The clock struck to mark the third period.",
+        "A small creek cut across the field.", "Cars and busses stalled in snow drifts.",
+        "The set of china hit the floor with a crash.", "This is a grand season for hikes on the road.",
+        "The dune rose from the edge of the water.", "Those words were the cue for the actor to leave.",
+        "A yacht slid around the point into the bay.", "The two met while playing on the sand.",
+        "The ink stain dried on the finished page.", "The walled town was seized without a fight.",
+        "The lease ran out in sixteen weeks.", "A tame squirrel makes a nice pet.",
+        "The horn of the car woke the sleeping cop.", "The heart beat strongly and with firm strokes.",
+        "The pearl was worn in a thin silver ring.", "The fruit peel was cut in thick slices.",
+        "The Navy attacked the big task force.", "See the cat glaring at the scared mouse.",
+        "There are more than two factors here.", "The hat brim was wide and too droopy.",
+        "The lawyer tried to lose his case.", "The grass curled around the fence post.",
+        "Cut the pie into large parts.", "Men strive but seldom get rich.",
+        "Always close the barn door tight.", "He lay prone and hardly moved a limb.",
+        "The slush lay deep along the street.", "A wisp of cloud hung in the blue air.",
+        "A pound of sugar costs more than eggs.", "The fin was sharp and cut the clear water.",
+        "The play seems dull and quite stupid.", "Bail the boat to stop it from sinking.",
+        "The term ended in late June that year.", "A tusk is used to make costly gifts.",
+        "Ten pins were set in order.", "The bill was paid every third week.",
     ]
     static let free = "Free talk: tell a story, read any of your lyrics out loud, or talk about your day. Keep the energy up and change it often. Record as many of these as you like (aim for 10 minutes in all)."
 }
