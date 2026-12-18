@@ -58,7 +58,8 @@ def render(args):
         return fail("Couldn't read the lyric file: " + (r.stderr.strip() or r.stdout.strip())[-300:], kind="input")
     req = json.load(open(req_path))
     if args.style:
-        req["caption"] = args.style
+        import lyric2req
+        req["caption"] = lyric2req.tidy_caption(args.style)
     # no artist names ever reach the model ("like <artist>" is dropped, the rest of the style stays)
     import safety
     try:
