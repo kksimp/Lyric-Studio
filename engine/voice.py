@@ -31,7 +31,8 @@ sys.path.insert(0, HERE)
 from common import Guarded, _ff, _wav_read, emit  # noqa: E402
 
 VC_PY = os.path.join(HERE, ".venv-vc", "bin", "python")
-TRAIN_CLIP_MAX = 12.0   # training memory grows with clip length: keep pieces short
+TRAIN_CLIP_SECONDS = 6.0   # every training piece exactly this long: memory grows with length, and on
+                           # Apple GPUs same-sized steps reuse the same buffers instead of piling up new ones
 SR = 44100
 REF_SECONDS = 10.0      # reference + chunk share the model's attention (memory grows with the square)
 CHUNK_SECONDS = 12.0
@@ -403,7 +404,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
 
 def training_set(vdir, out):
     """Clean training clips from a voice's recordings: distorted/noisy ones left out (when enough clean
-    talking remains), rumble cut, S sounds tamed, silence trimmed, long takes split at pauses into 1.5-12 s pieces."""
+    talking remains), rumble cut, S sounds tamed, silences trimmed, all cut into equal TRAIN_CLIP_SECONDS pieces."""
     import vocalpolish
     clips = sorted(glob.glob(os.path.join(vdir, "clips", "*.wav")))
     if not clips:
@@ -417,22 +418,25 @@ def training_set(vdir, out):
         (bad if q["clipped"] > 0.0005 or q["snr_db"] < 25 else good).append(x)
     use = good if sum(len(x) for x in good) / SR >= 60 else good + bad
     os.makedirs(out, exist_ok=True)
-    n, total = 0, 0.0
+    # the talking from every clip (silences trimmed, rumble cut, levelled), joined with short breaths,
+    # then cut into equal pieces; the last piece ends at the end so nothing is padded with silence
+    gap = np.zeros(int(0.2 * SR), np.float32)
+    stream = []
     for x in use:
-        parts = _speech_parts(x, SR)
-        if not parts:
-            continue
-        x = x[parts[0][0]: parts[-1][1]]                    # trim silence at both ends
-        x = _low_cut(x, SR)
-        x = vocalpolish.deess_eq(x, SR, deess=1.0, harsh=0.0)   # so the model doesn't learn harsh S sounds
-        x = x / (np.abs(x).max() + 1e-9) * 0.8
-        for a, b in _chunks(x, SR, TRAIN_CLIP_MAX):
-            seg = x[a:b]
-            if len(seg) < 1.5 * SR:
-                continue
-            n += 1
-            _write(os.path.join(out, f"{n:04d}.wav"), seg)
-            total += len(seg) / SR
+        for a, b in _speech_parts(x, SR):
+            seg = _low_cut(x[a:b], SR)
+            seg = vocalpolish.deess_eq(seg, SR, deess=1.0, harsh=0.0)   # so the model doesn't learn harsh S sounds
+            stream += [seg / (np.abs(seg).max() + 1e-9) * 0.8, gap]
+    x = np.concatenate(stream) if stream else np.zeros(0, np.float32)
+    L = int(TRAIN_CLIP_SECONDS * SR)
+    starts = list(range(0, len(x) - L + 1, L))
+    if len(x) >= L and len(x) - (starts[-1] + L) >= 1.5 * SR:
+        starts.append(len(x) - L)
+    n, total = 0, 0.0
+    for a in starts:
+        n += 1
+        _write(os.path.join(out, f"{n:04d}.wav"), x[a:a + L])
+        total += TRAIN_CLIP_SECONDS
     if total < 20:
         raise RuntimeError("Record at least a minute of clear talking before training.")
     return {"pieces": n, "seconds": round(total, 1), "left_out": len(bad) if use is good else 0}
