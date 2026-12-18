@@ -136,5 +136,40 @@ tm_["words"][2]["use"] = "sung"; tm_["words"][3]["use"] = "lyric"; tm_["words"][
 check("picks: heard word, restored lyric, hidden extra", release.lyrics_sung(tm_) == "J-Just Englewood for\n\nnext\n",
       repr(release.lyrics_sung(tm_)))
 
+# the release checklist dates the Amuse rules check and goes red when it gets old
+import datetime  # noqa: E402
+d0 = datetime.date.fromisoformat(release.AMUSE_RULES_CHECKED)
+detail, fresh = release.amuse_rules_check(d0 + datetime.timedelta(days=3))
+check("Amuse rules check: dated and fresh", fresh and release.AMUSE_RULES_CHECKED in detail and "3 days ago" in detail, detail)
+detail, fresh = release.amuse_rules_check(d0 + datetime.timedelta(days=release.AMUSE_RULES_MAX_AGE_DAYS + 1))
+check("Amuse rules check: old after the limit", not fresh and "re-read" in detail, detail)
+check("Amuse rules check: same day", release.amuse_rules_check(d0)[0].endswith("(today). Skim Amuse's audio, artwork and AI pages once more before the first real upload"))
+
+# repeat markers are written out (same rules as the app's LyricFile.expandRepeats)
+import lyric2req  # noqa: E402
+E = lyric2req.expand_repeats
+check("repeats: line, header, standalone, none",
+      E(["Lets get drunk [x3]"]) == ["Lets get drunk"] * 3
+      and E(["[Chorus x2]", "a", "b", "", "[Verse]", "c"]) == ["[Chorus]", "a", "b", "", "[Chorus]", "a", "b", "", "[Verse]", "c"]
+      and E(["[Chorus]", "a", "b", "[x2]", "[Verse]", "c"]) == ["[Chorus]", "a", "b", "", "[Chorus]", "a", "b", "[Verse]", "c"]
+      and E(["Max2 is my name", "Six x six", "[Intro]"]) == ["Max2 is my name", "Six x six", "[Intro]"])
+
+# blank line before every section tag (but not before the first); untagged path unchanged in shape
+T = lyric2req.tag_sections
+check("tag_sections: tagged input gets blank lines between sections",
+      T(["[Verse]", "a", "b", "[Chorus]", "c", "", "[Outro]", "d"]) == "[Verse]\na\nb\n\n[Chorus]\nc\n\n[Outro]\nd"
+      and T(["[Verse]", "a"]) == "[Verse]\na")
+u = T(["a", "b", "c", "d", "x", "y", "z", "w", "e", "f", "c", "d", "x", "y", "z", "w", "g"])
+check("tag_sections: untagged has blank before each tag", "\n\n[Chorus]" in u and u.startswith("["), u)
+
+# JSON answer parsing + number spelling
+import polish  # noqa: E402
+check("_json_list takes the last array", polish._json_list('e.g. ["x","y"]\n["a", "b"]') == ["a", "b"]
+      and polish._json_list("none") == [])
+import common  # noqa: E402
+SN = common.spell_number
+check("spell_number", SN("2") == "two" and SN("21") == "twenty one" and SN("808") == "eight oh eight"
+      and SN("1999") == "one thousand nine hundred ninety nine" and SN("100") == "one hundred", SN("808"))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

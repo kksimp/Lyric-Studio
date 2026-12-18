@@ -31,4 +31,23 @@ final class LyricFileTests: XCTestCase {
         XCTAssertEqual(f.sections, ["Intro", "Hook"])
         XCTAssertEqual(f.lyricLines, ["a", "b", "c", "d"])
     }
+
+    func testTitleStaysOnOneLine() {
+        var f = LyricFile()
+        f.title = "Line one\nline two"
+        f.lyrics = "x"
+        XCTAssertTrue(f.text.hasPrefix("#title: Line one line two\n#status: in-progress\n"))
+    }
+
+    func testHeadersTheAppDoesntEditSurviveASave() {
+        let f = LyricFile(text: "#title: T\n#key: D minor\n#duration: 180\n\nhi\n")
+        XCTAssertEqual(f.otherHeaders.map(\.key), ["key", "duration"])
+        XCTAssertTrue(f.text.contains("#key: D minor\n#duration: 180\n"))
+    }
+
+    func testHashLinesInsideTheLyricsAreLyrics() {
+        let f = LyricFile(text: "#title: T\n\nline\n#note: not a header\n")
+        XCTAssertEqual(f.lyrics, "line\n#note: not a header")
+        XCTAssertTrue(f.otherHeaders.isEmpty)
+    }
 }

@@ -28,7 +28,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import Guarded, _ff, _wav_read, emit  # noqa: E402
+from common import Guarded, _ff, _wav_read, emit  # noqa: E402
 
 VC_PY = os.path.join(HERE, ".venv-vc", "bin", "python")
 TRAIN_CLIP_MAX = 12.0   # training memory grows with clip length: keep pieces short
@@ -334,7 +334,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         import limiter
         res = limiter.limit(res, 48000)
         os.makedirs(out_dir, exist_ok=True)
-        from engine import _wav_write
+        from common import _wav_write
         if preview:
             a48 = int(pieces[span[0]][0] * 48000 / SR)
             b48 = min(len(res), int(pieces[span[1] - 1][1] * 48000 / SR))

@@ -57,7 +57,9 @@ its timing (`align.merge_region`), so layers there don't move. Takes record AI r
 
 ## Word editor (step 3)
 - `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
+  Whisper runs with `no_speech_threshold=None` and `hallucination_silence_threshold=2.0` (stock settings dropped whole 30 s windows of rap); its transcript is cached as `whisper.json` beside the vocal stem (keyed by stem size+mtime and these options), so a relearn with the same stems skips Whisper.
   The transcript is globally aligned to the known lyrics (edit distance, so a repeated chorus can't lock onto the wrong repeat). Every lyric word gets a time.
+  `fa.py` spells digits out ("808" -> eight oh eight) before aligning.
   Then `fa.py` force-aligns each line's letters with wav2vec2 base 960h (torchaudio, MIT weights; MMS_FA was avoided because it's non-commercial). That moves words onto their syllables: Whisper alone runs ~0.25 s early. Silent edges are trimmed, and a line's first word is capped so it can't swallow ad-libs.
   On the Von take: 95% of 753 words heard, 100% force-aligned, ~60 s the first time per take (stems are cached), ~3.6 GB peak.
 - `wordedit`: runs `wordedit.py`. It time-warps only the vocal stem between word anchors (ffmpeg `atempo` keeps the pitch) and remixes it over the untouched instrumental stems.
@@ -165,6 +167,6 @@ Plain text. `#key: value` header lines (`title`, `status`, `style`, `bpm`, `dura
 Other rules: always pass `--vae-chunk 256 --vae-overlap 32`, because default tiles run out of Metal memory in both encode and decode. The planner runs with `--max-seq 4096`.
 
 ## Files
-- `engine.py`: CLI. `guard.py`: memory guard (phys_footprint watchdog, default 7 GB). `lyric2req.py`: .lyric to request. `lyric_score.py`: Whisper lyric-match scoring (needs the `ACE-Step-1.5/.venv`).
+- `engine.py`: CLI. `guard.py`: memory guard (phys_footprint watchdog, default 7 GB). `lyric2req.py`: .lyric to request (a blank line is written before every section tag, as ACE-Step expects). `common.ask_llm` is greedy by default; polish's line fixes and rhyme ideas pass `sampler=True` (temp 0.7, top_p 0.8, top_k 20, presence penalty 1.2). Its answer is read after a `<<<ANS>>>` marker so stderr warnings can't corrupt the JSON. `lyric_score.py`: Whisper lyric-match scoring (needs the `ACE-Step-1.5/.venv`).
 - `experiments/`: scripts from the 2026-10-17 tests. `gen.py` is the old Python/MPS pipeline; its checkpoints were deleted, so it won't run without re-downloading them.
 - Not in git: `models/`, `outputs/`, `acestep.cpp/` (rebuilt by setup.sh), `.venv-llm/`, `.venv-img/`, `.venv-vc/`, `seed-vc/`, `tools/`, `ACE-Step-1.5/`.

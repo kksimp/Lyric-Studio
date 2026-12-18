@@ -230,7 +230,7 @@ struct LayerStack: Codable, Equatable {
     func save(for take: URL) {
         let u = Self.url(for: take)
         if isEmpty { try? FileManager.default.removeItem(at: u); return }
-        if let d = try? JSONEncoder().encode(self) { try? d.write(to: u) }
+        if let d = try? JSONEncoder().encode(self) { try? d.write(to: u, options: .atomic) }
     }
 
     var isEmpty: Bool { words.isEmpty && hiddenWords.isEmpty && sounds.isEmpty && vocalFX.isEmpty }

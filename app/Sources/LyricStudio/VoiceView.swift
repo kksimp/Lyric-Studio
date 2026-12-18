@@ -47,7 +47,15 @@ struct VoiceView: View {
     static var voicesFolder: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Lyric Studio/Voices", isDirectory: true)
     }
-    private var voiceDir: URL { Self.voicesFolder.appendingPathComponent(voiceName.replacingOccurrences(of: "/", with: "-"), isDirectory: true) }
+    private var voiceDir: URL { Self.voicesFolder.appendingPathComponent(Self.folderName(for: voiceName), isDirectory: true) }
+
+    /// A safe folder name for a voice: never empty, never "." or "..", no slashes.
+    static func folderName(for name: String) -> String {
+        var n = name.replacingOccurrences(of: "/", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while n.hasPrefix(".") { n.removeFirst() }
+        return n.isEmpty ? "My voice" : n
+    }
     private var clipsDir: URL { voiceDir.appendingPathComponent("clips", isDirectory: true) }
     private var refURL: URL { voiceDir.appendingPathComponent("ref.wav") }
     private var ready: Bool { FileManager.default.fileExists(atPath: refURL.path) }
@@ -102,7 +110,9 @@ struct VoiceView: View {
             if let job {
                 VStack(alignment: .leading, spacing: 4) {
                     if let e = job.error {
-                        Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout)
+                        Label(e, systemImage: job.errorKind == "cancelled" ? "xmark.circle" : "exclamationmark.triangle")
+                            .foregroundStyle(job.errorKind == "cancelled" ? Color.secondary : Color.red).font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if job.isRunning {
                         ProgressView(value: job.overall)
                         Text(job.message).font(.caption).foregroundStyle(.secondary)
@@ -110,6 +120,12 @@ struct VoiceView: View {
                 }
             }
             if let message { Text(message).font(.callout) }
+            if job?.isRunning == true {
+                HStack {
+                    Spacer()
+                    Button("Cancel") { job?.cancel() }.controlSize(.small).help("Stop this and keep what you had")
+                }
+            }
 
             Divider()
             HStack {
@@ -120,7 +136,7 @@ struct VoiceView: View {
                 Spacer()
                 if let next = Step(rawValue: step.rawValue + 1) {
                     Button { go(1) } label: { Label("Next: \(next.title)", systemImage: "chevron.right") }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filled)
                         .disabled(rec.isRecording || checker.isRecording || (step == .record && rec.totalSeconds < 10))
                         .help(step == .record && rec.totalSeconds < 10 ? "Record at least 10 seconds first" : "")
                 }
@@ -199,8 +215,7 @@ struct VoiceView: View {
                             Label(checker.isRecording ? checkLabel : "Test my mic", systemImage: checker.isRecording ? "waveform" : "mic.badge.plus")
                                 .frame(minWidth: 150)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(checker.isRecording ? .red : .accentColor)
+                        .buttonStyle(.filled(checker.isRecording ? .red : Theme.accent))
                         LevelMeter(level: checker.level).frame(width: 160, height: 8)
                         Spacer()
                     }
@@ -236,6 +251,7 @@ struct VoiceView: View {
             HStack {
                 Text("Voice name")
                 TextField("Name", text: $voiceName).frame(width: 180)
+                    .disabled(rec.isRecording || job?.isRunning == true)
                     .onChange(of: voiceName) { _, _ in rec.load(clipsDir); loadInfo() }
                 Spacer()
                 Text(progressText).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
@@ -269,8 +285,7 @@ struct VoiceView: View {
                         Label(rec.isRecording ? "Stop" : "Record", systemImage: rec.isRecording ? "stop.circle.fill" : "record.circle")
                             .frame(width: 110)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(rec.isRecording ? .red : .accentColor)
+                    .buttonStyle(.filled(rec.isRecording ? .red : Theme.accent))
                     .keyboardShortcut(.space, modifiers: [])
                     Button { prompt = min(prompts.count - 1, prompt + 1) } label: { Image(systemName: "chevron.right") }
                         .disabled(rec.isRecording)
@@ -325,7 +340,7 @@ struct VoiceView: View {
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button(ready ? "Make it again" : "Make my voice") { prepare() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filled)
                     .disabled(rec.totalSeconds < 10 || rec.isRecording || busy)
                     .help(rec.totalSeconds < 10 ? "Record at least 10 seconds first" : "Takes a few seconds")
                 if ready {
@@ -431,7 +446,7 @@ struct VoiceView: View {
                             .font(.callout).foregroundStyle(.secondary)
                         HStack(spacing: 12) {
                             Button("Quick test") { convert(take, preview: true) }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.filled)
                                 .disabled(!ready || busy)
                             if let preview {
                                 Button { sample.toggle(preview) } label: {
@@ -507,7 +522,7 @@ struct VoiceView: View {
         message = nil
         let shiftArg = shift == Self.autoShift ? "auto" : "\(shift)"
         let outDir = isPreview ? voiceDir.appendingPathComponent("previews", isDirectory: true) : rendersFolder
-        let name = isPreview ? "preview" : EditView.freeName(take.deletingPathExtension().lastPathComponent + " + \(voiceName)", in: rendersFolder)
+        let name = isPreview ? "preview" : EditView.freeName(take.deletingPathExtension().lastPathComponent + " + \(Self.folderName(for: voiceName))", in: rendersFolder)
         let j = RenderJob(mode: .final)
         job = j
         j.run(args: ["voice", "convert", take.path, "--voice", voiceDir.path, "--out-dir", outDir.path,

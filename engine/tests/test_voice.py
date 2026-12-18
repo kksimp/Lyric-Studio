@@ -74,7 +74,7 @@ a, b = pieces[i][0] / voice.SR, pieces[j - 1][1] / voice.SR
 check("preview lands on the busy singing", a <= 32 and b >= 45 and b - a <= 24.01, f"{a:.1f}-{b:.1f} s of {len(pieces)} pieces")
 
 # convert end to end with a stand-in voice model (copies each piece): preview length + auto pitch
-import align, engine, shutil  # noqa: E402
+import align, guard, shutil  # noqa: E402
 fake = tempfile.mkdtemp()
 open(os.path.join(fake, "vc_run.py"), "w").write(
     "import json, os, shutil, sys\n"
@@ -88,8 +88,8 @@ voc[30 * sr:50 * sr] = talk(20, hz=440)
 write(song, voc)
 align.separate = lambda src, out: {"vocals": song}
 voice.HERE, voice.VC_PY = fake, sys.executable
-guard_fp = engine.guard.footprint
-engine.guard.footprint = lambda pid: 0
+guard_fp = guard.footprint
+guard.footprint = lambda pid: 0
 outd = os.path.join(fake, "out")
 r = voice.convert(song, d, outd, "preview", shift="auto", preview=True)
 n = len(voice._read(r["wav"])) / voice.SR
