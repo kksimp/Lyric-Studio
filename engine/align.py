@@ -448,6 +448,160 @@ def align(ref, hyp, duration):
     return times, matched
 
 
+# --- second listen: backup and echo vocals ------------------------------------------------------
+
+VOCABLES = {"yeah", "yea", "ya", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "skrrt",
+            "skrt", "what", "nah", "na", "la", "mm", "mmm", "hmm", "ah", "ahh", "okay", "ok", "go", "brr", "grr",
+            "yo", "ha", "haha", "damn", "lets", "come", "on", "no", "woah", "ooo", "oo", "eh", "ugh", "bah", "pow"}
+
+
+def uncovered_stretches(env, words, hop=0.01, min_len=0.25, join=0.2, floor_db=28.0):
+    """Stretches (start, end) in seconds where the vocal track is clearly sounding but no found word
+    sits: the places backup vocals, echoes and ad-libs hide. `env` is the vocal level in dB per `hop`."""
+    env = np.asarray(env, dtype=np.float64)
+    if len(env) == 0:
+        return []
+    top = np.percentile(env, 95)
+    active = env > max(top - floor_db, -55.0)
+    for w in words:
+        if w.get("skipped"):
+            continue
+        a, b = int(max(0.0, w["start"] - 0.06) / hop), int((w["end"] + 0.10) / hop) + 1
+        active[a:b] = False
+    out, i, n = [], 0, len(active)
+    while i < n:
+        if not active[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and active[j]:
+            j += 1
+        a, b = i * hop, j * hop
+        if out and a - out[-1][1] <= join:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+        i = j
+    return [(round(a, 3), round(b, 3)) for a, b in out if b - a >= min_len]
+
+
+def label_backing(heard, stretches, words, lines):
+    """Turn what a second listen heard in the uncovered stretches into word dicts. A heard word is
+    only kept when it is believable there: a written (ad-lib) of a nearby line that wasn't found yet,
+    an echo of a lyric word sung nearby, or a common ad-lib sound ("yeah", "ooh"). Anything else is
+    probably the listener guessing at leftover music, and is dropped."""
+    main = sorted((w for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))),
+                  key=lambda w: w["start"])
+    if not main:
+        return []
+    have_adlib = {(w["line"], w["index"]) for w in words if w.get("adlib")}
+    groups = adlib_groups(lines)                      # [(line, [words])]
+    lyric = {}
+    for w in main:
+        lyric.setdefault(w["line"], []).append(norm(w["word"]))
+    order = sorted(lyric)
+    last_sung = main[-1]["end"]
+
+    def line_at(t):
+        cur = main[0]["line"]
+        for w in main:
+            if w["start"] <= t:
+                cur = w["line"]
+            else:
+                break
+        return cur
+
+    out, run_line, run_k = [], None, 0
+    for h in sorted(heard, key=lambda h: h[1]):
+        tok, a, b = h[0], h[1], h[2]
+        raw = h[3] if len(h) > 3 else h[0]
+        mid = (a + b) / 2
+        if not tok or b - a < 0.04 or not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
+            continue
+        li = line_at(a)
+        pos = order.index(li) if li in order else 0
+        near = order[max(0, pos - 2):pos + 2]         # the two lines before, this one, the next
+        # 1. a written ad-lib of this line or the one before that the first listen missed
+        hit = None
+        for gl, ws in groups:
+            if gl not in near[-3:]:
+                continue
+            for j, w in enumerate(ws):
+                if (gl, j) not in have_adlib and _similar(norm(w), tok):
+                    hit = (gl, j, w)
+                    break
+            if hit:
+                break
+        if hit:
+            have_adlib.add((hit[0], hit[1]))
+            out.append(dict(line=hit[0], index=hit[1], word=hit[2], start=round(a, 3), end=round(b, 3),
+                            matched=True, adlib=True, backing=True))
+            continue
+        echo = any(_similar(x, tok) for l in near for x in lyric.get(l, []))
+        if not echo and not (tok in VOCABLES and a < last_sung + 6.0):
+            continue
+        if run_line != li or (out and a - out[-1]["end"] > 1.0):
+            run_line, run_k = li, 0
+        out.append(dict(line=li, index=-101 - run_k, word=raw.strip(" ,.!?-") or tok, start=round(a, 3),
+                        end=round(b, 3), matched=True, extra=True, backing=True, **({"echo": True} if echo else {})))
+        run_k += 1
+    return out
+
+
+def second_listen(path, vocals):
+    """Listen once more to only the parts of the vocal that no found word explains (everything
+    else muted, quiet parts turned up), so backup vocals, echoes and missed ad-libs get found.
+    Adds them to the word timing file. Returns how many were added."""
+    import tempfile, wave
+    t = json.load(open(path))
+    words = t["words"]
+    x, sr = load_mono(vocals)
+    hop = int(0.01 * sr)
+    k = len(x) // hop
+    if k < 10:
+        return 0
+    env = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
+    # words found by an earlier second listen are found afresh
+    words = [w for w in words if not (w.get("backing") and not w.get("locked"))]
+    stretches = uncovered_stretches(env, words)
+    if not stretches:
+        t["words"] = words
+        json.dump(t, open(path, "w"), indent=1)
+        return 0
+    y = np.zeros_like(x)
+    fade = int(0.02 * sr)
+    for a, b in stretches:
+        i, j = max(0, int((a - 0.08) * sr)), min(len(x), int((b + 0.08) * sr))
+        seg = x[i:j].copy()
+        peak = float(np.abs(seg).max()) or 1.0
+        seg *= min(16.0, 0.5 / peak)                  # quiet echoes are turned up so they can be heard
+        f = min(fade, len(seg) // 2)
+        if f > 0:
+            ramp = np.linspace(0, 1, f, dtype=seg.dtype)
+            seg[:f] *= ramp
+            seg[-f:] *= ramp[::-1]
+        y[i:j] = seg
+    tmp = tempfile.mkdtemp()
+    p = os.path.join(tmp, "backing.wav")
+    try:
+        with wave.open(p, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes())
+        heard = _whisper_words(p)
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    found = label_backing(heard, stretches, words, t.get("lines") or [])
+    words = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
+    t["words"] = words
+    t["backing"] = {"stretches": len(stretches), "heard": len(heard), "found": len(found)}
+    json.dump(t, open(path, "w"), indent=1)
+    return len(found)
+
+
+
 def _vocal_env(vocals):
     """Vocal level in dB per 10 ms."""
     import wave
@@ -948,6 +1102,17 @@ def main():
                                   "message": "Fine alignment failed; using rough timing"}), flush=True)
             break
     extend_held(a.out)
+    # backup vocals, echoes and ad-libs the first listen missed: listen again to only what is left over
+    try:
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.9,
+                          "message": "Listening again for backup and echo vocals"}), flush=True)
+        nb = second_listen(a.out, stems["vocals"])
+        if nb:
+            print(json.dumps({"event": "progress", "stage": "words", "overall": 0.93,
+                              "message": f"Found {nb} backup or echo word{'s' if nb != 1 else ''}"}), flush=True)
+    except Exception as ex:  # noqa: BLE001 - an extra: the main words are already found
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.93,
+                          "message": f"Couldn't listen again for backup vocals ({ex})"}), flush=True)
     # snap every word start onto the syllable onset it belongs to (the last few hundredths)
     vox = onsets = None
     try:

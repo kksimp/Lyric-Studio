@@ -435,5 +435,23 @@ os.remove(os.path.join(done["tracks"], "rows.json"))
 check("rows: rebuilt from the tracks on disk", tracks.rows(take_path, stems_dir, progress=lambda *a: None)["event"] == "done"
       and json.load(open(os.path.join(done["tracks"], "rows.json"))) == rw)
 
+# --- second listen for backup and echo vocals ---
+benv = np.full(1000, -60.0)
+benv[100:200] = -10      # a found word, 1.0-2.0 s
+benv[230:290] = -22      # an echo after it, 2.3-2.9 s (no word there)
+benv[500:510] = -15      # too short to count
+bwords = [dict(line=0, index=0, word="go", start=1.0, end=2.0, matched=True),
+          dict(line=1, index=0, word="home", start=6.0, end=6.5, matched=True)]
+bst = align.uncovered_stretches(benv, bwords)
+check("second listen: finds the sounding stretch no word explains", len(bst) == 1 and abs(bst[0][0] - 2.3) < 0.03
+      and abs(bst[0][1] - 2.9) < 0.03, str(bst))
+blines = ["go (let's ride)", "home"]
+bheard = [("go", 2.35, 2.6, "go"), ("ride", 2.62, 2.85, "ride"), ("banana", 2.4, 2.5, "banana"),
+          ("yeah", 8.0, 8.3, "yeah")]
+bfound = align.label_backing(bheard, bst, bwords, blines)
+check("second listen: keeps an echo of the lyric and a written ad-lib, drops guesses and words outside",
+      [(w["word"], bool(w.get("adlib")), bool(w.get("echo"))) for w in bfound] == [("go", False, True), ("ride", True, False)]
+      and all(w["backing"] for w in bfound) and bfound[1]["line"] == 0 and bfound[1]["index"] == 1, str(bfound))
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
