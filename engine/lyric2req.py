@@ -26,7 +26,79 @@ def parse_header(lines):
             meta[m.group(1).lower()] = m.group(2).strip()
         else:
             body.append(ln)
-    return meta, body
+    return meta, expand_repeats(body)
+
+
+# repeat markers (the app writes them out the same way when you type them: LyricFile.expandRepeats)
+_END = re.compile(r"\s*(?:[\[(]\s*[x×]\s*(\d+)\s*[\])]|\s[x×](\d+))\s*$", re.I)        # "line [x2]", "line x2"
+_ALONE = re.compile(r"^\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?\s*$", re.I)                  # "[x2]" on its own line
+_HEAD = re.compile(r"^\s*\[([^\]]*?)\s*(?:[x×]\s*(\d+))?\s*\](?:\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?)?\s*$", re.I)
+
+
+def expand_repeats(lines):
+    """Writes out repeat markers so the AI and the word finder know exactly what is sung:
+      "Lets get drunk [x5]"   -> that line 5 times
+      "[Chorus x2]" header    -> the whole section twice (header repeated)
+      "[x2]" on its own line  -> the section (or block) above it twice
+    Counts are capped at 8."""
+    out = []
+    sec_start = 0            # index in `out` where the current section/block starts
+    pending = None           # (header, count) of a "[Chorus x2]" section being collected
+    def close_section():
+        nonlocal pending
+        if pending:
+            head, n = pending
+            trail = 0
+            while len(out) > sec_start + 1 and not out[-1].strip():
+                out.pop()
+                trail += 1
+            body = out[sec_start + 1:]
+            for _ in range(n - 1):
+                out.append("")
+                out.append(head)
+                out.extend(body)
+            out.extend([""] * trail)
+            pending = None
+    for ln in lines:
+        m = _HEAD.match(ln)
+        if m and m.group(1).strip() and not _ALONE.match(ln):
+            close_section()
+            n = int(m.group(2) or m.group(3) or 1)
+            head = "[" + m.group(1).strip() + "]"
+            sec_start = len(out)
+            out.append(head)
+            if n > 1:
+                pending = (head, min(n, 8))
+            continue
+        m = _ALONE.match(ln)
+        if m:
+            n = min(int(m.group(1)), 8)
+            block = out[sec_start:]
+            # the block above: from the section header (or after the last blank line)
+            if not (block and block[0].startswith("[")):
+                k = len(out)
+                while k > sec_start and out[k - 1].strip():
+                    k -= 1
+                block = out[k:]
+            while block and not block[-1].strip():
+                block.pop()
+            for _ in range(n - 1):
+                out.append("")
+                out.extend(block)
+            continue
+        if not ln.strip():
+            out.append(ln)
+            continue
+        m = _END.search(ln)
+        if m:
+            n = min(int(m.group(1) or m.group(2)), 8)
+            text = ln[:m.start()].rstrip()
+            if text:
+                out.extend([text] * n)
+                continue
+        out.append(ln)
+    close_section()
+    return out
 
 
 def find_chorus(lines, min_len=4):
@@ -53,7 +125,14 @@ def find_chorus(lines, min_len=4):
 
 def tag_sections(lines):
     if any(re.match(r"^\s*\[.+\]\s*$", l) for l in lines):
-        return "\n".join(lines)
+        out, seen_tag = [], False
+        for l in lines:   # ACE-Step lyrics put a blank line before each section tag
+            if re.match(r"^\s*\[.+\]\s*$", l):
+                if seen_tag and out and out[-1] != "":
+                    out.append("")
+                seen_tag = True
+            out.append(l)
+        return "\n".join(out)
     size, starts = find_chorus([l for l in lines])
     if not size:
         return "[Verse]\n" + "\n".join(lines)

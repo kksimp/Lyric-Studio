@@ -294,7 +294,7 @@ struct SoundEditorView: View {
                 Spacer()
                 if let onLayer {
                     Button(layer == nil ? "Add as layer" : "Update layer") { onLayer(makeLayer()); dismiss() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filled)
                 } else {
                     Button("Add as layer") { addToTakeLayers() }
                         .help("Keep it as a switchable layer on this take; tune or remove it later in Edit › Layers")
@@ -302,7 +302,7 @@ struct SoundEditorView: View {
                     Button("Save without AI") { Task { await saveLayered() } }
                         .disabled(busy != nil || blendJob?.isRunning == true)
                     Button("Blend with AI (about \(blendEstimate))") { Task { await blend() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filled)
                         .disabled(busy != nil || blendJob?.isRunning == true)
                 }
             }

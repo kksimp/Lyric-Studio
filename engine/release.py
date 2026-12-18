@@ -21,13 +21,13 @@ exact artist/title. Songwriters by legal name (composer always, lyricist when th
 lyrics go to Musixmatch, not Amuse. AI releases: at most 10 per 7 days, not sent to Meta or
 YouTube Content ID, no imitating real artists.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from engine import _ff, _wav_read, find_ffmpeg  # noqa: E402
+from common import _ff, _wav_read, find_ffmpeg  # noqa: E402
 
 SR = 44100
 IMG_PY = os.path.join(HERE, ".venv-img", "bin", "python")
@@ -393,6 +393,28 @@ def _safe(s):
     return re.sub(r"[/:\\]", "-", s).strip() or "Untitled"
 
 
+# The day the Amuse rules in the docstring above were last read on support.amuse.io. Bump it only after
+# actually re-reading them; the checklist shows it, and goes red once it is older than the limit.
+AMUSE_RULES_CHECKED = "2026-10-18"
+AMUSE_RULES_MAX_AGE_DAYS = 30
+
+
+def amuse_rules_age(today=None):
+    """Whole days since the Amuse rules were last checked."""
+    today = today or datetime.date.today()
+    return (today - datetime.date.fromisoformat(AMUSE_RULES_CHECKED)).days
+
+
+def amuse_rules_check(today=None):
+    """(detail, up_to_date) for the checklist row about the Amuse rules this app was built on."""
+    age = amuse_rules_age(today)
+    when = "today" if age <= 0 else ("yesterday" if age == 1 else f"{age} days ago")
+    detail = f"The rules this app checks were last read on support.amuse.io on {AMUSE_RULES_CHECKED} ({when})"
+    if age > AMUSE_RULES_MAX_AGE_DAYS:
+        return detail + f". That is over {AMUSE_RULES_MAX_AGE_DAYS} days: re-read Amuse's audio, artwork and AI rules before uploading", False
+    return detail + ". Skim Amuse's audio, artwork and AI pages once more before the first real upload", True
+
+
 def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, lyric=None):
     """Everything for an Amuse upload in one folder, plus a checklist of what's done and what's left."""
     title = meta.get("title") or "Untitled"
@@ -474,6 +496,8 @@ def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, l
     check("ISRC", True, meta.get("isrc") or "Amuse assigns one (keep it if you ever re-upload this song)")
     check("AI music rules", True, "Amuse takes AI music: max 10 releases a week, no Meta (Instagram/Facebook) "
           "or YouTube Content ID delivery, nothing imitating a real artist", todo=True)
+    rules_detail, rules_fresh = amuse_rules_check()
+    check("Amuse rules check", rules_fresh, rules_detail, todo=True)
 
     info = {
         "title": title, "artist": artist, "featured": meta.get("featured", []),
