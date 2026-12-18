@@ -41,7 +41,16 @@ struct VoiceView: View {
     @State private var trainSteps = 600
     @State private var message: String?
     @State private var preview: URL?
+    @State private var compareBase: URL?
+    @State private var compareTrained: URL?
     @State private var sample = AudioSample()
+    @State private var tracker = PitchTracker()
+    @State private var range: VoiceRange?
+    @State private var finding = false
+    @State private var grade: TakeGrade?
+    @State private var failedClip: URL?
+    @State private var failedHist: [Int: Double] = [:]
+    @State private var coverage: [Int: Double] = [:]
 
     static let autoShift = 99
     static var voicesFolder: URL {
@@ -79,7 +88,70 @@ struct VoiceView: View {
 
     private var prompts: [String] {
         VoiceScript.opening + lyricPrompts + VoiceScript.sentences + VoiceScript.energy + VoiceScript.held
-            + VoiceScript.rap + VoiceScript.moreSentences + singPrompts + [VoiceScript.free]
+            + VoiceScript.rap + VoiceScript.energyLevels + VoiceScript.moreSentences + singPrompts + [VoiceScript.free]
+    }
+
+    enum LineKind { case plain, hold(VoiceRange.Zone), slide, sing }
+
+    /// Normal speaking-voice lines (the clear sentences): these are compared with your first clean
+    /// take, so a drift in mic distance, input volume or room noise shows up straight away.
+    private func isNormalVoice(_ i: Int) -> Bool {
+        let a = VoiceScript.opening.count + lyricPrompts.count
+        let b = a + VoiceScript.sentences.count + VoiceScript.energy.count + VoiceScript.held.count + VoiceScript.rap.count + VoiceScript.energyLevels.count
+        return (i >= a && i < a + VoiceScript.sentences.count) || (i >= b && i < b + VoiceScript.moreSentences.count)
+    }
+
+    private var baselineURL: URL { voiceDir.appendingPathComponent("baseline.json") }
+
+    /// Your first clean normal-voice take today: [voice dB, room dB, date].
+    private func baseline() -> (voice: Double, noise: Double)? {
+        guard let d = try? Data(contentsOf: baselineURL),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let v = o["voice_db"] as? Double, let n = o["noise_db"] as? Double,
+              (o["day"] as? String) == Self.today else { return nil }
+        return (v, n)
+    }
+
+    private static var today: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    private func consistency(_ c: ClipCheck) -> [String] {
+        guard let b = baseline() else {
+            if c.problems.isEmpty, let d = try? JSONSerialization.data(withJSONObject: ["voice_db": c.voiceDB, "noise_db": c.noiseDB, "day": Self.today]) {
+                try? d.write(to: baselineURL)   // the first clean one sets today's reference
+            }
+            return []
+        }
+        var p: [String] = []
+        let dv = c.voiceDB - b.voice
+        if dv < -6 { p.append(String(format: "Quieter than your first takes (%.0f dB). Move back to a hand-span from the mic and use your normal voice.", dv)) }
+        if dv > 6 { p.append(String(format: "Louder than your first takes (+%.0f dB). Ease back to a hand-span and your normal voice.", dv)) }
+        if c.noiseDB - b.noise > 8 { p.append("The room is noisier than when you started. Check for a fan, TV or traffic.") }
+        return p
+    }
+
+    /// What a line asks for, so the take can be graded (held notes, slides, sing-along).
+    private func kind(_ i: Int) -> LineKind {
+        let text = prompts[min(i, prompts.count - 1)]
+        let heldStart = VoiceScript.opening.count + lyricPrompts.count + VoiceScript.sentences.count + VoiceScript.energy.count
+        let singStart = heldStart + VoiceScript.held.count + VoiceScript.rap.count + VoiceScript.energyLevels.count + VoiceScript.moreSentences.count
+        if text.contains("siren") || text.hasPrefix("Slide") { return .slide }
+        if i >= heldStart && i < heldStart + VoiceScript.held.count {
+            if text.contains("lowest note") { return .hold(.low) }
+            if text.contains("highest note") { return .hold(.high) }
+            if text.contains("a, e, i, o, u") { return .plain }
+            return .hold(.any)
+        }
+        if i >= singStart && i < singStart + singPrompts.count { return .sing }
+        return .plain
+    }
+
+    private func zone(_ i: Int) -> VoiceRange.Zone {
+        if case .hold(let z) = kind(i) { return z }
+        return .any
     }
 
     /// Which part of the script a line is in (shown above it).
@@ -96,6 +168,8 @@ struct VoiceView: View {
         if i < end { return "Held notes (not singing, just stretching sounds)" }
         end += VoiceScript.rap.count
         if i < end { return "Rap delivery and ad-libs" }
+        end += VoiceScript.energyLevels.count
+        if i < end { return "Energy levels: same words calm, normal, hyped" }
         end += VoiceScript.moreSentences.count
         if i < end { return "More clear sentences (every sound again, in new words)" }
         end += singPrompts.count
@@ -163,6 +237,7 @@ struct VoiceView: View {
             rec.load(clipsDir)
             prompt = min(rec.clips.count, prompts.count - 1)   // pick up where you left off
             loadInfo()
+            loadCoverage()
             // came from a take with the voice already made: straight to the song step
             if take != nil && ready { step = .song } else if rec.totalSeconds >= 60 { step = .record }
         }
@@ -185,6 +260,8 @@ struct VoiceView: View {
     }
 
     private func stopAll() {
+        tracker.stop()
+        finding = false
         rec.stop()
         checker.stop()
         sample.stop()
@@ -238,11 +315,52 @@ struct VoiceView: View {
                         Spacer()
                     }
                     if let e = checker.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout) }
-                    if !checker.isRecording, let c = checker.lastCheck { CheckResult(check: c, goodText: "Sounds great. Your room and level are ready. Press Next.") }
+                    if !checker.isRecording, let c = checker.lastCheck { CheckResult(check: c, goodText: "Sounds great. Your room and level are ready.") }
+                }
+                .padding(4)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Find my range (10 seconds)").font(.headline)
+                    Text("Press the button and slide “ooooh” from your lowest easy note up to your highest easy note, then back down. No straining. Held-note lines are graded against this.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Button { finding ? finishRange() : findRange() } label: {
+                            Label(finding ? "Stop" : (range == nil ? "Find my range" : "Find it again"), systemImage: finding ? "stop.fill" : "music.note")
+                                .frame(minWidth: 150)
+                        }
+                        .buttonStyle(.filled(finding ? .red : Theme.accent))
+                        .disabled(checker.isRecording)
+                        PitchBar(note: tracker.note, range: finding ? nil : range).frame(maxWidth: 260)
+                        Spacer()
+                    }
+                    if let r = range, !finding {
+                        Label("Your range: \(r.text) (\(Int(r.span.rounded())) notes)", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green).font(.callout)
+                    }
                 }
                 .padding(4)
             }
         }
+    }
+
+    private func findRange() {
+        message = nil
+        tracker.start()
+        finding = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if finding { finishRange() } }
+    }
+
+    private func finishRange() {
+        let n = tracker.steadyNotes.sorted()
+        tracker.stop()
+        finding = false
+        guard n.count > 20 else { message = "Didn't hear a clear note. Try again a bit louder, sliding slowly."; return }
+        let r = VoiceRange(low: n[n.count / 20], high: n[n.count * 19 / 20])
+        guard r.span >= 4 else { message = "That was only a few notes. Slide from really low to really high and try again."; return }
+        range = r
+        r.save(voiceName)
     }
 
     private var checkLabel: String {
@@ -270,7 +388,7 @@ struct VoiceView: View {
                 Text("Voice name")
                 TextField("Name", text: $voiceName).frame(width: 180)
                     .disabled(rec.isRecording || job?.isRunning == true)
-                    .onChange(of: voiceName) { _, _ in rec.load(clipsDir); loadInfo() }
+                    .onChange(of: voiceName) { _, _ in rec.load(clipsDir); loadInfo(); loadCoverage() }
                 Spacer()
                 Text(progressText).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -287,25 +405,18 @@ struct VoiceView: View {
                     .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
                     .textSelection(.enabled)
                 HStack(spacing: 10) {
-                    Button { prompt = max(0, prompt - 1) } label: { Image(systemName: "chevron.left") }
+                    Button { dropFailed(); prompt = max(0, prompt - 1) } label: { Image(systemName: "chevron.left") }
                         .disabled(prompt == 0 || rec.isRecording)
                         .help("Previous line")
                     Button {
-                        if rec.isRecording {
-                            rec.stop()
-                            if rec.lastCheck != nil { lastPrompt = prompt }
-                            prompt = min(prompts.count - 1, prompt + 1)   // on to the next line
-                        } else {
-                            sample.stop()
-                            rec.start(in: clipsDir)
-                        }
+                        if rec.isRecording { finishTake() } else { startTake() }
                     } label: {
                         Label(rec.isRecording ? "Stop" : "Record", systemImage: rec.isRecording ? "stop.circle.fill" : "record.circle")
                             .frame(width: 110)
                     }
                     .buttonStyle(.filled(rec.isRecording ? .red : Theme.accent))
                     .keyboardShortcut(.space, modifiers: [])
-                    Button { prompt = min(prompts.count - 1, prompt + 1) } label: { Image(systemName: "chevron.right") }
+                    Button { failedClip != nil ? cantDo() : (prompt = min(prompts.count - 1, prompt + 1)) } label: { Image(systemName: "chevron.right") }
                         .disabled(rec.isRecording)
                         .help("Skip this line")
                     LevelMeter(level: rec.level).frame(width: 140, height: 8)
@@ -318,22 +429,153 @@ struct VoiceView: View {
                     }
                 }
                 if let e = rec.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout) }
-                if !rec.isRecording, let c = rec.lastCheck {
-                    CheckResult(check: c, goodText: "Last take sounds good.", redo: c.problems.isEmpty ? nil : redo)
+                if rec.isRecording || tracker.running {
+                    PitchBar(note: tracker.note, range: range, zone: zone(prompt))
+                }
+                if !rec.isRecording, let g = grade {
+                    if g.passed {
+                        Label(g.good, systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.callout)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(g.problems, id: \.self) { p in
+                                Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(g.color).font(.callout)
+                            }
+                            HStack {
+                                Text("Press Space to try this line again.").font(.callout.weight(.medium))
+                                Spacer()
+                                Button("Can't do this one") { cantDo() }
+                                    .help(g.audioOK ? "Keep this take anyway and move on" : "Drop this take and move on")
+                            }
+                        }
+                    }
                 }
             }
             .padding(12)
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
 
-            Text("Space bar starts and stops; each stop moves to the next line. Talk the way you perform: some lines hyped, some low. Mess up? Press Redo. Stop any time: it picks up here next time.")
+            if let r = range {
+                RangeCoverage(range: r, seconds: coverage)
+            } else {
+                Text("Tip: find your range in step 1 to grade held notes and see which notes you've covered.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Text("Space starts and stops. A good take moves to the next line; one that isn't right stays put so you can try again (or press Can't do this one). Talk the way you perform: some lines hyped, some low. Mess up? Press Redo. Stop any time: it picks up here next time.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private func redo() {
+        if failedClip != nil { dropFailed(); return }
         guard let last = rec.clips.last else { return }
         rec.remove(last)
+        setCoverage(last, nil)
+        grade = nil
         if let p = lastPrompt { prompt = p; lastPrompt = nil }
+    }
+
+    private func startTake() {
+        sample.stop()
+        dropFailed()
+        grade = nil
+        rec.start(in: clipsDir)
+        tracker.start()
+    }
+
+    /// Grade the take: a good one moves on, one that isn't right stays on the line for another go.
+    private func finishTake() {
+        tracker.stop()
+        rec.stop()
+        guard let clip = rec.clips.last, let check = rec.lastCheck else { grade = nil; return }   // a mis-tap
+        let g = gradeTake(prompt, check: check)
+        grade = g
+        if g.passed {
+            setCoverage(clip, tracker.histogram)
+            lastPrompt = prompt
+            prompt = min(prompts.count - 1, prompt + 1)
+        } else {
+            failedClip = clip
+            failedHist = tracker.histogram
+        }
+    }
+
+    /// Give up on this line: keep the take if it only missed the note (it's still good voice), else drop it.
+    private func cantDo() {
+        if let f = failedClip {
+            if grade?.audioOK == true { setCoverage(f, failedHist) } else { rec.remove(f) }
+        }
+        failedClip = nil
+        grade = nil
+        lastPrompt = nil
+        prompt = min(prompts.count - 1, prompt + 1)
+    }
+
+    private func dropFailed() {
+        guard let f = failedClip else { return }
+        rec.remove(f)
+        failedClip = nil
+        grade = nil
+    }
+
+    private func gradeTake(_ i: Int, check: ClipCheck) -> TakeGrade {
+        var g = TakeGrade(audioOK: check.problems.isEmpty, problems: check.problems)
+        if g.audioOK && isNormalVoice(i) { g.problems += consistency(check) }
+        let s = tracker.samples
+        switch kind(i) {
+        case .plain:
+            g.good = "Good take."
+        case .hold(let z):
+            let h = tracker.longestHold
+            if h.seconds < 1.5 {
+                g.problems.append(String(format: "Hold one steady note longer: you held %.1f s, aim for 2 or more.", h.seconds))
+            } else if let r = range, r.color(h.note, zone: z) != .green {
+                let want = z == .low ? "lower, near \(Pitch.name(r.low))" : z == .high ? "higher, near \(Pitch.name(r.high))" : "inside \(r.text)"
+                g.problems.append("You held \(Pitch.name(h.note)). Aim \(want).")
+                g.color = r.color(h.note, zone: z) == .yellow ? .yellow : .red
+            }
+            g.good = String(format: "Held %@ for %.1f s.", Pitch.name(h.note), h.seconds)
+        case .slide:
+            let n = tracker.steadyNotes
+            let spread = (n.max() ?? 0) - (n.min() ?? 0)
+            let need = range.map { max(5, $0.span * 0.6) } ?? 7
+            if spread < need {
+                g.problems.append("Slide wider: that covered \(Int(spread.rounded())) notes, aim for \(Int(need.rounded())) (all the way low to all the way high).")
+            }
+            g.good = "Nice slide: \(Int(spread.rounded())) notes."
+        case .sing:
+            let pitched = s.reduce(0) { $0 + ($1.note == nil ? 0 : $1.seconds) }
+            if pitched < 1.5 {
+                g.problems.append("That sounded spoken. Sing it: stretch the words into notes (any tune).")
+            } else if let r = range {
+                let inside = s.reduce(0) { $0 + ($1.note.map { r.color($0) == .green ? 1 : 0 } ?? 0) * $1.seconds }
+                if inside / pitched < 0.6 {
+                    g.problems.append("Most of it was outside your range. Try it in a more comfortable key.")
+                    g.color = .yellow
+                }
+            }
+            g.good = String(format: "Sung: %.1f s of notes.", pitched)
+        }
+        if !g.audioOK { g.color = .orange }
+        return g
+    }
+
+    // seconds recorded per note, per take (coverage.json), for the range map
+    private var coverageURL: URL { voiceDir.appendingPathComponent("coverage.json") }
+
+    private func loadCoverage() {
+        let all = (try? Data(contentsOf: coverageURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: [String: Double]] } ?? [:]
+        var c: [Int: Double] = [:]
+        for (_, h) in all { for (k, v) in h { if let m = Int(k) { c[m, default: 0] += v } } }
+        coverage = c
+        range = VoiceRange.load(voiceName)
+    }
+
+    private func setCoverage(_ clip: URL, _ hist: [Int: Double]?) {
+        var all = (try? Data(contentsOf: coverageURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: [String: Double]] } ?? [:]
+        all[clip.lastPathComponent] = hist.map { Dictionary(uniqueKeysWithValues: $0.map { ("\($0.key)", $0.value) }) }
+        try? FileManager.default.createDirectory(at: voiceDir, withIntermediateDirectories: true)
+        if let d = try? JSONSerialization.data(withJSONObject: all) { try? d.write(to: coverageURL) }
+        loadCoverage()
     }
 
     private var progressText: String {
@@ -473,6 +715,20 @@ struct VoiceView: View {
                             }
                             Spacer()
                         }
+                        if isTrained {
+                            HStack(spacing: 12) {
+                                Button("Before / after") { compare(take) }
+                                    .disabled(!ready || busy)
+                                    .help("Sings the same 20 seconds twice: with the quick copy and with your trained voice (about 7 minutes)")
+                                if let a = compareBase {
+                                    Button { sample.toggle(a) } label: { Label(sample.playing == a ? "Stop" : "Before: quick copy", systemImage: sample.playing == a ? "stop.fill" : "play.fill") }
+                                }
+                                if let b = compareTrained {
+                                    Button { sample.toggle(b) } label: { Label(sample.playing == b ? "Stop" : "After: trained voice", systemImage: sample.playing == b ? "stop.fill" : "play.fill") }
+                                }
+                                Spacer()
+                            }
+                        }
                         if preview != nil {
                             Text("Too high or strained? Set Pitch to Octave down and test again. Doesn't sound like you? Record more takes (Back twice), then Make it again.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -531,6 +787,33 @@ struct VoiceView: View {
         j.run(args: ["voice", "train", voiceDir.path, "--steps", "\(trainSteps)"]) { j in
             loadInfo()
             if j.error == nil { message = "Your voice is trained. Try it on a song (step 4)." }
+        }
+    }
+
+    /// The same busiest ~20 s sung twice, untrained then trained, to hear what training changed.
+    private func compare(_ take: URL) {
+        sample.stop()
+        message = nil
+        compareBase = nil
+        compareTrained = nil
+        let dir = voiceDir.appendingPathComponent("previews", isDirectory: true)
+        let shiftArg = shift == Self.autoShift ? "auto" : "\(shift)"
+        func run(_ model: String, _ name: String, then: @escaping (URL) -> Void) {
+            let j = RenderJob(mode: .final)
+            job = j
+            j.run(args: ["voice", "convert", take.path, "--voice", voiceDir.path, "--out-dir", dir.path, "--name", name,
+                         "--shift", shiftArg, "--steps", "\(steps)", "--model", model, "--preview"]) { j in
+                guard j.error == nil, let f = j.finishedFile else { return }
+                then(f)
+            }
+        }
+        run("base", "before") { a in
+            compareBase = a
+            message = "Before is ready. Making the after…"
+            run("trained", "after") { b in
+                compareTrained = b
+                message = "Both ready: play Before, then After."
+            }
         }
     }
 
@@ -893,6 +1176,18 @@ enum VoiceScript {
         "Say these 'S' and 'SH' words clearly: She sells shiny shoes, special sauce, six sharp swords.",
         "Say these 'TH', 'V' and 'Z' words clearly: Those three thieves, very vivid views, zigzag buzzing bees.",
     ]
+    /// The same words at three energies, so the copy doesn't go flat on big hooks.
+    static let energyLevels = [
+        "Calm, almost talking to yourself: I've been thinking about it all night.",
+        "Normal, like talking to a friend: I've been thinking about it all night.",
+        "Hyped, like the hook of the song: I've been thinking about it all night!",
+        "Calm: We came from nothing, and we're still here.",
+        "Normal: We came from nothing, and we're still here.",
+        "Hyped, full voice: We came from nothing, and we're still here!",
+        "Calm: Turn it up a little, just a little.",
+        "Normal: Turn it up a little, just a little.",
+        "Hyped, all the way: Turn it up! Turn it all the way up!",
+    ]
     /// More Harvard sentences (lists 4–10): each list of ten covers English sounds in natural proportions.
     static let moreSentences = [
         "Hoist the load to your left shoulder.", "Take the winding path to reach the lake.",
@@ -938,4 +1233,14 @@ enum VoiceScript {
         "Oh, say can you see, by the dawn's early light.",
     ]
     static let free = "Free talk: tell a story, read any of your lyrics out loud, or talk about your day. Keep the energy up and change it often. Record as many of these as you like (aim for 10 minutes in all)."
+}
+
+/// How a take went: audio problems (distorted, quiet, noisy) and, for held notes / slides / singing,
+/// whether it did what the line asked.
+struct TakeGrade {
+    var audioOK: Bool
+    var problems: [String]
+    var good = "Good take."
+    var color: Color = .orange
+    var passed: Bool { problems.isEmpty }
 }
