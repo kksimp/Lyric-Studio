@@ -1,5 +1,5 @@
-"""Instrument / sound / mood words for a song (runs in .venv-vc): LAION's CLAP music model
-(laion/larger_clap_music, Apache-2.0, ~780 MB, downloaded once into engine/models/hf) scores the audio
+"""Instrument / sound / mood words for a song (runs in .venv-vc): LAION CLAP general model
+(laion/larger_clap_general, Apache-2.0, ~744 MB; the music variant gives the same answer for every input, downloaded once into engine/models/hf) scores the audio
 against a list of plain descriptions. Only words come out; no names, nothing of the song is kept.
 
   clap_tags.py <audio>   -> prints {"tags": [...], "scores": {tag: score}}
@@ -42,7 +42,7 @@ def main():
     os.environ.setdefault("HF_HOME", os.path.join(HERE, "models", "hf"))
     import librosa, numpy as np, torch
     from transformers import ClapModel, ClapProcessor
-    name = "laion/larger_clap_music"
+    name = "laion/larger_clap_general"
     model = ClapModel.from_pretrained(name).eval()
     proc = ClapProcessor.from_pretrained(name)
     y, sr = librosa.load(path, sr=48000, mono=True)
@@ -63,12 +63,12 @@ def main():
     nt = len(TAGS)
     order = [i for i in np.argsort(-z) if i < nt]
     tags = [TAGS[i] for i in order[:10] if z[i] > 1.0][:8]
-    # effects scored against the same pool; a lower bar because effects are subtler than instruments
+    # effects scored against the same pool; effects are guesses; the catalog profile only keeps ones heard in 3+ songs
     fx_order = [i for i in np.argsort(-z) if i >= nt]
     effects = []
     for i in fx_order:
         e = EFFECTS[names[i]]
-        if z[i] > 0.6 and e not in effects:
+        if z[i] > 1.0 and e not in effects:
             effects.append(e)
     print(json.dumps({"tags": tags, "effects": effects[:6],
                       "scores": {names[i]: round(float(z[i]), 2) for i in np.argsort(-z)[:20]}}), flush=True)
