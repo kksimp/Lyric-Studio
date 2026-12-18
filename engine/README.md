@@ -131,8 +131,14 @@ Presets live in the app (`Presets.swift`, built-ins + ~/Music/Lyric Studio/FX Pr
 
 ## Voice copier (`voice.py`, `vc_run.py`)
 Record yourself talking in the app (My voice: one line at a time, 48 kHz 24-bit clips in
-~/Music/Lyric Studio/Voices/<name>/clips). `voice prepare <dir>` picks the liveliest ~10 s as `ref.wav`.
-`voice convert <take> --voice <dir> --out-dir D --name N [--shift 0|±12] [--steps 30|50]` splits the take's vocal stem
+~/Music/Lyric Studio/Voices/<name>/clips). The app walks through 4 steps: set up + 6 s mic check (Bluetooth mic
+warning; room noise from the silent lead), record (each take checked for distortion / too quiet / noise, Redo goes back
+to that line), make the voice (hear `ref.wav`), try it on a take (`--preview` quick test, then the whole song).
+`voice prepare <dir>` picks the liveliest, cleanest ~10 s as `ref.wav` (clipped or noisy clips left out when there is
+enough clean talking; held vowels score higher; rumble under ~70 Hz cut); voice.json gets `notes`.
+`voice convert <take> --voice <dir> --out-dir D --name N [--shift auto|0|±12] [--steps 30|50] [--preview]` (auto: an
+octave down only when the take's sung pitch is >3x your speaking pitch, up when <0.8x; preview: only the ~24 s with the
+most singing, written as D/N.wav alone) splits the take's vocal stem
 at quiet points into ≤12 s pieces (10 s reference; peak ~6.4 GB, ~7x real time), runs Seed-VC (44.1 kHz singing model, f0-conditioned, auto-f0-adjust off) once
 for all pieces under the guard, levels each piece to the original, and writes a new take = mix − AI vocal + your
 voice (+ `.voice.wav`, the converted vocal alone). Seed-VC: `seed-vc/` + `.venv-vc` (Python 3.10, torch 2.5.1);
@@ -142,7 +148,7 @@ download into `seed-vc/checkpoints` on first use.
 Mixing: layers are added by plain addition; where a layer would push the mix over 0.94 a look-ahead limiter
 (`limiter.py`, zero latency) turns just that stretch down. (It replaced a per-sample soft knee, which distorted.)
 
-Tests (run after changes):
+Tests (run after changes): `tests/test_voice.py` (voice copier, no model needed);
 - `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).
 - `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
 - `tests/test_chat.py`: 10 typical requests, about 5 min.

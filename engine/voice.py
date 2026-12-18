@@ -1,8 +1,9 @@
 """Voice copier: sing a take's vocal in your own voice, from recordings of you *talking*.
 
   voice.py prepare <voice dir>          clips/*.wav (your recordings) -> ref.wav (best ~20 s) + voice.json
-  voice.py convert <take> --voice <voice dir> --out-dir D --name N [--shift 0|12|-12] [--steps 30]
+  voice.py convert <take> --voice <voice dir> --out-dir D --name N [--shift auto|0|12|-12] [--steps 30]
                                         -> D/N.wav + .mp3 + .words.json + .plan.json (a new take)
+           [--preview]                  -> D/N.wav only: ~20 s of the song's busiest singing, for a quick listen
   voice.py list <voices folder>
 
 Model: Seed-VC v1, the 44.1 kHz singing model with pitch (f0) conditioning (engine/seed-vc, its own
@@ -79,19 +80,42 @@ def _speech_parts(x, sr):
 
 # ---------------------------------------------------------------- prepare
 
+def clip_quality(x, sr=SR):
+    """How a recording sounds, before any level change: peak, clipping, loudness of talking, room noise."""
+    peak = float(np.abs(x).max()) if len(x) else 0.0
+    clipped = float(np.mean(np.abs(x) >= 0.985)) if len(x) else 0.0
+    e = _env_db(x, sr)
+    if len(e) == 0:
+        return {"peak": peak, "clipped": clipped, "voice_db": -120.0, "noise_db": -120.0, "snr_db": 0.0}
+    voice = float(np.percentile(e, 95))
+    noise = float(np.percentile(e, 10))
+    return {"peak": peak, "clipped": clipped, "voice_db": voice, "noise_db": noise, "snr_db": voice - noise}
+
+
+def _low_cut(x, sr, hz=70.0):
+    """Remove rumble under ~70 Hz (desk bumps, air conditioning): it isn't voice, and the copier would copy it."""
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(len(x), 1 / sr)
+    X *= np.clip((f - hz * 0.6) / (hz * 0.4), 0, 1)     # smooth ramp from 42 to 70 Hz
+    return np.fft.irfft(X, len(x)).astype(np.float32)
+
+
 def prepare(vdir):
-    """Pick the reference: the most lively ~10 s of talking (loud, varied pitch), cleanly joined."""
+    """Pick the reference: the most lively ~10 s of clean talking (loud, varied pitch), cleanly joined.
+    Clipped (distorted) and noisy recordings are left out when there is enough clean talking."""
     import vocalfx
     clips = sorted(glob.glob(os.path.join(vdir, "clips", "*.wav")))
     if not clips:
         raise RuntimeError("No recordings yet: record a few lines first.")
-    pieces, total = [], 0.0
+    pieces, total, skipped = [], 0.0, {"clipped": 0, "noisy": 0, "quiet": 0}
     for c in clips:
         x = _read(c)
-        peak = np.abs(x).max()
-        if peak < 1e-3:
+        q = clip_quality(x)
+        if q["peak"] < 1e-3:
+            skipped["quiet"] += 1
             continue
-        x = x / peak * 0.7
+        bad = "clipped" if q["clipped"] > 0.0005 else "noisy" if q["snr_db"] < 25 else None
+        x = x / q["peak"] * 0.7
         for a, b in _speech_parts(x, SR):
             seg = x[a:b]
             if len(seg) < 0.8 * SR:
@@ -103,14 +127,25 @@ def prepare(vdir):
             semis = 12 * np.log2(v / np.median(v))
             loud = float(np.median(_env_db(seg, SR)))
             pieces.append({"clip": c, "a": a, "b": b, "len": (b - a) / SR, "spread": float(np.std(semis)),
-                           "loud": loud, "median_hz": float(np.median(v)), "audio": seg})
+                           "loud": loud, "median_hz": float(np.median(v)), "audio": seg, "bad": bad,
+                           "snr": q["snr_db"], "voiced": len(v) / max(1, len(f0))})
             total += (b - a) / SR
     if not pieces:
         raise RuntimeError("Couldn't hear clear talking in the recordings. Try again closer to the mic.")
-    # lively = varied pitch and strong level (ranked within this voice)
+    clean = [p for p in pieces if not p["bad"]]
+    if sum(p["len"] for p in clean) >= REF_SECONDS:
+        for p in pieces:
+            if p["bad"]:
+                skipped[p["bad"]] += 1
+        pieces = clean
+    # lively = varied pitch and strong level, and clean (ranked within this voice)
     sp = np.array([p["spread"] for p in pieces])
     ld = np.array([p["loud"] for p in pieces])
-    score = (sp - sp.mean()) / (sp.std() + 1e-9) + (ld - ld.mean()) / (ld.std() + 1e-9)
+    sn = np.array([p["snr"] for p in pieces])
+    z = lambda a: (a - a.mean()) / (a.std() + 1e-9)
+    vo = np.array([p["voiced"] for p in pieces])
+    # held vowels (mostly voiced) carry the tone of sung notes, so they count too
+    score = z(sp) + z(ld) + 0.5 * z(sn) + 0.5 * z(vo)
     order = np.argsort(-score)
     ref, length = [], 0.0
     gap = np.zeros(int(0.25 * SR), np.float32)
@@ -120,12 +155,49 @@ def prepare(vdir):
         ref += [pieces[i]["audio"], gap]
         length += pieces[i]["len"] + 0.25
     ref = np.concatenate(ref)[: int(REF_SECONDS * SR)]
+    ref = _low_cut(ref, SR)
     ref = ref / (np.abs(ref).max() + 1e-9) * 0.8
     _write(os.path.join(vdir, "ref.wav"), ref)
-    info = {"name": os.path.basename(vdir.rstrip("/")), "clips": len(clips), "talking_seconds": round(total, 1),
-            "ref_seconds": round(len(ref) / SR, 1), "speaking_hz": round(float(np.median([p["median_hz"] for p in pieces])), 1)}
+    notes = []
+    if skipped["clipped"]:
+        notes.append(f"Left out {skipped['clipped']} distorted part(s) (too loud for the mic).")
+    if skipped["noisy"]:
+        notes.append(f"Left out {skipped['noisy']} part(s) with background noise.")
+    if total < 60:
+        notes.append("Record a minute or more for a closer copy.")
+    info = {"file": os.path.join(vdir, "ref.wav"), "name": os.path.basename(vdir.rstrip("/")), "clips": len(clips), "talking_seconds": round(total, 1),
+            "ref_seconds": round(len(ref) / SR, 1), "speaking_hz": round(float(np.median([p["median_hz"] for p in pieces])), 1),
+            "notes": notes}
     json.dump(info, open(os.path.join(vdir, "voice.json"), "w"), indent=2)
     return info
+
+
+def pick_shift(vocal_hz, speaking_hz):
+    """Octave to move the take's melody so it sits where this voice can sound like itself.
+    Sung notes are naturally well above talking pitch, so only a big gap (a high singer copied by a low
+    talker, or the reverse) moves a whole octave; the vocal stays in key with the beat either way."""
+    if not vocal_hz or not speaking_hz:
+        return 0
+    r = vocal_hz / speaking_hz
+    return -12 if r > 3.0 else 12 if r < 0.8 else 0
+
+
+def _busiest(pieces, v, sr, most=24.0):
+    """The run of neighbouring pieces (at most `most` s) with the most singing in it: the preview."""
+    e = _env_db(v, sr)
+    floor = e.max() - 30
+    hop = int(0.02 * sr)
+    sung = [int((e[a // hop: b // hop] > floor).sum()) for a, b in pieces]
+    best, best_k = (0, 0), -1
+    for i in range(len(pieces)):
+        tot, j = 0, i
+        while j < len(pieces) and (pieces[j][1] - pieces[i][0]) / sr <= most:
+            tot += sung[j]
+            j += 1
+        j = max(j, i + 1)
+        if tot > best_k:
+            best, best_k = (i, j), tot
+    return best
 
 
 # ---------------------------------------------------------------- convert
@@ -146,7 +218,7 @@ def _chunks(v, sr, target=CHUNK_SECONDS):
     return list(zip(cuts[:-1], cuts[1:]))
 
 
-def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
+def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=False):
     import align
     if not os.path.exists(VC_PY):
         raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
@@ -157,17 +229,31 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
     src = base + ".wav" if os.path.exists(base + ".wav") else take
     emit(event="progress", stage="voice", overall=0.03, message="Finding the vocal")
     stems = align.separate(src, os.path.join(os.path.dirname(src), ".stems"))
+    os.makedirs(out_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="voice-", dir=out_dir)
     try:
         v = _read(stems["vocals"])
         pieces = _chunks(v, SR)
+        if shift == "auto":
+            import vocalfx
+            f0, _ = vocalfx.track_f0(v, SR)
+            sung = f0[f0 > 0]
+            try:
+                speak = json.load(open(os.path.join(vdir, "voice.json"))).get("speaking_hz")
+            except (OSError, ValueError):
+                speak = None
+            shift = pick_shift(float(np.median(sung)) if len(sung) > 50 else None, speak)
+        shift = int(shift)
+        span = (0, len(pieces))
+        if preview:
+            span = _busiest(pieces, v, SR)
         jobs = {"ref": ref, "steps": steps, "shift": shift, "chunks": []}
         keep = []
         e_all = _env_db(v, SR)
         floor = e_all.max() - 45
         for k, (a, b) in enumerate(pieces):
             seg = v[a:b]
-            if _env_db(seg, SR).max() < floor:      # nothing sung here: leave it silent
+            if not span[0] <= k < span[1] or _env_db(seg, SR).max() < floor:   # nothing sung (or not in the preview)
                 keep.append(None)
                 continue
             p = os.path.join(work, f"in{k:03d}.wav")
@@ -237,8 +323,20 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
         import limiter
         res = limiter.limit(res, 48000)
         os.makedirs(out_dir, exist_ok=True)
-        wav = os.path.join(out_dir, name + ".wav")
         from engine import _wav_write
+        if preview:
+            a48 = int(pieces[span[0]][0] * 48000 / SR)
+            b48 = min(len(res), int(pieces[span[1] - 1][1] * 48000 / SR))
+            clip = res[a48:b48].copy()
+            f = min(len(clip) // 4, int(0.3 * 48000))
+            if f:
+                clip[:f] *= np.linspace(0, 1, f)[:, None]
+                clip[-f:] *= np.linspace(1, 0, f)[:, None]
+            wav = os.path.join(out_dir, name + ".wav")
+            _wav_write(wav, clip, 48000)
+            return {"wav": wav, "preview": True, "shift": shift, "start": round(pieces[span[0]][0] / SR, 1),
+                    "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
+        wav = os.path.join(out_dir, name + ".wav")
         _wav_write(wav, res, 48000)
         mp3 = os.path.join(out_dir, name + ".mp3")
         _ff("-i", wav, "-c:a", "libmp3lame", "-b:a", "320k", mp3)
@@ -251,7 +349,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
         if os.path.exists(base + ".plan.json"):
             shutil.copyfile(base + ".plan.json", os.path.join(out_dir, name + ".plan.json"))
         shutil.copyfile(conv, os.path.join(out_dir, name + ".voice.wav"))   # your-voice vocal alone
-        return {"wav": wav, "mp3": mp3, "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
+        return {"wav": wav, "mp3": mp3, "shift": shift, "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -266,7 +364,8 @@ def main():
     c.add_argument("--voice", required=True)
     c.add_argument("--out-dir", required=True)
     c.add_argument("--name", required=True)
-    c.add_argument("--shift", type=int, choices=(-12, 0, 12), default=0)
+    c.add_argument("--shift", choices=("auto", "-12", "0", "12"), default="auto")
+    c.add_argument("--preview", action="store_true")
     c.add_argument("--steps", type=int, default=30)
     c.add_argument("--limit-gb", type=float, default=7.5)   # measured peak 6.3 GB
     ls = sub.add_parser("list")
@@ -276,7 +375,7 @@ def main():
         if a.cmd == "prepare":
             emit(event="done", **prepare(a.voice))
         elif a.cmd == "convert":
-            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb))
+            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb, a.preview))
         elif a.cmd == "list":
             out = []
             for d in sorted(glob.glob(os.path.join(a.folder, "*", ""))):
