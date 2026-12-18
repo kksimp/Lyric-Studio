@@ -28,7 +28,6 @@ struct BeatView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     styleCard
                     SongSettingsCard(song: song)
-                    ReferenceRow(song: song).card()
                     renderSection
                     takesSection
                 }
@@ -192,6 +191,7 @@ struct BeatView: View {
     }
 
     private func start(_ mode: RenderMode) {
+        song.file.syncProfileTempo()
         library.save(song)  // the engine reads the .lyric file from disk
         let j = RenderJob(mode: mode)
         job = j

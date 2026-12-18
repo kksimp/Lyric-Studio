@@ -7,7 +7,9 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var name: String
     var style: String = ""          // comma-separated words, added in front of the song's own style
     var avoid: String = ""          // words never sent, even if the song's style has them
-    var bpm: Int? = nil             // a usual tempo, offered when a song has none
+    var bpm: Int? = nil             // older single "usual tempo" (kept for old files)
+    var bpmLow: Int? = nil          // tempo range: songs with this profile and no fixed tempo pick one in it
+    var bpmHigh: Int? = nil
     var notes: String = ""
     var measured: [Measured] = []   // what each analyzed song suggested (file name for your memory only)
     var effects: [String] = []      // effects you like (app names: echo, autotune, stutter…); chat uses them tastefully
@@ -15,9 +17,28 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var id: String { name }
 
     init(name: String, style: String = "", avoid: String = "", bpm: Int? = nil, notes: String = "",
-         measured: [Measured] = [], effects: [String] = []) {
+         measured: [Measured] = [], effects: [String] = [], bpmLow: Int? = nil, bpmHigh: Int? = nil) {
         self.name = name; self.style = style; self.avoid = avoid; self.bpm = bpm
         self.notes = notes; self.measured = measured; self.effects = effects
+        self.bpmLow = bpmLow; self.bpmHigh = bpmHigh
+    }
+
+    /// The tempo range for songs: set by hand, else the middle half of the measured songs, else usual tempo ±8.
+    var tempoRange: ClosedRange<Int>? {
+        if let lo = bpmLow, let hi = bpmHigh, lo > 0, hi > 0 { return min(lo, hi)...max(lo, hi) }
+        return Self.middleRange(measured.compactMap(\.bpm)) ?? bpm.map { max(50, $0 - 8)...min(200, $0 + 8) }
+    }
+
+    /// 25th to 75th percentile, so one unusually fast or slow song doesn't stretch the range.
+    static func middleRange(_ bpms: [Int]) -> ClosedRange<Int>? {
+        let b = bpms.filter { $0 > 0 }.sorted()
+        guard !b.isEmpty else { return nil }
+        if b.count < 4 { return b.first!...b.last! }
+        func at(_ q: Double) -> Int {
+            let x = q * Double(b.count - 1), i = Int(x), f = x - Double(i)
+            return i + 1 < b.count ? Int((Double(b[i]) * (1 - f) + Double(b[i + 1]) * f).rounded()) : b[i]
+        }
+        return at(0.25)...at(0.75)
     }
 
     // older profile files have no effects; missing keys get defaults
@@ -27,6 +48,8 @@ struct SoundProfile: Codable, Identifiable, Equatable {
         style = try c.decodeIfPresent(String.self, forKey: .style) ?? ""
         avoid = try c.decodeIfPresent(String.self, forKey: .avoid) ?? ""
         bpm = try c.decodeIfPresent(Int.self, forKey: .bpm)
+        bpmLow = try c.decodeIfPresent(Int.self, forKey: .bpmLow)
+        bpmHigh = try c.decodeIfPresent(Int.self, forKey: .bpmHigh)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         measured = try c.decodeIfPresent([Measured].self, forKey: .measured) ?? []
         effects = try c.decodeIfPresent([String].self, forKey: .effects) ?? []
@@ -105,6 +128,22 @@ extension LyricFile {
     /// The song's picked profile name (`#profile:` line), if any.
     var profileName: String? { header("profile") }
 
+    /// Copy the picked profile's tempo range into the song (`#bpm_range:`), so each take picks a tempo in it
+    /// when the song's own tempo is Auto. Called when the profile is picked and before every render.
+    mutating func syncProfileTempo() {
+        if let r = ProfileStore.load(profileName)?.tempoRange {
+            setHeader("bpm_range", "\(r.lowerBound)-\(r.upperBound)")
+        } else {
+            setHeader("bpm_range", nil)
+        }
+    }
+
+    /// "107–125" when the song follows its profile's tempo range.
+    var tempoRangeLabel: String? {
+        guard let v = header("bpm_range") else { return nil }
+        return v.replacingOccurrences(of: "-", with: "–")
+    }
+
     /// What renders send as the style: the profile's words, then the song's.
     var renderStyle: String { SoundProfile.merged(profile: ProfileStore.load(profileName), song: style) }
 }
@@ -120,9 +159,7 @@ struct ProfilePicker: View {
                 get: { song.file.profileName ?? "" },
                 set: { v in
                     song.file.setHeader("profile", v.isEmpty ? nil : v)
-                    if !v.isEmpty, song.file.header("bpm") == nil, let bpm = ProfileStore.load(v)?.bpm {
-                        song.file.setHeader("bpm", "\(bpm)")
-                    }
+                    song.file.syncProfileTempo()
                 })) {
                 Text("None").tag("")
                 ForEach(names, id: \.self) { Text($0).tag($0) }
@@ -200,10 +237,20 @@ struct ProfilesView: View {
                 Text("Never use these words").font(.caption).foregroundStyle(.secondary)
                 TextField("e.g. acoustic guitar, female vocals", text: $draft.avoid).textFieldStyle(.roundedBorder)
                 HStack {
-                    Text("Usual tempo").font(.caption).foregroundStyle(.secondary)
-                    TextField("BPM", value: $draft.bpm, format: .number).frame(width: 70).textFieldStyle(.roundedBorder)
-                    Text("used when a song has no tempo set").font(.caption).foregroundStyle(.secondary)
+                    Text("Tempo range").font(.caption).foregroundStyle(.secondary)
+                    TextField(draft.tempoRange.map { "\($0.lowerBound)" } ?? "low", value: $draft.bpmLow, format: .number)
+                        .frame(width: 60).textFieldStyle(.roundedBorder)
+                    Text("to")
+                    TextField(draft.tempoRange.map { "\($0.upperBound)" } ?? "high", value: $draft.bpmHigh, format: .number)
+                        .frame(width: 60).textFieldStyle(.roundedBorder)
+                    Text("BPM").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
                 }
+                Text(draft.tempoRange.map { r in
+                    "Songs on Auto tempo pick a tempo between \(r.lowerBound) and \(r.upperBound) each take"
+                        + (draft.bpmLow == nil ? " (from the songs you measured; type numbers to change it)." : ".")
+                } ?? "Measure songs or type a range; songs on Auto tempo then pick a tempo in it each take.")
+                    .font(.caption).foregroundStyle(.secondary)
                 TextField("Notes for yourself", text: $draft.notes).textFieldStyle(.roundedBorder)
                 Text("Effects I like (the chat uses these tastefully: hooks, transitions, standout words; never everything at once)")
                     .font(.caption).foregroundStyle(.secondary)
@@ -260,7 +307,6 @@ struct ProfilesView: View {
             }
             HStack {
                 if !fresh.isEmpty { Button("Add all") { add(fresh) }.controlSize(.small) }
-                if let bpm = m.bpm, draft.bpm != bpm { Button("Use \(bpm) BPM") { draft.bpm = bpm }.controlSize(.small) }
                 let fx = (m.effects ?? []).filter { Self.allEffects.contains($0) && !draft.effects.contains($0) }
                 if !fx.isEmpty {
                     Button("Like its effects: \(fx.joined(separator: ", "))") { draft.effects += fx }.controlSize(.small)

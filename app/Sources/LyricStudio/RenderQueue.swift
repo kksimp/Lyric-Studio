@@ -62,6 +62,7 @@ final class RenderQueue {
 
     @MainActor
     func add(_ song: Song, mode: RenderMode, count: Int = 1) {
+        song.file.syncProfileTempo()
         Library.shared.save(song)   // the engine reads the .lyric file from disk
         for _ in 0..<max(1, count) {
             items.append(Item(songPath: song.url.path, title: song.file.title, mode: mode.rawValue, style: song.file.renderStyle))

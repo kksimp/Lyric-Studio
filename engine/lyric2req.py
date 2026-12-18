@@ -6,6 +6,7 @@ top set metadata, e.g.:
     #bpm: 0            (0 = let the planner LM choose)
     #duration: 190     (seconds; 0 = planner chooses)
     #key: F# minor
+    #bpm_range: 107-125 (from the song's sound profile: with bpm 0, each take picks a tempo in it by seed)
 Lines already tagged like "[Chorus]" are kept as-is. Untagged files get sections
 inferred: the most-repeated block of >= 4 consecutive lines becomes [Chorus], text
 before the first chorus is [Intro], between choruses [Verse N], after the last [Outro].
@@ -150,6 +151,19 @@ def tag_sections(lines):
     return "\n".join(out).strip()
 
 
+def tempo_from_range(text, seed):
+    """'107-125' -> a whole BPM in that range, the same for the same seed (0 when there's no range)."""
+    m = re.match(r"^\s*(\d+)\s*[-–]\s*(\d+)\s*$", text or "")
+    if not m:
+        return 0
+    lo, hi = sorted((int(m.group(1)), int(m.group(2))))
+    lo, hi = max(50, lo), min(200, hi)
+    if lo > hi:
+        return 0
+    import random
+    return random.Random(seed).randint(lo, hi)
+
+
 def main():
     a = sys.argv[1:]
     src, dst = a[0], a[1]
@@ -175,6 +189,8 @@ def main():
         "synth_model": opts.get("--synth", "acestep-v15-xl-turbo-Q6_K.gguf"),
         "output_format": "wav16",
     }
+    if not req["bpm"]:
+        req["bpm"] = tempo_from_range(meta.get("bpm_range", ""), req["seed"])
     json.dump(req, open(dst, "w"), indent=1)
     secs = re.findall(r"^\[(.+)\]$", lyrics, re.M)
     print(f"{len(body)} lines -> sections {secs}; duration {dur}s; bpm {req['bpm'] or 'planner'}")

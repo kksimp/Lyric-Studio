@@ -278,7 +278,11 @@ struct SongSettingsCard: View {
             HStack(alignment: .top, spacing: 24) {
                 field("Tempo") {
                     HStack(spacing: 6) {
-                        Text(tempo == 0 ? "Auto" : "\(tempo) BPM").monospacedDigit().frame(minWidth: 62, alignment: .leading)
+                        Text(tempo != 0 ? "\(tempo) BPM" : song.file.tempoRangeLabel.map { "\($0) BPM" } ?? "Auto")
+                            .monospacedDigit().frame(minWidth: 62, alignment: .leading)
+                            .help(tempo == 0 && song.file.tempoRangeLabel != nil
+                                  ? "From the song's sound profile: each take picks a tempo in this range. Use the arrows to fix one tempo."
+                                  : "Auto lets the AI pick")
                         Stepper("Tempo", value: Binding(get: { tempo }, set: { v in
                             let n = BeatLogic.normalizedTempo(v, from: tempo)
                             song.file.setHeader("bpm", n == 0 ? nil : "\(n)")

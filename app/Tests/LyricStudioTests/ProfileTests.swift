@@ -16,6 +16,19 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(SoundProfile.merged(profile: nil, song: "pop, 808"), "pop, 808")
     }
 
+    func testTempoRangeIsMiddleOfMeasuredSongs() {
+        var p = SoundProfile(name: "Mix")
+        p.measured = [149, 120, 115, 125, 106, 108, 125, 130, 107, 95].map { .init(file: "s\($0)", words: [], bpm: $0) }
+        XCTAssertEqual(p.tempoRange, 107...125)
+        p.bpmLow = 100; p.bpmHigh = 110
+        XCTAssertEqual(p.tempoRange, 100...110)
+    }
+
+    func testNoTempoRangeWithoutData() {
+        XCTAssertNil(SoundProfile(name: "Empty").tempoRange)
+        XCTAssertEqual(SoundProfile(name: "Old", bpm: 117).tempoRange, 109...125)
+    }
+
     func testFileNameIsSafe() {
         XCTAssertEqual(ProfileStore.fileName("Rap/Rock: mix"), "Rap-Rock- mix.json")
     }
