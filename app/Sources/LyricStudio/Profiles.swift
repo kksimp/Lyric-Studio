@@ -14,6 +14,8 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var notes: String = ""
     var measured: [Measured] = []   // what each analyzed song suggested (file name for your memory only)
     var effects: [String] = []      // effects you like (app names: echo, autotune, stutter…); chat uses them tastefully
+    var portrait: String = ""       // the sound written out in sentences; when set, the model hears this instead of the word list
+    var sections: [String: String] = [:]   // one short direction per kind of part: "verse": "aggressive rap"
 
     var id: String { name }
 
@@ -71,6 +73,27 @@ struct SoundProfile: Codable, Identifiable, Equatable {
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         measured = try c.decodeIfPresent([Measured].self, forKey: .measured) ?? []
         effects = try c.decodeIfPresent([String].self, forKey: .effects) ?? []
+        portrait = try c.decodeIfPresent(String.self, forKey: .portrait) ?? ""
+        sections = try c.decodeIfPresent([String: String].self, forKey: .sections) ?? [:]
+    }
+
+    /// The kinds of song part a profile can direct, in song order.
+    static let sectionKinds = ["verse", "pre-chorus", "chorus", "bridge"]
+
+    /// "verse=aggressive rap|chorus=melodic sung" for the song's `#section_style:` line (nil when there are none).
+    var sectionStyleHeader: String? {
+        let parts = Self.sectionKinds.compactMap { k -> String? in
+            let v = (sections[k] ?? "").replacingOccurrences(of: "|", with: " ")
+                .replacingOccurrences(of: "=", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? nil : "\(k)=\(v)"
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "|")
+    }
+
+    /// Tempo and key go to the model as numbers, never as words in the description ("117 BPM", "minor key").
+    static func isTempoOrKeyWord(_ w: String) -> Bool {
+        w.range(of: #"^(\d{2,3}\s*bpm|([a-g][#b]?\s+)?(minor|major)(\s+key)?)$"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     struct Measured: Codable, Equatable, Identifiable {
@@ -87,17 +110,26 @@ struct SoundProfile: Codable, Identifiable, Equatable {
         s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    /// Profile words first, then the song's own words; no repeats, nothing on the avoid list.
+    /// What the model is told. With a written description: that description, then the song's own words that it
+    /// doesn't already say. Without one: profile words first, then the song's. Never repeats, avoid-list words,
+    /// or tempo and key words (those go as numbers).
     static func merged(profile: SoundProfile?, song: String) -> String {
         guard let profile else { return song }
         let avoid = Set(words(profile.avoid).map { $0.lowercased() })
+        let portrait = profile.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
         var seen = Set<String>(), out: [String] = []
-        for w in words(profile.style) + words(song) {
+        let said = portrait.lowercased()
+        for w in (portrait.isEmpty ? words(profile.style) : []) + words(song) {
             let k = w.lowercased()
-            if avoid.contains(k) || seen.contains(k) { continue }
+            if avoid.contains(k) || seen.contains(k) || isTempoOrKeyWord(k) { continue }
+            if !portrait.isEmpty && said.contains(k) { continue }
             seen.insert(k); out.append(w)
         }
-        return out.joined(separator: ", ")
+        if portrait.isEmpty { return out.joined(separator: ", ") }
+        if out.isEmpty { return portrait }
+        let end = portrait.hasSuffix(".") || portrait.hasSuffix("!") ? "" : "."
+        return portrait + end + " Also: " + out.joined(separator: ", ") + "."
     }
 }
 
@@ -155,6 +187,8 @@ extension LyricFile {
         // only touch the file when something changed (no needless "edited" marks)
         if header("bpm_range") != range { setHeader("bpm_range", range) }
         if header("key_choices") != keys { setHeader("key_choices", keys) }
+        let parts = p?.sectionStyleHeader
+        if header("section_style") != parts { setHeader("section_style", parts) }
     }
 
     /// "A# minor, C minor or E minor" when the song follows its profile's keys.
@@ -192,9 +226,9 @@ struct ProfilePicker: View {
                 if let n = song.file.profileName, !names.contains(n) { Text("\(n) (missing)").tag(n) }
             }
             .fixedSize()
-            .help("A profile's words go in front of this song's style every time it renders. Make profiles in the Sound profiles tab.")
-            if let p = ProfileStore.load(song.file.profileName), !p.style.isEmpty {
-                Text(p.style).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            .help("A profile's description (or its words) goes in front of this song's style every time it renders, word for word. Make profiles in the Sound profiles tab.")
+            if let p = ProfileStore.load(song.file.profileName), !(p.portrait.isEmpty && p.style.isEmpty) {
+                Text(p.portrait.isEmpty ? p.style : p.portrait).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
         }
         .onAppear { names = ProfileStore.all().map(\.name) }
@@ -260,6 +294,24 @@ struct ProfilesView: View {
                 TextEditor(text: $draft.style)
                     .frame(height: 64).scrollContentBackground(.hidden).padding(6)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                Text("Description the model hears (optional). A few sentences: genre, mood, drums and bass, instruments, vocals, mix. When this is filled in it is sent word for word instead of the sound words, and the planner no longer rewrites it. No tempo, key or artist names.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $draft.portrait)
+                    .frame(height: 96).scrollContentBackground(.hidden).padding(6)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                Text("How each part is performed (one or two words each; a direction you write on a tag yourself wins)")
+                    .font(.caption).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    ForEach(SoundProfile.sectionKinds, id: \.self) { kind in
+                        GridRow {
+                            Text(kind.capitalized).font(.caption)
+                            TextField(Self.sectionHints[kind] ?? "", text: Binding(
+                                get: { draft.sections[kind] ?? "" },
+                                set: { v in if v.isEmpty { draft.sections[kind] = nil } else { draft.sections[kind] = v } }))
+                                .textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+                        }
+                    }
+                }
                 Text("Never use these words").font(.caption).foregroundStyle(.secondary)
                 TextField("e.g. acoustic guitar, female vocals", text: $draft.avoid).textFieldStyle(.roundedBorder)
                 HStack {
@@ -349,6 +401,9 @@ struct ProfilesView: View {
         .padding(8)
         .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
+
+    static let sectionHints = ["verse": "e.g. aggressive rap", "pre-chorus": "e.g. building",
+                               "chorus": "e.g. melodic sung", "bridge": "e.g. stripped back"]
 
     static let allEffects = ["reverb", "echo", "autotune", "double", "ai_harmonies", "stutter", "swell", "radio",
                              "pan", "beat_pump", "beat_dropout", "filter_build", "tape_stop", "riser"]

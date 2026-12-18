@@ -171,6 +171,35 @@ ks = {KC("A# minor|C minor|E minor", s) for s in range(40)}
 check("key_from_choices picks from the list by seed", ks == {"A# minor", "C minor", "E minor"}
       and KC("A# minor|C minor", 3) == KC("A# minor|C minor", 3) and KC("", 3) == "", str(sorted(ks)))
 
+# sound profile directions: tempo/key words leave the description, sections get the profile's one direction,
+# and a song with a profile keeps its description exactly
+TC = lyric2req.tidy_caption
+check("tidy_caption drops tempo and key words only",
+      TC("117 BPM, dark, minor key, A# minor, 808 bass, major") == "dark, 808 bass"
+      and TC("Dark trap in a minor key, hard 808s.") == "Dark trap in a minor key, hard 808s."
+      and TC("120 bpm") == "120 bpm")
+SS = lyric2req.apply_section_styles
+st = lyric2req.parse_section_style("verse=aggressive rap|Hook=melodic sung|junk|bridge=")
+check("parse_section_style", st == {"verse": "aggressive rap", "chorus": "melodic sung"}, str(st))
+out = SS("[Intro]\n\n[Verse 1]\na\n\n[Pre-Chorus]\nb\n\n[Chorus]\nc\n\n[Verse 2 - whispered]\nd\n\n[Final Chorus]\ne",
+         dict(st, **{"pre-chorus": "building"}))
+check("apply_section_styles: one direction per tag, the song's own direction wins",
+      [l for l in out.split("\n") if l.startswith("[")] == ["[Intro]", "[Verse 1 - aggressive rap]", "[Pre-Chorus - building]", "[Chorus - melodic sung]",
+                               "[Verse 2 - whispered]", "[Final Chorus - melodic sung]"] and SS("[Verse]\na", {}) == "[Verse]\na", out)
+import subprocess as _sp, tempfile as _tf  # noqa: E402
+with _tf.TemporaryDirectory() as _d:
+    def _req(head):
+        open(os.path.join(_d, "s.lyric"), "w").write(head + "[Verse]\none\ntwo\n")
+        _sp.run([sys.executable, os.path.join(os.path.dirname(lyric2req.__file__), "lyric2req.py"),
+                 os.path.join(_d, "s.lyric"), os.path.join(_d, "r.json")], check=True, capture_output=True)
+        return json.load(open(os.path.join(_d, "r.json")))
+    a = _req("#style: dark, 110 BPM\n#profile: Hard\n#section_style: verse=aggressive rap\n")
+    b = _req("#style: dark\n")
+    c = _req("#style: dark\n#profile: Hard\n#planner_rewrite: on\n")
+    check("a song with a profile keeps its description exactly",
+          a.get("use_cot_caption") is False and a["caption"] == "dark" and a["lyrics"].startswith("[Verse - aggressive rap]")
+          and "use_cot_caption" not in b and "use_cot_caption" not in c, json.dumps(a)[:300])
+
 # JSON answer parsing + number spelling
 import polish  # noqa: E402
 check("_json_list takes the last array", polish._json_list('e.g. ["x","y"]\n["a", "b"]') == ["a", "b"]

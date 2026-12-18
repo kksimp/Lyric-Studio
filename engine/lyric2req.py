@@ -8,6 +8,9 @@ top set metadata, e.g.:
     #key: F# minor
     #key_choices: A# minor|C minor (from the profile: with no key, each take picks one by seed)
     #bpm_range: 107-125 (from the song's sound profile: with bpm 0, each take picks a tempo in it by seed)
+    #profile: Kaleb's Hard Mix (a song with a profile keeps its description exactly: the planner doesn't rewrite it)
+    #planner_rewrite: on  (let the planner rewrite the description anyway)
+    #section_style: verse=aggressive rap|chorus=melodic sung (from the profile: how each kind of part is performed)
 Lines already tagged like "[Chorus]" are kept as-is. Untagged files get sections
 inferred: the most-repeated block of >= 4 consecutive lines becomes [Chorus], text
 before the first chorus is [Intro], between choruses [Verse N], after the last [Outro].
@@ -174,6 +177,53 @@ def key_from_choices(text, seed):
     return random.Random(seed * 7 + 1).choice(keys)
 
 
+_TEMPO_KEY = re.compile(r"^(?:\d{2,3}\s*bpm|(?:[a-g][#b]?\s+)?(?:minor|major)(?:\s+key)?)$", re.I)
+
+
+def tidy_caption(text):
+    """Tempo and key go to the model as numbers, never as words in the description (they can fight each
+    other there): drops "117 BPM", "minor key", "A# minor" items from a comma list. Sentences are left alone."""
+    parts = [w.strip() for w in (text or "").split(",")]
+    kept = [w for w in parts if w and not _TEMPO_KEY.match(w)]
+    return ", ".join(kept) if kept else (text or "").strip()
+
+
+_KINDS = {"verse": "verse", "chorus": "chorus", "hook": "chorus", "refrain": "chorus", "pre-chorus": "pre-chorus",
+          "prechorus": "pre-chorus", "pre": "pre-chorus", "bridge": "bridge", "intro": "intro", "outro": "outro"}
+
+
+def parse_section_style(text):
+    """'verse=aggressive rap|chorus=melodic sung' -> {'verse': 'aggressive rap', 'chorus': 'melodic sung'}"""
+    out = {}
+    for part in (text or "").split("|"):
+        k, _, v = part.partition("=")
+        k, v = _KINDS.get(k.strip().lower()), re.sub(r"[\[\]\n]", " ", v).strip()
+        if k and v:
+            out[k] = v
+    return out
+
+
+def apply_section_styles(lyrics, styles):
+    """Adds the profile's one short direction to each section tag: [Verse 1] -> [Verse 1 - aggressive rap].
+    A tag that already has its own direction ([Verse 2 - whispered]) is left alone: the song wins."""
+    if not styles:
+        return lyrics
+    out = []
+    for ln in lyrics.split("\n"):
+        m = re.match(r"^\s*\[([^\]]+)\]\s*$", ln)
+        if m and " - " not in m.group(1):
+            name = m.group(1).strip()
+            words = re.sub(r"[\d]+", " ", name.lower()).split()
+            kind = None
+            if words:
+                kind = _KINDS.get("-".join(words[:2])) if words[0] == "pre" and len(words) > 1 else None
+                kind = kind or _KINDS.get(words[0]) or (_KINDS.get(words[-1]) if words[0] in ("final", "last") else None)
+            if kind in styles:
+                ln = f"[{name} - {styles[kind]}]"
+        out.append(ln)
+    return "\n".join(out)
+
+
 def main():
     a = sys.argv[1:]
     src, dst = a[0], a[1]
@@ -181,12 +231,12 @@ def main():
     raw = [l.rstrip() for l in open(src, encoding="utf-8").read().splitlines()]
     meta, body = parse_header(raw)
     body = [l for l in body if l.strip()]
-    lyrics = tag_sections(body)
+    lyrics = apply_section_styles(tag_sections(body), parse_section_style(meta.get("section_style", "")))
     dur = float(meta.get("duration", 0) or 0)
     if not dur:  # rough rap pacing: ~3 s per line, plus intro/outro room
         dur = min(600, max(30, round(len(body) * 3.0 + 10)))
     req = {
-        "caption": meta.get("style", DEFAULT_STYLE),
+        "caption": tidy_caption(meta.get("style", DEFAULT_STYLE)),
         "lyrics": lyrics,
         "bpm": int(meta.get("bpm", 0) or 0),
         "duration": dur,
@@ -203,6 +253,10 @@ def main():
         req["bpm"] = tempo_from_range(meta.get("bpm_range", ""), req["seed"])
     if not req["keyscale"]:
         req["keyscale"] = key_from_choices(meta.get("key_choices", ""), req["seed"])
+    # a song with a sound profile keeps its description word for word: left alone, the planner swaps it
+    # for its own paragraph and the profile never reaches the music model
+    if meta.get("profile", "").strip() and meta.get("planner_rewrite", "").strip().lower() not in ("on", "yes", "true", "1"):
+        req["use_cot_caption"] = False
     json.dump(req, open(dst, "w"), indent=1)
     secs = re.findall(r"^\[(.+)\]$", lyrics, re.M)
     print(f"{len(body)} lines -> sections {secs}; duration {dur}s; bpm {req['bpm'] or 'planner'}")

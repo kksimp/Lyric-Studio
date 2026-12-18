@@ -64,4 +64,33 @@ final class ProfileTests: XCTestCase {
         let back = try JSONDecoder().decode(SoundProfile.self, from: JSONEncoder().encode(p))
         XCTAssertEqual(back, p)
     }
+
+    func testTempoAndKeyWordsNeverReachTheDescription() {
+        let p = SoundProfile(name: "Mix", style: "dark, minor key, 808 bass")
+        XCTAssertEqual(SoundProfile.merged(profile: p, song: "117 BPM, A# minor, piano"), "dark, 808 bass, piano")
+        XCTAssertFalse(SoundProfile.isTempoOrKeyWord("dark minor key trap"))
+    }
+
+    func testWrittenDescriptionReplacesTheWordList() {
+        var p = SoundProfile(name: "Hard", style: "trap, gritty", avoid: "piano")
+        p.portrait = "Dark aggressive trap with hard 808 bass"
+        XCTAssertEqual(SoundProfile.merged(profile: p, song: ""), "Dark aggressive trap with hard 808 bass")
+        XCTAssertEqual(SoundProfile.merged(profile: p, song: "808 bass, christmas bells, piano"),
+                       "Dark aggressive trap with hard 808 bass. Also: christmas bells.")
+    }
+
+    func testSectionDirectionsGoIntoTheSong() {
+        var p = SoundProfile(name: "Blend")
+        XCTAssertNil(p.sectionStyleHeader)
+        p.sections = ["chorus": "melodic sung", "verse": "aggressive rap", "bridge": " "]
+        XCTAssertEqual(p.sectionStyleHeader, "verse=aggressive rap|chorus=melodic sung")
+    }
+
+    func testNewFieldsRoundTripAndOldFilesLoad() throws {
+        var p = SoundProfile(name: "Blend")
+        p.portrait = "Dark."; p.sections = ["verse": "aggressive rap"]
+        XCTAssertEqual(try JSONDecoder().decode(SoundProfile.self, from: JSONEncoder().encode(p)), p)
+        let old = try JSONDecoder().decode(SoundProfile.self, from: Data(#"{"name":"Old"}"#.utf8))
+        XCTAssertEqual(old.portrait, ""); XCTAssertEqual(old.sections, [:])
+    }
 }
