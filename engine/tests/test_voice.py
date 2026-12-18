@@ -102,12 +102,12 @@ check("full: whole song, same notes when asked", abs(len(voice._read(r["wav"])) 
 # training: clean short pieces in, a model out, and convert then uses it
 ds = voice.training_set(d, os.path.join(fake, "td"))
 lens = [len(voice._read(os.path.join(fake, "td", f))) / voice.SR for f in os.listdir(os.path.join(fake, "td"))]
-check("training set: short clean pieces", ds["pieces"] >= 6 and max(lens) <= 12.01 and min(lens) >= 1.5, json.dumps(ds))
+check("training set: equal short pieces", ds["pieces"] >= 3 and max(lens) <= 6.01 and min(lens) >= 5.99, json.dumps(ds))
 long = np.concatenate([talk(8, hz=120), np.zeros(sr), talk(8, hz=125), np.zeros(sr), talk(8, hz=118)])
 write(os.path.join(d, "clips", "009.wav"), long)
 ds2 = voice.training_set(d, os.path.join(fake, "td2"))
 lens = [len(voice._read(os.path.join(fake, "td2", f))) / voice.SR for f in os.listdir(os.path.join(fake, "td2"))]
-check("training set: a long take is split at pauses", max(lens) <= 12.01 and ds2["seconds"] > ds["seconds"] + 15, json.dumps(ds2))
+check("training set: a long take is cut into the same pieces", max(lens) <= 6.01 and min(lens) >= 5.99 and ds2["seconds"] > ds["seconds"] + 15, json.dumps(ds2))
 open(os.path.join(fake, "vc_train.py"), "w").write(
     "import json, os, sys\n"
     "j = json.load(open(sys.argv[1]))\n"
