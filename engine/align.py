@@ -629,16 +629,20 @@ def onset_distance(t, onsets):
 
 def word_confidence(w, onset_dist):
     """How sure the word's timing is, 0..1 (under SURE = "not sure"). Three pieces of evidence:
-      0.45 x how well the fine aligner heard the word's letters there: ctc = mean letter
-           probability from fa.py, counted full from 0.5 up; 0 when fa.py did not align it
+      0.41 x how well the fine aligner heard the word's letters there: ctc = mean letter
+           probability from fa.py, counted full from 0.25 up; 0 when fa.py did not align it
            (rough first-guess timing), so such a word can never reach SURE on its own
       0.25 if the word was matched (the listener heard this word, not something else)
-      0.30 x how close the start is to a real syllable onset: full within 20 ms, none past 80 ms
+      0.34 x how close the start is to a real syllable onset: full within 20 ms, none past 80 ms
+    Calibrated on a real rap take (2026-12-18): the aligner was trained on read speech, so on rap
+    its letter scores are low even for well-placed words (a third of all words score under 0.5,
+    short words like "a" and "the" lowest). Counting ctc in full only from 0.5 flagged 18% of the
+    song; from 0.25 a heard word with a fair score is sure without also needing an onset.
     """
     ctc = w.get("ctc")
-    c_part = min(1.0, max(0.0, ctc / 0.5)) if isinstance(ctc, (int, float)) else 0.0
+    c_part = min(1.0, max(0.0, ctc / 0.25)) if isinstance(ctc, (int, float)) else 0.0
     o_part = min(1.0, max(0.0, (0.08 - onset_dist) / 0.06))
-    return round(0.45 * c_part + 0.25 * (1.0 if w.get("matched") else 0.0) + 0.30 * o_part, 3)
+    return round(0.41 * c_part + 0.25 * (1.0 if w.get("matched") else 0.0) + 0.34 * o_part, 3)
 
 
 def word_notes(x, sr, words, min_voiced=0.5, max_spread=1.0):
