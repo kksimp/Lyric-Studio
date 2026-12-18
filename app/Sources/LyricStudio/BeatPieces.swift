@@ -290,6 +290,15 @@ struct SongSettingsCard: View {
                             let n = BeatLogic.normalizedTempo(v, from: tempo)
                             song.file.setHeader("bpm", n == 0 ? nil : "\(n)")
                         }), in: 0...BeatLogic.tempoRange.upperBound).labelsHidden()
+                        if tempo != 0 {
+                            // a fixed tempo wins over the profile's range: one click back to Auto (the arrows
+                            // would take dozens of clicks to get under 50)
+                            Button(song.file.tempoRangeLabel.map { "Use \($0)" } ?? "Auto") { song.file.setHeader("bpm", nil) }
+                                .controlSize(.small)
+                                .help(song.file.tempoRangeLabel != nil
+                                      ? "Go back to the sound profile's range: each take picks a tempo in it"
+                                      : "Let the AI pick the tempo")
+                        }
                     }
                 }
                 field("Key") {
