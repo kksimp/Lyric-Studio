@@ -265,7 +265,8 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         if polish:   # converting the AI singer's reverb is what sounds metallic: take it off first
             import vocalpolish
             emit(event="progress", stage="voice", overall=0.05, message="Taking the reverb off the AI vocal")
-            v = vocalpolish.dereverb(v, SR)
+            dry = vocalpolish.neural_dereverb(v, SR)               # the dereverb model, if installed
+            v = dry if dry is not None else vocalpolish.dereverb(v, SR)
         pieces = _chunks(v, SR)
         if shift == "auto":
             import vocalfx

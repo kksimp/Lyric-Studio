@@ -48,6 +48,20 @@ d = vp.dereverb(wet, sr)
 check("dereverb: tails in the gaps go down", tail(d) < tail(wet) - 3.5, f"{tail(wet):.1f} -> {tail(d):.1f} dB")
 check("dereverb: same length, no blow-up", len(d) == len(wet) and np.abs(d).max() < 2 * np.abs(wet).max())
 
+# the dereverb model (if installed): much drier, dry input stays dry
+if os.path.exists(vp.DEREVERB_ONNX):
+    try:
+        import onnxruntime  # noqa: F401
+        nd = vp.neural_dereverb(wet, sr)
+        check("dereverb model: much less tail", tail(nd) < tail(wet) - 15, f"{tail(wet):.1f} -> {tail(nd):.1f} dB")
+        check("dereverb model: closer to the dry voice", np.corrcoef(nd, dry)[0, 1] > np.corrcoef(wet, dry)[0, 1] + 0.15)
+        nd2 = vp.neural_dereverb(dry, sr)
+        check("dereverb model: a dry voice stays the same", np.corrcoef(nd2, dry)[0, 1] > 0.97)
+    except ImportError:
+        print("SKIP dereverb model (no onnxruntime)")
+else:
+    print("SKIP dereverb model (not downloaded)")
+
 # dynamics: a flat copy picks up the source's swell
 src = dry * np.linspace(0.3, 1.0, len(dry)).astype(np.float32)
 flat = dry.copy()

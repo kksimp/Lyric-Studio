@@ -87,6 +87,8 @@ voc = np.zeros(sr * 60, np.float32)
 voc[30 * sr:50 * sr] = talk(20, hz=440)
 write(song, voc)
 align.separate = lambda src, out: {"vocals": song}
+import vocalpolish  # noqa: E402
+vocalpolish.DEREVERB_ONNX = "/nonexistent"     # the DSP fallback here (the model has its own test)
 voice.HERE, voice.VC_PY = fake, sys.executable
 guard_fp = guard.footprint
 guard.footprint = lambda pid: 0
