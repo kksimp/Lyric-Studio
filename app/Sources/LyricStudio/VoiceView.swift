@@ -37,6 +37,8 @@ struct VoiceView: View {
     @State private var job: RenderJob?
     @State private var shift = VoiceView.autoShift
     @State private var steps = 30
+    @State private var useTrained = true
+    @State private var trainSteps = 600
     @State private var message: String?
     @State private var preview: URL?
     @State private var sample = AudioSample()
@@ -50,6 +52,8 @@ struct VoiceView: View {
     private var refURL: URL { voiceDir.appendingPathComponent("ref.wav") }
     private var ready: Bool { FileManager.default.fileExists(atPath: refURL.path) }
     private var busy: Bool { job?.isRunning == true }
+    private var trained: [String: Any]? { info["trained"] as? [String: Any] }
+    private var isTrained: Bool { trained != nil && FileManager.default.fileExists(atPath: voiceDir.appendingPathComponent("model/ft_model.pth").path) }
 
     private var lyricPrompts: [String] {
         guard let song else { return [] }
@@ -138,7 +142,7 @@ struct VoiceView: View {
         switch s {
         case .setup: checker.lastCheck?.problems.isEmpty == true
         case .record: rec.totalSeconds >= 60
-        case .voice: ready
+        case .voice: ready && isTrained
         case .song: false
         }
     }
@@ -339,7 +343,50 @@ struct VoiceView: View {
                 Text("Listen: it should sound clearly like you, with no hiss, echo or crackle. If not, go Back, redo a few lines, and press Make it again.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if ready { trainBox }
         }
+    }
+
+    /// Fine-tuning: the singing model practises on all your clean takes, so it learns your voice itself
+    /// instead of copying a 10-second sample. This is what makes it convincing.
+    private var trainBox: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Teach it your voice (makes it convincing)").font(.headline)
+                    Spacer()
+                    if isTrained { Label("Trained", systemImage: "checkmark.seal.fill").foregroundStyle(.green) }
+                }
+                Text("The copier practises on all your clean takes, so it learns how you really sound instead of copying a 10-second sample. Best with 5–10 minutes recorded. Keep the Mac plugged in and close other apps; it takes a while.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Picker("Practice", selection: $trainSteps) {
+                        Text("Standard (600 steps)").tag(600)
+                        Text("Longer (1200 steps)").tag(1200)
+                        Text("Short (300 steps)").tag(300)
+                    }
+                    .fixedSize()
+                    .help("More practice sounds more like you, up to a point. Start with Standard.")
+                    Button(isTrained ? "Teach it again" : "Teach it my voice") { train() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(rec.totalSeconds < 60 || rec.isRecording || busy)
+                        .help(rec.totalSeconds < 60 ? "Record at least 1 minute first (5–10 is best)" : "")
+                    Spacer()
+                }
+                if let t = trained {
+                    Text(trainedText(t)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private func trainedText(_ t: [String: Any]) -> String {
+        let secs = t["seconds"] as? Double ?? 0
+        let when = t["when"] as? String ?? ""
+        var s = String(format: "Trained on %.1f minutes of your takes (%@).", secs / 60, when)
+        if rec.totalSeconds > secs * 1.3 + 30 { s += " You've recorded more since: teach it again to use the new takes." }
+        return s
     }
 
     private var notes: [String] { info["notes"] as? [String] ?? [] }
@@ -367,6 +414,10 @@ struct VoiceView: View {
                     }
                     .fixedSize()
                     .help("Auto moves the melody a whole octave only if the AI singer is far higher or lower than your voice. It always stays in key.")
+                    if isTrained {
+                        Toggle("Use my trained voice", isOn: $useTrained)
+                            .help("Off: the quick copier that only uses the 10-second sample (to compare)")
+                    }
                     Picker("Quality", selection: $steps) {
                         Text("Best (about 30 min a song)").tag(30)
                         Text("Faster (about 20 min)").tag(20)
@@ -406,7 +457,11 @@ struct VoiceView: View {
                     }
                     .padding(4)
                 }
-                if !ready { Text("Make your voice first (step 3).").font(.callout).foregroundStyle(.orange) }
+                if !ready {
+                    Text("Make your voice first (step 3).").font(.callout).foregroundStyle(.orange)
+                } else if !isTrained {
+                    Text("Tip: for the most convincing result, teach it your voice first (step 3).").font(.callout).foregroundStyle(.orange)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -435,6 +490,17 @@ struct VoiceView: View {
         }
     }
 
+    private func train() {
+        sample.stop()
+        message = nil
+        let j = RenderJob(mode: .final)   // heavy: waits for (and blocks) other AI jobs
+        job = j
+        j.run(args: ["voice", "train", voiceDir.path, "--steps", "\(trainSteps)"]) { j in
+            loadInfo()
+            if j.error == nil { message = "Your voice is trained. Try it on a song (step 4)." }
+        }
+    }
+
     private func convert(_ take: URL, preview isPreview: Bool) {
         guard let rendersFolder else { return }
         sample.stop()
@@ -445,7 +511,8 @@ struct VoiceView: View {
         let j = RenderJob(mode: .final)
         job = j
         j.run(args: ["voice", "convert", take.path, "--voice", voiceDir.path, "--out-dir", outDir.path,
-                     "--name", name, "--shift", shiftArg, "--steps", "\(steps)"] + (isPreview ? ["--preview"] : [])) { j in
+                     "--name", name, "--shift", shiftArg, "--steps", "\(steps)", "--model", useTrained ? "trained" : "base"]
+                + (isPreview ? ["--preview"] : [])) { j in
             guard j.error == nil, let f = j.finishedFile else { return }
             let moved = (j.result["shift"] as? Int).map { $0 < 0 ? " (sung an octave down to fit your voice)" : $0 > 0 ? " (sung an octave up to fit your voice)" : "" } ?? ""
             if isPreview {

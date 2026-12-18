@@ -99,5 +99,36 @@ check("preview: no take files made", not os.path.exists(os.path.join(outd, "prev
 r = voice.convert(song, d, outd, "full", shift="0")
 check("full: whole song, same notes when asked", abs(len(voice._read(r["wav"])) / voice.SR - 60) < 0.1 and r["shift"] == 0)
 
+# training: clean short pieces in, a model out, and convert then uses it
+ds = voice.training_set(d, os.path.join(fake, "td"))
+lens = [len(voice._read(os.path.join(fake, "td", f))) / voice.SR for f in os.listdir(os.path.join(fake, "td"))]
+check("training set: short clean pieces", ds["pieces"] >= 6 and max(lens) <= 12.01 and min(lens) >= 1.5, json.dumps(ds))
+long = np.concatenate([talk(8, hz=120), np.zeros(sr), talk(8, hz=125), np.zeros(sr), talk(8, hz=118)])
+write(os.path.join(d, "clips", "009.wav"), long)
+ds2 = voice.training_set(d, os.path.join(fake, "td2"))
+lens = [len(voice._read(os.path.join(fake, "td2", f))) / voice.SR for f in os.listdir(os.path.join(fake, "td2"))]
+check("training set: a long take is split at pauses", max(lens) <= 12.01 and ds2["seconds"] > ds["seconds"] + 15, json.dumps(ds2))
+open(os.path.join(fake, "vc_train.py"), "w").write(
+    "import json, os, sys\n"
+    "j = json.load(open(sys.argv[1]))\n"
+    "assert len(os.listdir(j['data'])) > 3\n"
+    "for s in range(10, j['steps'] + 1, 10): print(f'epoch 0, step {s}, loss: 0.5', flush=True)\n"
+    "os.makedirs(j['out'], exist_ok=True)\n"
+    "open(os.path.join(j['out'], 'ft_model.pth'), 'wb').write(b'x' * 1000)\n"
+    "open(os.path.join(j['out'], 'config.yml'), 'w').write('a: 1')\n")
+r = voice.train(d, steps=50)
+check("train: model saved, training data cleaned up", os.path.exists(os.path.join(d, "model", "ft_model.pth"))
+      and not os.path.exists(os.path.join(d, "train-data")) and not os.path.exists(os.path.join(d, "model-new")), json.dumps(r))
+check("train: voice.json remembers it", json.load(open(os.path.join(d, "voice.json")))["trained"]["steps"] == 50)
+voice.prepare(d)
+check("making the voice again keeps the training record", json.load(open(os.path.join(d, "voice.json"))).get("trained", {}).get("steps") == 50)
+open(os.path.join(fake, "vc_run.py"), "a").write("json.dump(j, open(os.path.join(os.path.dirname(sys.argv[1]), '..', 'lastjob.json'), 'w'))\n")
+r = voice.convert(song, d, outd, "preview", shift="0", preview=True)
+job = json.load(open(os.path.join(outd, "lastjob.json")))
+check("convert uses the trained voice", r["trained"] and job["checkpoint"].endswith("ft_model.pth") and job["config"].endswith("config.yml"))
+r = voice.convert(song, d, outd, "preview", shift="0", preview=True, model="base")
+job = json.load(open(os.path.join(outd, "lastjob.json")))
+check("convert --model base skips it", not r["trained"] and job["checkpoint"] is None)
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

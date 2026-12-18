@@ -4,6 +4,9 @@
   voice.py convert <take> --voice <voice dir> --out-dir D --name N [--shift auto|0|12|-12] [--steps 30]
                                         -> D/N.wav + .mp3 + .words.json + .plan.json (a new take)
            [--preview]                  -> D/N.wav only: ~20 s of the song's busiest singing, for a quick listen
+  voice.py train <voice dir> [--steps 600]
+                                        -> <voice dir>/model/ft_model.pth: the singing model taught your voice
+                                           from all your clean clips (convert then uses it automatically)
   voice.py list <voices folder>
 
 Model: Seed-VC v1, the 44.1 kHz singing model with pitch (f0) conditioning (engine/seed-vc, its own
@@ -28,6 +31,7 @@ sys.path.insert(0, HERE)
 from engine import Guarded, _ff, _wav_read, emit  # noqa: E402
 
 VC_PY = os.path.join(HERE, ".venv-vc", "bin", "python")
+TRAIN_CLIP_MAX = 12.0   # training memory grows with clip length: keep pieces short
 SR = 44100
 REF_SECONDS = 10.0      # reference + chunk share the model's attention (memory grows with the square)
 CHUNK_SECONDS = 12.0
@@ -168,7 +172,13 @@ def prepare(vdir):
     info = {"file": os.path.join(vdir, "ref.wav"), "name": os.path.basename(vdir.rstrip("/")), "clips": len(clips), "talking_seconds": round(total, 1),
             "ref_seconds": round(len(ref) / SR, 1), "speaking_hz": round(float(np.median([p["median_hz"] for p in pieces])), 1),
             "notes": notes}
-    json.dump(info, open(os.path.join(vdir, "voice.json"), "w"), indent=2)
+    p = os.path.join(vdir, "voice.json")
+    try:
+        if "trained" in (old := json.load(open(p))):    # a trained model stays trained
+            info["trained"] = old["trained"]
+    except (OSError, ValueError):
+        pass
+    json.dump(info, open(p, "w"), indent=2)
     return info
 
 
@@ -218,7 +228,7 @@ def _chunks(v, sr, target=CHUNK_SECONDS):
     return list(zip(cuts[:-1], cuts[1:]))
 
 
-def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=False):
+def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=False, model="trained"):
     import align
     if not os.path.exists(VC_PY):
         raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
@@ -247,7 +257,8 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         span = (0, len(pieces))
         if preview:
             span = _busiest(pieces, v, SR)
-        jobs = {"ref": ref, "steps": steps, "shift": shift, "chunks": []}
+        ck, cf = trained_model(vdir) if model == "trained" else (None, None)
+        jobs = {"ref": ref, "steps": steps, "shift": shift, "chunks": [], "checkpoint": ck, "config": cf}
         keep = []
         e_all = _env_db(v, SR)
         floor = e_all.max() - 45
@@ -334,7 +345,7 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
                 clip[-f:] *= np.linspace(1, 0, f)[:, None]
             wav = os.path.join(out_dir, name + ".wav")
             _wav_write(wav, clip, 48000)
-            return {"wav": wav, "preview": True, "shift": shift, "start": round(pieces[span[0]][0] / SR, 1),
+            return {"wav": wav, "preview": True, "shift": shift, "trained": bool(ck), "start": round(pieces[span[0]][0] / SR, 1),
                     "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
         wav = os.path.join(out_dir, name + ".wav")
         _wav_write(wav, res, 48000)
@@ -349,9 +360,116 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         if os.path.exists(base + ".plan.json"):
             shutil.copyfile(base + ".plan.json", os.path.join(out_dir, name + ".plan.json"))
         shutil.copyfile(conv, os.path.join(out_dir, name + ".voice.wav"))   # your-voice vocal alone
-        return {"wav": wav, "mp3": mp3, "shift": shift, "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
+        return {"wav": wav, "mp3": mp3, "shift": shift, "trained": bool(ck), "peak_gb": round(g.peak / 1024 ** 3, 2), "chunks": n}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- train
+
+def training_set(vdir, out):
+    """Clean training clips from a voice's recordings: distorted/noisy ones left out (when enough clean
+    talking remains), rumble cut, silence trimmed, long takes split at pauses into 1.5-12 s pieces."""
+    clips = sorted(glob.glob(os.path.join(vdir, "clips", "*.wav")))
+    if not clips:
+        raise RuntimeError("No recordings yet: record a few lines first.")
+    good, bad = [], []
+    for c in clips:
+        x = _read(c)
+        q = clip_quality(x)
+        if q["peak"] < 1e-3:
+            continue
+        (bad if q["clipped"] > 0.0005 or q["snr_db"] < 25 else good).append(x)
+    use = good if sum(len(x) for x in good) / SR >= 60 else good + bad
+    os.makedirs(out, exist_ok=True)
+    n, total = 0, 0.0
+    for x in use:
+        parts = _speech_parts(x, SR)
+        if not parts:
+            continue
+        x = x[parts[0][0]: parts[-1][1]]                    # trim silence at both ends
+        x = _low_cut(x, SR)
+        x = x / (np.abs(x).max() + 1e-9) * 0.8
+        for a, b in _chunks(x, SR, TRAIN_CLIP_MAX):
+            seg = x[a:b]
+            if len(seg) < 1.5 * SR:
+                continue
+            n += 1
+            _write(os.path.join(out, f"{n:04d}.wav"), seg)
+            total += len(seg) / SR
+    if total < 20:
+        raise RuntimeError("Record at least a minute of clear talking before training.")
+    return {"pieces": n, "seconds": round(total, 1), "left_out": len(bad) if use is good else 0}
+
+
+def train(vdir, steps=600, limit_gb=7.5):
+    if not os.path.exists(VC_PY):
+        raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
+    vdir = os.path.abspath(vdir)
+    if not os.path.exists(os.path.join(vdir, "ref.wav")):
+        prepare(vdir)
+    data = os.path.join(vdir, "train-data")
+    shutil.rmtree(data, ignore_errors=True)
+    emit(event="progress", stage="train", overall=0.02, message="Getting your recordings ready")
+    ds = training_set(vdir, data)
+    model = os.path.join(vdir, "model")
+    new = os.path.join(vdir, "model-new")                  # the old model stays until the new one is done
+    shutil.rmtree(new, ignore_errors=True)
+    job = os.path.join(vdir, "train-job.json")
+    json.dump({"data": data, "out": new, "steps": int(steps)}, open(job, "w"))
+    g = Guarded(limit_gb)
+    step_re = re.compile(r"step (\d+), loss")
+    import time
+    t0 = [None]
+
+    def on_line(line):
+        m = step_re.search(line)
+        if not m:
+            return
+        s = int(m.group(1))
+        if t0[0] is None:
+            t0[0] = (time.time(), s)
+        left = ""
+        t, s0 = t0[0]
+        if s > s0:
+            mins = (time.time() - t) / (s - s0) * (steps - s) / 60
+            left = f", about {max(1, round(mins))} min left"
+        emit(event="progress", stage="train", overall=round(0.1 + 0.85 * s / steps, 3),
+             message=f"Learning your voice (step {s} of {steps}{left})")
+    emit(event="progress", stage="train", overall=0.05, message="Loading the voice model (first time downloads ~150 MB)")
+    env = dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="1")
+    logp = os.path.join(vdir, "train.log")
+    log = open(logp, "w")
+    try:
+        rc = g.run([VC_PY, os.path.join(HERE, "vc_train.py"), job], on_line, env=env, log=log)
+    finally:
+        log.close()
+        shutil.rmtree(data, ignore_errors=True)
+        if os.path.exists(job):
+            os.remove(job)
+    if g.killed_for_memory:
+        shutil.rmtree(new, ignore_errors=True)
+        raise RuntimeError("Stopped: training went over the memory limit. Close other apps and try again.")
+    if rc or not os.path.exists(os.path.join(new, "ft_model.pth")):
+        shutil.rmtree(new, ignore_errors=True)
+        tail = open(logp).read().strip().splitlines()[-3:]
+        raise RuntimeError("Training failed: " + " ".join(tail))
+    shutil.rmtree(model, ignore_errors=True)
+    os.rename(new, model)
+    info_p = os.path.join(vdir, "voice.json")
+    info = json.load(open(info_p)) if os.path.exists(info_p) else {}
+    info["trained"] = {"steps": int(steps), "seconds": ds["seconds"], "pieces": ds["pieces"],
+                       "when": time.strftime("%Y-%m-%d %H:%M")}
+    json.dump(info, open(info_p, "w"), indent=2)
+    size = os.path.getsize(os.path.join(model, "ft_model.pth"))
+    return {"file": os.path.join(model, "ft_model.pth"), "trained": info["trained"],
+            "model_mb": round(size / 1024 ** 2), "peak_gb": round(g.peak / 1024 ** 3, 2)}
+
+
+def trained_model(vdir):
+    """(checkpoint, config) of this voice's trained model, or (None, None)."""
+    ck, cf = os.path.join(vdir, "model", "ft_model.pth"), os.path.join(vdir, "model", "config.yml")
+    return (ck, cf) if os.path.exists(ck) and os.path.exists(cf) else (None, None)
 
 
 def main():
@@ -366,6 +484,11 @@ def main():
     c.add_argument("--name", required=True)
     c.add_argument("--shift", choices=("auto", "-12", "0", "12"), default="auto")
     c.add_argument("--preview", action="store_true")
+    c.add_argument("--model", choices=("trained", "base"), default="trained")   # base: the untrained copier
+    t = sub.add_parser("train")
+    t.add_argument("voice")
+    t.add_argument("--steps", type=int, default=600)
+    t.add_argument("--limit-gb", type=float, default=7.5)
     c.add_argument("--steps", type=int, default=30)
     c.add_argument("--limit-gb", type=float, default=7.5)   # measured peak 6.3 GB
     ls = sub.add_parser("list")
@@ -375,7 +498,9 @@ def main():
         if a.cmd == "prepare":
             emit(event="done", **prepare(a.voice))
         elif a.cmd == "convert":
-            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb, a.preview))
+            emit(event="done", **convert(a.take, a.voice, a.out_dir, a.name, a.shift, a.steps, a.limit_gb, a.preview, a.model))
+        elif a.cmd == "train":
+            emit(event="done", **train(a.voice, a.steps, a.limit_gb))
         elif a.cmd == "list":
             out = []
             for d in sorted(glob.glob(os.path.join(a.folder, "*", ""))):
