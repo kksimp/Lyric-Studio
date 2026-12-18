@@ -180,5 +180,109 @@ SN = common.spell_number
 check("spell_number", SN("2") == "two" and SN("21") == "twenty one" and SN("808") == "eight oh eight"
       and SN("1999") == "one thousand nine hundred ninety nine" and SN("100") == "one hundred", SN("808"))
 
+# --- exact word timing: onsets, snapping, confidence, notes, locks, words-lock, clicktest ---
+import subprocess, wave  # noqa: E402
+def syllables(starts, total=4.0, seed=3):
+    """A synthetic vocal: a 250 ms 'syllable' (noise or a sung tone) at each start, quiet between."""
+    g = np.random.default_rng(seed)
+    y = (0.001 * g.standard_normal(int(sr * total))).astype(np.float32)
+    for k, s0 in enumerate(starts):
+        L = int(0.25 * sr); tt = np.arange(L) / sr
+        env = np.minimum(1, tt / 0.005) * np.exp(-tt * 3) * np.minimum(1, (0.25 - tt) / 0.03)
+        sig = sum(np.sin(2 * np.pi * h * 220 * tt) / h for h in range(1, 6)) if k % 2 else g.standard_normal(L) * 0.5
+        y[int(s0 * sr):int(s0 * sr) + L] += (0.3 * sig * env).astype(np.float32)
+    return y
+def wav16(path, y):
+    with wave.open(path, "wb") as f:
+        f.setnchannels(2); f.setsampwidth(2); f.setframerate(sr)
+        f.writeframes((np.clip(np.stack([y, y], 1), -1, 1) * 32767).astype("<i2").tobytes())
+truth = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+vy = syllables(truth)
+ons = align.vocal_onsets(vy, sr)
+errs = [min(abs(ons - t_)) * 1000 for t_ in truth]
+check("onsets: every syllable found within 5 ms", max(errs) < 5 and len(ons) == len(truth), f"{np.round(ons, 3)}")
+W_ = lambda i, s, e, **k: dict(line=0, index=i, word=f"w{i}", start=s, end=e, matched=True, **k)
+ws_ = [W_(0, 0.46, 0.7), W_(1, 1.04, 1.3), W_(2, 1.7, 1.9), W_(3, 2.04, 2.3, locked=True), W_(4, 2.53, 2.8)]
+n_ = align.snap_starts(ws_, ons)
+check("snapping: 40 ms off moves onto the onset",
+      abs(ws_[0]["start"] - 0.5) < 0.006 and abs(ws_[1]["start"] - 1.0) < 0.006 and ws_[1].get("snapped")
+      and abs(ws_[4]["start"] - 2.5) < 0.006, str([w["start"] for w in ws_]))
+check("snapping: 200 ms off is left alone, a locked word never moves",
+      ws_[2]["start"] == 1.7 and not ws_[2].get("snapped") and ws_[3]["start"] == 2.04 and not ws_[3].get("snapped"), str(ws_))
+nb = [W_(0, 0.97, 1.1), W_(1, 1.04, 1.3)]       # the onset at 1.0 would leave the word before 30 ms long
+align.snap_starts(nb, ons)
+nc = [W_(0, 0.6, 1.03), W_(1, 1.04, 1.3)]       # moving onto 1.0 overlaps the word before: it gets shorter
+align.snap_starts(nc, ons)
+check("snapping never crosses the word before (and shortens an overlapping one)",
+      nb[1]["start"] == 1.04 and not nb[1].get("snapped") and nc[1]["start"] == 1.0 and nc[0]["end"] == 1.0
+      and nc[0]["start"] == 0.6, f"{nb} {nc}")
+good = dict(matched=True, ctc=0.8)
+check("conf: sure when heard, aligned and on an onset; lower when unmatched; low when not aligned",
+      align.word_confidence(good, 0.005) >= 0.95
+      and align.word_confidence(dict(good, matched=False), 0.005) < align.word_confidence(good, 0.005)
+      and align.word_confidence(dict(matched=True), 0.005) < align.SURE
+      and align.word_confidence(dict(good, ctc=0.1), 0.2) < align.SURE)
+# notes: the tone syllables are A3 (MIDI 57), the noise ones have no note
+nw = [W_(k, s0 + 0.01, s0 + 0.2) for k, s0 in enumerate(truth)]
+align.word_notes(vy, sr, nw)
+check("note: sung tone gives its MIDI note, noise gives none",
+      all(abs(w["note"] - 57) < 0.3 for w in nw[1::2]) and all(w["note"] is None for w in nw[0::2]), str([w["note"] for w in nw]))
+tsum = align.timing_summary({"words": [dict(W_(0, 0, 1), conf=0.9), dict(W_(1, 1, 2), conf=0.3),
+                                        dict(W_(2, 2, 3), conf=0.2, locked=True), dict(W_(3, 3, 4), skipped=True)]}, ons)
+check("timing_score: confirmed = conf >= 0.6 or locked, skipped words don't count",
+      tsum["timing_score"] == round(2 / 3, 3) and tsum["timing_detail"]["sure"] == 2 and tsum["timing_detail"]["total"] == 3
+      and tsum["timing_detail"]["median_onset_ms"] is not None, json.dumps(tsum["timing_detail"]))
+# locks survive a relearn: carried over by (line, index, word), kept by merge_region and extend_held
+oldL = [W_(0, 1.0, 1.2), W_(1, 1.6, 1.8, locked=True), dict(W_(0, 2.0, 2.2, adlib=True), word="yeah", locked=True)]
+newL = align.carry_locks(oldL, [W_(0, 1.1, 1.3), W_(1, 1.45, 1.7)])
+check("relearn carries locks over (and keeps a locked ad-lib it didn't hear)",
+      [(w["start"], bool(w.get("locked"))) for w in newL] == [(1.1, False), (1.6, True), (2.0, True)], str(newL))
+lp_ = os.path.join(tmpd, "lock.words.json")
+json.dump({"words": [W_(0, 1.3, 1.5), W_(1, 1.5, 1.7, locked=True), dict(W_(0, 1.8, 1.9, adlib=True), word="yeah")],
+           "lines": ["w0 w1"]}, open(lp_, "w"))
+align.merge_region(lp_, oldL, 0.0, 3.0)
+mm = json.load(open(lp_))["words"]
+check("merge_region: a locked word inside the re-sung part keeps its time",
+      [(w["word"], w["start"]) for w in mm] == [("w0", 1.3), ("w1", 1.6), ("yeah", 2.0)], str([(w["word"], w["start"]) for w in mm]))
+vp_ = os.path.join(tmpd, "held.wav")
+hv = np.zeros(int(sr * 3), np.float32); hv[int(0.5 * sr):int(1.6 * sr)] = 0.3 * np.sin(2 * np.pi * 220 * np.arange(int(1.1 * sr)) / sr)
+hv[int(2.0 * sr):int(2.4 * sr)] = 0.3 * np.sin(2 * np.pi * 220 * np.arange(int(0.4 * sr)) / sr)
+wav16(vp_, hv)
+json.dump({"words": [W_(0, 0.5, 0.7, locked=True), W_(1, 2.0, 2.1)], "stems": {"vocals": vp_}, "duration": 3.0}, open(lp_, "w"))
+align.extend_held(lp_)
+check("extend_held leaves a locked word alone", json.load(open(lp_))["words"][0]["end"] == 0.7)
+json.dump({"words": [W_(0, 0.5, 0.7), W_(1, 2.0, 2.1)], "stems": {"vocals": vp_}, "duration": 3.0}, open(lp_, "w"))
+align.extend_held(lp_)
+check("extend_held still holds an unlocked word", json.load(open(lp_))["words"][0]["end"] > 1.4, str(json.load(open(lp_))["words"][0]))
+# words-lock through the engine CLI
+json.dump({"words": [dict(W_(0, 1.0, 1.2), conf=0.3), dict(W_(1, 1.5, 1.7), conf=0.9)], "duration": 4.0}, open(lp_, "w"))
+ENG = [sys.executable, os.path.join(HERE, "engine.py")]
+r_ = subprocess.run(ENG + ["words-lock", lp_, "--word", "0", "--start", "0.95", "--end", "1.25"], capture_output=True, text=True)
+d_ = json.loads(r_.stdout.strip().splitlines()[-1])
+tl = json.load(open(lp_))
+check("words-lock sets and locks a word", r_.returncode == 0 and d_["event"] == "done" and d_["locked"]
+      and tl["words"][0]["start"] == 0.95 and tl["words"][0]["end"] == 1.25 and tl["words"][0]["locked"]
+      and tl["timing_score"] == 1.0, r_.stdout + r_.stderr[-300:])
+r_ = subprocess.run(ENG + ["words-lock", lp_, "--word", "0", "--unlock"], capture_output=True, text=True)
+tl = json.load(open(lp_))
+check("words-lock --unlock keeps the time, drops the lock", r_.returncode == 0 and "locked" not in tl["words"][0]
+      and tl["words"][0]["start"] == 0.95 and tl["timing_score"] == 0.5, r_.stdout)
+r_ = subprocess.run(ENG + ["words-lock", lp_, "--word", "9"], capture_output=True, text=True)
+check("words-lock: a bad word number is a plain error", r_.returncode == 1 and json.loads(r_.stdout)["event"] == "error", r_.stdout)
+# clicktest: a tick at every shown word start (not on a left-out word), and none outside the stretch
+json.dump({"words": [W_(0, 0.5, 0.7), W_(1, 1.25, 1.4), dict(W_(2, 2.0, 2.1), skipped=True), W_(3, 2.75, 2.9)],
+           "stems": {"vocals": os.path.join(tmpd, "silent.wav")}}, open(lp_, "w"))
+wav16(os.path.join(tmpd, "silent.wav"), np.zeros(int(sr * 3), np.float32))
+ct_ = os.path.join(tmpd, "click.wav")
+r_ = subprocess.run(ENG + ["clicktest", tk, "--timing", lp_, "--out", ct_, "--start", "1.0"], capture_output=True, text=True)
+import clicktest  # noqa: E402
+cy, csr = clicktest.read_wav(ct_)
+nz = np.where(np.abs(cy[:, 0]) > 1e-3)[0]
+heads = [int(nz[0])] + [int(b) for a_, b in zip(nz[:-1], nz[1:]) if b - a_ > sr * 0.1]
+check("clicktest: ticks exactly at the shown word starts in the stretch",
+      r_.returncode == 0 and json.loads(r_.stdout)["ticks"] == 2 and len(heads) == 2
+      and all(0 <= h - int(round(e * sr)) <= 1 for h, e in zip(heads, (0.25, 1.75)))
+      and abs(len(cy) - 2 * sr) <= 1, f"{heads} {r_.stdout} {r_.stderr[-300:]}")
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

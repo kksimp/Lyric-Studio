@@ -55,6 +55,30 @@ Held notes: after forced alignment, `align.extend_held` follows each word throug
 its timing (`align.merge_region`), so layers there don't move. Takes record AI re-sung parts in `words.json` "resung"
 (bakes add their blended regions); Edit mix → Relearn words offers them, the line at the playhead, or everything.
 
+## Exact word timing
+After forced alignment and `extend_held`, `words` does four more things (all numpy, about a second for a 3 minute song):
+- **Snapping** (`align.snap_starts`): each sung word's start moves onto the nearest real syllable onset of the vocal stem
+  within 60 ms (`vocal_onsets`: spectral flux or a 10 ms level rise, then refined to the attack on a 1 ms level curve).
+  Never before the previous word's start (it keeps 50 ms), never past its own end or the next word's start. Lyric and added
+  words are one stream, ad-libs another. Moved words get `snapped: true`.
+- **Ad-libs and added words** go through `fa.py`'s fine pass too, in a window around their rough time (a result more than
+  0.4 s from it is not used). Anything it can't place keeps its rough time.
+- **Confidence** `conf` 0..1 per sung word (`align.word_confidence`): 0.45 x how clearly wav2vec2 heard the word's letters
+  (`ctc`, written by `fa.py`, full from 0.5 up; 0 if it wasn't aligned) + 0.25 if Whisper heard the word (`matched`) +
+  0.30 x how close the start is to an onset (full within 20 ms, none past 80 ms). Under 0.6 = "not sure".
+  `timing_score` = share of sung words that are confirmed (locked or conf >= 0.6); `timing_detail` = `{sure, total,
+  median_onset_ms}`.
+- **Note** per word: median pitch (`vocalfx.track_f0`) as a fractional MIDI number, or null when mostly unvoiced or the
+  pitch wanders more than a semitone (rapped).
+
+**Locks.** `engine.py words-lock T --word I [--start S --end E] [--unlock]` sets word I (its number in the file, which
+does not change) by hand and locks it. A locked word is never moved by `fa.py`, `extend_held`, snapping, `merge_region`
+or a relearn: `words` carries `locked` and its times over by (line, index, word), like the `use` picks; a locked ad-lib or
+added word that isn't heard again is kept.
+
+**Click test.** `engine.py clicktest <take> --timing T --out X.wav [--start A --end B]`: the vocal (track folder, else the
+timing's stem, else the take) with a 6 ms 2 kHz tick at every word start the app shows. Ticks on the words = timing right.
+
 ## Word editor (step 3)
 - `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
   Whisper runs with `no_speech_threshold=None` and `hallucination_silence_threshold=2.0` (stock settings dropped whole 30 s windows of rap); its transcript is cached as `whisper.json` beside the vocal stem (keyed by stem size+mtime and these options), so a relearn with the same stems skips Whisper.
