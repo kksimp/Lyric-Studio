@@ -47,6 +47,28 @@ struct EditView: View {
     /// Feedback to show once the take that was just saved/baked has finished loading (loading a take resets `note`).
     @State var pendingNote: String?
 
+    // The line-by-line page (LineEditorView.swift)
+    /// "lines" (the page of lyric lines, default) or "timeline" (the old horizontal strip).
+    @AppStorage("edit.layout") var editLayout = "lines"
+    /// Rows shown under closed lines, e.g. "words,melody,drums".
+    @AppStorage("edit.lineRows") var lineRowsSetting = "words,melody,drums"
+    @State var trackInfo: TrackInfo?
+    @State var trackRows: TrackRows?
+    @State var lineTakes: LineTakes?
+    @State var openLine: Int?
+    /// The line whose takes the right-hand panel shows.
+    @State var inspectedLine: Int?
+    @State var tracksJob: RenderJob?
+    @State var tracksNote: String?
+    /// Takes whose track split was already tried this session (never retried in a loop).
+    @State var tracksTried: Set<String> = []
+    /// "Hear just this line": pause here.
+    @State var lineStopAt: Double?
+    @State var lineJob: RenderJob?
+    @State var lockBusy = false
+    @State var lineBPM: Double?
+    @State var lineKey: String?
+
     let peakStep = 0.02
 
     var body: some View {
@@ -54,11 +76,18 @@ struct EditView: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 if let timing, let edits {
-                    KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.heardTime,
-                                current: currentWord, selected: selected)
-                    timeline(timing, edits)
-                    controlsCard(edits)
-                    lyricSheet(timing, edits)
+                    if showLines {
+                        linesTopBar(timing)
+                        linesPickRow(timing)
+                        linesPage(timing, edits)
+                        mixControls.card()
+                    } else {
+                        KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.heardTime,
+                                    current: currentWord, selected: selected)
+                        timeline(timing, edits)
+                        controlsCard(edits)
+                        lyricSheet(timing, edits)
+                    }
                 } else {
                     emptyState
                     if player.url != nil { NowPlayingBar(player: player) }
@@ -72,17 +101,7 @@ struct EditView: View {
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
             }
-            LayersPanel(stack: $stack, timing: timing, chatMade: chat.madeIDs,
-                        onAdd: { addingLayer = true },
-                        onEdit: { editingLayer = $0 },
-                        onToggleWord: { g in toggleWordLayer(g); autoMix(focus: edits?.spans[g].start) },
-                        onToggleSound: { l in autoMix(focus: l.kind == "riser" ? max(0, l.at - l.length) : l.at) },
-                        onAddFX: { addingFX = true },
-                        onEditFX: { editingFX = $0 },
-                        onToggleFX: { f in autoMix(focus: f.start) },
-                        onDeleteWord: deleteWordLayer,
-                        onSelectWord: { select($0) })
-                .frame(width: 300)
+            rightColumn
         }
         .padding(20)
         .onAppear {
@@ -93,6 +112,9 @@ struct EditView: View {
             }
         }
         .onChange(of: take) { _, _ in loadTake() }
+        .onChange(of: loadedTake) { _, _ in loadTracks() }
+        .onChange(of: editLayout) { _, _ in loadTracks() }
+        .onChange(of: player.currentTime) { _, t in stopLineIfDone(t) }
         .onChange(of: edits) { _, e in
             guard let e, loadedTake == take else { return }
             stack.words = e.layerChanges(groupOf: groupOf)
@@ -128,6 +150,37 @@ struct EditView: View {
         }
     }
 
+    // MARK: Right column
+
+    /// The layers; on the line page also the panel for the selected word and its line's takes.
+    @ViewBuilder var rightColumn: some View {
+        if showLines, let timing, let edits {
+            VStack(spacing: 12) {
+                lineInspector(timing, edits)
+                    .frame(maxHeight: .infinity)
+                layersPanel
+                    .frame(maxHeight: 300)
+            }
+            .frame(width: 300)
+        } else {
+            layersPanel
+                .frame(width: 300)
+        }
+    }
+
+    var layersPanel: some View {
+        LayersPanel(stack: $stack, timing: timing, chatMade: chat.madeIDs,
+                    onAdd: { addingLayer = true },
+                    onEdit: { editingLayer = $0 },
+                    onToggleWord: { g in toggleWordLayer(g); autoMix(focus: edits?.spans[g].start) },
+                    onToggleSound: { l in autoMix(focus: l.kind == "riser" ? max(0, l.at - l.length) : l.at) },
+                    onAddFX: { addingFX = true },
+                    onEditFX: { editingFX = $0 },
+                    onToggleFX: { f in autoMix(focus: f.start) },
+                    onDeleteWord: deleteWordLayer,
+                    onSelectWord: { select($0) })
+    }
+
     // MARK: Header / empty
 
     /// Every lyric line under its section; the sung line is lit and followed. Click a line to jump to it.
@@ -154,8 +207,16 @@ struct EditView: View {
             .labelsHidden().frame(maxWidth: 520)
             .help("Which take you're editing. Saving or baking makes a new take; the original stays.")
             .disabled(busy != nil || job?.isRunning == true)
+            Picker("", selection: $editLayout) {
+                Text("Lines").tag("lines")
+                Text("Timeline").tag("timeline")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Lines: every lyric line with its tracks under it. Timeline: the whole song as one strip.")
             Spacer()
-            if timing != nil {
+            if timing != nil && !showLines {
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
                 Slider(value: $pps, in: 40...400).frame(width: 140).help("Zoom the word timeline")
                 Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
