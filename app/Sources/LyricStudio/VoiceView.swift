@@ -69,9 +69,17 @@ struct VoiceView: View {
         return lines.prefix(40).map { "Say it in rhythm, like you'd rap it:\n\($0)" }
     }
 
+    /// Optional, but the guides agree a sung sample beats a spoken one. Pitch doesn't matter: the
+    /// copier keeps the AI's melody and only learns what your voice sounds like when it holds notes.
+    private var singPrompts: [String] {
+        let lines = song?.file.lyricLines.filter { !$0.isEmpty } ?? []
+        let src = lines.isEmpty ? VoiceScript.singFallback : Array(lines.prefix(12))
+        return src.map { "Sing it, any tune, off-key is totally fine (the AI keeps its own melody):\n\($0)" }
+    }
+
     private var prompts: [String] {
         VoiceScript.opening + lyricPrompts + VoiceScript.sentences + VoiceScript.energy + VoiceScript.held
-            + VoiceScript.rap + VoiceScript.moreSentences + [VoiceScript.free]
+            + VoiceScript.rap + VoiceScript.moreSentences + singPrompts + [VoiceScript.free]
     }
 
     /// Which part of the script a line is in (shown above it).
@@ -90,6 +98,8 @@ struct VoiceView: View {
         if i < end { return "Rap delivery and ad-libs" }
         end += VoiceScript.moreSentences.count
         if i < end { return "More clear sentences (every sound again, in new words)" }
+        end += singPrompts.count
+        if i < end { return "Optional: sing along (helps the most, skip with →)" }
         return "Free talk (keep going as long as you like)"
     }
 
@@ -920,6 +930,12 @@ enum VoiceScript {
         "The play seems dull and quite stupid.", "Bail the boat to stop it from sinking.",
         "The term ended in late June that year.", "A tusk is used to make costly gifts.",
         "Ten pins were set in order.", "The bill was paid every third week.",
+    ]
+    static let singFallback = [
+        "Happy birthday to you, happy birthday to you.",
+        "Row, row, row your boat, gently down the stream.",
+        "Twinkle, twinkle, little star, how I wonder what you are.",
+        "Oh, say can you see, by the dawn's early light.",
     ]
     static let free = "Free talk: tell a story, read any of your lyrics out loud, or talk about your day. Keep the energy up and change it often. Record as many of these as you like (aim for 10 minutes in all)."
 }
