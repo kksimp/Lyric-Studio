@@ -110,9 +110,39 @@ def split_artists(s):
     return [p.strip() for p in parts if len(norm(p)) >= 2]
 
 
+def _name_sides(stem):
+    """("Artist", "Title") halves of a file name split on a spaced dash (-, – or —), with
+    "(Official Video)"-style endings dropped; None when there is no dash."""
+    parts = re.split(r"\s+[-–—]\s+", stem, maxsplit=1)
+    if len(parts) != 2:
+        return None
+    tidy = lambda t: re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", t).strip()
+    return tidy(parts[0]), tidy(parts[1])
+
+
+def filename_artists(stems):
+    """{file stem: [artist names]} from "Artist - Title" file names. Some files are named
+    "Title – Artist" instead: a half that repeats across files is the artist; otherwise the left."""
+    sides = {s: _name_sides(s) for s in stems}
+    left, right = {}, {}
+    for pair in sides.values():
+        if pair:
+            left[norm(pair[0])] = left.get(norm(pair[0]), 0) + 1
+            right[norm(pair[1])] = right.get(norm(pair[1]), 0) + 1
+    out = {}
+    for s, pair in sides.items():
+        if not pair:
+            out[s] = []
+            continue
+        l, r = pair
+        pick = r if right.get(norm(r), 0) > 1 and left.get(norm(l), 0) <= 1 else l
+        out[s] = split_artists(pick)
+    return out
+
+
 def catalog_names(folder=None, tags=True):
     """Artist names found in your catalog folder: file tags plus "Artist - Title" file names.
-    Cached next to the allow list (keyed by file name, size and date) so ffprobe runs once per song."""
+    Tag reads are cached next to the allow list (by file name, size and date): ffprobe runs once per song."""
     folder = folder or catalog_dir()
     if not os.path.isdir(folder):
         return {}
@@ -121,31 +151,28 @@ def catalog_names(folder=None, tags=True):
         cache = json.load(open(cache_path))
     except (OSError, ValueError):
         cache = {}
-    out, fresh = {}, {}
-    for f in sorted(os.listdir(folder)):
+    files = sorted(f for f in os.listdir(folder) if f.lower().endswith(AUDIO_EXT) and not f.startswith("."))
+    by_name = filename_artists([os.path.splitext(f)[0] for f in files])
+    out, fresh, report = {}, {}, {}
+    for f in files:
         p = os.path.join(folder, f)
-        if not f.lower().endswith(AUDIO_EXT) or f.startswith("."):
-            continue
         st = os.stat(p)
-        key = f"{f}|{st.st_size}|{int(st.st_mtime)}"
+        key = f"tags|{f}|{st.st_size}|{int(st.st_mtime)}"
         if key in cache:
-            found = cache[key]
+            tagged = cache[key]
         else:
-            found = []
-            stem = os.path.splitext(f)[0]
-            if " - " in stem:
-                found += split_artists(stem.split(" - ")[0])
-            if tags:
-                for a in _tag_artists(p):
-                    found += split_artists(a)
-        fresh[key] = found
+            tagged = [x for a in (_tag_artists(p) if tags else []) for x in split_artists(a)]
+        fresh[key] = tagged
+        found = by_name[os.path.splitext(f)[0]] + tagged
+        report[f] = found
         for a in found:
             if norm(a):
                 out[norm(a)] = (a, len(norm(a).split()) == 1 and len(norm(a)) <= 3)
+    fresh["names"] = report          # for a person to read: which names came from which file
     if fresh != cache:
         try:
             os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-            json.dump(fresh, open(cache_path, "w"))
+            json.dump(fresh, open(cache_path, "w"), indent=1)
         except OSError:
             pass
     return out

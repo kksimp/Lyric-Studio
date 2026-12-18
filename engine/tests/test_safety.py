@@ -40,6 +40,11 @@ for f in ("Some Unknown Band - Their Song.mp3", "Another Act feat. Third Person 
     open(os.path.join(cat, f), "w").close()
 cn = safety.catalog_names(cat, tags=False)
 check("names: catalog file names add their artists", set(cn) == {"some unknown band", "another act", "third person"}, sorted(cn))
+fa = safety.filename_artists(["Jake Hill - F.T.B", "Jake Hill - How It Ends", "Sneaky Link – Midnight Echozz (Official Lyric Video)",
+                              "Your High – Midnight Echozz (Official Lyric Video)", "Artemas - Caroline (Lyrics)", "Baby Girl"])
+check("names: 'Title – Artist' files are read the right way round",
+      fa["Sneaky Link – Midnight Echozz (Official Lyric Video)"] == ["Midnight Echozz"] and fa["Jake Hill - F.T.B"] == ["Jake Hill"]
+      and fa["Artemas - Caroline (Lyrics)"] == ["Artemas"] and fa["Baby Girl"] == [], fa)
 check("names: a catalog artist is blocked without a cue",
       safety.clean("heavy, some unknown band energy", names={**N, **cn})[1] == ["Some Unknown Band"])
 check("names: positions point at the name", [(h["text"]) for h in safety.find_names("x like Drake y", names=N)] == ["Drake"])
