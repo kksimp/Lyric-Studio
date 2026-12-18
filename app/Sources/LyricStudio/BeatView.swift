@@ -80,6 +80,7 @@ struct BeatView: View {
                 .frame(height: 70)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+            ArtistNameWarning(song: song)
             StyleChipsRow(song: song)
             ProfilePicker(song: song)
             tasteRow

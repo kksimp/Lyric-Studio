@@ -427,18 +427,21 @@ def name_check(check, meta, artist):
         fields = {"title": meta.get("title") or "", "featured artists": ", ".join(meta.get("featured", []) or []),
                   "genre": f"{meta.get('genre', '')} {meta.get('subgenre', '')}", "style": meta.get("style") or "",
                   "cover prompt": meta.get("art_prompt") or ""}
-        hits = []
+        hits, found = [], []
         for label, text in fields.items():
             # a cue isn't needed in a "featured" box: any listed name there is a name
             names = safety.find_names(("feat " + text) if label == "featured artists" and text else text, own)
             hits += [f"{h['name']} (in the {label})" for h in names]
+            found += [h["name"] for h in names if h["name"] not in found]
         if hits:
             check("No artist names", False, "Found: " + "; ".join(hits) + ". Your rule is no other artist's name "
                   "anywhere. Remove it, or if it's your own name or not an artist, tap “That's not an artist”.", todo=True)
         else:
             check("No artist names", True, "No other artist's name in the title, style or release info")
+        return found
     except Exception as ex:  # noqa: BLE001 - a broken check is said, not hidden
         check("No artist names", False, f"Couldn't run the check ({str(ex)[:120]})", todo=True)
+        return []
 
 
 def close_check(check, take, timing_path):
@@ -539,7 +542,9 @@ def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, l
     check("ISRC", True, meta.get("isrc") or "Amuse assigns one (keep it if you ever re-upload this song)")
     check("AI music rules", True, "Amuse takes AI music: max 10 releases a week, no Meta (Instagram/Facebook) "
           "or YouTube Content ID delivery, nothing imitating a real artist", todo=True)
-    name_check(check, meta, artist)
+    names = name_check(check, meta, artist)
+    if names:
+        checks[-1]["names"] = names
     progress("Checking it isn't too close to a catalog song")
     close_check(check, take, timing)
     rules_detail, rules_fresh = amuse_rules_check()

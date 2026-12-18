@@ -91,6 +91,8 @@ enum Engine {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         env["PYTHONUNBUFFERED"] = "1"
+        // where Songs, Profiles and My Catalog live (the artist-name and "too close" checks read it)
+        env["LYRIC_STUDIO_HOME"] = ProfileStore.folder.deletingLastPathComponent().path
         p.environment = env
         return p
     }
