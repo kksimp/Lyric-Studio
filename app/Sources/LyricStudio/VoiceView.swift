@@ -837,12 +837,16 @@ struct VoiceView: View {
                 + (isPreview ? ["--preview"] : [])) { j in
             guard j.error == nil, let f = j.finishedFile else { return }
             let moved = (j.result["shift"] as? Int).map { $0 < 0 ? " (sung an octave down to fit your voice)" : $0 > 0 ? " (sung an octave up to fit your voice)" : "" } ?? ""
+            var extra: [String] = []
+            if let b = j.result["breaths"] as? Int, b > 0 { extra.append("\(b) of your breaths added") }
+            if let w = j.result["watchdog"] as? [String], !w.isEmpty { extra.append("Watchdog: " + w.joined(separator: "; ")) }
+            let tail = extra.isEmpty ? "" : "\n" + extra.joined(separator: ". ") + "."
             if isPreview {
                 preview = f
-                message = "Test ready\(moved). Playing it now."
+                message = "Test ready\(moved). Playing it now.\(tail)"
                 sample.toggle(f)
             } else {
-                message = "Made “\(name)”\(moved). It's in your takes."
+                message = "Made “\(name)”\(moved). It's in your takes.\(tail)"
                 onNewTake(f)
             }
         }
