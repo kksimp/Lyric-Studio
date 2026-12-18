@@ -10,6 +10,7 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var bpm: Int? = nil             // older single "usual tempo" (kept for old files)
     var bpmLow: Int? = nil          // tempo range: songs with this profile and no fixed tempo pick one in it
     var bpmHigh: Int? = nil
+    var keys: [String]? = nil       // keys typed by hand; nil = from the measured songs
     var notes: String = ""
     var measured: [Measured] = []   // what each analyzed song suggested (file name for your memory only)
     var effects: [String] = []      // effects you like (app names: echo, autotune, stutter…); chat uses them tastefully
@@ -27,6 +28,22 @@ struct SoundProfile: Codable, Identifiable, Equatable {
     var tempoRange: ClosedRange<Int>? {
         if let lo = bpmLow, let hi = bpmHigh, lo > 0, hi > 0 { return min(lo, hi)...max(lo, hi) }
         return Self.middleRange(measured.compactMap(\.bpm)) ?? bpm.map { max(50, $0 - 8)...min(200, $0 + 8) }
+    }
+
+    /// Keys a take can pick from: typed by hand, else keys heard in 2+ measured songs, topped up to 3 with
+    /// other measured keys in the most common mode (minor or major).
+    var keyChoices: [String] {
+        if let keys, !keys.isEmpty { return keys }
+        var count: [String: Int] = [:], order: [String] = []
+        for k in measured.compactMap(\.key) where !k.isEmpty {
+            if count[k] == nil { order.append(k) }
+            count[k, default: 0] += 1
+        }
+        var out = order.filter { count[$0]! >= 2 }.sorted { count[$0]! > count[$1]! }
+        let minor = order.filter { $0.hasSuffix("minor") }.count, major = order.count - minor
+        let mode = minor >= major ? "minor" : "major"
+        for k in order where out.count < 3 && k.hasSuffix(mode) && !out.contains(k) { out.append(k) }
+        return out
     }
 
     /// 25th to 75th percentile, so one unusually fast or slow song doesn't stretch the range.
@@ -50,6 +67,7 @@ struct SoundProfile: Codable, Identifiable, Equatable {
         bpm = try c.decodeIfPresent(Int.self, forKey: .bpm)
         bpmLow = try c.decodeIfPresent(Int.self, forKey: .bpmLow)
         bpmHigh = try c.decodeIfPresent(Int.self, forKey: .bpmHigh)
+        keys = try c.decodeIfPresent([String].self, forKey: .keys)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         measured = try c.decodeIfPresent([Measured].self, forKey: .measured) ?? []
         effects = try c.decodeIfPresent([String].self, forKey: .effects) ?? []
@@ -131,11 +149,19 @@ extension LyricFile {
     /// Copy the picked profile's tempo range into the song (`#bpm_range:`), so each take picks a tempo in it
     /// when the song's own tempo is Auto. Called when the profile is picked and before every render.
     mutating func syncProfileTempo() {
-        if let r = ProfileStore.load(profileName)?.tempoRange {
-            setHeader("bpm_range", "\(r.lowerBound)-\(r.upperBound)")
-        } else {
-            setHeader("bpm_range", nil)
-        }
+        let p = ProfileStore.load(profileName)
+        let range = p?.tempoRange.map { "\($0.lowerBound)-\($0.upperBound)" }
+        let keys = p.map { $0.keyChoices.joined(separator: "|") }.flatMap { $0.isEmpty ? nil : $0 }
+        // only touch the file when something changed (no needless "edited" marks)
+        if header("bpm_range") != range { setHeader("bpm_range", range) }
+        if header("key_choices") != keys { setHeader("key_choices", keys) }
+    }
+
+    /// "A# minor, C minor or E minor" when the song follows its profile's keys.
+    var keyChoicesLabel: String? {
+        guard let v = header("key_choices") else { return nil }
+        let k = v.split(separator: "|").map(String.init)
+        return k.count < 2 ? k.first : k.dropLast().joined(separator: ", ") + " or " + k.last!
     }
 
     /// "107–125" when the song follows its profile's tempo range.
@@ -246,10 +272,17 @@ struct ProfilesView: View {
                     Text("BPM").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
+                HStack {
+                    Text("Keys").font(.caption).foregroundStyle(.secondary)
+                    TextField(draft.keyChoices.joined(separator: ", ").isEmpty ? "e.g. A# minor, C minor" : draft.keyChoices.joined(separator: ", "),
+                              text: Binding(get: { (draft.keys ?? []).joined(separator: ", ") },
+                                            set: { v in let k = SoundProfile.words(v); draft.keys = k.isEmpty ? nil : k }))
+                        .textFieldStyle(.roundedBorder)
+                }
                 Text(draft.tempoRange.map { r in
-                    "Songs on Auto tempo pick a tempo between \(r.lowerBound) and \(r.upperBound) each take"
-                        + (draft.bpmLow == nil ? " (from the songs you measured; type numbers to change it)." : ".")
-                } ?? "Measure songs or type a range; songs on Auto tempo then pick a tempo in it each take.")
+                    "Songs on Auto tempo pick a tempo between \(r.lowerBound) and \(r.upperBound) each take, and on Auto key one of these keys"
+                        + (draft.bpmLow == nil ? " (from the songs you measured; type to change)." : ".")
+                } ?? "Measure songs or type a range; songs on Auto then pick a tempo and key from here each take.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Notes for yourself", text: $draft.notes).textFieldStyle(.roundedBorder)
                 Text("Effects I like (the chat uses these tastefully: hooks, transitions, standout words; never everything at once)")

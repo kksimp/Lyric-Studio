@@ -24,6 +24,23 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(p.tempoRange, 100...110)
     }
 
+    func testKeyChoicesFromMeasuredSongs() {
+        var p = SoundProfile(name: "Mix")
+        let keys = ["C minor", "A# minor", "A# major", "A# minor", "A major", "A minor", "A# minor", "E minor", "D# major", "A# minor"]
+        p.measured = keys.enumerated().map { .init(file: "s\($0.offset)", words: [], key: $0.element) }
+        XCTAssertEqual(p.keyChoices, ["A# minor", "C minor", "A minor"])
+        p.keys = ["F minor"]
+        XCTAssertEqual(p.keyChoices, ["F minor"])
+    }
+
+    func testSongFollowsProfileLabels() {
+        var f = LyricFile()
+        f.setHeader("key_choices", "A# minor|C minor|A minor")
+        f.setHeader("bpm_range", "107-125")
+        XCTAssertEqual(f.keyChoicesLabel, "A# minor, C minor or A minor")
+        XCTAssertEqual(f.tempoRangeLabel, "107–125")
+    }
+
     func testNoTempoRangeWithoutData() {
         XCTAssertNil(SoundProfile(name: "Empty").tempoRange)
         XCTAssertEqual(SoundProfile(name: "Old", bpm: 117).tempoRange, 109...125)

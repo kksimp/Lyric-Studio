@@ -275,6 +275,9 @@ struct SongSettingsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Song settings")
+                // keep the profile's tempo range and keys in the song, also for songs that picked it before
+                .onAppear { song.file.syncProfileTempo() }
+                .onChange(of: song.file.profileName) { _, _ in song.file.syncProfileTempo() }
             HStack(alignment: .top, spacing: 24) {
                 field("Tempo") {
                     HStack(spacing: 6) {
@@ -292,7 +295,7 @@ struct SongSettingsCard: View {
                 field("Key") {
                     Picker("Key", selection: Binding(get: { song.file.header("key") ?? "" },
                                                      set: { song.file.setHeader("key", $0.isEmpty ? nil : $0) })) {
-                        Text("Auto").tag("")
+                        Text(song.file.keyChoicesLabel.map { "Auto: \($0)" } ?? "Auto").tag("")
                         Divider()
                         if let k = song.file.header("key"), !BeatLogic.keys.contains(k) { Text(k).tag(k) }
                         ForEach(BeatLogic.keys, id: \.self) { Text($0).tag($0) }

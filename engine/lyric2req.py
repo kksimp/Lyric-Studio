@@ -6,6 +6,7 @@ top set metadata, e.g.:
     #bpm: 0            (0 = let the planner LM choose)
     #duration: 190     (seconds; 0 = planner chooses)
     #key: F# minor
+    #key_choices: A# minor|C minor (from the profile: with no key, each take picks one by seed)
     #bpm_range: 107-125 (from the song's sound profile: with bpm 0, each take picks a tempo in it by seed)
 Lines already tagged like "[Chorus]" are kept as-is. Untagged files get sections
 inferred: the most-repeated block of >= 4 consecutive lines becomes [Chorus], text
@@ -164,6 +165,15 @@ def tempo_from_range(text, seed):
     return random.Random(seed).randint(lo, hi)
 
 
+def key_from_choices(text, seed):
+    """'A# minor|C minor' -> one of them, the same for the same seed ('' when there are none)."""
+    keys = [k.strip() for k in (text or "").split("|") if k.strip()]
+    if not keys:
+        return ""
+    import random
+    return random.Random(seed * 7 + 1).choice(keys)
+
+
 def main():
     a = sys.argv[1:]
     src, dst = a[0], a[1]
@@ -191,6 +201,8 @@ def main():
     }
     if not req["bpm"]:
         req["bpm"] = tempo_from_range(meta.get("bpm_range", ""), req["seed"])
+    if not req["keyscale"]:
+        req["keyscale"] = key_from_choices(meta.get("key_choices", ""), req["seed"])
     json.dump(req, open(dst, "w"), indent=1)
     secs = re.findall(r"^\[(.+)\]$", lyrics, re.M)
     print(f"{len(body)} lines -> sections {secs}; duration {dur}s; bpm {req['bpm'] or 'planner'}")

@@ -166,6 +166,10 @@ picks = {TR("107-125", s) for s in range(40)}
 check("tempo_from_range stays in range and varies by seed", min(picks) >= 107 and max(picks) <= 125 and len(picks) > 5, picks)
 check("tempo_from_range: same seed same tempo, none without range",
       TR("107-125", 7) == TR("107-125", 7) and TR("", 7) == 0 and TR("junk", 7) == 0)
+KC = lyric2req.key_from_choices
+ks = {KC("A# minor|C minor|E minor", s) for s in range(40)}
+check("key_from_choices picks from the list by seed", ks == {"A# minor", "C minor", "E minor"}
+      and KC("A# minor|C minor", 3) == KC("A# minor|C minor", 3) and KC("", 3) == "", ks)
 
 # JSON answer parsing + number spelling
 import polish  # noqa: E402
