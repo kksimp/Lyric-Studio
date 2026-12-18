@@ -163,7 +163,7 @@ u = T(["a", "b", "c", "d", "x", "y", "z", "w", "e", "f", "c", "d", "x", "y", "z"
 check("tag_sections: untagged has blank before each tag", "\n\n[Chorus]" in u and u.startswith("["), u)
 TR = lyric2req.tempo_from_range
 picks = {TR("107-125", s) for s in range(40)}
-check("tempo_from_range stays in range and varies by seed", min(picks) >= 107 and max(picks) <= 125 and len(picks) > 5, picks)
+check("tempo_from_range stays in range and varies by seed", min(picks) >= 107 and max(picks) <= 125 and len(picks) > 5, str(sorted(picks)))
 check("tempo_from_range: same seed same tempo, none without range",
       TR("107-125", 7) == TR("107-125", 7) and TR("", 7) == 0 and TR("junk", 7) == 0)
 KC = lyric2req.key_from_choices
