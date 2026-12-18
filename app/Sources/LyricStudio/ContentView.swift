@@ -107,47 +107,6 @@ struct ContentView: View {
     }
 }
 
-/// Your sound, outside any one song. Today: what the taste index has learned from your takes.
-/// Named sound profiles (music-plan/05) come next.
-struct ProfilesView: View {
-    private let taste = TasteStore.shared
-
-    var body: some View {
-        let p = taste.profile
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Sound profiles").font(.title2.weight(.semibold))
-                Text("Your sound, shared by every song. Named profiles (like “Kaleb's rap mix”) are next; for now this is what Lyric Studio has learned from your thumbs up and down, the takes you edit and release, and the ones you delete.")
-                    .foregroundStyle(.secondary)
-                GroupBox("What you keep going back to") {
-                    words(p.liked, empty: "Nothing yet. Give takes a thumbs up on the Beat step.")
-                }
-                GroupBox("What you skip") {
-                    words(p.disliked, empty: "Nothing yet.")
-                }
-                GroupBox("Tempo") {
-                    Text(p.bpm.map { "You tend to keep songs around \($0) BPM." } ?? "Not enough takes yet.")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(4)
-                }
-                Text("Learned from \(p.takes) take\(p.takes == 1 ? "" : "s").").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(24)
-            .frame(maxWidth: 680, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder private func words(_ w: [String], empty: String) -> some View {
-        if w.isEmpty {
-            Text(empty).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(4)
-        } else {
-            FlowLayout(spacing: 6) {
-                ForEach(w, id: \.self) { Text($0).padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule()) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(4)
-        }
-    }
-}
-
 private func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 
 /// "80 lines · 7 sections · 2 takes"

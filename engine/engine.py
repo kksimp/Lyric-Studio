@@ -134,6 +134,7 @@ def main():
     hz.add_argument("--limit-gb", type=float, default=7.0)
     rf = sub.add_parser("reference", help="describe a song you like as style words (tempo, key, feel)")
     rf.add_argument("song")
+    rf.add_argument("--deep", action="store_true", help="also vocals (rapped/sung) and instruments/feel (CLAP)")
     po = sub.add_parser("polish", help="flow and rhyme notes for the lyrics; --fix/--rhymes ask the local AI")
     po.add_argument("song", help=".lyric file, or - for stdin")
     po.add_argument("--bpm", type=float)

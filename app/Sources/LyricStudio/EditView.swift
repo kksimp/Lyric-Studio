@@ -111,7 +111,7 @@ struct EditView: View {
         .onDisappear { autoMixTask?.cancel(); player.stop() }
         .sheet(isPresented: $addingLayer) {
             if let take {
-                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
+                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.renderStyle,
                                 onSaved: { _ in }, layer: nil, onLayer: { stack.sounds.append($0) },
                                 startAt: player.url != nil ? player.currentTime : nil)
             }
@@ -120,7 +120,7 @@ struct EditView: View {
         .sheet(item: $editingFX) { fx in fxEditor(fx) }
         .sheet(item: $editingLayer) { layer in
             if let take {
-                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.style,
+                SoundEditorView(take: take, outFolder: library.rendersFolder(for: song), style: song.file.renderStyle,
                                 onSaved: { _ in }, layer: layer, onLayer: { updated in
                                     if let i = stack.sounds.firstIndex(where: { $0.id == updated.id }) { stack.sounds[i] = updated }
                                 })

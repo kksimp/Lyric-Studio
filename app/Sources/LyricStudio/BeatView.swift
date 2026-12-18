@@ -65,7 +65,7 @@ struct BeatView: View {
             ExportView(take: url, song: song, folder: library.rendersFolder(for: song))
         }
         .sheet(item: $soundTake) { url in
-            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style,
+            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.renderStyle,
                             onSaved: { _ in loadRenders() },
                             startAt: player.url == url ? player.currentTime : nil)
         }
@@ -82,6 +82,7 @@ struct BeatView: View {
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
             StyleChipsRow(song: song)
+            ProfilePicker(song: song)
             tasteRow
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -194,7 +195,7 @@ struct BeatView: View {
         library.save(song)  // the engine reads the .lyric file from disk
         let j = RenderJob(mode: mode)
         job = j
-        j.start(song: song.url, style: song.file.style, out: library.rendersFolder(for: song)) { _ in
+        j.start(song: song.url, style: song.file.renderStyle, out: library.rendersFolder(for: song)) { _ in
             loadRenders()
         }
     }

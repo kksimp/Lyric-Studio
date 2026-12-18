@@ -1,0 +1,330 @@
+import AppKit
+import SwiftUI
+
+/// A named sound profile, like "Kaleb's rap mix": words that describe a sound, shared by any song that picks it.
+/// Songs you own can be measured to suggest words; only the words are kept, never the song or its name.
+struct SoundProfile: Codable, Identifiable, Equatable {
+    var name: String
+    var style: String = ""          // comma-separated words, added in front of the song's own style
+    var avoid: String = ""          // words never sent, even if the song's style has them
+    var bpm: Int? = nil             // a usual tempo, offered when a song has none
+    var notes: String = ""
+    var measured: [Measured] = []   // what each analyzed song suggested (file name for your memory only)
+
+    var id: String { name }
+
+    struct Measured: Codable, Equatable, Identifiable {
+        var file: String
+        var words: [String]
+        var bpm: Int?
+        var key: String?
+        var delivery: String?
+        var id: String { file }
+    }
+
+    static func words(_ s: String) -> [String] {
+        s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// Profile words first, then the song's own words; no repeats, nothing on the avoid list.
+    static func merged(profile: SoundProfile?, song: String) -> String {
+        guard let profile else { return song }
+        let avoid = Set(words(profile.avoid).map { $0.lowercased() })
+        var seen = Set<String>(), out: [String] = []
+        for w in words(profile.style) + words(song) {
+            let k = w.lowercased()
+            if avoid.contains(k) || seen.contains(k) { continue }
+            seen.insert(k); out.append(w)
+        }
+        return out.joined(separator: ", ")
+    }
+}
+
+/// Profiles live as one JSON file each in ~/Music/Lyric Studio/Profiles (next to Songs).
+enum ProfileStore {
+    static var folder: URL {
+        let songs = UserDefaults.standard.string(forKey: "libraryFolder").map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Lyric Studio/Songs", isDirectory: true)
+        return songs.deletingLastPathComponent().appendingPathComponent("Profiles", isDirectory: true)
+    }
+
+    static func fileName(_ name: String) -> String {
+        let bad = CharacterSet(charactersIn: "/:\\")
+        return name.components(separatedBy: bad).joined(separator: "-") + ".json"
+    }
+
+    static func all() -> [SoundProfile] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var out: [SoundProfile] = []
+        for f in files where f.pathExtension == "json" {
+            if let d = try? Data(contentsOf: f), let p = try? JSONDecoder().decode(SoundProfile.self, from: d) { out.append(p) }
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    static func load(_ name: String?) -> SoundProfile? {
+        guard let name, !name.isEmpty else { return nil }
+        let f = folder.appendingPathComponent(fileName(name))
+        guard let d = try? Data(contentsOf: f) else { return nil }
+        return try? JSONDecoder().decode(SoundProfile.self, from: d)
+    }
+
+    static func save(_ p: SoundProfile) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try e.encode(p).write(to: folder.appendingPathComponent(fileName(p.name)), options: .atomic)
+    }
+
+    static func delete(_ name: String) {
+        try? FileManager.default.trashItem(at: folder.appendingPathComponent(fileName(name)), resultingItemURL: nil)
+    }
+}
+
+extension LyricFile {
+    /// The song's picked profile name (`#profile:` line), if any.
+    var profileName: String? { header("profile") }
+
+    /// What renders send as the style: the profile's words, then the song's.
+    var renderStyle: String { SoundProfile.merged(profile: ProfileStore.load(profileName), song: style) }
+}
+
+/// The Beat step's "Sound profile" picker.
+struct ProfilePicker: View {
+    @Bindable var song: Song
+    @State private var names: [String] = []
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Picker("Sound profile", selection: Binding(
+                get: { song.file.profileName ?? "" },
+                set: { v in
+                    song.file.setHeader("profile", v.isEmpty ? nil : v)
+                    if !v.isEmpty, song.file.header("bpm") == nil, let bpm = ProfileStore.load(v)?.bpm {
+                        song.file.setHeader("bpm", "\(bpm)")
+                    }
+                })) {
+                Text("None").tag("")
+                ForEach(names, id: \.self) { Text($0).tag($0) }
+                if let n = song.file.profileName, !names.contains(n) { Text("\(n) (missing)").tag(n) }
+            }
+            .fixedSize()
+            .help("A profile's words go in front of this song's style every time it renders. Make profiles in the Sound profiles tab.")
+            if let p = ProfileStore.load(song.file.profileName), !p.style.isEmpty {
+                Text(p.style).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+        }
+        .onAppear { names = ProfileStore.all().map(\.name) }
+    }
+}
+
+/// The Sound profiles tab: make, edit and measure named profiles, plus what the taste index learned.
+struct ProfilesView: View {
+    private let taste = TasteStore.shared
+    @State private var profiles: [SoundProfile] = []
+    @State private var selected: String?
+    @State private var draft = SoundProfile(name: "")
+    @State private var busy = false
+    @State private var status: String?
+    @State private var newName = ""
+    @State private var saved = true
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sound profiles").font(.title2.weight(.semibold))
+                Text("A profile is your sound in words, like “Kaleb's rap mix”. Pick one on any song's Beat step and its words go in front of that song's style. Measure songs you own to get word ideas: only the words are kept, never the song, and no artist names are ever used.")
+                    .foregroundStyle(.secondary)
+                listBox
+                if selected != nil { editor }
+                learned
+            }
+            .padding(24)
+            .frame(maxWidth: 720, alignment: .leading)
+        }
+        .onAppear(perform: reload)
+    }
+
+    private var listBox: some View {
+        GroupBox("Your profiles") {
+            VStack(alignment: .leading, spacing: 8) {
+                if profiles.isEmpty {
+                    Text("None yet. Name one below to start.").foregroundStyle(.secondary)
+                }
+                FlowLayout(spacing: 6) {
+                    ForEach(profiles) { p in
+                        Button(p.name) { open(p) }
+                            .buttonStyle(.bordered)
+                            .tint(selected == p.name ? Theme.accent : .gray)
+                    }
+                }
+                HStack {
+                    TextField("New profile name, e.g. Kaleb's rap mix", text: $newName)
+                        .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                        .onSubmit(create)
+                    Button("Make it", action: create)
+                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+    }
+
+    private var editor: some View {
+        GroupBox(draft.name) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sound words (comma-separated)").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $draft.style)
+                    .frame(height: 64).scrollContentBackground(.hidden).padding(6)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                Text("Never use these words").font(.caption).foregroundStyle(.secondary)
+                TextField("e.g. acoustic guitar, female vocals", text: $draft.avoid).textFieldStyle(.roundedBorder)
+                HStack {
+                    Text("Usual tempo").font(.caption).foregroundStyle(.secondary)
+                    TextField("BPM", value: $draft.bpm, format: .number).frame(width: 70).textFieldStyle(.roundedBorder)
+                    Text("used when a song has no tempo set").font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("Notes for yourself", text: $draft.notes).textFieldStyle(.roundedBorder)
+
+                HStack {
+                    Button { analyze() } label: { Label("Measure a song I own…", systemImage: "waveform.badge.magnifyingglass") }
+                        .disabled(busy)
+                        .help("Pick an MP3 or WAV. I measure tempo, key, brightness, bass, rapped vs sung, and the instruments and feel (a 780 MB listening model downloads the first time). Takes a few minutes.")
+                    if busy { ProgressView().controlSize(.small); Text("Listening… a few minutes").font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                }
+                if let status { Text(status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+
+                ForEach(draft.measured) { m in measuredRow(m) }
+
+                HStack {
+                    Button("Save") { save() }.keyboardShortcut("s").disabled(saved)
+                    if saved { Text("Saved").font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("Delete profile", role: .destructive) {
+                        ProfileStore.delete(draft.name); selected = nil; reload()
+                    }
+                }
+            }
+            .padding(4)
+            .onChange(of: draft) { _, _ in saved = false }
+        }
+    }
+
+    private func measuredRow(_ m: SoundProfile.Measured) -> some View {
+        let have = Set(SoundProfile.words(draft.style).map { $0.lowercased() })
+        let fresh = m.words.filter { !have.contains($0.lowercased()) && !$0.hasSuffix(" BPM") }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("From “\(m.file)”").font(.callout.weight(.medium))
+                Text([m.bpm.map { "\($0) BPM" }, m.key, m.delivery].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { draft.measured.removeAll { $0.file == m.file } } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help("Forget this measurement")
+            }
+            FlowLayout(spacing: 6) {
+                ForEach(fresh, id: \.self) { w in
+                    Button("+ \(w)") { add([w]) }.buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+            HStack {
+                if !fresh.isEmpty { Button("Add all") { add(fresh) }.controlSize(.small) }
+                if let bpm = m.bpm, draft.bpm != bpm { Button("Use \(bpm) BPM") { draft.bpm = bpm }.controlSize(.small) }
+            }
+        }
+        .padding(8)
+        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var learned: some View {
+        let p = taste.profile
+        return GroupBox("What Lyric Studio learned from your takes") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("You keep going back to").font(.caption).foregroundStyle(.secondary)
+                chips(p.liked, empty: "Nothing yet. Give takes a thumbs up on the Beat step.")
+                Text("You skip").font(.caption).foregroundStyle(.secondary)
+                chips(p.disliked, empty: "Nothing yet.")
+                Text(p.bpm.map { "You tend to keep songs around \($0) BPM." } ?? "Not enough takes yet for a tempo.")
+                if selected != nil, !p.liked.isEmpty {
+                    Button("Add what I keep going back to") { add(p.liked) }.controlSize(.small)
+                }
+                Text("Learned from \(p.takes) take\(p.takes == 1 ? "" : "s").").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+    }
+
+    @ViewBuilder private func chips(_ w: [String], empty: String) -> some View {
+        if w.isEmpty {
+            Text(empty).foregroundStyle(.secondary)
+        } else {
+            FlowLayout(spacing: 6) {
+                ForEach(w, id: \.self) { Text($0).padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule()) }
+            }
+        }
+    }
+
+    // MARK: actions
+
+    private func reload() {
+        profiles = ProfileStore.all()
+        if selected == nil, let first = profiles.first { open(first) }
+    }
+
+    private func open(_ p: SoundProfile) {
+        selected = p.name; draft = p; status = nil
+        DispatchQueue.main.async { saved = true }
+    }
+
+    private func add(_ words: [String]) {
+        let have = Set(SoundProfile.words(draft.style).map { $0.lowercased() })
+        let new = words.filter { !have.contains($0.lowercased()) }
+        if new.isEmpty { return }
+        draft.style = (SoundProfile.words(draft.style) + new).joined(separator: ", ")
+    }
+
+    private func create() {
+        let n = newName.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        if let p = profiles.first(where: { $0.name.lowercased() == n.lowercased() }) { open(p); newName = ""; return }
+        let p = SoundProfile(name: n)
+        do { try ProfileStore.save(p) } catch { status = "Couldn't save: \(error.localizedDescription)" }
+        newName = ""
+        profiles = ProfileStore.all()
+        open(p)
+    }
+
+    private func save() {
+        do { try ProfileStore.save(draft); saved = true; profiles = ProfileStore.all() }
+        catch { status = "Couldn't save: \(error.localizedDescription)" }
+    }
+
+    private func analyze() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.message = "Pick a song you own. Only words about its sound are kept."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        busy = true
+        status = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let r = try await Engine.quick(["reference", url.path, "--deep"])
+                let m = SoundProfile.Measured(file: url.deletingPathExtension().lastPathComponent,
+                                              words: (r["words"] as? [String]) ?? [],
+                                              bpm: r["bpm"] as? Int, key: r["key"] as? String,
+                                              delivery: r["delivery"] as? String)
+                draft.measured.removeAll { $0.file == m.file }
+                draft.measured.insert(m, at: 0)
+                var notes: [String] = []
+                if let e = r["delivery_error"] as? String { notes.append("Couldn't judge rapped vs sung: \(e)") }
+                if let e = r["tags_error"] as? String { notes.append("Couldn't name the instruments: \(e)") }
+                status = notes.isEmpty ? "Tap words to add them, then Save." : notes.joined(separator: "\n")
+            } catch {
+                status = "Couldn't listen to “\(url.lastPathComponent)”: \(error.localizedDescription)"
+            }
+        }
+    }
+}

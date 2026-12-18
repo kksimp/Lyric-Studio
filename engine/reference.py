@@ -158,7 +158,68 @@ def words_for(bpm, key_name, t):
     return w
 
 
-def analyze(path):
+def delivery(vocals, sr):
+    """Rapped, sung or both, from the vocal stem: how much of the singing sits on held notes
+    (pitch steady for 150 ms or more) versus syllables that slide around."""
+    import vocalfx
+    e = 20 * np.log10(np.sqrt(np.mean(vocals ** 2)) + 1e-9)
+    if e < -45:
+        return None, 0.0
+    f0, hop_s = vocalfx.track_f0(vocals, sr)
+    voiced = f0 > 0
+    if voiced.sum() < 100:
+        return None, 0.0
+    m = 12 * np.log2(np.maximum(f0, 1) / 440)
+    steady = voiced & (np.abs(np.gradient(m)) < 0.08)
+    held, run = 0, 0
+    need = int(0.15 / hop_s)
+    for v in steady:
+        run = run + 1 if v else 0
+        if run == need:
+            held += need
+        elif run > need:
+            held += 1
+    ratio = held / voiced.sum()
+    word = "rapped vocals" if ratio < 0.2 else "sung vocals" if ratio > 0.45 else "rapped verses with sung melodic parts"
+    return word, round(float(ratio), 2)
+
+
+def deep(path):
+    """The slow part: split out the vocals (Demucs) for delivery, and CLAP for instruments and feel.
+    Everything is made in a temporary folder and deleted."""
+    import shutil, sys, tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = {}
+    tmp = tempfile.mkdtemp(prefix="profile-")
+    try:
+        print(json.dumps({"event": "progress", "overall": 0.2, "message": "Listening to the vocals"}), flush=True)
+        try:
+            import align
+            clip = os.path.join(tmp, "song.wav")
+            subprocess.run([find_ffmpeg(), "-v", "error", "-i", path, "-ac", "2", "-ar", "44100", clip], check=True)
+            stems = align.separate(clip, os.path.join(tmp, "stems"))
+            from common import _wav_read
+            v, sr = _wav_read(stems["vocals"])
+            v = v.mean(1) if v.ndim > 1 else v
+            word, ratio = delivery(v, sr)
+            out["delivery"], out["held_ratio"] = word, ratio
+        except Exception as ex:  # noqa: BLE001
+            out["delivery_error"] = str(ex)
+        print(json.dumps({"event": "progress", "overall": 0.6, "message": "Naming the instruments and feel (first time downloads ~780 MB)"}), flush=True)
+        vc = os.path.join(here, ".venv-vc", "bin", "python")
+        if os.path.exists(vc):
+            r = subprocess.run([vc, os.path.join(here, "clap_tags.py"), path], capture_output=True, text=True)
+            lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
+            if lines:
+                out.update(json.loads(lines[-1]))
+            else:
+                out["tags_error"] = (r.stderr.strip().splitlines() or ["CLAP failed"])[-1]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
+def analyze(path, deep_listen=False):
     if not os.path.exists(path):
         raise ValueError("That file isn't there any more.")
     x = load(path)
@@ -167,13 +228,18 @@ def analyze(path):
     bpm, bconf = tempo(x)
     k, kconf = key(x)
     t = tone(x)
+    words = words_for(bpm, k if kconf >= 0.1 else None, t)
+    extra = deep(path) if deep_listen else {}
+    if extra.get("delivery"):
+        words.append(extra["delivery"])
+    words += [w for w in extra.get("tags", []) if w not in words]
     return {"event": "done", "bpm": bpm, "bpm_confidence": round(bconf, 2), "key": k, "key_confidence": kconf,
-            **t, "words": words_for(bpm, k if kconf >= 0.1 else None, t), "file": os.path.basename(path)}
+            **t, **extra, "words": words, "file": os.path.basename(path)}
 
 
 def reference_cmd(args):
     try:
-        res = analyze(args.song)
+        res = analyze(args.song, getattr(args, "deep", False))
     except ValueError as e:
         res = {"event": "error", "kind": "input", "message": str(e)}
     print(json.dumps(res))
