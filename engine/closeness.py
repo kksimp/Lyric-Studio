@@ -28,9 +28,11 @@ WIN = 10.0               # seconds of tune compared at a time
 HOP = 2.0
 MELODY_LOOK, MELODY_CLOSE = 0.72, 0.85      # share of a WIN-second stretch sung on the same notes
 AUDIO_LOOK, AUDIO_CLOSE = 0.955, 0.985      # how alike two stretches of the mix are (1 = identical)
+SHIFT_LOOK, SHIFT_CLOSE = 0.93, 0.97        # the same, after trying every key and a few speeds
+MIN_VOICED = 0.3          # share of a stretch that must be sung for its tune to be compared
 CHROMA_FPS = 2
 TOL = 0.6                 # semitones two notes may differ and still count as the same note
-VERSION = 2
+VERSION = 3
 
 
 def emit(**kw):
@@ -73,19 +75,31 @@ def chroma(x, sr=22050):
     return (out / np.maximum(norm, 1e-6)).astype(np.float32)
 
 
+def _f0(vocals, sr):
+    """(pitch in Hz per 20 ms, 0 = nothing sung). WORLD's tracker when it's installed (it hears rap
+    and breathy singing far better than plain YIN), else the built-in YIN."""
+    import vocalfx
+    mono = vocals.mean(1) if vocals.ndim == 2 else vocals
+    try:
+        f0, period = vocalfx._pitch_track(mono, sr, period=20.0)
+        return np.asarray(f0, np.float32), period / 1000.0
+    except Exception:  # noqa: BLE001 - pyworld missing or unhappy: the simpler tracker still works
+        return vocalfx.track_f0(vocals, sr, hop_s=0.02)
+
+
 def contour(vocals, sr):
     """The sung tune: MIDI note per 1/FPS s (NaN where nothing clear is sung)."""
-    import vocalfx
-    f0, hop_s = vocalfx.track_f0(vocals, sr, hop_s=0.02)
+    f0, hop_s = _f0(vocals, sr)
     midi = np.where(f0 > 0, 69 + 12 * np.log2(np.maximum(f0, 1e-6) / 440.0), np.nan)
     per = max(1, int(round(1 / FPS / hop_s)))
     k = len(midi) // per
     blocks = midi[: k * per].reshape(k, per)
     voiced = (~np.isnan(blocks)).sum(1)
-    with np.errstate(all="ignore"):
-        med = np.nanmedian(blocks, axis=1)
-    med[voiced < max(2, per // 2)] = np.nan
-    return med.astype(np.float32)
+    med = np.full(k, np.nan, np.float32)
+    ok = voiced >= max(2, per // 2)
+    if ok.any():
+        med[ok] = np.nanmedian(blocks[ok], axis=1)
+    return med
 
 
 def _vocals_of(path, work):
@@ -178,7 +192,7 @@ def melody_match(a, b, ratios=(1.0,)):
     for i in range(0, len(a) - L + 1, hop):
         w = a[i:i + L]
         ok = ~np.isnan(w)
-        if ok.sum() < 0.5 * L:
+        if ok.sum() < MIN_VOICED * L:
             continue                                         # mostly silence
         q = np.percentile(w[ok], [10, 90])
         if q[1] - q[0] < 3.0:
@@ -194,7 +208,7 @@ def melody_match(a, b, ratios=(1.0,)):
         for i, w, voiced in wins:
             D = X - w[None, :]
             both = ~np.isnan(D)
-            enough = both.sum(1) >= 0.4 * L
+            enough = both.sum(1) >= 0.6 * voiced
             if not enough.any():
                 continue
             Dk, bk = D[enough], both[enough]
@@ -232,6 +246,31 @@ def audio_match(a, b, seconds=10.0):
     return best
 
 
+def shifted_match(a, b, ratios=(1.0,), seconds=10.0):
+    """audio_match after trying song `b` in all 12 keys and at each speed in `ratios`: catches a
+    stretch that was lifted and then pitched or sped up. Returns the best, with "key" (semitones) and "ratio"."""
+    best = {"score": 0.0, "at": 0.0, "there": 0.0, "key": 0, "ratio": 1.0}
+    for r in ratios:
+        br = _rescale(b, r)
+        for k in range(12):
+            m = audio_match(a, np.roll(br, k, axis=1), seconds)
+            if m["score"] > best["score"]:
+                best = dict(m, there=round(m["there"] * r, 1), key=k if k <= 6 else k - 12, ratio=round(r, 3))
+    return best
+
+
+def usable_windows(c):
+    """How many stretches of a tune can be compared (enough singing, more than one note)."""
+    L, hop, n = int(WIN * FPS), int(HOP * FPS), 0
+    for i in range(0, len(c) - L + 1, hop):
+        w = c[i:i + L]
+        ok = ~np.isnan(w)
+        if ok.sum() >= MIN_VOICED * L:
+            q = np.percentile(w[ok], [10, 90])
+            n += q[1] - q[0] >= 3.0
+    return int(n)
+
+
 def _level(score, look, close):
     return "too_close" if score >= close else "look" if score >= look else "clear"
 
@@ -242,9 +281,14 @@ def compare(take_ft, cat):
     results = []
     for name, ft in cat:
         mel = melody_match(take_ft["contour"], ft["contour"], tempo_ratios(take_ft.get("bpm"), ft.get("bpm")))
+        ratios = tempo_ratios(take_ft.get("bpm"), ft.get("bpm"))
         aud = audio_match(take_ft["chroma"], ft["chroma"])
+        shf = shifted_match(take_ft["chroma"], ft["chroma"], ratios)
         lv_m, lv_a = _level(mel["score"], MELODY_LOOK, MELODY_CLOSE), _level(aud["score"], AUDIO_LOOK, AUDIO_CLOSE)
-        results.append({"song": os.path.splitext(name)[0], "melody": mel, "recording": aud,
+        lv_s = _level(shf["score"], SHIFT_LOOK, SHIFT_CLOSE)
+        if order[lv_s] > order[lv_a]:                        # report the stronger of the two audio findings
+            aud, lv_a = shf, lv_s
+        results.append({"song": os.path.splitext(name)[0], "melody": mel, "recording": aud, "shifted": shf["score"],
                         "melody_verdict": lv_m, "recording_verdict": lv_a,
                         "verdict": max(lv_m, lv_a, key=order.get)})
     verdict = max([r["verdict"] for r in results] or ["clear"], key=order.get)
@@ -270,8 +314,9 @@ def explain(verdict, results):
             parts.append(f"the tune at {_clock(r['melody']['at'])} is {int(r['melody']['score'] * 100)}% like "
                          f"“{r['song']}” at {_clock(r['melody']['there'])}")
         if r["recording_verdict"] == verdict:
+            how = " (pitched or sped up)" if r["recording"].get("key") or abs(r["recording"].get("ratio", 1) - 1) > .01 else ""
             parts.append(f"the sound at {_clock(r['recording']['at'])} is nearly the same audio as "
-                         f"“{r['song']}” at {_clock(r['recording']['there'])}")
+                         f"“{r['song']}” at {_clock(r['recording']['there'])}{how}")
     lead = "Too close: " if verdict == "too_close" else "Worth a listen: "
     tail = " Change that part before releasing." if verdict == "too_close" else " Listen to both; if they don't sound alike to you, it's fine."
     return lead + "; ".join(parts) + "." + tail
@@ -333,20 +378,26 @@ def calibrate(folder=None):
     for i, (na, fa) in enumerate(cat):
         for nb, fb in cat[i + 1:]:
             v, res = compare(fa, [(nb, fb)])
-            pairs.append({"a": na, "b": nb, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"], "verdict": v})
+            pairs.append({"a": na, "b": nb, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"],
+                          "shifted": res[0]["shifted"], "verdict": v})
     selfs = []
-    for name, ft in cat[:3]:
+    for name, ft in cat:
         work = tempfile.mkdtemp(prefix="calib-")
         try:
             alt = os.path.join(work, "alt.wav")      # +2 semitones and 5% faster, 60 s from 0:30
             _ff("-ss", "30", "-t", "60", "-i", os.path.join(folder, name), "-af",
                 "asetrate=44100*1.12246,aresample=44100,atempo=0.9354", "-ac", "2", alt)
             v, res = compare(features(alt), [(name, ft)])
-            selfs.append({"song": name, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"], "verdict": v})
+            selfs.append({"song": name, "melody": res[0]["melody"]["score"], "recording": res[0]["recording"]["score"],
+                          "shifted": res[0]["shifted"], "verdict": v})
         finally:
             shutil.rmtree(work, ignore_errors=True)
     mel = sorted(p["melody"] for p in pairs)
+    sh = sorted(p["shifted"] for p in pairs)
     emit(event="done", songs=len(cat), pairs=pairs, shifted_copies=selfs,
+         tune_windows={n: [usable_windows(f["contour"]), round(float((~np.isnan(f["contour"])).mean()), 3)] for n, f in cat},
+         different_shifted_max=sh[-1] if sh else None, different_shifted_p90=sh[int(len(sh) * .9)] if sh else None,
+         copies_shifted_min=min([x["shifted"] for x in selfs] or [0]),
          different_melody_max=mel[-1] if mel else None, different_melody_median=mel[len(mel) // 2] if mel else None,
          different_recording_max=max([p["recording"] for p in pairs] or [0]),
          flagged_pairs=[p for p in pairs if p["verdict"] != "clear"])

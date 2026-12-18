@@ -194,7 +194,8 @@ def resing_cmd(args):
         _wav_write(zone_old, mix[z0:z1], SR)
         old_zone_v = _separate_vocal(zone_old, work, "old")
         old_v = np.zeros_like(mix)
-        old_v[z0:z0 + len(old_zone_v)] = old_zone_v[: z1 - z0]
+        n = min(len(old_zone_v), z1 - z0)                 # the splitter can hand back a sample more or less
+        old_v[z0:z0 + n] = old_zone_v[:n]
 
         tries = max(1, args.tries)
         seed = args.seed if args.seed is not None and args.seed >= 0 else int(time.time()) % 100000
@@ -235,7 +236,8 @@ def resing_cmd(args):
             _wav_write(zone_new, gen[z0 - W0:z1 - W0], SR)
             nz = _separate_vocal(zone_new, sub, "new")
             new_v = np.zeros_like(mix)
-            new_v[z0:z0 + len(nz)] = nz[: z1 - z0]
+            n = min(len(nz), z1 - z0)
+            new_v[z0:z0 + n] = nz[:n]
             progress(f0 + span * 0.85, "Checking the words")
             try:
                 heard = _hear(new_v[R0:R1], SR, sub, "line")
