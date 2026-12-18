@@ -485,7 +485,7 @@ def uncovered_stretches(env, words, hop=0.01, min_len=0.25, join=0.2, floor_db=2
     return [(round(a, 3), round(b, 3)) for a, b in out if b - a >= min_len]
 
 
-def label_backing(heard, stretches, words, lines):
+def label_backing(heard, stretches, words, lines, wide=False):
     """Turn what a second listen heard in the uncovered stretches into word dicts. A heard word is
     only kept when it is believable there: a written (ad-lib) of a nearby line that wasn't found yet,
     an echo of a lyric word sung nearby, or a common ad-lib sound ("yeah", "ooh"). Anything else is
@@ -516,7 +516,14 @@ def label_backing(heard, stretches, words, lines):
         tok, a, b = h[0], h[1], h[2]
         raw = h[3] if len(h) > 3 else h[0]
         mid = (a + b) / 2
-        if not tok or b - a < 0.04 or not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
+        if not tok or b - a < 0.04:
+            continue
+        if wide:
+            # heard off-centre over the whole song: the lead voice leaks in a little, so a heard
+            # word that is just a found word at the same moment is not a backup vocal
+            if any(abs(w["start"] - a) < 0.3 and _similar(norm(w["word"]), tok) for w in words if not w.get("skipped")):
+                continue
+        elif not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
             continue
         li = line_at(a)
         pos = order.index(li) if li in order else 0
@@ -535,7 +542,7 @@ def label_backing(heard, stretches, words, lines):
         if hit:
             have_adlib.add((hit[0], hit[1]))
             out.append(dict(line=hit[0], index=hit[1], word=hit[2], start=round(a, 3), end=round(b, 3),
-                            matched=True, adlib=True, backing=True))
+                            matched=True, adlib=True, backing=True, **({"wide": True} if wide else {})))
             continue
         echo = any(_similar(x, tok) for l in near for x in lyric.get(l, []))
         if not echo and not (tok in VOCABLES and a < last_sung + 6.0):
@@ -543,44 +550,15 @@ def label_backing(heard, stretches, words, lines):
         if run_line != li or (out and a - out[-1]["end"] > 1.0):
             run_line, run_k = li, 0
         out.append(dict(line=li, index=-101 - run_k, word=raw.strip(" ,.!?-") or tok, start=round(a, 3),
-                        end=round(b, 3), matched=True, extra=True, backing=True, **({"echo": True} if echo else {})))
+                        end=round(b, 3), matched=True, extra=True, backing=True, **({"echo": True} if echo else {}),
+                        **({"wide": True} if wide else {})))
         run_k += 1
     return out
 
 
-def second_listen(path, vocals):
-    """Listen once more to only the parts of the vocal that no found word explains (everything
-    else muted, quiet parts turned up), so backup vocals, echoes and missed ad-libs get found.
-    Adds them to the word timing file. Returns how many were added."""
-    import tempfile, wave
-    t = json.load(open(path))
-    words = t["words"]
-    x, sr = load_mono(vocals)
-    hop = int(0.01 * sr)
-    k = len(x) // hop
-    if k < 10:
-        return 0
-    env = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
-    # words found by an earlier second listen are found afresh
-    words = [w for w in words if not (w.get("backing") and not w.get("locked"))]
-    stretches = uncovered_stretches(env, words)
-    if not stretches:
-        t["words"] = words
-        json.dump(t, open(path, "w"), indent=1)
-        return 0
-    y = np.zeros_like(x)
-    fade = int(0.02 * sr)
-    for a, b in stretches:
-        i, j = max(0, int((a - 0.08) * sr)), min(len(x), int((b + 0.08) * sr))
-        seg = x[i:j].copy()
-        peak = float(np.abs(seg).max()) or 1.0
-        seg *= min(16.0, 0.5 / peak)                  # quiet echoes are turned up so they can be heard
-        f = min(fade, len(seg) // 2)
-        if f > 0:
-            ramp = np.linspace(0, 1, f, dtype=seg.dtype)
-            seg[:f] *= ramp
-            seg[-f:] *= ramp[::-1]
-        y[i:j] = seg
+def _hear(y, sr):
+    """Whisper on a float mono signal (written to a scratch file)."""
+    import shutil, tempfile, wave
     tmp = tempfile.mkdtemp()
     p = os.path.join(tmp, "backing.wav")
     try:
@@ -589,17 +567,83 @@ def second_listen(path, vocals):
             w.setsampwidth(2)
             w.setframerate(sr)
             w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes())
-        heard = _whisper_words(p)
+        return _whisper_words(p)
     finally:
-        import shutil
         shutil.rmtree(tmp, ignore_errors=True)
-    found = label_backing(heard, stretches, words, t.get("lines") or [])
-    words = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
-    t["words"] = words
-    t["backing"] = {"stretches": len(stretches), "heard": len(heard), "found": len(found)}
+
+
+def drop_faint(found, env, words, hop=0.01, below=15.0):
+    """Leave out found backup words that are barely there: more than `below` dB under the usual
+    level of the song's main words (those are the listener guessing at bleed, not a voice)."""
+    def level(w):
+        seg = env[int(w["start"] / hop):max(int(w["start"] / hop) + 1, int(w["end"] / hop))]
+        return float(np.max(seg)) if len(seg) else -120.0
+    main = [level(w) for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
+    if not main:
+        return found
+    usual = float(np.median(main))
+    return [w for w in found if level(w) >= usual - below]
+
+
+def second_listen(path, vocals):
+    """Listen again for backup vocals, echoes and missed ad-libs, two ways, and add what is found
+    to the word timing file. (1) Gaps: everything the found words explain is muted and the leftover
+    vocal is turned up. (2) Off-centre: the lead voice sits in the middle of the stereo picture and
+    backups and echoes are usually spread wide, so left minus right keeps them and removes most of
+    the lead, even while the lead is singing. Returns how many words were added."""
+    t = json.load(open(path))
+    x, sr = load_mono(vocals)
+    hop = int(0.01 * sr)
+    k = len(x) // hop
+    if k < 10:
+        return 0
+    env = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
+    # words found by an earlier second listen are found afresh
+    words = [w for w in t["words"] if not (w.get("backing") and not w.get("locked"))]
+    lines = t.get("lines") or []
+    info = {}
+    # (1) the gaps
+    stretches = uncovered_stretches(env, words)
+    found = []
+    info["stretches"] = len(stretches)
+    if stretches:
+        y = np.zeros_like(x)
+        fade = int(0.02 * sr)
+        for a, b in stretches:
+            i, j = max(0, int((a - 0.08) * sr)), min(len(x), int((b + 0.08) * sr))
+            seg = x[i:j].copy()
+            peak = float(np.abs(seg).max()) or 1.0
+            seg *= min(16.0, 0.5 / peak)              # quiet echoes are turned up so they can be heard
+            f = min(fade, len(seg) // 2)
+            if f > 0:
+                ramp = np.linspace(0, 1, f, dtype=seg.dtype)
+                seg[:f] *= ramp
+                seg[-f:] *= ramp[::-1]
+            y[i:j] = seg
+        heard = _hear(y, sr)
+        found = drop_faint(label_backing(heard, stretches, words, lines), env, words)
+        info["heard"] = len(heard)
+    # (2) off-centre
+    sd, _ = load_mono(vocals, side=True)
+    mid_rms = float(np.sqrt(np.mean(x ** 2))) or 1e-9
+    side_rms = float(np.sqrt(np.mean(sd ** 2)))
+    info["side_db"] = round(20 * np.log10(side_rms / mid_rms + 1e-9), 1)
+    if side_rms > 0.03 * mid_rms:                      # a mono voice has nothing off-centre
+        peak = float(np.percentile(np.abs(sd), 99.9)) or 1.0
+        heard2 = _hear(sd * min(40.0, 0.5 / peak), sr)
+        ks = len(sd) // hop
+        senv = 20 * np.log10(np.sqrt((sd[: ks * hop].reshape(ks, hop) ** 2).mean(1)) + 1e-9)
+        wide = label_backing(heard2, [], words + found, lines, wide=True)
+        # faint is judged in the off-centre signal itself: against its own loud moments
+        top = float(np.percentile(senv, 95))
+        wide = [w for w in wide if float(np.max(senv[int(w["start"] / 0.01):int(w["end"] / 0.01) + 1])) >= top - 18]
+        info["side_heard"], info["side_found"] = len(heard2), len(wide)
+        found += wide
+    info["found"] = len(found)
+    t["words"] = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
+    t["backing"] = info
     json.dump(t, open(path, "w"), indent=1)
     return len(found)
-
 
 
 def _vocal_env(vocals):
@@ -640,8 +684,9 @@ MIN_WORD = 0.05        # shortest a word may become (s)
 SURE = 0.6             # conf at or above this = "sure" (the editor shows the rest yellow)
 
 
-def load_mono(path):
-    """A WAV file as (mono float32 in -1..1, sample rate). 16, 24 or 32 bit PCM."""
+def load_mono(path, side=False):
+    """A WAV file as (mono float32 in -1..1, sample rate). 16, 24 or 32 bit PCM.
+    side=True gives left minus right instead: what sits off-centre (zeros for a mono file)."""
     import wave
     with wave.open(path) as w:
         sr, ch, sw, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
@@ -654,6 +699,9 @@ def load_mono(path):
         a = np.frombuffer(raw, "<i4").astype(np.float32) / 2 ** 31
     else:
         a = np.frombuffer(raw, "<i2").astype(np.float32) / 32768
+    if side:
+        a = a.reshape(-1, ch)
+        return ((a[:, 0] - a[:, 1]) / 2 if ch >= 2 else np.zeros(len(a), np.float32)), sr
     return a.reshape(-1, ch).mean(1), sr
 
 
