@@ -263,11 +263,6 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
     work = tempfile.mkdtemp(prefix="voice-", dir=out_dir)
     try:
         v = _read(stems["vocals"])
-        if polish:   # converting the AI singer's reverb is what sounds metallic: take it off first
-            import vocalpolish
-            emit(event="progress", stage="voice", overall=0.05, message="Taking the reverb off the AI vocal")
-            dry = vocalpolish.neural_dereverb(v, SR)               # the dereverb model, if installed
-            v = dry if dry is not None else vocalpolish.dereverb(v, SR)
         pieces = _chunks(v, SR)
         if shift == "auto":
             import vocalfx
@@ -282,6 +277,15 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5, preview=
         span = (0, len(pieces))
         if preview:
             span = _busiest(pieces, v, SR)
+        if polish:   # converting the AI singer's reverb is what sounds metallic: take it off first
+            import vocalpolish
+            emit(event="progress", stage="voice", overall=0.05, message="Taking the reverb off the AI vocal")
+            # only the part being sung (the model takes ~1.5x real time on the CPU), with a little room each side
+            a0 = max(0, pieces[span[0]][0] - 2 * SR)
+            b0 = min(len(v), pieces[span[1] - 1][1] + SR)
+            dry = vocalpolish.neural_dereverb(v[a0:b0], SR)          # the dereverb model, if installed
+            v = v.copy()
+            v[a0:b0] = dry if dry is not None else vocalpolish.dereverb(v[a0:b0], SR)
         ck, cf = trained_model(vdir) if model == "trained" else (None, None)
         jobs = {"ref": ref, "steps": steps, "shift": shift, "chunks": [], "checkpoint": ck, "config": cf}
         keep = []
@@ -442,7 +446,7 @@ def training_set(vdir, out):
     return {"pieces": n, "seconds": round(total, 1), "left_out": len(bad) if use is good else 0}
 
 
-def train(vdir, steps=600, limit_gb=7.5):
+def train(vdir, steps=200, limit_gb=7.5):
     if not os.path.exists(VC_PY):
         raise RuntimeError("The voice copier isn't installed (engine/.venv-vc). See README.md.")
     vdir = os.path.abspath(vdir)
@@ -528,7 +532,7 @@ def main():
     c.add_argument("--no-polish", action="store_true")   # skip dereverb, breaths, dynamics, polish (to compare)
     t = sub.add_parser("train")
     t.add_argument("voice")
-    t.add_argument("--steps", type=int, default=600)
+    t.add_argument("--steps", type=int, default=200)   # ~6 s a step on an M2 8 GB
     t.add_argument("--limit-gb", type=float, default=7.5)
     c.add_argument("--steps", type=int, default=30)
     c.add_argument("--limit-gb", type=float, default=7.5)   # measured peak 6.3 GB

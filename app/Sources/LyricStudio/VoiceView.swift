@@ -38,7 +38,7 @@ struct VoiceView: View {
     @State private var shift = VoiceView.autoShift
     @State private var steps = 30
     @State private var useTrained = true
-    @State private var trainSteps = 600
+    @State private var trainSteps = 200
     @State private var message: String?
     @State private var preview: URL?
     @State private var compareBase: URL?
@@ -642,9 +642,9 @@ struct VoiceView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Picker("Practice", selection: $trainSteps) {
-                        Text("Standard (600 steps)").tag(600)
-                        Text("Longer (1200 steps)").tag(1200)
-                        Text("Short (300 steps)").tag(300)
+                        Text("Standard (about 20 min)").tag(200)
+                        Text("Longer (about 40 min)").tag(400)
+                        Text("Short (about 12 min)").tag(110)
                     }
                     .fixedSize()
                     .help("More practice sounds more like you, up to a point. Start with Standard.")
