@@ -398,6 +398,7 @@ final class RenderJob {
             message = "Done"
             let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String) ?? (obj["timing"] as? String)
                 ?? (obj["folder"] as? String) ?? (obj["file"] as? String)
+                ?? (obj["rows_json"] as? String) ?? (obj["tracks_json"] as? String) ?? (obj["tracks"] as? String)
             finishedFile = path.map { URL(fileURLWithPath: $0) }
             result = obj
             if let notes = obj["retried"] as? [String] { retryNotes = notes }

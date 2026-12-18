@@ -378,7 +378,8 @@ struct LineWordBlock: View {
                 .foregroundStyle(Color.black.opacity(word.skipped ? 0.45 : 0.82))
                 .strikethrough(word.skipped)
                 .lineLimit(1)
-                .padding(.horizontal, 4)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, box.width < 30 ? 2 : 4)
                 .frame(width: CGFloat(box.width), alignment: .leading)
                 .clipped()
             if word.locked {
