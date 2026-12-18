@@ -471,7 +471,7 @@ struct TakeRowView: View {
 
             Spacer(minLength: 8)
 
-            WaveformView(peaks: meta?.peaks ?? [], progress: isCurrent && player.duration > 0 ? player.currentTime / player.duration : 0)
+            WaveformView(peaks: meta?.peaks ?? [], progress: isCurrent && player.duration > 0 ? player.heardTime / player.duration : 0)
                 .frame(width: 130, height: 28)
 
             Button { rate(.liked) } label: { Image(systemName: rating == .liked ? "hand.thumbsup.fill" : "hand.thumbsup") }

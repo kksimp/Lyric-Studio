@@ -13,7 +13,7 @@ extension EditView {
 
     var currentWord: Int? {
         guard timing != nil, player.url != nil else { return nil }
-        let t = player.currentTime
+        let t = player.heardTime
         let spans = activeSpans
         var lo = 0, hi = spans.count - 1, found: Int?
         while lo <= hi {
@@ -105,7 +105,7 @@ extension EditView {
                         .equatable()
                 }
                 if player.url != nil {
-                    let x = player.currentTime * pps
+                    let x = player.heardTime * pps
                     Rectangle().fill(Theme.accent).frame(width: 2, height: 150)
                         .offset(x: x - 1, y: 16)
                         .allowsHitTesting(false)
@@ -137,12 +137,12 @@ extension EditView {
         }
         // Glide with the playhead every frame (playing, or dragging the scrubber below) instead of
         // jumping a second at a time. Holds still while you drag on or scroll the timeline itself.
-        .onChange(of: player.currentTime) { _, t in
+        .onChange(of: player.heardTime) { _, t in
             guard !userScrolling, !timelineDragging else { return }
             follow(t, width: width)
         }
-        .onChange(of: pps) { _, _ in follow(player.currentTime, width: width) }
-        .onAppear { follow(player.currentTime, width: width) }
+        .onChange(of: pps) { _, _ in follow(player.heardTime, width: width) }
+        .onAppear { follow(player.heardTime, width: width) }
         .onChange(of: selected) { _, i in
             if let i, edits.spans.indices.contains(i) { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
         }

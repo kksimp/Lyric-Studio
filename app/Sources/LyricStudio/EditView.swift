@@ -54,7 +54,7 @@ struct EditView: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 if let timing, let edits {
-                    KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.currentTime,
+                    KaraokeLine(timing: timing, spans: activeSpans, time: player.url == nil ? nil : player.heardTime,
                                 current: currentWord, selected: selected)
                     timeline(timing, edits)
                     controlsCard(edits)
@@ -134,7 +134,7 @@ struct EditView: View {
     func lyricSheet(_ timing: WordTiming, _ edits: WordEdits) -> some View {
         let spans = activeSpans
         let wordLines = timing.words.map(\.line)
-        let pos = player.url == nil ? nil : EditLayout.position(at: player.currentTime, starts: spans.map(\.start), wordLines: wordLines)
+        let pos = player.url == nil ? nil : EditLayout.position(at: player.heardTime, starts: spans.map(\.start), wordLines: wordLines)
         return LyricSheet(lyrics: song.file.lyrics, timing: timing, spans: spans, hasPlayer: player.url != nil,
                           position: pos, active: currentWord, selected: selected,
                           onSelectLine: { line in
