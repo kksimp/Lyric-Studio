@@ -145,9 +145,15 @@ pub struct Screen
     ## A dated "yyyy-mm-dd" for today's baseline (the shell sets it).
     pub today str = ""
 
-## The screen for `voices_folder`, opened from `take` of `s` (both optional).
-pub fn open(voices_folder str, s song.Song?, take str, renders_folder str, embedded bool) Screen
-    mut v := Screen(
+## The screen with nothing read yet (demos and tests build on it).
+pub fn new_screen(
+    voices_folder str,
+    s song.Song?,
+    take str,
+    renders_folder str,
+    embedded bool,
+) Screen
+    Screen(
         voices_folder: voices_folder,
         song: s,
         take: take,
@@ -158,6 +164,11 @@ pub fn open(voices_folder str, s song.Song?, take str, renders_folder str, embed
         info: Json.Obj([]),
         tracker: Tracker(),
     )
+
+## The screen for `voices_folder`, opened from `take` of `s` (both optional):
+## reads the voice's folder and picks up where the last sitting left off.
+pub fn open(voices_folder str, s song.Song?, take str, renders_folder str, embedded bool) Screen
+    mut v := new_screen(voices_folder, s, take, renders_folder, embedded)
     v.reload()
     # pick up where you left off
     v.prompt = v.clips.len().min(v.script.prompts().len() - 1)
@@ -248,7 +259,10 @@ fn Screen.set_coverage(mut self, clip str, hist Map[int, float]?)
     name := path.base(clip)
     mut members := [m for m in (all.as_obj() else []) if m.key != name]
     if h := hist
-        members.push(JsonMember(key: name, value: Json.Obj([JsonMember(key: "{k}", value: Json.Num(v)) for k, v in h])))
+        members.push(JsonMember(key: name, value: Json.Obj([
+            JsonMember(key: "{k}", value: Json.Num(v))
+            for k, v in h
+        ])))
     all = Json.Obj(members)
     self.effects.push(Effect.WriteText(path: self.coverage_path(), text: all.to_text()))
     self.coverage = sum_coverage(all)
@@ -389,7 +403,12 @@ fn Screen.start_mic_check(mut self)
     self.mic_check = none
     self.checking = true
     self.elapsed = 0.0
-    self.effects.push(Effect.StartRecording(purpose: Purpose.MicCheck, path: path.join(dir, "001.wav"), max_seconds: 6.0, quiet_lead: 1.8))
+    self.effects.push(Effect.StartRecording(
+        purpose: Purpose.MicCheck,
+        path: path.join(dir, "001.wav"),
+        max_seconds: 6.0,
+        quiet_lead: 1.8,
+    ))
 
 ## The mic check button's caption while it runs.
 pub fn Screen.check_label(self) str
@@ -445,7 +464,12 @@ fn Screen.start_take(mut self)
     self.recording = true
     self.last_take = none
     self.elapsed = 0.0
-    self.effects.push(Effect.StartRecording(purpose: Purpose.Take, path: self.next_clip_path(), max_seconds: 0.0, quiet_lead: 0.0))
+    self.effects.push(Effect.StartRecording(
+        purpose: Purpose.Take,
+        path: self.next_clip_path(),
+        max_seconds: 0.0,
+        quiet_lead: 0.0,
+    ))
     self.tracker.start()
     self.effects.push(Effect.StartListening)
 
@@ -456,18 +480,25 @@ fn Screen.finish_take(mut self)
 
 ## A recording ended: `path` was written (`seconds` long), `check` is its
 ## sound (none when it couldn't be read), `error` why it failed.
-pub fn Screen.recorded(mut self, purpose Purpose, file str, seconds float, check ClipCheck?, error str)
+pub fn Screen.recorded(
+    mut self,
+    purpose Purpose,
+    file str,
+    seconds float,
+    check ClipCheck?,
+    err_ str,
+)
     self.level = 0.0
     match purpose
         MicCheck =>
             self.checking = false
-            self.check_error = error
+            self.check_error = err_
             self.mic_check = check
         Take =>
             self.recording = false
             self.tracker.stop()
-            self.rec_error = error
-            if error != ""
+            self.rec_error = err_
+            if err_ != ""
                 return
             # a tap of the button by mistake: drop clips under half a second
             if seconds < 0.5
@@ -487,9 +518,15 @@ pub fn Screen.recorded(mut self, purpose Purpose, file str, seconds float, check
 fn Screen.grade_take(mut self, file str, check ClipCheck)
     mut base := self.baseline()
     # the first clean normal-voice take of the day sets today's reference
-    if base == none and check.problems().is_empty() and self.script.is_normal_voice(self.prompt) and self.today != ""
+    if base == none
+        and check.problems().is_empty()
+        and self.script.is_normal_voice(self.prompt)
+        and self.today != ""
         b := Baseline(voice_db: check.voice_db, noise_db: check.noise_db, day: self.today)
-        self.effects.push(Effect.WriteText(path: path.join(self.voice_dir(), "baseline.json"), text: b.json()))
+        self.effects.push(Effect.WriteText(
+            path: path.join(self.voice_dir(), "baseline.json"),
+            text: b.json(),
+        ))
     g := self.script.grade(self.prompt, check, self.tracker.samples, self.range, base)
     self.grade = g
     if g.passed()
@@ -554,7 +591,11 @@ fn Screen.train(mut self)
         return
     self.stop_playing()
     self.message = ""
-    self.run(JobKind.Train, ["voice", "train", self.voice_dir(), "--steps", "{self.train_steps}"], true)
+    self.run(
+        JobKind.Train,
+        ["voice", "train", self.voice_dir(), "--steps", "{self.train_steps}"],
+        true,
+    )
 
 fn Screen.run(mut self, kind JobKind, args List[str], heavy bool)
     self.job = Job(kind: kind)
@@ -587,8 +628,23 @@ fn Screen.previews_dir(self) str
     path.join(self.voice_dir(), "previews")
 
 fn Screen.convert_args(self, take str, out_dir str, name str, model str, preview bool) List[str]
-    mut a := ["voice", "convert", take, "--voice", self.voice_dir(), "--out-dir", out_dir, "--name", name,
-        "--shift", self.shift_arg(), "--steps", "{self.steps}", "--model", model]
+    mut a := [
+        "voice",
+        "convert",
+        take,
+        "--voice",
+        self.voice_dir(),
+        "--out-dir",
+        out_dir,
+        "--name",
+        name,
+        "--shift",
+        self.shift_arg(),
+        "--steps",
+        "{self.steps}",
+        "--model",
+        model,
+    ]
     if preview
         a.push("--preview")
     a
@@ -601,9 +657,16 @@ fn Screen.convert(mut self, preview bool)
     self.stop_playing()
     self.message = ""
     out_dir := if preview then self.previews_dir() else folder
-    name := if preview then "preview" else free_name("{path.stem(take)} + {folder_name(self.voice_name)}", folder)
+    name := if preview then "preview" else free_name(
+        "{path.stem(take)} + {folder_name(self.voice_name)}",
+        folder,
+    )
     model := if self.use_trained then "trained" else "base"
-    self.run(JobKind.Convert(preview, name), self.convert_args(take, out_dir, name, model, preview), true)
+    self.run(
+        JobKind.Convert(preview, name),
+        self.convert_args(take, out_dir, name, model, preview),
+        true,
+    )
 
 ## The same busiest ~20 s sung twice, untrained then trained, to hear what
 ## training changed.
@@ -615,7 +678,11 @@ fn Screen.compare(mut self)
     self.message = ""
     self.compare_base = ""
     self.compare_trained = ""
-    self.run(JobKind.CompareBefore, self.convert_args(take, self.previews_dir(), "before", "base", true), true)
+    self.run(
+        JobKind.CompareBefore,
+        self.convert_args(take, self.previews_dir(), "before", "base", true),
+        true,
+    )
 
 ## How a job is going.
 pub fn Screen.job_progress(mut self, overall float, message str)
@@ -626,34 +693,38 @@ pub fn Screen.job_progress(mut self, overall float, message str)
 
 ## A job ended: `result` is the engine's JSON result, `file` the file it made,
 ## `error` and `error_kind` why it failed ("cancelled" when stopped).
-pub fn Screen.job_done(mut self, result Json, file str, error str, error_kind str)
+pub fn Screen.job_done(mut self, result Json, file str, err_ str, error_kind str)
     mut j := self.job else return
     j.running = false
-    j.error = error
+    j.error = err_
     j.error_kind = error_kind
     self.job = j
     match j.kind
         Prepare =>
-            if error == ""
+            if err_ == ""
                 self.info = result
                 self.ready = fs.exists(self.ref_path())
                 self.message = "Voice ready. Press “Hear what it will copy” to check it."
         Train =>
             self.load_info()
-            if error == ""
+            if err_ == ""
                 self.message = "Your voice is trained. Try it on a song (step 4)."
         CompareBefore =>
-            if error == "" and file != ""
+            if err_ == "" and file != ""
                 self.compare_base = file
                 self.message = "Before is ready. Making the after…"
                 take := self.active_take()
-                self.run(JobKind.CompareAfter, self.convert_args(take, self.previews_dir(), "after", "trained", true), true)
+                self.run(
+                    JobKind.CompareAfter,
+                    self.convert_args(take, self.previews_dir(), "after", "trained", true),
+                    true,
+                )
         CompareAfter =>
-            if error == "" and file != ""
+            if err_ == "" and file != ""
                 self.compare_trained = file
                 self.message = "Both ready: play Before, then After."
         Convert(preview, name) =>
-            if error != "" or file == ""
+            if err_ != "" or file == ""
                 return
             sh := result.num("shift") else 0.0
             moved := if sh < 0.0
@@ -668,8 +739,8 @@ pub fn Screen.job_done(mut self, result Json, file str, error str, error_kind st
                 extra.push("{b.to_int()} of your breaths added")
             w := [(x.as_str() else "") for x in (result.arr("watchdog") else [])]
             if not w.is_empty()
-                extra.push("Watchdog: " + w.join("; "))
-            tail := if extra.is_empty() then "" else "\n" + extra.join(". ") + "."
+                extra.push("Watchdog: {w.join("; ")}")
+            tail := if extra.is_empty() then "" else "\n{extra.join(". ")}."
             if preview
                 self.preview = file
                 self.message = "Test ready{moved}. Playing it now.{tail}"
@@ -682,7 +753,7 @@ pub fn Screen.job_done(mut self, result Json, file str, error str, error_kind st
 pub fn free_name(name str, folder str) str
     have := fs.list_dir(folder) else []
     stems := fs.list_dir(path.join(folder, ".stems")) else []
-    taken := |n str| stems.contains(n) or have.any(|f| f.starts_with(n + "."))
+    taken := |n str| stems.contains(n) or have.any(|f| f.starts_with("{n}."))
     if not taken(name)
         return name
     mut k := 2
@@ -697,7 +768,11 @@ pub fn takes_of(songs List[(str, str)]) List[SongTake]
     for title0, dir in songs
         title := if title0.trim() == "" then "Untitled" else title0
         files := fs.list_dir(dir) else []
-        audio := [f for f in files if (f.ends_with(".mp3") or f.ends_with(".wav")) and not f.ends_with(".voice.wav")]
+        audio := [
+            f
+            for f in files if (f.ends_with(".mp3") or f.ends_with(".wav"))
+                and not f.ends_with(".voice.wav")
+        ]
         mut stems := List[str]()
         for f in audio
             s := path.stem(f)
@@ -706,7 +781,10 @@ pub fn takes_of(songs List[(str, str)]) List[SongTake]
         stems.sort()
         stems.reverse()
         for s in stems
-            pick := if audio.contains("{s}.mp3") then "{s}.mp3" else [f for f in audio if path.stem(f) == s][0]
+            pick := if audio.contains("{s}.mp3") then "{s}.mp3" else [
+                f
+                for f in audio if path.stem(f) == s
+            ][0]
             out.push(SongTake(label: "{title}: {s}", path: path.join(dir, pick)))
     out
 

@@ -24,13 +24,13 @@ pub fn script_for(s song.Song?) Script
     Script()
 
 fn Script.lyric_prompts(self) List[str]
-    [ "Say it in rhythm, like you'd rap it:\n{l}" for l in self.lyrics.take(40) ]
+    ["Say it in rhythm, like you'd rap it:\n{l}" for l in self.lyrics.take(40)]
 
 ## Optional, but a sung sample beats a spoken one. Pitch doesn't matter: the
 ## copier keeps the AI's melody and only learns how the voice holds notes.
 fn Script.sing_prompts(self) List[str]
     src := if self.lyrics.is_empty() then SING_FALLBACK else self.lyrics.take(12)
-    [ "Sing it, any tune, off-key is totally fine (the AI keeps its own melody):\n{l}" for l in src ]
+    ["Sing it, any tune, off-key is totally fine (the AI keeps its own melody):\n{l}" for l in src]
 
 ## Every line, in order.
 pub fn Script.prompts(self) List[str]
@@ -115,7 +115,7 @@ pub fn Script.kind(self, i int) Kind
 pub fn Script.zone(self, i int) Zone
     match self.kind(i)
         Hold(z) => z
-        _ => Any
+        Plain | Slide | Sing => Any
 
 ## How a take went: audio problems, and for held notes, slides and singing,
 ## whether it did what the line asked.
@@ -136,7 +136,14 @@ pub fn Grade.passed(self) bool
 
 ## Grades a take of line `i`: `check` is its sound, `heard` what the pitch
 ## tracker heard, `range` the voice's range if found, `base` today's baseline.
-pub fn Script.grade(self, i int, check ClipCheck, heard List[Heard], range Range?, base Baseline?) Grade
+pub fn Script.grade(
+    self,
+    i int,
+    check ClipCheck,
+    heard List[Heard],
+    range Range?,
+    base Baseline?,
+) Grade
     mut g := Grade(audio_ok: check.problems().is_empty(), problems: check.problems())
     if g.audio_ok and self.is_normal_voice(i)
         if b := base
@@ -253,12 +260,27 @@ fn good_check() ClipCheck
 
 @test fn slides_and_singing()
     s := Script()
-    slide := s.grade(2 + 30 + 1, good_check(), [Heard(note: 50.0 + i.to_float() * 0.5, seconds: 0.1) for i in 0..10], none, none)
+    slide := s.grade(
+        2 + 30 + 1,
+        good_check(),
+        [Heard(note: 50.0 + i.to_float() * 0.5, seconds: 0.1) for i in 0..10],
+        none,
+        none,
+    )
     assert(slide.problems[0].starts_with("Slide wider: that covered 4 notes, aim for 7"))
     n := s.prompts().len()
     spoken := s.grade(n - 2, good_check(), [Heard(note: none, seconds: 1.0)], none, none)
-    assert_eq(spoken.problems, ["That sounded spoken. Sing it: stretch the words into notes (any tune)."])
-    sung := s.grade(n - 2, good_check(), [Heard(note: 70.0, seconds: 0.5) for _ in 0..4], Range(low: 48.0, high: 60.0), none)
+    assert_eq(
+        spoken.problems,
+        ["That sounded spoken. Sing it: stretch the words into notes (any tune)."],
+    )
+    sung := s.grade(
+        n - 2,
+        good_check(),
+        [Heard(note: 70.0, seconds: 0.5) for _ in 0..4],
+        Range(low: 48.0, high: 60.0),
+        none,
+    )
     assert_eq(sung.tone, Tone.Yellow)
     assert_eq(sung.good, "Sung: 2.0 s of notes.")
 

@@ -25,6 +25,8 @@ pub struct Canvas
     pub hits List[Hit] = []
     ## The id under the pointer, for hover looks.
     pub hover str = ""
+    ## The height drawn, in points (the window's height).
+    pub height float = 0.0
 
 ## The id of the topmost enabled region at a point, or "".
 pub fn Canvas.at(self, x float, y float) str
@@ -56,10 +58,37 @@ pub fn Canvas.text(mut self, x float, y float, t str, size float, fg int, weight
 pub fn Canvas.fill(mut self, x float, y float, w float, h float, color int)
     self.ops.push(app.Op.Fill(x: x, y: y, w: w, h: h, color: color))
 
-pub fn Canvas.round(mut self, x float, y float, w float, h float, r float, color int, alpha float = 1.0)
-    self.ops.push(app.Op.Round(x: x, y: y, w: w, h: h, r: r, color: color, alpha: alpha, stroke: 0.0))
+pub fn Canvas.round(
+    mut self,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    color int,
+    alpha float = 1.0,
+)
+    self.ops.push(app.Op.Round(
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        r: r,
+        color: color,
+        alpha: alpha,
+        stroke: 0.0,
+    ))
 
-pub fn Canvas.outline(mut self, x float, y float, w float, h float, r float, color int, alpha float = 1.0)
+pub fn Canvas.outline(
+    mut self,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    color int,
+    alpha float = 1.0,
+)
     self.ops.push(app.Op.Round(
         x: x + 0.5,
         y: y + 0.5,
@@ -103,7 +132,16 @@ pub fn wrap(t str, w float, size float) List[str]
     out
 
 ## Wrapped text at `x`, `y` in width `w`; returns the height it took.
-pub fn Canvas.para(mut self, x float, y float, w float, t str, size float, fg int, weight int = 400) float
+pub fn Canvas.para(
+    mut self,
+    x float,
+    y float,
+    w float,
+    t str,
+    size float,
+    fg int,
+    weight int = 400,
+) float
     lh := line_height(size)
     mut yy := y
     for l in wrap(t, w, size)
@@ -183,10 +221,24 @@ pub fn Canvas.picker(mut self, id str, x float, y float, label str, value str, e
     bg := if self.p.dark then 0x5a5a5a else 0xffffff
     self.round(lx, y, w, 22.0, 6.0, bg)
     self.outline(lx, y, w, 22.0, 6.0, self.p.separator)
-    self.text(lx + 9.0, y + 3.0, value, theme.BODY, if enabled then self.p.text else self.p.tertiary)
+    self.text(
+        lx + 9.0,
+        y + 3.0,
+        value,
+        theme.BODY,
+        if enabled then self.p.text else self.p.tertiary,
+    )
     self.round(lx + w - 20.0, y + 3.0, 16.0, 16.0, 4.0, theme.ACCENT)
-    self.line([lx + w - 16.0, y + 9.0, lx + w - 12.0, y + 6.0, lx + w - 8.0, y + 9.0], 0xffffff, 1.3)
-    self.line([lx + w - 16.0, y + 13.0, lx + w - 12.0, y + 16.0, lx + w - 8.0, y + 13.0], 0xffffff, 1.3)
+    self.line(
+        [lx + w - 16.0, y + 9.0, lx + w - 12.0, y + 6.0, lx + w - 8.0, y + 9.0],
+        0xffffff,
+        1.3,
+    )
+    self.line(
+        [lx + w - 16.0, y + 13.0, lx + w - 12.0, y + 16.0, lx + w - 8.0, y + 13.0],
+        0xffffff,
+        1.3,
+    )
     if enabled
         self.hit(id, x, y, lx + w - x, 22.0)
     lx + w - x
@@ -245,10 +297,18 @@ pub fn Canvas.icon(mut self, i Icon, x float, y float, s float, c int)
     m := s / 2.0
     match i
         None => return
-        Check => self.line([x + 1.5, y + s * 0.52, x + s * 0.4, y + s * 0.8, x + s - 1.5, y + s * 0.22], c, 1.8)
+        Check => self.line(
+            [x + 1.5, y + s * 0.52, x + s * 0.4, y + s * 0.8, x + s - 1.5, y + s * 0.22],
+            c,
+            1.8,
+        )
         CheckCircle =>
             self.round(x, y, s, s, m, c)
-            self.line([x + s * 0.28, y + s * 0.52, x + s * 0.44, y + s * 0.68, x + s * 0.74, y + s * 0.34], 0xffffff, 1.6)
+            self.line(
+                [x + s * 0.28, y + s * 0.52, x + s * 0.44, y + s * 0.68, x + s * 0.74, y + s * 0.34],
+                0xffffff,
+                1.6,
+            )
         Warning =>
             self.poly([x + m, y + 0.5, x + s - 0.5, y + s - 1.0, x + 0.5, y + s - 1.0], c)
             self.line([x + m, y + s * 0.38, x + m, y + s * 0.62], 0xffffff, 1.6)
@@ -257,8 +317,16 @@ pub fn Canvas.icon(mut self, i Icon, x float, y float, s float, c int)
             self.outline(x, y, s, s, m, c)
             self.line([x + m, y + s * 0.45, x + m, y + s * 0.75], c, 1.4)
             self.round(x + m - 0.8, y + s * 0.25, 1.6, 1.6, 0.8, c)
-        ChevronLeft => self.line([x + s * 0.62, y + 2.0, x + s * 0.35, y + m, x + s * 0.62, y + s - 2.0], c, 1.6)
-        ChevronRight => self.line([x + s * 0.38, y + 2.0, x + s * 0.65, y + m, x + s * 0.38, y + s - 2.0], c, 1.6)
+        ChevronLeft => self.line(
+            [x + s * 0.62, y + 2.0, x + s * 0.35, y + m, x + s * 0.62, y + s - 2.0],
+            c,
+            1.6,
+        )
+        ChevronRight => self.line(
+            [x + s * 0.38, y + 2.0, x + s * 0.65, y + m, x + s * 0.38, y + s - 2.0],
+            c,
+            1.6,
+        )
         Play => self.poly([x + s * 0.22, y + 1.5, x + s - 1.5, y + m, x + s * 0.22, y + s - 1.5], c)
         Stop => self.round(x + 2.0, y + 2.0, s - 4.0, s - 4.0, 2.0, c)
         Record =>
@@ -266,18 +334,64 @@ pub fn Canvas.icon(mut self, i Icon, x float, y float, s float, c int)
             self.round(x + s * 0.27, y + s * 0.27, s * 0.46, s * 0.46, s * 0.23, c)
         Mic =>
             self.round(x + s * 0.32, y + 1.0, s * 0.36, s * 0.58, s * 0.18, c)
-            self.line([x + s * 0.18, y + s * 0.45, x + s * 0.2, y + s * 0.62, x + m, y + s * 0.8, x + s * 0.8, y + s * 0.62, x + s * 0.82, y + s * 0.45], c, 1.3)
+            self.line(
+                [
+                    x + s * 0.18,
+                    y + s * 0.45,
+                    x + s * 0.2,
+                    y + s * 0.62,
+                    x + m,
+                    y + s * 0.8,
+                    x + s * 0.8,
+                    y + s * 0.62,
+                    x + s * 0.82,
+                    y + s * 0.45,
+                ],
+                c,
+                1.3,
+            )
             self.line([x + m, y + s * 0.8, x + m, y + s - 1.0], c, 1.3)
         Note =>
             self.round(x + 1.0, y + s * 0.62, s * 0.42, s * 0.34, s * 0.17, c)
-            self.line([x + s * 0.4, y + s * 0.78, x + s * 0.4, y + 1.0, x + s - 1.5, y + s * 0.18], c, 1.6)
+            self.line(
+                [x + s * 0.4, y + s * 0.78, x + s * 0.4, y + 1.0, x + s - 1.5, y + s * 0.18],
+                c,
+                1.6,
+            )
         Undo =>
-            self.line([x + s * 0.3, y + s * 0.2, x + 1.5, y + s * 0.45, x + s * 0.3, y + s * 0.7], c, 1.5)
-            self.line([x + 2.0, y + s * 0.45, x + s * 0.7, y + s * 0.45, x + s - 1.5, y + s * 0.65, x + s * 0.7, y + s - 1.5], c, 1.5)
+            self.line(
+                [x + s * 0.3, y + s * 0.2, x + 1.5, y + s * 0.45, x + s * 0.3, y + s * 0.7],
+                c,
+                1.5,
+            )
+            self.line(
+                [
+                    x + 2.0,
+                    y + s * 0.45,
+                    x + s * 0.7,
+                    y + s * 0.45,
+                    x + s - 1.5,
+                    y + s * 0.65,
+                    x + s * 0.7,
+                    y + s - 1.5,
+                ],
+                c,
+                1.5,
+            )
         Dot => self.round(x + m - 3.0, y + m - 3.0, 6.0, 6.0, 3.0, c)
 
 ## An icon and wrapped text, as SwiftUI's `Label`; returns the height.
-pub fn Canvas.label(mut self, x float, y float, w float, icon Icon, t str, size float, fg int, icon_color int) float
+pub fn Canvas.label(
+    mut self,
+    x float,
+    y float,
+    w float,
+    icon Icon,
+    t str,
+    size float,
+    fg int,
+    icon_color int,
+) float
     self.icon(icon, x, y + (line_height(size) - size) / 2.0, size, icon_color)
     self.para(x + size + 6.0, y, w - size - 6.0, t, size, fg)
 
