@@ -1,0 +1,443 @@
+# The sheets the steps open over the window: Export & release and Add sound from
+# a take on the beat step, the sound and vocal-effect editors from the Edit
+# step's Layers panel, and the render queue from the toolbar. Each is lane 11's
+# (or lane 7's) view on its own canvas; the window centres it, passes it the
+# events while it is open and carries out what it asks. Ported from the Swift
+# app's `.sheet(...)` blocks in BeatView.swift and EditView.swift
+# (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+
+use std.app
+use std.fs
+use std.path
+use std.proc
+use std.time
+use std.kit
+use song
+use beat
+use edit
+use engine
+use export
+use sounds
+use fxedit
+use layers
+use profiles
+use settings
+use lyrics
+
+## Which sheet is open.
+pub enum SheetKind
+    NoSheet
+    Export
+    Sound
+    Fx
+    Queue
+
+## The sheet's engine calls still to make, in order, for `then` (the sound sheet's `Steps`).
+pub struct Steps
+    pub then str
+    pub calls List[List[str]]
+
+fn sheet_id(k SheetKind) str
+    match k
+        NoSheet => ""
+        Export => "export"
+        Sound => "sound"
+        Fx => "fx"
+        Queue => "queue"
+
+## The open sheet's size.
+fn Main.sheet_size(self) (float, float)
+    match self.sheet
+        NoSheet => (0.0, 0.0)
+        Export => (self.ex.w, self.ex.h)
+        Sound => (self.sd.w, self.sd.h)
+        Fx => (self.fx.w, self.fx.h)
+        Queue => (self.sh.w, self.sh.h)
+
+## The open sheet's top-left corner: centred, the queue over the whole window.
+pub fn Main.sheet_origin(self) (float, float)
+    w, h := self.sheet_size()
+    if self.sheet == SheetKind.Queue
+        return (0.0, 0.0)
+    ((self.sh.w - w) / 2.0, ((self.sh.h - h) / 2.0).max(0.0))
+
+fn Main.sheet_feed(mut self, ev app.Event)
+    ox, oy := self.sheet_origin()
+    mut e := ev
+    if ev.kind != app.EventKind.Popup and ev.kind != app.EventKind.Picked and ev.kind != app.EventKind.PickError
+        e.id = sheet_id(self.sheet)
+    e.x = ev.x - ox
+    e.y = ev.y - oy
+    match self.sheet
+        NoSheet => return
+        Export => self.ex.update(e)
+        Sound => self.sd.update(e)
+        Fx => self.fx.update(e)
+        Queue => self.qb.update(e)
+    self.sheet_actions()
+
+## Tells a newly opened sheet its size and that it is showing.
+fn Main.sheet_opened(mut self, kind SheetKind, w float, h float)
+    self.sheet = kind
+    mut r := app.event(app.EventKind.Resize)
+    r.id = sheet_id(kind)
+    r.dx = w
+    r.dy = h.min(self.sh.h - 40.0)
+    r.sans_line = self.sh.ui.sans_line
+    self.sheet_feed(r)
+
+fn Main.close_sheet(mut self)
+    self.sheet = SheetKind.NoSheet
+    self.steps = none
+
+fn Main.sheet_ops(self) List[app.Op]
+    mut out := List[app.Op]()
+    n := match self.sheet
+        NoSheet => return out
+        Export => self.ex.view()
+        Sound => self.sd.view()
+        Fx => self.fx.view()
+        Queue => self.qb.view()
+    ox, oy := self.sheet_origin()
+    w, h := self.sheet_size()
+    if self.sheet != SheetKind.Queue
+        out.push(app.Op.Shade(x: 0.0, y: 0.0, w: self.sh.w, h: self.sh.h, color: 0, alpha: 0.3))
+        out.push(app.Op.ClipRound(x: ox, y: oy, w: w, h: h, tl: 10.0, tr: 10.0, br: 10.0, bl: 10.0))
+    for op in node_ops(n)
+        out.push(lyrics.shift(op, ox, oy))
+    if self.sheet != SheetKind.Queue
+        out.push(app.Op.Unclip)
+    out
+
+fn Main.sheet_popup(self) app.Popup?
+    p := match self.sheet
+        NoSheet => none
+        Export => self.ex.popup()
+        Sound => self.sd.popup()
+        Fx => self.fx.popup()
+        Queue => self.qb.popup()
+    mut q := p else return none
+    ox, oy := self.sheet_origin()
+    q.x = q.x + ox
+    q.y = q.y + oy
+    q
+
+fn Main.sheet_measures(self) List[app.Measure]
+    match self.sheet
+        NoSheet => []
+        Export => self.ex.measures()
+        Sound => self.sd.measures()
+        Fx => self.fx.measures()
+        Queue => self.qb.measures()
+
+fn Main.sheet_measured(mut self, runs List[app.Measure], widths List[float])
+    match self.sheet
+        NoSheet => return
+        Export => self.ex.measured(runs, widths)
+        Sound => self.sd.measured(runs, widths)
+        Fx => self.fx.measured(runs, widths)
+        Queue => self.qb.measured(runs, widths)
+
+# ---- Opening -----------------------------------------------------------------------
+
+fn Main.export_prefs_file(self) str
+    path.join(self.sh.lib.app_data(), "Export.json")
+
+fn Main.export_prefs(self) export.Prefs
+    text := fs.read_text(self.export_prefs_file()) else return export.Prefs()
+    j := parse_json(text) else return export.Prefs()
+    export.prefs_from_json(j)
+
+fn Main.save_export_prefs(mut self)
+    fs.make_dir(self.sh.lib.app_data()) else return
+    fs.write_atomic(self.export_prefs_file(), self.ex.sheet.prefs.to_json().pretty(2)) else
+        self.sh.lib.last_error = "Couldn't save the export settings."
+
+## Export & release on a take.
+pub fn Main.open_export(mut self, take str)
+    s := self.entry_song()
+    sh := export.open(take, s.title, self.song_path, self.style_for(s),
+        self.sh.lib.renders_folder(self.song_path), self.export_prefs())
+    mut v := export.view_of(sh, self.dark)
+    v.ui.widths = self.sh.ui.widths
+    self.ex = v
+    self.sheet_opened(SheetKind.Export, 640.0, 720.0)
+    self.ex.appear()
+    self.sheet_actions()
+
+fn plan_bpm(take str) float?
+    text := fs.read_text(plan_file(take)) else return none
+    j := parse_json(text) else return none
+    b := j.num("bpm") else return none
+    if b > 0.0 then b else none
+
+## Add sound on a take (a new take), or the Edit step's sound layer (`layer_mode`).
+pub fn Main.open_sound(mut self, take str, layer layers.SoundLayer?, layer_mode bool)
+    s := self.entry_song()
+    dur := if ps := self.peaks.get(take) then ps.len().to_float() * 0.02 else self.ed.screen.duration
+    start := if layer_mode then self.ed.screen.time else none
+    ed := sounds.open(dur, start, plan_bpm(take), layer)
+    mut v := sounds.view_of(ed, take, self.sh.lib.renders_folder(self.song_path), self.style_for(s), layer_mode,
+        self.dark)
+    v.ui.widths = self.sh.ui.widths
+    self.sd = v
+    self.sheet_opened(SheetKind.Sound, 680.0, 640.0)
+    self.sd.appear()
+    self.sheet_actions()
+
+## The Edit step's vocal effect layer.
+pub fn Main.open_fx(mut self, fx layers.VocalFX?)
+    sc := self.ed.screen
+    bpm := sc.bpm else 120.0
+    line := self.line_now()
+    ed := fxedit.open(sc.duration, bpm, sc.time, line, fx, sc.model.word_timing != none)
+    store := layers.PresetStore(root: self.sh.lib.app_data())
+    take := sc.model.take else ""
+    stems := path.join(path.dir(take), ".stems")
+    mut v := fxedit.view_of(ed, line, store, stems, self.dark)
+    v.ui.widths = self.sh.ui.widths
+    self.fx = v
+    self.sheet_opened(SheetKind.Fx, 560.0, 560.0)
+
+## The lyric line sung around the playhead, for the effect editor's "This line".
+fn Main.line_now(self) (float, float)?
+    t := self.ed.screen.model.word_timing else return none
+    now := self.ed.screen.time
+    mut found := none
+    for w in t.words
+        if w.start <= now + 0.01
+            found = w.line
+    line := found else return none
+    ws := t.words.filter(|w| w.line == line)
+    a := ws.first() else return none
+    b := ws.last() else return none
+    (a.start, b.end)
+
+## The render queue over the window (the toolbar's Queue button).
+pub fn Main.open_queue_sheet(mut self)
+    if self.pane == Pane.Beat
+        self.bt.open_queue()
+        self.sh.show_queue = false
+        return
+    mut b := beat.open(song.new_song(), "")
+    b.queue_only = true
+    b.ui.p = self.sh.ui.p
+    b.ui.widths = self.sh.ui.widths
+    b.now = time.now_ms()
+    b.queue = self.queue
+    b.open_queue()
+    self.qb = b
+    self.sh.show_queue = false
+    self.sheet_opened(SheetKind.Queue, self.sh.w, self.sh.h)
+
+## The sound profile picked on the beat step: its words go in front of the style.
+pub fn Main.pick_profile(mut self, name str)
+    store := profiles.store_for(self.sh.lib.folder())
+    profiles.pick(mut self.bt.file, store, if name == "None" or name == "" then none else name)
+    self.bt.profile = if name == "" then "None" else name
+    self.sync_song()
+
+pub fn Main.profile_names(self) List[str]
+    [p.name for p in profiles.store_for(self.sh.lib.folder()).all()]
+
+# ---- What the sheets ask for ---------------------------------------------------------
+
+## A job a sheet started: the streaming engine command and what it is for.
+pub fn Main.sheet_run(mut self, kind str, args List[str], heavy bool)
+    self.next_id += 1
+    mut j := engine.Job.new("sheet-{self.next_id}", engine.Mode.Final)
+    j.heavy = heavy
+    self.sheet_job = Mutex(j)
+    self.sheet_job_kind = kind
+    self.sheet_running = true
+    run := JobRun(job: self.sheet_job, args: args, cfg: self.eng.cfg)
+    if self.worker then self.edit_jobs.send(run) else self.queued_runs.push(run)
+
+## A quick call a sheet made; `kind` names it ("ask:prompt", "step", "preview").
+fn Main.sheet_call(mut self, kind str, args List[str], input str)
+    self.next_id += 1
+    self.sheet_calls.push((self.next_id, kind))
+    self.call(Quick(id: self.next_id, args: args, input: input, cfg: self.eng.cfg))
+
+## Carries out the open sheet's actions.
+pub fn Main.sheet_actions(mut self)
+    match self.sheet
+        NoSheet => return
+        Export =>
+            for a in self.ex.actions()
+                self.export_action(a)
+        Sound =>
+            for a in self.sd.actions()
+                self.sound_action(a)
+        Fx =>
+            for a in self.fx.actions()
+                self.fx_action(a)
+        Queue =>
+            for a in self.qb.actions()
+                self.queue_action(a)
+            if not self.qb.queue_shown()
+                self.close_sheet()
+
+fn Main.export_action(mut self, a export.Action)
+    match a
+        Done =>
+            self.save_export_prefs()
+            self.close_sheet()
+        PrefsChanged => self.save_export_prefs()
+        Reveal(p) => settings.reveal(p)
+        OpenFile(p) => settings.open_url(p)
+        Run(kind, _, args, heavy, _) => self.sheet_run(kind, args, heavy)
+        CancelJob =>
+            if self.sheet_running
+                self.eng.cancel(self.sheet_job)
+        Ask(kind, args) => self.sheet_call("ask:{kind}", args, "")
+        WriteMeta(file, meta) =>
+            fs.write_atomic(file, meta.pretty(2)) else
+                self.sh.lib.last_error = "Couldn't write {file}."
+
+fn Main.sound_action(mut self, a sounds.Action)
+    match a
+        Steps(then, calls) =>
+            self.steps = Steps(then: then, calls: calls)
+            self.next_step()
+        Blend(args) => self.sheet_run("blend", args, true)
+        CancelJob =>
+            if self.sheet_running
+                self.eng.cancel(self.sheet_job)
+        Play(p) => self.player.play(p)
+        StopPlayer => self.player.stop()
+        Saved(p) =>
+            self.close_sheet()
+            if self.pane == Pane.Beat
+                self.reload_takes()
+                self.player.play(p)
+        LayerDone(layer) =>
+            self.close_sheet()
+            if self.pane == Pane.Edit
+                self.ed.screen.layer_saved(layer)
+                self.edit_effects()
+        Close => self.close_sheet()
+
+## The sound sheet's next engine call, or its end.
+fn Main.next_step(mut self)
+    st := self.steps else return
+    if st.calls.is_empty()
+        self.steps = none
+        return
+    call := st.calls[0]
+    self.steps = Steps(then: st.then, calls: st.calls[1..])
+    self.sheet_call("step", call, "")
+
+fn Main.fx_action(mut self, a fxedit.Action)
+    match a
+        Preview(fx) =>
+            mut sc := self.ed.screen
+            sc.model.stack.vocal_fx = sc.model.stack.vocal_fx.filter(|f| f.id != fx.id)
+            sc.model.stack.vocal_fx.push(fx)
+            self.sheet_call("preview", ["compose", "-", "--out", "-"], sc.spec())
+        Play(p, from) => self.player.play(p, from: from)
+        StopPlayer => self.player.stop()
+        Harmonize(fx, _) =>
+            # the Edit step runs it and shows its progress under the mix controls
+            self.close_sheet()
+            self.ed.screen.harmonize(fx)
+            self.edit_effects()
+        Done(fx) =>
+            self.close_sheet()
+            self.ed.screen.effect_saved(fx)
+            self.edit_effects()
+        PresetPicked(list) =>
+            self.close_sheet()
+            for fx in list
+                self.ed.screen.effect_saved(fx)
+            self.edit_effects()
+        Close => self.close_sheet()
+
+fn Main.queue_action(mut self, a beat.Action)
+    match a
+        QueueChanged =>
+            self.queue = self.qb.queue
+            self.save_queue()
+            self.run_queue()
+        QueueStop =>
+            self.queue = self.qb.queue
+            self.queue.stop()
+            if self.rendering and self.render_queue_id != ""
+                self.eng.cancel(self.render)
+            self.save_queue()
+        QueueSkip =>
+            if self.rendering and self.render_queue_id != ""
+                self.eng.cancel(self.render)
+        ShowInFinder(p) => settings.reveal(p)
+        _ => return
+
+## A quick call that was a sheet's; false when it wasn't.
+pub fn Main.sheet_answered(mut self, id int, ok bool, body str) bool
+    found := self.sheet_calls.find(|c| c.0 == id) else return false
+    self.sheet_calls = self.sheet_calls.filter(|c| c.0 != id)
+    kind := found.1
+    j := parse_json(body) else Json.Null
+    match self.sheet
+        Export =>
+            if kind.starts_with("ask:") and ok
+                self.ex.answered(kind.slice(4, kind.len()), j)
+        Sound =>
+            st := self.steps else Steps(then: "", calls: [])
+            if not ok
+                self.steps = none
+                self.sd.steps_failed(st.then, body)
+            elif st.calls.is_empty()
+                self.steps = none
+                self.sd.steps_done(st.then, j)
+            else
+                self.next_step()
+        Fx =>
+            if ok
+                f := done_file(j)
+                if f != "" then self.fx.preview_ready(f) else self.fx.preview_failed("The mix didn't come out.")
+            else
+                self.fx.preview_failed(body)
+        NoSheet | Queue => return true
+    self.sheet_actions()
+    true
+
+fn done_file(j Json) str
+    for k in ["wav", "mp3", "file", "out"]
+        if p := j.str(k)
+            return p
+    ""
+
+## The sheet's job changed ("engine-job").
+pub fn Main.sheet_job_changed(mut self)
+    if not self.sheet_running
+        return
+    j := self.sheet_job.get()
+    if not j.is_running
+        self.sheet_running = false
+    match self.sheet
+        Export =>
+            self.ex.job_update(j)
+            if not j.is_running and j.error_text == none
+                self.ex.finished(self.sheet_job_kind, j.result)
+        Sound =>
+            self.sd.job_update(j)
+            if not j.is_running
+                if f := j.finished_file
+                    self.sd.blend_done(f)
+        Fx => self.fx.job_update(j)
+        NoSheet | Queue => return
+    self.sheet_actions()
+
+# ---- Keeping the Mac awake ------------------------------------------------------------
+
+## While the queue runs the Mac doesn't sleep (the Swift app's `beginActivity`): `caffeinate -i`
+## runs beside it, and stops with it. Elsewhere nothing is done.
+pub fn Main.keep_awake(mut self)
+    want := self.queue.wants_awake()
+    if want and self.awake_pid == 0
+        if fs.exists("/usr/bin/caffeinate")
+            # -w: it also ends if the app quits
+            self.awake_pid = proc.start_detached("/usr/bin/caffeinate", ["-i", "-w", "{proc.pid()}"], proc.options()) else return
+    elif not want and self.awake_pid > 0
+        _ := proc.terminate(self.awake_pid)
+        self.awake_pid = 0

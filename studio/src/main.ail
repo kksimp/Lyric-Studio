@@ -1,6 +1,6 @@
 ## Lyric Studio, written in AIL. While the port is in progress, each lane's
 ## screen opens on its own in a window, on demo states for look checks.
-##   studio --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles|history]   the app: one window, sidebar, every screen
+##   studio --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles|history|queue|export|sound]   the app: one window, sidebar, every screen
 ##   studio FILE.lyric                              a song's summary
 ##   studio --gallery [--light]                     the widget kit, for comparing with the Swift app
 ##   studio --kit-b [--light] [sheet|alert]         lists, menus, sheets and alerts (widget kit B)
@@ -149,7 +149,17 @@ fn window(demo str, step str, area str)
         s.area = shell.Area.Profiles
     elif area == "history"
         s.show_history = true
+    elif area == "queue"
+        s.show_queue = true
     mut a := mainwin.new_main(s)
+    if area == "queue"
+        a.open_queue_sheet()
+    elif (area == "export" or area == "sound") and a.pane == mainwin.Pane.Lyrics
+        # on the song's newest take (for look checks)
+        a.sh.step = shell.Step.Beat
+        a.sync_nav()
+        if t := a.bt.takes.first()
+            if area == "export" then a.open_export(t.path) else a.open_sound(t.path, none, false)
     host := app.host_path() else err
         io.eprint("studio: no window ({err.kind}: {err.message})")
         io.exit(1)

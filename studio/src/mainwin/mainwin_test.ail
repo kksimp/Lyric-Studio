@@ -11,6 +11,10 @@ use edit
 use std.fs
 use std.path
 use std.time
+use profiles
+use fxedit
+use engine
+use std.proc
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -243,3 +247,62 @@ fn meta_key(k str) app.Event
     bars := bars_of(ps)
     assert_eq(bars.len(), 200)
     assert_eq(bars.max() else 0.0, 1.0)
+
+# ---- The sheets ----------------------------------------------------------------
+
+@needs(fs) @test fn export_and_add_sound_open_over_the_window()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := m.bt.takes[0].path
+    m.beat_action(beat.Action.Export(take))
+    assert_eq(m.sheet, SheetKind.Export)
+    assert(shows(m, "Export"))
+    # clicks go to the sheet, not the screen below
+    before := m.pane
+    click_at(mut m, 5.0, 5.0)
+    assert_eq(m.pane, before)
+    m.close_sheet()
+    m.beat_action(beat.Action.AddSound(take))
+    assert_eq(m.sheet, SheetKind.Sound)
+    # its first engine call (the beat grid) went out
+    assert(m.sent.any(|q| q.args.first() == "beatgrid"))
+
+@needs(fs) @test fn the_toolbar_queue_button_opens_the_queue_anywhere()
+    mut m := demo_main("library")
+    m.sh.press("tool:queue", 0.0, 0.0)
+    m.to_shell(app.event(app.EventKind.Start))
+    assert_eq(m.sheet, SheetKind.Queue)
+    assert(m.qb.queue_shown())
+
+@needs(fs) @test fn picking_a_sound_profile_marks_the_song()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    m.pick_profile("Rap mix")
+    e := m.sh.lib.song_at(m.song_path) else unreachable("song")
+    assert_eq(profiles.profile_name(e.file), "Rap mix")
+    m.pick_profile("None")
+    e2 := m.sh.lib.song_at(m.song_path) else unreachable("song")
+    assert(profiles.profile_name(e2.file) == none)
+
+@needs(fs) @test fn the_effect_editor_hands_its_layer_to_the_edit_step()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen.effects.push(edit.Effect.EditEffect(fx: none))
+    m.edit_effects()
+    assert_eq(m.sheet, SheetKind.Fx)
+    fx := m.fx.ed.fx
+    m.fx_action(fxedit.Action.Done(fx))
+    assert_eq(m.sheet, SheetKind.NoSheet)
+    assert(m.ed.screen.model.stack.vocal_fx.any(|f| f.id == fx.id))
+
+@needs(fs, proc) @test fn a_quick_call_sends_its_input_on_stdin()
+    # a stand-in engine whose Python echoes its standard input
+    root := path.join(fs.temp_dir(), "fake-engine-{time.now_ms()}")
+    py := path.join(root, ".venv-llm/bin/python")
+    fs.make_dir(path.dir(py))?
+    fs.write_text(py, "#!/bin/sh\ncat\n")?
+    fs.write_text(path.join(root, "engine.py"), "")?
+    _ := proc.run("chmod", ["+x", py], none, 5000)?
+    e := engine.Engine.new(engine.Config(folder: root, python_only: true))
+    j := e.quick_input(["chat"], "\{\"reply\": \"hi\"}\n") else unreachable("the call failed")
+    assert_eq(j.text("reply", ""), "hi")

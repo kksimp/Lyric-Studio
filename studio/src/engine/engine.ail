@@ -197,12 +197,14 @@ pub fn Engine.quick(self, args List[str]) Json ! EngineError
 ## `quick` with `input` as the command's standard input.
 pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
     l := cfg.launch(args)
-    mut opts := l.opts
-    opts.input = input
-    c := proc.start_with(l.cmd, l.args, opts) else err
+    # start_with takes no `input` (std.proc.14): the text goes down the child's stdin
+    c := proc.start_with(l.cmd, l.args, l.opts) else err
         return EngineError(message: cfg.cant_start(args, "{err}"), kind: "missing")
     pid := c.pid
     remember(pid)
+    if text := input
+        c.stdin.send(text)
+    c.stdin.close()
     mut tail := Tail()
     mut last := ""
     while true

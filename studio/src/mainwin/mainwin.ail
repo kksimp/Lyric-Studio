@@ -29,6 +29,10 @@ use editstep
 use voice
 use profiles
 use taste
+use export
+use sounds
+use fxedit
+use layers
 use engine
 use playback
 use history
@@ -90,6 +94,20 @@ pub struct Main
     pub peaks Map[str, List[float]] = {}
     peaks_asked Set[str] = Set[str]()
     pub peak_files Channel[str]
+    ## The sheet over the window and its views (lane 11's export, sound and effect editors,
+    ## the render queue), the job and calls it started.
+    pub sheet SheetKind = SheetKind.NoSheet
+    pub ex export.View
+    pub sd sounds.View
+    pub fx fxedit.View
+    pub qb beat.Beat
+    pub sheet_job Mutex[engine.Job]
+    pub sheet_job_kind str = ""
+    pub sheet_running bool = false
+    pub sheet_calls List[(int, str)] = []
+    pub steps Steps? = none
+    ## `caffeinate` while the queue runs (0 when none).
+    pub awake_pid int = 0
     ## Settings, a window of its own (`serve_settings`).
     pub settings_asks Channel[str]
     settings_open bool = false
@@ -119,6 +137,12 @@ pub fn new_main(sh shell.Shell) Main
         queue: beat.load("", 0),
         settings_asks: Channel[str](1),
         edit_jobs: Channel[JobRun](4),
+        ex: export.view_of(export.open("", "", "", "", "/nonexistent/Renders", export.Prefs()), true),
+        sd: sounds.view_of(sounds.open(0.0, none, none, none), "", "/nonexistent/Renders", "", false, true),
+        fx: fxedit.view_of(fxedit.open(0.0, 120.0, 0.0, none, none, false), none,
+            layers.PresetStore(root: "/nonexistent/presets"), "/nonexistent/stems", true),
+        qb: beat.open(blank, ""),
+        sheet_job: Mutex(engine.Job.new("", engine.Mode.Draft)),
         peak_files: Channel[str](64),
         lyr: lyrics.window(lyrics.screen(blank)),
         bt: beat.open(blank, ""),
@@ -193,6 +217,8 @@ fn Main.open_beat(mut self)
     b.engine_folder = self.sh.engine
     b.now = time.now_ms()
     b.queue = self.queue
+    b.profile_names = self.profile_names()
+    b.profile = profiles.profile_name(b.file) else "None"
     self.bt = b
     self.reload_takes()
     self.show_render()
@@ -368,6 +394,8 @@ fn Main.feed(mut self, ev app.Event)
 
 fn Main.to_shell(mut self, ev app.Event)
     self.sh.update(ev)
+    if self.sh.show_queue
+        self.open_queue_sheet()
     self.sync_nav()
 
 ## Shortcuts the window keeps for itself: ⌘N and ⌘1 to ⌘3.
@@ -432,6 +460,16 @@ fn Main.pointer(mut self, ev app.Event)
                 return
             Down | Up | Move | Scroll | KeyUp | Paste => return
             _ => self.ask = self.ask
+    if self.sheet != SheetKind.NoSheet
+        match ev.kind
+            Down | Click | Up | Move | Leave | Scroll | Key | KeyUp | Paste | Compose | Picked | PickError =>
+                self.sheet_feed(ev)
+                return
+            Popup =>
+                if self.sheet_popup() != none
+                    self.sheet_feed(ev)
+                    return
+            _ => self.sheet = self.sheet
     if self.hist_open
         match ev.kind
             Down | Click | Up | Move | Leave | Scroll | Key | KeyUp =>
@@ -451,6 +489,9 @@ fn Main.pointer(mut self, ev app.Event)
                 if ev.id == "tick"
                     self.fire_timers()
                     self.run_queue()
+                    self.keep_awake()
+                    if self.sh.show_queue
+                        self.open_queue_sheet()
                     if self.pane == Pane.Beat
                         mut t := ev
                         t.text = "{time.now_ms()}"
@@ -466,6 +507,7 @@ fn Main.pointer(mut self, ev app.Event)
                 if ev.id == "engine-job"
                     self.render_changed()
                     self.edit_changed()
+                    self.sheet_job_changed()
                 elif ev.id == "player"
                     self.show_player()
                     if self.pane == Pane.Beat
@@ -535,6 +577,7 @@ pub fn Main.ops(self) List[app.Op]
         for op in self.hist.cv.ops
             out.push(lyrics.shift(op, ox, oy))
         out.push(app.Op.Unclip)
+    out.extend(self.sheet_ops())
     if c := self.ask_canvas()
         out.extend(c.ops)
     out
@@ -576,6 +619,7 @@ impl app.App for Main
         mut out := self.sh.measures()
         if c := self.ask_canvas()
             out.extend(self.sh.ui.measures(c))
+        out.extend(self.sheet_measures())
         if self.hist_open
             out.extend(self.hist.ui.measures(self.hist.cv))
         match self.pane
@@ -589,6 +633,7 @@ impl app.App for Main
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.sh.measured(runs, widths)
+        self.sheet_measured(runs, widths)
         if self.hist_open
             self.hist.ui.measured(runs, widths)
             self.hist.cv = self.hist.render()
@@ -601,11 +646,15 @@ impl app.App for Main
             Profiles => self.pr.measured(runs, widths)
 
     fn popup(self) app.Popup?
+        if p := self.sheet_popup()
+            return p
         if p := self.sh.popup()
             return p
         self.pane_popup()
 
     fn pick(self) app.Picker?
+        if self.sheet == SheetKind.Export
+            return self.ex.pick()
         if self.pane == Pane.Profiles
             return self.pr.pick()
         none

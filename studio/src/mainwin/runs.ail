@@ -155,6 +155,8 @@ pub fn Main.answered(mut self, text str)
         _ => lyrics.Outcome.Failed(body)
     if self.edit_answered(id, parts[1] == "ok", body)
         return
+    if self.sheet_answered(id, parts[1] == "ok", body)
+        return
     run := self.lyric_runs.find(|r| r.id == id) else return
     self.lyric_runs = self.lyric_runs.filter(|r| r.id != id)
     if self.pane == Pane.Lyrics and run.song_path == self.song_path
@@ -389,7 +391,9 @@ fn Main.beat_action(mut self, a beat.Action)
         QueueSkip =>
             if self.rendering and self.render_queue_id != ""
                 self.eng.cancel(self.render)
-        AddSound(_) | Export(_) | PickProfile => self.beat_pending.push(a)
+        AddSound(p) => self.open_sound(p, none, false)
+        Export(p) => self.open_export(p)
+        PickProfile => self.pick_profile(self.bt.picked_profile)
     self.show_player()
 
 # ---- Settings --------------------------------------------------------------------
