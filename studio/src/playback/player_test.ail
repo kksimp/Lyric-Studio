@@ -50,7 +50,7 @@ use std.audio
     assert_eq(paused.heard_time(), 10.0)
     assert_eq(paused.playing(), none)
 
-@test @needs(fs) fn stretch_keeps_length_in_song_time()
+@needs(fs) @test fn stretch_keeps_length_in_song_time()
     dir := test.temp_dir()
     p := path.join(dir, "t.wav")
     fs.write_bytes(p, audio.encode_wav(audio.tone(220.0, 1000, 8000, 0.5)))?
@@ -81,7 +81,7 @@ fn wait_until(p Player, ms int, ok fn(State) bool) bool
 ## Plays a 1 s take on the silent device (its clock runs in real time): play,
 ## pause, seek, speed, and the end. Needs the audio host (run.sh builds it and
 ## sets AIL_AUDIO_HOST).
-@test @needs(fs) @needs(proc) fn plays_pauses_seeks_and_ends()
+@needs(fs) @needs(proc) @test fn plays_pauses_seeks_and_ends()
     if env.get("AIL_AUDIO_HOST") == none
         print("skipped: no audio host (run through ./run.sh test)")
         return
@@ -116,7 +116,7 @@ fn wait_until(p Player, ms int, ok fn(State) bool) bool
     p.quit()
     g.wait_all()?
 
-@test @needs(fs) @needs(proc) fn a_missing_take_says_why()
+@needs(fs) @needs(proc) @test fn a_missing_take_says_why()
     if env.get("AIL_AUDIO_HOST") == none
         return
     dir := test.temp_dir()
@@ -126,5 +126,39 @@ fn wait_until(p Player, ms int, ok fn(State) bool) bool
     p.play(path.join(dir, "gone.wav"))
     assert(wait_until(p, 3000, |s| s.problem != none))
     assert(not p.now().is_playing)
+    p.quit()
+    g.wait_all()?
+
+## Headphones pulled out mid-take: the host drops what was queued and counts a
+## route change (std.audio.14). The player writes again from where its clock
+## was, so the clock runs on smoothly (no stall, no jump) to the take's end.
+@needs(fs) @needs(proc) @test fn a_headphone_change_carries_on()
+    if env.get("AIL_AUDIO_HOST") == none
+        return
+    dir := test.temp_dir()
+    take := path.join(dir, "Draft 1.wav")
+    fs.write_bytes(take, audio.encode_wav(audio.tone(330.0, 1000, 8000, 0.4)))?
+    p := Player.new(path.join(dir, "cache"))
+    g := TaskGroup()
+    g.add(spawn serve(p, Host("src/playback/testdata/route_host.py"), none))
+    p.play(take)
+    mut last := 0.0
+    mut went_back := false
+    mut jumped := false
+    start := time.mono_ns()
+    while time.since_ms(start) < 4000
+        s := p.now()
+        if s.current_time < last - 0.05
+            went_back = true
+        if s.current_time > last + 0.1
+            jumped = true
+        last = s.current_time
+        if s.url != none and not s.is_playing and s.current_time >= 1.0
+            break
+        time.sleep_ms(5)
+    assert(not went_back)
+    assert(not jumped)
+    assert_eq(p.now().current_time, 1.0)
+    assert(p.now().problem == none)
     p.quit()
     g.wait_all()?

@@ -38,7 +38,8 @@ audio_host() {
         Linux) host="$root/tools/audio-host/linux/build/ail-audio-host"; script="$root/tools/audio-host/linux/run.sh" ;;
         *) return 0 ;;
     esac
-    if [ ! -x "$host" ]; then
+    # Rebuilt when the pin moves: checking out a new AIL leaves its sources newer.
+    if [ ! -x "$host" ] || [ -n "$(find "$(dirname "$script")" -type f -newer "$host" -not -path '*/build/*' | head -1)" ]; then
         "$script" >&2 || { echo "run.sh: the audio host didn't build; playback is off" >&2; return 0; }
     fi
     [ -x "$host" ] && export AIL_AUDIO_HOST="$host"
