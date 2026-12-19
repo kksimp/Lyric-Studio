@@ -86,10 +86,12 @@ json.dump({"take": take, "stems": {"vocals": os.path.join(stems, "vocals.wav")},
 H = os.path.join(work, "harmony.wav")
 CASES = {
     "sounds": {"take": take, "sounds": [
-        {"kind": "kick", "at": 3.0, "gain": -3},
+        {"kind": "kick", "at": 3.0, "gain": -9},
         {"kind": "riser", "at": 8.0, "span": 2.0, "fade_in": 0.5, "fade_out": 0.3},
-        {"kind": "hihat", "rhythm": "offbeat", "at": 4.0, "bpm": 120, "bars": 2, "pitch": 9000},
-        {"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8}]},
+        {"kind": "hihat", "rhythm": "offbeat", "at": 4.0, "bpm": 120, "bars": 2, "pitch": 9000, "gain": -9},
+        {"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8, "gain": -15}]},
+    # hot enough for the limiter, which differs on purpose (no release ripple, the first 5 ms limited)
+    "hot": {"take": take, "sounds": [{"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8, "gain": 3}]},
     "vocal": {"take": take, "timing": timing, "vocal_fx": [
         {"kind": "reverb", "ranges": [[3.2, 3.6], [5.6, 6.0]]},
         {"kind": "echo", "start": 6.0, "end": 8.0, "note": "1/8"},
@@ -129,6 +131,8 @@ def norm(events):
     return out
 
 
+KEEP = os.environ.get("E2E_KEEP")
+LOUD = {"hot", "vocal", "v1"}
 failed = 0
 only = os.environ.get("E2E_ONLY", "").split(",")
 for name, spec in list(CASES.items()) + [("bake", "bake")]:
@@ -136,6 +140,7 @@ for name, spec in list(CASES.items()) + [("bake", "bake")]:
         continue
     takes = {}
     evs = {}
+    secs = {}
     for side in ("py", "ail"):
         d = os.path.join(work, f"{name}-{side}")
         os.makedirs(d)
@@ -152,16 +157,33 @@ for name, spec in list(CASES.items()) + [("bake", "bake")]:
             out = os.path.join(d, "out.wav")
             args = ["compose", spec_path, "--out", out]
         cmd = [sys.executable, os.path.join(eng, "engine.py")] + args if side == "py" else [studio, "engine"] + args
+        t0 = time.time()
         rc, ev, err = run(cmd, d)
+        secs[side] = time.time() - t0
+        if os.environ.get("E2E_ERR") and side == "ail":
+            print(err)
         if rc != 0:
             print(f"{name} ({side}) failed: {ev[-1:] or err[-600:]}")
         evs[side] = norm(ev)
         takes[side] = pcm(out) if os.path.exists(out) else (np.zeros(0, int), 0)
+    if KEEP:
+        for side in ("py", "ail"):
+            if len(takes[side][0]):
+                np.save(os.path.join(KEEP, f"{name}-{side}.npy"), takes[side][0])
     (a, ra), (b, rb) = takes["py"], takes["ail"]
     diff = int(np.abs(a - b).max()) if len(a) == len(b) and len(a) else -1
-    ok = evs["py"] == evs["ail"] and ra == rb and 0 <= diff <= 1
+    if name in LOUD:
+        # noise-built effects and the limiter differ on purpose: compare loudness, and AIL must not clip
+        db = 20 * np.log10(np.sqrt(np.mean(b.astype(float) ** 2)) / np.sqrt(np.mean(a.astype(float) ** 2))) if diff >= 0 else 99.0
+        ok = evs["py"] == evs["ail"] and ra == rb and abs(db) <= 0.5 and np.abs(b).max() < 32767
+        how = f"loudness {db:+.2f} dB, peaks {np.abs(a).max()} / {np.abs(b).max()}"
+    else:
+        # the engine writes every 16-bit pass times 32767 (moving loud samples a step each time), AIL times 32768
+        ok = evs["py"] == evs["ail"] and ra == rb and 0 <= diff <= 4
+        how = f"max sample difference {diff}"
     failed += not ok
-    print(f"{name}: {'match' if ok else 'DIFFERENT'} (max sample difference {diff}, {len(a) // 2} frames)")
+    print(f"{name}: {'match' if ok else 'DIFFERENT'} ({how}, {len(a) // 2} frames; "
+          f"Python {secs['py']:.2f} s, AIL {secs['ail']:.2f} s)")
     if evs["py"] != evs["ail"]:
         print("  python:", evs["py"])
         print("  ail:   ", evs["ail"])

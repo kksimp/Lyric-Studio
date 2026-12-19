@@ -11,7 +11,8 @@
 # What runs where: word edits (words.wordedit_event), vocal effects (vocalfx), song effects
 # (songfx), the layer mix (mixing) and the beat grid run here. The sound synthesizer
 # (sounds.render) still runs the Python engine's sounds.py until the sound toolkit is ported;
-# the vocal splitter is Demucs (words.Engine.separate) and the blend is ace-synth.
+# the vocal splitter is Demucs (words.Engine.separate) and the blend is ace-synth
+# (fxcmd.blend_window, shared with `engine blend`).
 use std.fs
 use std.path
 use std.proc
@@ -26,9 +27,8 @@ use vocalfx
 use songfx
 use blend
 use words
+use fxcmd
 
-## The rate every mix is built at.
-MIX_SR := 48000
 
 ## A changed stretch of the song, in seconds. fx: an audio effect, which already sounds
 ## natural, so bake doesn't AI-blend it.
@@ -79,11 +79,13 @@ fn wav_rate(p str) int
     got := dsp.read_wav(b) else return 0
     got.1
 
-## base + gain * layer placed at offset_s, written to out (common._mix_add).
-fn mix_file(base_path str, layer str, offset_s float, gain_db float, out str, work str) ! Fail
-    base, sr := read_take(base_path)?
-    lay, _ := read_take(to_sr(layer, sr, work)?)?
-    write_take(out, mixing.mix_add(base, lay, offset_s, gain_db, sr), sr)?
+## The rate every mix is built at.
+MIX_SR := 48000
+
+## mix + gain * the layer file placed at offset_s (common._mix_add).
+fn mix_in(mix dsp.Audio, layer str, offset_s float, gain_db float, work str) dsp.Audio ! Fail
+    lay := read_take(to_sr(layer, MIX_SR, work)?)?.0
+    mixing.mix_add(mix, lay, offset_s, gain_db, MIX_SR)
 
 fn move_file(src str, dst str) ! Fail
     fs.rename(src, dst) else
@@ -137,33 +139,38 @@ SOUND_SCRIPT := r"""
     import json, sys
     sys.path.insert(0, sys.argv[1])
     import numpy as np, sounds
-    snd = json.load(open(sys.argv[2]))["sounds"][int(sys.argv[3])]
-    params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
-    if snd["kind"] not in ("bassdrop", "808"):
-        params.pop("drop", None)
-    rhythm = snd.get("rhythm", "one")
-    if rhythm != "one":
-        params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0),
-                      phase_beats=snd.get("phase_beats", 0.0))
-    audio = sounds.render(snd["kind"], rhythm, **params)
-    span, fade_in, fade_out = snd.get("span"), snd.get("fade_in") or 0, snd.get("fade_out") or 0
-    if span:
-        audio = audio[: int(span * sounds.SR)]
-    if fade_in > 0:
-        k_ = min(len(audio), int(fade_in * sounds.SR))
-        audio[:k_] *= np.linspace(0, 1, k_)[:, None]
-    if fade_out > 0:
-        k_ = min(len(audio), int(fade_out * sounds.SR))
-        audio[len(audio) - k_:] *= np.linspace(1, 0, k_)[:, None] ** 1.5
-    sounds.write_wav(sys.argv[4], audio)
+
+    def make(snd, out):
+        params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
+        if snd["kind"] not in ("bassdrop", "808"):
+            params.pop("drop", None)
+        rhythm = snd.get("rhythm", "one")
+        if rhythm != "one":
+            params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0),
+                          phase_beats=snd.get("phase_beats", 0.0))
+        audio = sounds.render(snd["kind"], rhythm, **params)
+        span, fade_in, fade_out = snd.get("span"), snd.get("fade_in") or 0, snd.get("fade_out") or 0
+        if span:
+            audio = audio[: int(span * sounds.SR)]
+        if fade_in > 0:
+            k_ = min(len(audio), int(fade_in * sounds.SR))
+            audio[:k_] *= np.linspace(0, 1, k_)[:, None]
+        if fade_out > 0:
+            k_ = min(len(audio), int(fade_out * sounds.SR))
+            audio[len(audio) - k_:] *= np.linspace(1, 0, k_)[:, None] ** 1.5
+        sounds.write_wav(out, audio)
+
+    for k, snd in enumerate(json.load(open(sys.argv[2]))["sounds"]):
+        make(snd, f"{sys.argv[3]}/sound{k}.wav")
     """
 
-fn render_sound(spec_path str, k int, out str) ! Fail
-    r := proc.run(common.python(), ["-c", SOUND_SCRIPT, common.engine_dir(), spec_path, "{k}", out]) else err
+## Renders every sound layer of the spec into work/sound{K}.wav, in one Python run.
+fn render_sounds(spec_path str, work str) ! Fail
+    r := proc.run(common.python(), ["-c", SOUND_SCRIPT, common.engine_dir(), spec_path, work]) else err
         return Fail(msg: "{err}")
     if r.status != 0
         lines := r.err.trim().lines()
-        return Fail(msg: if lines.is_empty() then "the sound didn't render" else lines[lines.len() - 1])
+        return Fail(msg: if lines.is_empty() then "the sounds didn't render" else lines[lines.len() - 1])
 
 ## Offset (s) of the beat grid in a mono 16-bit take: the phase whose beats line up best
 ## with the drum hits (onset strength), searched over one beat (sounds.beat_phase).
@@ -303,10 +310,12 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     take := spec.str("take") else return Fail(msg: "the layers file names no take")
     work := new_dir(temp_root(), "compose-")?
     defer render.remove_tree(work)
-    mut cur := path.join(work, "base.wav")
-    common.ff(["-i", take, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", cur])?
+    base := path.join(work, "base.wav")
+    common.ff(["-i", take, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", base])?
+    # the mix stays in memory from here (the engine wrote a 16-bit file after every layer)
+    mut mix := read_take(base)?.0
     mut regions := List[Region]()
-    # the vocal as it sounds in `cur` (warped if words were edited)
+    # the vocal as it sounds in the mix (warped if words were edited)
     mut vocal_stem := ""
     timing_path := spec.str("timing") else ""
     if timing_path != "" and fs.exists(timing_path)
@@ -328,9 +337,9 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
         res := Json.Obj(evt)
         if (res.str("event") else "") != "done"
             return Fail(msg: res.str("message") else "word edit failed")
-        cur2 := path.join(work, "base2.wav")
-        common.ff(["-i", edited, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", cur2])?
-        cur = cur2
+        base2 := path.join(work, "base2.wav")
+        common.ff(["-i", edited, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", base2])?
+        mix = read_take(base2)?.0
         vocal_stem = warped
         rs := list_of(res, "regions")
         if rs.is_empty()
@@ -359,10 +368,8 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
             p := fx.str("path") else ""
             if p == "" or not fs.exists(p)
                 continue
-            nxt := path.join(work, "stem{k}.wav")
             offset := num_or(fx, "offset", 0.0)
-            mix_file(cur, p, offset, num_or(fx, "amount", -6.0), nxt, work)?
-            cur = nxt
+            mix = mix_in(mix, p, offset, num_or(fx, "amount", -6.0), work)?
             spots := list_of(fx, "ranges")
             if spots.is_empty()
                 regions.push(Region(start: offset, end: offset + duration(p) + 0.3, fx: true))
@@ -389,22 +396,19 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
         if have_wet
             wet_path := path.join(work, "vocal_fx.wav")
             write_take(wet_path, wet, vsr)?
-            nxt := path.join(work, "fx_mix.wav")
-            mix_file(cur, wet_path, 0.0, 0.0, nxt, work)?    # resampled to the mix rate inside
-            cur = nxt
+            mix = mix_in(mix, wet_path, 0.0, 0.0, work)?    # resampled to the mix rate inside
 
     # 3. sound layers
     sounds_list := list_of(spec, "sounds")
+    if not sounds_list.is_empty()
+        render_sounds(spec_path, work)?
     for k in 0..sounds_list.len()
         snd := sounds_list[k]
         sw := path.join(work, "sound{k}.wav")
-        render_sound(spec_path, k, sw)?
         length := duration(sw)
         rhythm := snd.str("rhythm") else "one"
         start := blend.layer_start(num_or(snd, "at", 0.0), length, (snd.str("kind") else "") == "riser" and rhythm == "one")
-        nxt := path.join(work, "mix{k}.wav")
-        mix_file(cur, sw, start, num_or(snd, "gain", 0.0), nxt, work)?
-        cur = nxt
+        mix = mix_in(mix, sw, start, num_or(snd, "gain", 0.0), work)?
         regions.push(Region(start: start, end: start + length, fx: false))
 
     # 4. song effects (beat drop-outs, filter build-ups, tape stops, fades) on the finished mix
@@ -412,8 +416,8 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     if not song_list.is_empty()
         if vocal_stem == ""
             vocal_stem = split_vocals(spec, take)?
-        mix, msr := read_take(cur)?
-        voc0, _ := read_take(to_sr(vocal_stem, msr, work)?)?
+        msr := MIX_SR
+        voc0 := read_take(to_sr(vocal_stem, msr, work)?)?.0
         n := mix.frames().min(voc0.frames())
         mut voc := dsp.silence(2, mix.frames())
         for c in 0..2
@@ -421,9 +425,6 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
                 voc.ch[c][i] = voc0.ch[c][i]
         mixed := songfx.apply(mix, voc, msr, song_list) else err
             return Fail(msg: err)
-        nxt := path.join(work, "song_fx.wav")
-        write_take(nxt, mixed, msr)?
-        cur = nxt
         total := mix.frames().to_float() / msr.to_float()
         for f in song_list
             spots := list_of(f, "ranges")
@@ -431,7 +432,8 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
                 regions.push(Region(start: num_or(f, "start", 0.0), end: num_or(f, "end", total), fx: true))
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: r.at(1)?.as_num() else 0.0, fx: true))
-    move_file(cur, out_wav)?
+        mix = mixed
+    write_take(out_wav, mix, MIX_SR)?
     regions
 
 ## Joins spots closer than `gap` seconds, in order (compose._merge_regions).
@@ -470,82 +472,6 @@ pub struct BakeArgs
     pub out str
     pub limit_gb float
 
-struct Blended
-    ok bool
-    message str
-    window (float, float)
-    peak int
-
-fn blend_fail(message str, peak int) Blended
-    Blended(ok: false, message: message, window: (0.0, 0.0), peak: peak)
-
-## Re-renders [start - pad, end + pad] of `layered` with the AI and splices it back into a
-## copy written to out_wav (blend._blend_window).
-fn blend_window(layered0 str, start float, end float, strength str, plan_path str, style str, describe str, out_wav str,
-        seed int, limit_gb float, quality str, progress fn(float, str)) Blended
-    parent := path.dir(out_wav)
-    work := new_dir(if parent == "" then "." else parent, "blend-") else err
-        return blend_fail("{err.msg}", 0)
-    # a 48 kHz copy, so every cut below lands on the same sample grid
-    sr := MIX_SR
-    layered := path.join(work, "source.wav")
-    common.ff(["-i", layered0, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", layered]) else err
-        return blend_fail(err.msg, 0)
-    total_n := (duration(layered) * sr.to_float()).round().to_int()
-    win_n := blend.window(start, end, total_n, sr) else err
-        render.remove_tree(work)
-        return blend_fail(err, 0)
-    w0, w1 := win_n.secs(sr)
-    log := path.join(work, "engine.log")
-    fs.write_text(log, "") else err
-        return blend_fail("{err}", 0)
-    win := path.join(work, "window.wav")
-    progress(0.02, "Cutting out the section")
-    common.ff(["-i", layered, "-af", "atrim=start_sample={win_n.w0}:end_sample={win_n.w1}", "-c:a", "pcm_s16le", win]) else err
-        return blend_fail(err.msg, 0)
-    plan := if plan_path != "" then (read_json_file(plan_path) else Json.Obj([])) else Json.Obj([])
-    q := blend.quality(quality) else return blend_fail("unknown blend quality {quality}", 0)
-    st, _ := render.clean_caption(style)
-    de, _ := render.clean_caption(describe)
-    req := blend.request(q, strength, w1 - w0, st, de, plan, seed) else err
-        return blend_fail(err, 0)
-    req_path := path.join(work, "request.json")
-    fs.write_text(req_path, req.pretty(1)) else err
-        return blend_fail("{err}", 0)
-    limit := (limit_gb * 1073741824.0).to_int()
-    mut peak := 0
-    mut killed := false
-    mut rc := 0
-    for vae in [common.VAE_ARGS, common.LIGHT_VAE_ARGS]
-        if killed
-            progress(0.3, "Out of memory: blending again in smaller pieces")
-        mut args := [path.join(common.bin_dir(), "ace-synth"), "--models", common.models_dir(), "--src-audio", win, "--ref-audio", win, "--request", req_path]
-        args.extend(vae)
-        lines := Channel[str](4096)
-        t := spawn common.run_guarded(args[0], args[1..], Map[str, str](), none, limit, log, lines)
-        for line in lines
-            if p := blend.progress_for(line)
-                f, m := p
-                progress(f, m)
-        run := t.wait() else return blend_fail("The AI blend's runner stopped.", peak)
-        peak = peak.max(run.peak)
-        killed = run.killed_for_memory
-        rc = run.status
-        if not killed
-            break
-    blended := path.join(work, "request0.wav")
-    if killed
-        return blend_fail("The AI blend ran out of memory, even in smaller pieces. Close other apps and try again.", peak)
-    if rc != 0 or not fs.exists(blended)
-        return blend_fail("The AI blend stopped before it finished (exit {rc}). Its log: {log}", peak)
-    # splice at exact samples, so everything outside the window stays bit-identical
-    progress(0.95, "Stitching it back in")
-    filt, mid := blend.splice_filter(win_n, total_n, sr)
-    common.ff(["-i", layered, "-i", blended, "-filter_complex", filt.join(";"), "-map", mid, "-c:a", "pcm_s16le", out_wav]) else err
-        return blend_fail(err.msg, peak)
-    render.remove_tree(work)
-    Blended(ok: true, message: "", window: (render.round_to(w0, 2), render.round_to(w1, 2)), peak: peak)
-
 fn bake_progress(frac float, message str)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.num(frac)),
         py.kv("overall", py.num(frac)), py.kv("message", py.str_(message))])
@@ -578,10 +504,9 @@ pub fn bake_cmd(a BakeArgs) int
         span := 1.0 / count.max(1).to_float()
         nxt := path.join(work, "baked{n}.wav")
         prog := |f float, m str| bake_progress(render.round_to(0.03 + 0.95 * (base + span * f), 3), "{m} (spot {n + 1} of {count})")
-        b := blend_window(cur, s, e, a.strength, plan_path, a.style, describe, nxt, 5, a.limit_gb, a.quality, prog)
+        b := fxcmd.blend_window(cur, s, e, a.strength, plan_path, a.style, describe, nxt, 5, a.limit_gb, a.quality, prog) else err
+            return error_event(err.msg)
         peak = peak.max(b.peak)
-        if not b.ok
-            return error_event(b.message)
         cur = nxt
     out_wav := path.join(a.out, "{a.name}.wav")
     move_file(cur, out_wav) else err
