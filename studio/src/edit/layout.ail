@@ -1,0 +1,352 @@
+# The Edit step's pure layout logic: which lyric lines belong to which section,
+# where the sung position is, the ruler's section bands, the karaoke line's
+# focus, arrow-key word stepping and the timeline's geometry. No drawing, so it
+# is easy to test. Ported from the Swift app's EditPieces.swift (EditLayout),
+# TimelinePieces.swift (KaraokeLine.focus), EditShortcuts.swift (WordStepper)
+# and EditView+Timeline.swift (claude/project-thread-iqdd3z @ 8461078,
+# 2026-12-19).
+#
+# A word's time span is a `(start, end)` pair in seconds, the same values as
+# lane 9's WordEdits spans, so this file needs nothing from it.
+
+use song
+
+## One lyric line of the take.
+pub struct Line
+    ## Index into the take's lyric lines (a timing word's `line`).
+    pub id int
+    pub text str
+    ## Indices into the take's words, in order.
+    pub words List[int]
+
+## Lyric lines under one `[Section]` tag.
+pub struct Group
+    pub id int
+    ## From a [Tag]; none for lines before the first tag.
+    pub name str?
+    ## "Chorus 2" when the name repeats, else "Chorus".
+    pub label str
+    pub lines List[Line]
+
+## A coloured band on the ruler: one section, from its first word to its last.
+pub struct Band
+    pub label str
+    pub name str
+    pub start float
+    pub end float
+
+## The sung position: the last word that has started, and its line.
+pub struct Position
+    pub word int
+    pub line int
+
+struct RawGroup
+    name str?
+    lines List[str]
+
+## Lyric lines grouped under their `[Section]` tags. `word_lines[i]` is the line of
+## word `i`. `fallback_lines` (the timing's own copy of the lines) fills in when the
+## song's text is shorter.
+pub fn groups(lyrics str, fallback_lines List[str], word_lines List[int]) List[Group]
+    mut by_line := Map[int, List[int]]()
+    for i, l in word_lines.enumerate()
+        by_line.push(l, i)
+
+    mut raw := List[RawGroup]()
+    mut started := false
+    for row in lyrics.split("\n")
+        t := row.trim()
+        if t == ""
+            continue
+        if song.is_tag(t)
+            raw.push(RawGroup(name: t.slice(1, t.len() - 1), lines: []))
+            started = true
+            continue
+        if not started
+            raw.push(RawGroup(name: none, lines: []))
+            started = true
+        raw[raw.len() - 1].lines.push(t)
+    raw = raw.filter(|r| not r.lines.is_empty())
+
+    mut total := 0
+    for r in raw
+        total += r.lines.len()
+    most := (word_lines.max() else -1) + 1
+    needed := total.max(fallback_lines.len()).max(most)
+    if needed > total
+        # the lyrics text is shorter than the take's lines: keep the rest at the end
+        mut extra := List[str]()
+        for n in total..needed
+            extra.push(if n < fallback_lines.len() then fallback_lines[n] else "")
+        if raw.is_empty()
+            raw.push(RawGroup(name: none, lines: extra))
+        else
+            raw[raw.len() - 1].lines.extend(extra)
+
+    mut count := Map[str, int]()
+    for r in raw
+        if n := r.name
+            count[n] += 1
+    mut seen := Map[str, int]()
+    mut next := 0
+    mut out := List[Group]()
+    for gi, r in raw.enumerate()
+        mut lines := List[Line]()
+        for text in r.lines
+            lines.push(Line(id: next, text: text, words: by_line.get(next) else []))
+            next += 1
+        mut label := r.name else ""
+        if n := r.name
+            seen[n] += 1
+            if (count.get(n) else 0) > 1
+                label = "{n} {seen[n]}"
+        out.push(Group(id: gi, name: r.name, label: label, lines: lines))
+    out
+
+## The last word that has started at or before `time` (words are in sung order) and
+## its line. The one value the lyric sheet reacts to, so a tick redraws two rows.
+pub fn position(time float, starts List[float], word_lines List[int]) Position?
+    if starts.is_empty() or starts.len() != word_lines.len()
+        return none
+    i := last_started(time, starts) else return none
+    Position(word: i, line: word_lines[i])
+
+## The last index whose start is at or before `t` (binary search; `starts` sorted).
+pub fn last_started(t float, starts List[float]) int?
+    mut lo := 0
+    mut hi := starts.len() - 1
+    mut found := -1
+    while lo <= hi
+        mid := (lo + hi) / 2
+        if starts[mid] <= t
+            found = mid
+            lo = mid + 1
+        else
+            hi = mid - 1
+    if found < 0 then none else found
+
+## First and last time of a line from the word spans (none if it has no words).
+pub fn range_of(line Line, spans List[(float, float)]) (float, float)?
+    mut have := false
+    mut a := 0.0
+    mut b := 0.0
+    for w in line.words
+        if w < 0 or w >= spans.len()
+            continue
+        s, e := spans[w]
+        if not have
+            a = s
+            b = e
+            have = true
+        else
+            a = a.min(s)
+            b = b.max(e)
+    if not have
+        return none
+    (a, a.max(b))
+
+## Coloured bands on the ruler: one per named section, from its first word to its last.
+pub fn bands(gs List[Group], spans List[(float, float)]) List[Band]
+    mut out := List[Band]()
+    for g in gs
+        name := g.name else continue
+        mut have := false
+        mut a := 0.0
+        mut b := 0.0
+        for l in g.lines
+            r := range_of(l, spans) else continue
+            if not have
+                a = r.0
+                b = r.1
+                have = true
+            else
+                a = a.min(r.0)
+                b = b.max(r.1)
+        if have
+            out.push(Band(label: g.label, name: name, start: a, end: b))
+    out
+
+## The word a click on a line selects: its first shown word, else its first.
+pub fn first_word(line Line, shown Set[int]) int?
+    for w in line.words
+        if shown.contains(w)
+            return w
+    line.words.first()
+
+## The word being sung at `t`: the last one started, while `t` is inside it (or
+## within 0.25 s after it ends, up to the next word's start).
+pub fn current_word(t float, spans List[(float, float)]) int?
+    starts := [s.0 for s in spans]
+    i := last_started(t, starts) else return none
+    next := if i + 1 < spans.len() then spans[i + 1].0 else float.INF
+    end := spans[i].1
+    if t < end.max(next.min(end + 0.25)) then i else none
+
+## What the karaoke line shows: a line, and how far through the pause before it we
+## are (none = not in a pause).
+pub struct Focus
+    pub line int
+    pub pause float?
+
+## The karaoke line's focus. In a pause it is the *next* line, with the pause's
+## progress (0..1) for the three dots in front.
+pub fn focus(spans List[(float, float)], lines List[int], time float?, current int?, selected int?) Focus
+    if c := current
+        return Focus(line: lines[c], pause: none)
+    if t := time
+        if not spans.is_empty()
+            mut next := spans.len() - 1
+            for k, sp in spans.enumerate()
+                if sp.0 > t
+                    next = k
+                    break
+            prev_end := if next > 0 then spans[next - 1].1 else 0.0
+            gap := spans[next].0 - prev_end
+            # a short gap between words of the same line is not a pause: keep that line
+            if next > 0 and (lines[next] == lines[next - 1] or gap < 0.6) and t < spans[next].0
+                return Focus(line: lines[next - 1], pause: none)
+            p := if gap > 0.0 then ((t - prev_end) / gap).max(0.0).min(1.0) else 1.0
+            return Focus(line: lines[next], pause: if t < spans[next].0 then p else none)
+    if s := selected
+        return Focus(line: lines[s], pause: none)
+    Focus(line: lines.first() else 0, pause: none)
+
+## How lit pause dot `k` (0..2) is for a pause's progress: 0 dim .. 1 lit.
+pub fn pause_dot(progress float, k int) float
+    (progress * 3.0 - k.to_float()).max(0.0).min(1.0)
+
+## The word after (or before) `selected`, in sung order. With nothing selected it is
+## the first word after (or last word before) the playhead. None at either end.
+pub fn neighbor(starts List[float], selected int?, playhead float, forward bool) int?
+    order := [i for i in 0..starts.len()].sorted(by: |i| (starts[i], i))
+    if sel := selected
+        if pos := order.index_of(sel)
+            next := if forward then pos + 1 else pos - 1
+            if next < 0 or next >= order.len()
+                return none
+            return order[next]
+    if forward
+        return order.find(|i| starts[i] > playhead + 0.01)
+    mut out := List[int]()
+    for i in order
+        if starts[i] < playhead - 0.01
+            out.push(i)
+    out.last()
+
+## Where each lyric line starts on the timeline, for the small "L3" marks.
+pub struct LineMark
+    pub line int
+    pub x float
+
+pub fn line_starts(word_lines List[int], spans List[(float, float)], pps float) List[LineMark]
+    mut out := List[LineMark]()
+    mut last := -1
+    for i, l in word_lines.enumerate()
+        if l != last and i < spans.len()
+            out.push(LineMark(line: l, x: spans[i].0 * pps))
+            last = l
+    out
+
+## The scroll offset that keeps time `t` in the middle of a `view`-wide timeline
+## that is `width` wide in all.
+pub fn follow_x(t float, pps float, view float, width float) float
+    w := if view > 0.0 then view else 900.0
+    (t * pps - w / 2.0).max(0.0).min((width - w).max(0.0))
+
+## The ruler's tick spacing in seconds at a zoom of `pps` pixels per second.
+pub fn ruler_every(pps float) float
+    if pps > 200.0 then 1.0 elif pps > 80.0 then 5.0 else 10.0
+
+## The ruler's tick labels: (x, "m:ss") for every tick up to `duration`.
+pub fn ruler_ticks(duration float, pps float) List[(float, str)]
+    every := ruler_every(pps)
+    mut out := List[(float, str)]()
+    mut k := 0
+    while k.to_float() * every <= duration
+        t := k.to_float() * every
+        s := t.to_int()
+        out.push((t * pps, "{s / 60}:{s % 60:02}"))
+        k += 1
+    out
+
+## The waveform's bars: one per pixel at most. Each is (x, width, height 0..1).
+pub fn waveform_bars(peaks List[float], step float, pps float) List[(float, float, float)]
+    mut out := List[(float, float, float)]()
+    if peaks.is_empty()
+        return out
+    px := step * pps
+    stride := (1.0 / px.max(0.0001)).to_int().max(1)
+    mut k := 0
+    while k < peaks.len()
+        mut m := 0.0
+        for j in k..(k + stride).min(peaks.len())
+            m = m.max(peaks[j])
+        out.push((k.to_float() * px, (px * stride.to_float() - 0.5).max(1.0), m * 0.95))
+        k += stride
+    out
+
+# Text forms of times, matching the Swift app's String(format:).
+
+## "1:05.25" (EditView.fmt and WordBlock.stamp: "%d:%05.2f").
+pub fn stamp(t float) str
+    m := t.to_int() / 60
+    s := t - (m * 60).to_float()
+    "{m}:{s:05.2}"
+
+## "1:05.2" (EditView.time and LayersPanel.time: "%d:%04.1f").
+pub fn short_time(t float) str
+    m := t.to_int() / 60
+    s := t - (m * 60).to_float()
+    "{m}:{s:04.1}"
+
+## "1:05" (clockString).
+pub fn clock(t float) str
+    song.clock(t)
+
+## A word block's tooltip, as in the Swift app.
+pub fn word_tooltip(word str, start float, end float, skipped bool, extra bool, heard str?, changed bool) str
+    mut lines := ["“{word}”  {stamp(start)} – {stamp(end)}  ({end - start:.2} s)"]
+    if skipped
+        lines.push("In your lyrics, but the AI didn't sing it")
+    elif extra
+        lines.push("The AI sang this; it isn't in your lyrics")
+    elif h := heard
+        if h != ""
+            lines.push("Heard: “{h}”")
+    if changed
+        lines.push("You moved or stretched this word")
+    lines.join("\n")
+
+## Playback speed label: "1×", "0.75×".
+pub fn speed_label(r float) str
+    if r == r.round() then "{r.to_int()}×" else "{r}×"
+
+## `name`, or "name 2", "name 3"… so a new take never replaces an earlier one (or
+## inherits its layers, word timing or vocal split). `files` are the take folder's
+## file names, `stems` the names in its `.stems` folder.
+pub fn free_name(name str, files List[str], stems List[str]) str
+    if not name_taken(name, files, stems)
+        return name
+    mut k := 2
+    while name_taken("{name} {k}", files, stems)
+        k += 1
+    "{name} {k}"
+
+fn name_taken(n str, files List[str], stems List[str]) bool
+    if stems.contains(n)
+        return true
+    for f in files
+        if f.starts_with(n + ".")
+            return true
+    false
+
+## The take names to look for a `.plan.json` under, nearest first: "a + b + c",
+## "a + b", "a" (a saved or baked take keeps its source's plan), at most 8.
+pub fn plan_names(take_name str) List[str]
+    mut out := List[str]()
+    mut name := take_name
+    for _ in 0..8
+        out.push(name)
+        cut := name.rfind(" + ") else break
+        name = name.slice(0, cut)
+    out
