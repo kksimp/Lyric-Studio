@@ -132,9 +132,13 @@ fn window(demo str, step str, area str)
     jobs := Channel[str](4)
     inbox := app.new_inbox()
     stop := Mutex(0)
+    # The first start carries the Swift app's settings over (library/swiftprefs.ail).
+    prefs := library.load_or_import(shell.prefs_file(home))
+    # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
+    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
-        library.open_library(library.load_prefs(shell.prefs_file(home))),
-        env.get("LYRIC_STUDIO_ENGINE") else path.join(home, "Documents/Projects/music/engine"),
+        library.open_library(prefs),
+        eng_folder,
         home,
         jobs,
         true,
