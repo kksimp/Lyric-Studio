@@ -282,16 +282,18 @@ fn best_near(current float, past float, cands List[List[float]], at int, allowed
 pub fn stonemask(x List[float], fs int, times List[float], f0 List[float]) List[float]
     # one FFT plan per size, made before the frames run on all cores
     mut sizes := List[int]()
-    for v in f0
-        n := frame_fft(fs.to_float(), v)
-        if n > 0 and not sizes.contains(n)
-            sizes.push(n)
+    mut which := [-1 for _ in 0..f0.len()]
+    for i in 0..f0.len()
+        n := frame_fft(fs.to_float(), f0[i])
+        if n > 0
+            if not sizes.contains(n)
+                sizes.push(n)
+            which[i] = sizes.index_of(n) else 0
     plans := [dsp.plan(n) for n in sizes]
     mut out := [0.0 for _ in 0..f0.len()]
     par for i in 0..f0.len()
-        n := frame_fft(fs.to_float(), f0[i])
-        if n > 0
-            out[i] = refined(x, fs, times[i], f0[i], plans[(sizes.index_of(n) else 0)])
+        if which[i] >= 0
+            out[i] = refined(x, fs, times[i], f0[i], plans[which[i]])
     out
 
 # the frame's FFT size, 0 when StoneMask leaves the frame unvoiced
