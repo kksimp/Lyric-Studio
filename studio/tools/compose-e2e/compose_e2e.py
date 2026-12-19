@@ -85,11 +85,16 @@ json.dump({"take": take, "stems": {"vocals": os.path.join(stems, "vocals.wav")},
 
 H = os.path.join(work, "harmony.wav")
 CASES = {
+    # sounds without noise (punch 0: the click is noise) match the engine sample for sample
     "sounds": {"take": take, "sounds": [
-        {"kind": "kick", "at": 3.0, "gain": -9},
+        {"kind": "kick", "at": 3.0, "gain": -9, "punch": 0},
+        {"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8, "gain": -15, "punch": 0, "span": 0.6, "fade_out": 0.2}]},
+    # sounds built on noise, and patterns (humanized with random numbers): synth draws its own
+    # random streams, so these are compared by loudness
+    "noisy": {"take": take, "sounds": [
+        {"kind": "kick", "rhythm": "half", "at": 4.0, "bpm": 120, "bars": 2, "pitch": 60, "gain": -12, "span": 3.0, "fade_out": 0.5},
         {"kind": "riser", "at": 8.0, "span": 2.0, "fade_in": 0.5, "fade_out": 0.3},
-        {"kind": "hihat", "rhythm": "offbeat", "at": 4.0, "bpm": 120, "bars": 2, "pitch": 9000, "gain": -9},
-        {"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8, "gain": -15}]},
+        {"kind": "hihat", "rhythm": "offbeat", "at": 4.0, "bpm": 120, "bars": 2, "pitch": 9000, "gain": -9}]},
     # hot enough for the limiter, which differs on purpose (no release ripple, the first 5 ms limited)
     "hot": {"take": take, "sounds": [{"kind": "808", "at": 11.0, "drop": 3.0, "length": 0.8, "gain": 3}]},
     "vocal": {"take": take, "timing": timing, "vocal_fx": [
@@ -132,7 +137,7 @@ def norm(events):
 
 
 KEEP = os.environ.get("E2E_KEEP")
-LOUD = {"hot", "vocal", "v1"}
+LOUD = {"hot", "noisy", "vocal", "v1"}
 failed = 0
 only = os.environ.get("E2E_ONLY", "").split(",")
 for name, spec in list(CASES.items()) + [("bake", "bake")]:

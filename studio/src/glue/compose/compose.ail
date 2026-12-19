@@ -9,8 +9,7 @@
 #            "seconds", "peak_gb", "regions"}; {"event": "error", "message"} on failure
 #
 # What runs where: word edits (words.wordedit_event), vocal effects (vocalfx), song effects
-# (songfx), the layer mix (mixing) and the beat grid run here. The sound synthesizer
-# (sounds.render) still runs the Python engine's sounds.py until the sound toolkit is ported;
+# (songfx), the layer mix (mixing), the sounds and the beat grid (synth) run here;
 # the vocal splitter is Demucs (words.Engine.separate) and the blend is ace-synth
 # (fxcmd.blend_window, shared with `engine blend`).
 use std.fs
@@ -27,6 +26,7 @@ use vocalfx
 use songfx
 use blend
 use words
+use synth
 use fxcmd
 
 
@@ -133,84 +133,44 @@ fn read_json_file(p str) Json?
 
 # ---- the sounds and the beat grid --------------------------------------------------------
 
-# sounds.render, its optional span and fades, and sounds.write_wav, exactly as compose.py
-# does them, in the engine's Python (the synthesizer is not ported yet).
-SOUND_SCRIPT := r"""
-    import json, sys
-    sys.path.insert(0, sys.argv[1])
-    import numpy as np, sounds
-
-    def make(snd, out):
-        params = {p: snd[p] for p in ("pitch", "length", "drop", "punch", "drive") if snd.get(p) is not None}
-        if snd["kind"] not in ("bassdrop", "808"):
-            params.pop("drop", None)
-        rhythm = snd.get("rhythm", "one")
-        if rhythm != "one":
-            params.update(bpm=snd.get("bpm", 90), bars=snd.get("bars", 4), swing=snd.get("swing", 0.0),
-                          phase_beats=snd.get("phase_beats", 0.0))
-        audio = sounds.render(snd["kind"], rhythm, **params)
-        span, fade_in, fade_out = snd.get("span"), snd.get("fade_in") or 0, snd.get("fade_out") or 0
-        if span:
-            audio = audio[: int(span * sounds.SR)]
-        if fade_in > 0:
-            k_ = min(len(audio), int(fade_in * sounds.SR))
-            audio[:k_] *= np.linspace(0, 1, k_)[:, None]
-        if fade_out > 0:
-            k_ = min(len(audio), int(fade_out * sounds.SR))
-            audio[len(audio) - k_:] *= np.linspace(1, 0, k_)[:, None] ** 1.5
-        sounds.write_wav(out, audio)
-
-    for k, snd in enumerate(json.load(open(sys.argv[2]))["sounds"]):
-        make(snd, f"{sys.argv[3]}/sound{k}.wav")
-    """
-
-## Renders every sound layer of the spec into work/sound{K}.wav, in one Python run.
-fn render_sounds(spec_path str, work str) ! Fail
-    r := proc.run(common.python(), ["-c", SOUND_SCRIPT, common.engine_dir(), spec_path, work]) else err
-        return Fail(msg: "{err}")
-    if r.status != 0
-        lines := r.err.trim().lines()
-        return Fail(msg: if lines.is_empty() then "the sounds didn't render" else lines[lines.len() - 1])
-
-## Offset (s) of the beat grid in a mono 16-bit take: the phase whose beats line up best
-## with the drum hits (onset strength), searched over one beat (sounds.beat_phase).
-pub fn beat_phase(mono List[float], sr int, bpm float) float
-    hop := 512
-    frames := mono.len() / hop
-    if frames < 2
-        return 0.0
-    mut onset := dsp.zeros(frames)
-    mut prev := 0.0
-    for f in 0..frames
-        mut e := 0.0
-        for i in f * hop..(f + 1) * hop
-            e += mono[i] * mono[i]
-        lg := (1.0 + 100.0 * (e / hop.to_float()).sqrt()).ln()
-        onset[f] = (lg - prev).max(0.0)
-        prev = lg
-    beat_frames := (60.0 / bpm) * sr.to_float() / hop.to_float()
-    stop := (frames - 1).to_float()
-    mut best := 0.0
-    mut best_score := -1.0
-    for k in 0..64
-        off := k.to_float() / 64.0 * beat_frames
-        count := ((stop - off) / beat_frames).ceil().to_int()
-        if count <= 0
-            continue
-        mut s := 0.0
-        for j in 0..count
-            s += onset[dsp.round_even(off + j.to_float() * beat_frames).to_int()]
-        score := s / count.to_float()
-        if score > best_score
-            best = off
-            best_score = score
-    best * hop.to_float() / sr.to_float()
+## A sound layer as compose.py makes it: sounds.render with the layer's knobs (rhythm patterns
+## at the layer's tempo), its optional total length and fades, as 16-bit stereo at synth.SR.
+pub fn make_sound(snd Json) dsp.Audio ! Fail
+    kind := snd.str("kind") else return Fail(msg: "a sound layer has no kind")
+    rhythm := snd.str("rhythm") else "one"
+    k := synth.Knobs(pitch: snd.num("pitch"), length: snd.num("length"), punch: snd.num("punch"), drive: snd.num("drive"),
+        drop: if kind == "bassdrop" or kind == "808" then snd.num("drop") else none)
+    one := rhythm == "one"
+    mut x := synth.render(kind, rhythm, if one then 90.0 else num_or(snd, "bpm", 90.0), if one then 1 else (num_or(snd, "bars", 4.0)).to_int(),
+        if one then 0.0 else num_or(snd, "swing", 0.0), 0.3, if one then 0.0 else num_or(snd, "phase_beats", 0.0), k) else err
+        return Fail(msg: err)
+    srf := synth.SR.to_float()
+    span := num_or(snd, "span", 0.0)
+    if span != 0.0
+        x = x[..x.len().min((span * srf).to_int())]
+    fade_in := num_or(snd, "fade_in", 0.0)
+    if fade_in > 0.0
+        n := x.len().min((fade_in * srf).to_int())
+        ramp := dsp.linspace(0.0, 1.0, n)
+        for i in 0..n
+            x[i] = x[i] * ramp[i]
+    fade_out := num_or(snd, "fade_out", 0.0)
+    if fade_out > 0.0
+        n := x.len().min((fade_out * srf).to_int())
+        ramp := dsp.linspace(1.0, 0.0, n)
+        at := x.len() - n
+        for i in 0..n
+            x[at + i] = x[at + i] * ramp[i].pow(1.5)
+    # written as the engine writes a sound (16-bit), so the layer is the same samples
+    got := mixing.read_take(synth.wav(x)) else err
+        return Fail(msg: err)
+    got.0
 
 fn take_phase(take str, bpm float, work str) float ! Fail
     p := path.join(work, "grid.wav")
     common.ff(["-i", take, "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", p])?
     x, sr := read_any(p)?
-    beat_phase(x.mono(), sr, bpm)
+    synth.beat_phase(x.mono(), sr, bpm)
 
 # ---- compose ----------------------------------------------------------------------------
 
@@ -399,16 +359,12 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
             mix = mix_in(mix, wet_path, 0.0, 0.0, work)?    # resampled to the mix rate inside
 
     # 3. sound layers
-    sounds_list := list_of(spec, "sounds")
-    if not sounds_list.is_empty()
-        render_sounds(spec_path, work)?
-    for k in 0..sounds_list.len()
-        snd := sounds_list[k]
-        sw := path.join(work, "sound{k}.wav")
-        length := duration(sw)
+    for snd in list_of(spec, "sounds")
+        sound := make_sound(snd)?
+        length := sound.frames().to_float() / synth.SR.to_float()
         rhythm := snd.str("rhythm") else "one"
-        start := blend.layer_start(num_or(snd, "at", 0.0), length, (snd.str("kind") else "") == "riser" and rhythm == "one")
-        mix = mix_in(mix, sw, start, num_or(snd, "gain", 0.0), work)?
+        start := blend.layer_start(num_or(snd, "at", 0.0), length, synth.ends_at_point(snd.str("kind") else "") and rhythm == "one")
+        mix = mixing.mix_add(mix, sound, start, num_or(snd, "gain", 0.0), MIX_SR)
         regions.push(Region(start: start, end: start + length, fx: false))
 
     # 4. song effects (beat drop-outs, filter build-ups, tape stops, fades) on the finished mix
