@@ -1,0 +1,399 @@
+# The widget kit's gallery: every control in each size and state, on the
+# window's background and in cards, for comparing with the Swift app's
+# screenshots (`./run.sh gallery`, `AIL_APP_SHOT=FILE.png` for a picture).
+# New in the port, 2026-12-19.
+use std.app
+use theme
+use ui as wk
+
+pub struct Gallery
+    kit wk.Ui
+    w float = 980.0
+    h float = 700.0
+    check bool = true
+    check2 bool = false
+    sw bool = true
+    sw2 bool = false
+    follow bool = true
+    zoom float = 0.6
+    tempo int = 120
+    seg int = 1
+    key int = 0
+    phase int = 0
+    log str = "Click anything."
+
+pub fn Gallery.new(dark bool) Gallery
+    Gallery(kit: wk.Ui.new(dark))
+
+KEYS := ["Auto", "C major", "A minor", "F# major", "D♭ minor"]
+LENGTHS := ["Auto", "2:00", "3:00", "Custom"]
+
+## The whole window as one canvas.
+pub fn Gallery.draw(self) wk.Canvas
+    u := self.kit
+    mut c := wk.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, u.p.window)
+    mut y := 20.0
+    wk.section_title(
+        mut c,
+        u,
+        20.0,
+        y,
+        "Buttons",
+        "Filled, bordered, prominent, borderless, plain and link, in each size",
+    )
+    y += 44.0
+    mut x := 20.0
+    for size in [
+        wk.ControlSize.Mini,
+        wk.ControlSize.Small,
+        wk.ControlSize.Regular,
+        wk.ControlSize.Large,
+    ]
+        r := wk.button(
+            mut c,
+            u,
+            size,
+            "filled",
+            x,
+            y,
+            "Render Final",
+            wk.Look.Filled(color: u.accent),
+            icon: "play.fill",
+        )
+        x = r.right() + 10.0
+    r1 := wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "gray",
+        x,
+        y,
+        "Render Draft",
+        wk.Look.Filled(color: u.p.gray),
+    )
+    wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "off",
+        r1.right() + 10.0,
+        y,
+        "Disabled",
+        wk.Look.Filled(color: u.accent),
+        enabled: false,
+    )
+    y += 42.0
+    x = 20.0
+    for size in [
+        wk.ControlSize.Mini,
+        wk.ControlSize.Small,
+        wk.ControlSize.Regular,
+        wk.ControlSize.Large,
+    ]
+        r := wk.button(
+            mut c,
+            u,
+            size,
+            "back",
+            x,
+            y,
+            "Back to lyrics",
+            wk.Look.Bordered,
+            icon: "arrow.left",
+        )
+        x = r.right() + 10.0
+    r2 := wk.button(mut c, u, wk.ControlSize.Regular, "prom", x, y, "Prominent", wk.Look.Prominent)
+    wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "dis",
+        r2.right() + 10.0,
+        y,
+        "Undo",
+        wk.Look.Bordered,
+        icon: "arrow.uturn.backward",
+        enabled: false,
+    )
+    y += 40.0
+    x = 20.0
+    r3 := wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "history",
+        x,
+        y,
+        "History",
+        wk.Look.Borderless,
+        icon: "clock.arrow.circlepath",
+    )
+    r4 := wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "queue",
+        r3.right() + 20.0,
+        y,
+        "Queue instead",
+        wk.Look.Link,
+    )
+    r5 := wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "plain",
+        r4.right() + 20.0,
+        y,
+        "Plain",
+        wk.Look.Plain,
+        icon: "ellipsis.circle",
+    )
+    wk.badge(mut c, u, r5.right() + 20.0, y, "Final", u.accent)
+    wk.badge(mut c, u, r5.right() + 70.0, y, "3 takes", u.p.secondary)
+    wk.badge(mut c, u, r5.right() + 130.0, y, "Edited", u.p.green, icon: "checkmark")
+
+    y += 44.0
+    card := wk.Rect(x: 20.0, y: y, w: 460.0, h: 170.0)
+    wk.card(mut c, u, card, false)
+    inner := wk.card_inner(card, theme.CARD_PADDING)
+    t := wk.section_title(mut c, u, inner.x, inner.y, "Song settings", "")
+    mut yy := t.bottom() + 10.0
+    u.text(mut c, inner.x, yy, "Tempo", theme.CAPTION, u.p.secondary, 600)
+    u.text(mut c, inner.x + 200.0, yy, "Key", theme.CAPTION, u.p.secondary, 600)
+    yy += 16.0
+    u.text(
+        mut c,
+        inner.x,
+        u.text_top(yy, 20.0, 13.0),
+        if self.tempo == 0 then "Auto" else "{self.tempo}",
+        13.0,
+        u.p.text,
+        400,
+    )
+    wk.stepper(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "tempo",
+        inner.x + 50.0,
+        yy,
+        can_down: self.tempo > 0,
+    )
+    wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "tap",
+        inner.x + 72.0,
+        yy + 1.5,
+        "Tap",
+        wk.Look.Bordered,
+    )
+    wk.popup(mut c, u, wk.ControlSize.Regular, "key", inner.x + 200.0, yy, KEYS, self.key)
+    yy += 32.0
+    wk.slider(mut c, u, wk.ControlSize.Regular, "zoom", inner.x, yy, 200.0, self.zoom, 0.0, 1.0)
+    wk.slider(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "zoom",
+        inner.x + 220.0,
+        yy + 2.0,
+        140.0,
+        self.zoom,
+        0.0,
+        1.0,
+    )
+    yy += 30.0
+    wk.switch(mut c, u, wk.ControlSize.Regular, "sw", inner.x, yy, self.sw, text: "Double time")
+    wk.switch(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "sw2",
+        inner.x + 160.0,
+        yy + 2.0,
+        self.sw2,
+        text: "Streaming",
+    )
+    wk.switch(mut c, u, wk.ControlSize.Mini, "sw2", inner.x + 290.0, yy + 4.0, self.sw2)
+
+    card2 := wk.Rect(x: 500.0, y: y, w: 460.0, h: 170.0)
+    wk.card(mut c, u, card2, true)
+    in2 := wk.card_inner(card2, theme.CARD_PADDING)
+    t2 := wk.section_title(mut c, u, in2.x, in2.y, "Final", "Best quality · about 10 min · 4.6 GB")
+    mut y2 := t2.bottom() + 10.0
+    wk.button(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "render",
+        in2.x,
+        y2,
+        "Render Final",
+        wk.Look.Filled(color: u.accent),
+        icon: "play.fill",
+        w: in2.w,
+        h: 42.0,
+    )
+    y2 += 52.0
+    wk.checkbox(mut c, u, wk.ControlSize.Regular, "check", in2.x, y2, self.check, "Instrumental")
+    wk.checkbox(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "check2",
+        in2.x + 140.0,
+        y2 + 1.0,
+        self.check2,
+        "MP3 for sharing",
+    )
+    wk.checkbox(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "x",
+        in2.x + 280.0,
+        y2,
+        true,
+        "Disabled",
+        enabled: false,
+    )
+    y2 += 28.0
+    wk.toggle_button(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "follow",
+        in2.x,
+        y2,
+        self.follow,
+        "Follow",
+        icon: "scope",
+    )
+    wk.progress_bar(mut c, u, wk.ControlSize.Regular, in2.x + 90.0, y2 + 6.0, 200.0, self.zoom)
+    wk.spinner(mut c, u, wk.ControlSize.Small, in2.x + 310.0, y2, self.phase)
+
+    y += 190.0
+    wk.segmented(
+        mut c,
+        u,
+        wk.ControlSize.Regular,
+        "seg",
+        20.0,
+        y,
+        ["Lyrics", "Beat", "Edit"],
+        self.seg,
+    )
+    wk.segmented(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "seg",
+        260.0,
+        y + 2.0,
+        ["Words", "Lines", "Both"],
+        self.seg,
+    )
+    wk.popup(
+        mut c,
+        u,
+        wk.ControlSize.Small,
+        "key",
+        480.0,
+        y + 2.0,
+        LENGTHS,
+        self.key.min(3),
+        label: "Length",
+    )
+    gb := wk.group_box(mut c, u, wk.Rect(x: 640.0, y: y, w: 320.0, h: 120.0), "Your profiles")
+    u.text(mut c, gb.x, gb.y, "Kaleb's Blended Mix", 13.0, u.p.text, 400)
+    y += 40.0
+    mut ix := 20.0
+    mut iy := y
+    for name in wk.ICON_NAMES
+        wk.draw_icon(mut c, name, ix, iy, 16.0, u.p.text)
+        ix += 26.0
+        if ix > 600.0
+            ix = 20.0
+            iy += 26.0
+    for i in 0..6
+        wk.cover_thumb(
+            mut c,
+            20.0 + i.to_float() * 50.0,
+            iy + 34.0,
+            36.0,
+            ["Christmas in hollywood", "Rising (test)", "von test", "Song", "Night drive", "A"][i],
+        )
+    wk.empty_hero(
+        mut c,
+        u,
+        wk.Rect(x: 640.0, y: y + 70.0, w: 320.0, h: 250.0),
+        "No songs yet",
+        "Write a lyric and Lyric Studio makes the beat.",
+        button_title: "New Song",
+        button_id: "new",
+    )
+    u.text(mut c, 20.0, self.h - 28.0, self.log, 12.0, u.p.secondary, 400)
+    c
+
+impl app.App for Gallery
+    fn update(mut self, ev app.Event)
+        if ev.kind == Resize or ev.kind == Start
+            if ev.dx > 0.0
+                self.w = ev.dx
+                self.h = ev.dy
+        hits := self.draw().hits
+        for act in self.kit.handle(ev, hits)
+            self.log = "{act}"
+            match act
+                Toggle(id, on) =>
+                    if id == "check"
+                        self.check = on
+                    elif id == "check2"
+                        self.check2 = on
+                    elif id == "sw"
+                        self.sw = on
+                    elif id == "sw2"
+                        self.sw2 = on
+                    elif id == "follow"
+                        self.follow = on
+                Value(_, v, _) => self.zoom = v
+                Step(_, by) => self.tempo = (self.tempo + by).max(0)
+                Pick(id, i) =>
+                    if id == "seg"
+                        self.seg = i
+                    else
+                        self.key = i
+                Press(_) => self.phase += 1
+
+    fn view(self) app.Node
+        app.canvas("gallery", 0.0, 0.0, self.draw().ops)
+
+    fn title(self) str
+        "Lyric Studio widgets"
+
+    fn measures(self) List[app.Measure]
+        self.kit.measures(self.draw())
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.kit.measured(runs, widths)
+
+    fn popup(self) app.Popup?
+        self.kit.popup
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 980, h: 700)
+
+## Open the gallery window.
+pub fn run(dark bool) ! app.AppError
+    mut g := Gallery.new(dark)
+    app.run(mut g)?
+
+@test fn the_gallery_draws_and_reacts()
+    mut g := Gallery.new(true)
+    assert(g.draw().ops.len() > 100)
+    screens := app.script(mut g, [app.event(Start)])
+    assert(screens[0].contains("canvas #gallery"))

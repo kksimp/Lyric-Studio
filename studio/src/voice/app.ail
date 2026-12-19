@@ -1,0 +1,116 @@
+# The voice copier in a window of its own (until lane 5's sidebar hosts it as
+# the "My voice" tab and lane 12's bridge runs its effects): the screen on one
+# canvas, clicks routed by hit id, Space to start and stop a take, and the
+# effects this lane can run itself (files). Recording, listening, playback and
+# engine jobs wait for lane 12; until then they say so in the message line.
+use std.app
+use theme
+
+pub struct VoiceApp
+    pub screen Screen
+    pub dark bool = false
+    pub hover str = ""
+    pub canvas Canvas
+
+pub fn new_app(s Screen) VoiceApp
+    mut a := VoiceApp(screen: s, canvas: Canvas(p: theme.light()))
+    a.render()
+    a
+
+fn VoiceApp.palette(self) theme.Palette
+    if self.dark then theme.dark() else theme.light()
+
+fn VoiceApp.render(mut self)
+    self.canvas = draw(self.screen, self.palette(), self.hover)
+
+## Runs the effects this window can run; the rest need lane 12.
+fn VoiceApp.run_effects(mut self)
+    for e in self.screen.take_effects()
+        match e
+            WriteText(p, t) =>
+                d := path.dir(p)
+                if not fs.exists(d)
+                    fs.make_dir(d) else continue
+                fs.write_text(p, t) else continue
+            Trash(p) => fs.trash(p) else continue
+            Close | CheckMic | StopPlaying | StopListening => continue
+            StartRecording | StopRecording | StartListening | Play | RunEngine | CancelJob | OpenUrl => self.screen.message = "Recording, playback and the engine come with the app's audio and engine bridge (port lane 12)."
+
+impl app.App for VoiceApp
+    fn update(mut self, ev app.Event)
+        match ev.kind
+            Click =>
+                id := self.canvas.at(ev.x, ev.y)
+                if id.starts_with("train_steps")
+                    or id == "shift"
+                    or id == "quality"
+                    or id == "pick_take"
+                    self.cycle(id)
+                elif id != ""
+                    self.screen.press(id)
+            Move => self.hover = self.canvas.at(ev.x, ev.y)
+            Leave => self.hover = ""
+            Key =>
+                if ev.text == "space" and self.screen.step == Step.Record
+                    self.screen.press("record")
+            Appearance => self.dark = ev.text == "dark"
+            Start | Press | Edit | Submit | Toggle | Down | Up | Scroll | KeyUp | Resize | Close | External | Popup | Paste | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Other => return
+        self.run_effects()
+        self.render()
+
+    fn view(self) app.Node
+        app.canvas("voice", WIDTH, self.canvas.height, self.canvas.ops)
+
+    fn title(self) str
+        "Voice copier"
+
+    fn hover(self) bool
+        true
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: WIDTH.to_int(), h: self.canvas.height.to_int())
+
+## A pop-up menu (stub until lane 3's menus): each click picks the next choice.
+fn VoiceApp.cycle(mut self, id str)
+    choices := match id
+        "train_steps" => TRAIN_CHOICES
+        "shift" => SHIFT_CHOICES
+        "quality" => QUALITY_CHOICES
+        _ => [(0, "")]
+    if id == "pick_take"
+        takes := self.screen.all_takes
+        if takes.is_empty()
+            return
+        i := ([t.path for t in takes].index_of(self.screen.picked_take) else -1) + 1
+        self.screen.choose(id, takes[i % takes.len()].path)
+        return
+    now := match id
+        "train_steps" => self.screen.train_steps
+        "shift" => self.screen.shift
+        _ => self.screen.steps
+    i := ([k for k, _ in choices].index_of(now) else -1) + 1
+    self.screen.choose(id, "{choices[i % choices.len()].0}")
+
+@test fn clicks_reach_the_screen()
+    mut s := demo("setup")
+    s.step = Step.Record
+    mut a := new_app(s)
+    p := a.screen.prompt
+    h := a.canvas.hits.find(|h| h.id == "skip_line")?
+    a.update(click(h.x + 2.0, h.y + 2.0))
+    assert_eq(a.screen.prompt, p + 1)
+
+@test fn menus_cycle_their_choices()
+    mut a := new_app(demo("song"))
+    a.cycle("shift")
+    assert_eq(a.screen.shift, 0)
+    a.cycle("shift")
+    a.cycle("shift")
+    a.cycle("shift")
+    assert_eq(a.screen.shift, AUTO_SHIFT)
+
+fn click(x float, y float) app.Event
+    mut e := app.event(app.EventKind.Click)
+    e.x = x
+    e.y = y
+    e

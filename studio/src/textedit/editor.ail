@@ -1,0 +1,785 @@
+# The lyrics editor, drawn on a std.app canvas: a plain-text editor with lyric
+# line numbers in a gutter on the left. Ported from the Swift app's
+# LyricTextView.swift (LyricTextView and LineNumberRuler, claude/project-thread-
+# iqdd3z at 8461078, 2026-12-19).
+#
+# As in the Swift app: SF Mono 14 with 3 points between lines; `[Verse 1]`
+# style lines bold in their section's color; only lyric lines are numbered
+# (not tags or blank lines), the numbering the section suggestions and the
+# chat use ("line 12"); a 3-point bar in the section's color beside every
+# non-blank line of a section, wrapped rows too.
+#
+# Keys follow NSTextView on macOS: arrows, Option for words, Command for line
+# and document edges, Shift to select, the Control-A/E/B/F/N/P/D/H/K/O Emacs
+# keys, Command-A/C/X/Z/Shift-Z, Command-Backspace, double click for a word
+# and triple click for a line, drag to select.
+use std.app
+use std.unicode
+use song
+use theme
+
+## The gutter's width (LineNumberRuler.ruleThickness).
+pub RULER := 42.0
+## NSTextView's textContainerInset (4, 8) and the container's line fragment
+## padding (5).
+INSET_X := 4.0
+INSET_Y := 8.0
+PAD := 5.0
+pub FONT_SIZE := 14.0
+pub LINE_SPACING := 3.0
+## NSFont.smallSystemFontSize: the line numbers.
+NUMBER_SIZE := 11.0
+## NSTextView's default tab stops, every 28 points.
+TAB := 28.0
+## SF Mono's advance (1233 of 2048 units) and line height at 1 point, until
+## the host says (`resize` carries `cell_h`).
+MONO_ADVANCE := 0.602
+MONO_LINE := 1.165
+
+## The editor's colors: AppKit's text-view colors, which differ from the
+## window palette (textColor is pure black or white).
+pub struct Colors
+    pub background int
+    pub text int
+    pub numbers int
+    pub separator int
+    pub placeholder int
+    pub selection int
+    pub selection_idle int
+    pub caret int
+
+pub fn colors_for(p theme.Palette) Colors
+    if p.dark
+        bg := 0x1e1e1e
+        return Colors(
+            background: bg,
+            text: 0xffffff,
+            numbers: theme.blend(0xffffff, bg, 0.55),
+            separator: theme.blend(0xffffff, bg, 0.1),
+            placeholder: theme.blend(0xffffff, bg, 0.25),
+            selection: 0x3f638b,
+            selection_idle: 0x464646,
+            caret: p.blue,
+        )
+    bg := 0xffffff
+    Colors(
+        background: bg,
+        text: 0x000000,
+        numbers: theme.blend(0x000000, bg, 0.5),
+        separator: theme.blend(0x000000, bg, 0.1),
+        placeholder: theme.blend(0x000000, bg, 0.25),
+        selection: 0xb3d7ff,
+        selection_idle: 0xdcdcdc,
+        caret: p.blue,
+    )
+
+## What a drag selects by: graphemes, words (double click) or lines (triple).
+enum Unit
+    Char
+    Word
+    Line
+
+pub struct Editor
+    ## The canvas id: events for other ids are not this editor's.
+    pub id str
+    pub doc Doc
+    pub palette theme.Palette
+    ## Shown while the text is empty (LyricBuilderView's overlay).
+    pub placeholder str = "Paste lyrics here…"
+    pub focused bool = false
+    w float = 0.0
+    h float = 0.0
+    scroll float = 0.0
+    ## The host's `mono` line height at 13 points (std.app.5) and `sans` line
+    ## height at 13 points (std.app.34); 0 until a `resize`.
+    cell_h float = 0.0
+    sans_line float = 0.0
+    ## The x the caret keeps while moving up and down; below 0 when unset.
+    goal_x float = -1.0
+    caret_on bool = true
+    dragging bool = false
+    unit Unit = Unit.Char
+    ## The word or line a double or triple click picked, kept while dragging.
+    origin_a Pos
+    origin_b Pos
+    pub widths Widths
+    rows List[Row] = []
+    ## For each line, the index of its first row.
+    first_row List[int] = []
+    ## Lines for the host (the clipboard), taken by the app's `lines()`.
+    out List[str] = []
+    menu_at app.Popup? = none
+    ops List[app.Op] = []
+
+## An editor for canvas `id` holding `text`. A fresh song (empty text) starts
+## focused, to type or paste right away, as the Swift app does.
+pub fn new_editor(id str, text str, palette theme.Palette) Editor
+    start := Pos(line: 0, col: 0)
+    mut e := Editor(
+        id: id,
+        doc: from_text(text),
+        palette: palette,
+        origin_a: start,
+        origin_b: start,
+        widths: new_widths(),
+    )
+    e.focused = text == ""
+    e.render()
+    e
+
+pub fn Editor.text(self) str
+    self.doc.text()
+
+## Puts in text that changed outside the editor (an applied suggestion, a
+## restore): only the part that differs changes, so the caret and scroll stay
+## and Command-Z takes it back.
+pub fn Editor.set_text(mut self, text str)
+    if text == self.doc.text()
+        return
+    self.doc.set_text(text)
+    self.render()
+
+pub fn Editor.set_palette(mut self, p theme.Palette)
+    self.palette = p
+    self.render()
+
+pub fn Editor.set_focused(mut self, on bool)
+    self.focused = on
+    self.caret_on = true
+    self.render()
+
+## The caret's blink: the app calls it every 0.5 s while the editor has focus.
+pub fn Editor.blink(mut self)
+    self.caret_on = not self.caret_on
+    self.render()
+
+## The canvas: give it the space it should fill (0 fills what is left).
+pub fn Editor.node(self, w float, h float) app.Node
+    app.canvas(self.id, w, h, self.ops)
+
+pub fn Editor.draw_ops(self) List[app.Op]
+    self.ops
+
+## Lines for the app's `lines()` (std.app.21): a copy for the clipboard.
+pub fn Editor.take_lines(mut self) List[str]
+    out := self.out
+    self.out = []
+    out
+
+## The context menu to show, for the app's `popup()` (std.app.18).
+pub fn Editor.popup(self) app.Popup?
+    self.menu_at
+
+# ---- Sizes ----
+
+fn Editor.line_h(self) float
+    if self.cell_h > 0.0 then self.cell_h * FONT_SIZE / 13.0 else MONO_LINE * FONT_SIZE
+
+fn Editor.row_h(self) float
+    self.line_h() + LINE_SPACING
+
+fn Editor.text_x(self) float
+    RULER + INSET_X + PAD
+
+fn Editor.wrap_w(self) float
+    (self.w - RULER - 2.0 * (INSET_X + PAD)).max(FONT_SIZE)
+
+fn Editor.row_y(self, r int) float
+    INSET_Y + r.to_float() * self.row_h() - self.scroll
+
+fn Editor.content_h(self) float
+    2.0 * INSET_Y + self.rows.len().to_float() * self.row_h()
+
+fn mono(text str, bold bool) app.Measure
+    app.Measure(text: text, font: theme.MONO, size: FONT_SIZE, bold: bold, italic: false)
+
+## Each grapheme's advance on line `i`. SF Mono gives every ASCII character
+## one cell; others (accents, emoji, CJK) are measured by the host.
+fn Editor.advances(mut self, i int) List[float]
+    cell := self.widths.or(mono("M", false), MONO_ADVANCE * FONT_SIZE)
+    gs := self.doc.lines[i]
+    mut out := List[float]()
+    mut x := 0.0
+    for g in gs
+        a := if g == "\t"
+            (((x / TAB).floor() + 1.0) * TAB) - x
+        elif g.byte_len() == 1
+            cell
+        else
+            c := g.char_at(0) else ' '
+            self.widths.or(mono(g, false), cell * unicode.char_width(c).max(1).to_float())
+        out.push(a)
+        x += a
+    out
+
+## Wraps every line again (after an edit, a resize or new widths).
+fn Editor.relayout(mut self)
+    mut rows := List[Row]()
+    mut first := List[int]()
+    w := self.wrap_w()
+    for i in 0..self.doc.lines.len()
+        adv := self.advances(i)
+        first.push(rows.len())
+        for a, b in wrap_line(self.doc.lines[i], adv, w)
+            rows.push(Row(line: i, start: a, end: b, xs: edges(adv, a, b)))
+    self.rows = rows
+    self.first_row = first
+
+## The row the caret at `p` is drawn on: at a wrapped row's end it sits at the
+## start of the next row, as AppKit draws it.
+fn Editor.row_of(self, p Pos) int
+    mut r := self.first_row[p.line]
+    while r + 1 < self.rows.len()
+        and self.rows[r + 1].line == p.line
+        and self.rows[r + 1].start <= p.col
+        r += 1
+    r
+
+## The text position under a point of the canvas.
+fn Editor.pos_at(self, x float, y float) Pos
+    if self.rows.is_empty()
+        return Pos(line: 0, col: 0)
+    r := ((y + self.scroll - INSET_Y) / self.row_h()).floor().to_int()
+    if r < 0
+        return Pos(line: 0, col: 0)
+    if r >= self.rows.len()
+        return self.doc.end()
+    row := self.rows[r]
+    mut col := row.col_at(x - self.text_x())
+    # A click past a wrapped row's end stays on that row, before its hanging space.
+    last_of_line := r + 1 >= self.rows.len() or self.rows[r + 1].line != row.line
+    if col == row.end and not last_of_line and col > row.start
+        col -= 1
+    Pos(line: row.line, col: col)
+
+fn Editor.clamp_scroll(mut self)
+    top := (self.content_h() - self.h).max(0.0)
+    self.scroll = self.scroll.max(0.0).min(top)
+
+## Scrolls just enough to show the caret.
+fn Editor.reveal(mut self)
+    if self.rows.is_empty() or self.h <= 0.0
+        return
+    r := self.row_of(self.doc.caret)
+    y := INSET_Y + r.to_float() * self.row_h()
+    if y < self.scroll
+        self.scroll = y - INSET_Y
+    elif y + self.row_h() > self.scroll + self.h
+        self.scroll = y + self.row_h() + INSET_Y - self.h
+    self.clamp_scroll()
+
+# ---- Events ----
+
+## Handles `ev` if it is for this editor's canvas; true when the text changed
+## (the app then saves `text()` into the song).
+@allow("expr.match.3")
+pub fn Editor.handle(mut self, ev app.Event) bool
+    if ev.id != self.id
+        if ev.kind == app.EventKind.Down
+            self.set_focused(false)
+        return false
+    before := self.doc.version
+    match ev.kind
+        Resize =>
+            self.w = ev.dx
+            self.h = ev.dy
+            if ev.cell_h > 0.0
+                self.cell_h = ev.cell_h
+            if ev.sans_line > 0.0
+                self.sans_line = ev.sans_line
+            self.relayout()
+            self.clamp_scroll()
+        Start =>
+            if ev.sans_line > 0.0
+                self.sans_line = ev.sans_line
+        Down =>
+            self.focused = true
+            self.menu_at = none
+            if ev.text == "right" or (ev.ctrl and ev.text == "left")
+                self.menu_at = app.Popup(
+                    id: self.id,
+                    x: ev.x,
+                    y: ev.y,
+                    items: self.menu_items(),
+                )
+            else
+                self.press(ev)
+        Move =>
+            if self.dragging
+                self.drag_to(self.pos_at(ev.x, ev.y))
+        Up =>
+            self.dragging = false
+        Scroll =>
+            self.scroll += ev.dy
+            self.clamp_scroll()
+        Key =>
+            self.key(ev)
+        Paste =>
+            if ev.text != ""
+                self.doc.break_group()
+                self.doc.insert(ev.text)
+                self.doc.break_group()
+                self.after_edit()
+        Popup =>
+            self.menu_at = none
+            self.menu_pick(ev.text)
+        _ =>
+            return false
+    self.caret_on = true
+    self.render()
+    self.doc.version != before
+
+fn Editor.after_edit(mut self)
+    self.goal_x = -1.0
+    self.relayout()
+    self.reveal()
+
+fn Editor.press(mut self, ev app.Event)
+    p := self.pos_at(ev.x, ev.y)
+    self.dragging = true
+    self.goal_x = -1.0
+    n := if ev.clicks > 0 then ev.clicks else 1
+    if n >= 3
+        a, b := self.doc.line_range(p.line)
+        self.unit = Unit.Line
+        self.origin_a = a
+        self.origin_b = b
+        self.doc.select(a, b)
+    elif n == 2
+        a, b := self.doc.word_at(p)
+        self.unit = Unit.Word
+        self.origin_a = a
+        self.origin_b = b
+        self.doc.select(a, b)
+    else
+        self.unit = Unit.Char
+        self.doc.move_to(p, ev.shift)
+
+## Stretches the selection to `p` by the unit the press picked.
+fn Editor.drag_to(mut self, p Pos)
+    match self.unit
+        Char => self.doc.move_to(p, true)
+        Word | Line =>
+            a, b := if self.unit
+                == Unit.Line then self.doc.line_range(p.line) else self.doc.word_at(p)
+            if a < self.origin_a
+                self.doc.select(self.origin_b, a)
+            else
+                self.doc.select(self.origin_a, b.max(self.origin_b))
+    self.reveal()
+
+fn Editor.menu_items(self) List[str]
+    mut items := List[str]()
+    if self.doc.has_selection()
+        items.extend(["Cut", "Copy"])
+    items.push("Select All")
+    items
+
+fn Editor.menu_pick(mut self, item str)
+    match item
+        "Cut" => self.cut()
+        "Copy" => self.copy()
+        "Select All" => self.doc.select_all()
+        _ => return
+
+fn Editor.copy(mut self)
+    if self.doc.has_selection()
+        self.out.push(app.clipboard(self.doc.selected_text()))
+
+fn Editor.cut(mut self)
+    if self.doc.has_selection()
+        self.copy()
+        self.doc.backspace(false, false)
+        self.after_edit()
+
+## A typed character: one grapheme that is not a named key (std.ui.7).
+fn typed(name str) bool
+    name != ""
+        and unicode.graphemes(name).len() == 1
+        and not (name.len() > 1 and name.chars().all(|c| c.is_alpha() or c.is_digit()))
+
+fn Editor.key(mut self, ev app.Event)
+    k := ev.text
+    cmd := ev.meta
+    if cmd
+        self.command_key(k.to_lower(), ev.shift)
+        return
+    if ev.ctrl
+        self.control_key(k.to_lower(), ev.shift)
+        return
+    match k
+        "enter" => self.type_text("\n")
+        "tab" => self.type_text("\t")
+        "backspace" =>
+            self.doc.backspace(ev.alt, false)
+            self.after_edit()
+        "delete" =>
+            self.doc.delete_forward(ev.alt, false)
+            self.after_edit()
+        "left" => self.horizontal(-1, ev.alt, ev.shift)
+        "right" => self.horizontal(1, ev.alt, ev.shift)
+        "up" => self.vertical(-1, ev.shift)
+        "down" => self.vertical(1, ev.shift)
+        # Home, End, Page Up and Page Down scroll and leave the caret, as in AppKit.
+        "home" => self.scroll = 0.0
+        "end" => self.scroll = self.content_h()
+        "pageup" => self.scroll -= self.h - self.row_h()
+        "pagedown" => self.scroll += self.h - self.row_h()
+        _ =>
+            if typed(k)
+                self.type_text(k)
+    self.clamp_scroll()
+
+fn Editor.type_text(mut self, t str)
+    self.doc.insert(t)
+    self.after_edit()
+
+fn Editor.command_key(mut self, k str, shift bool)
+    line := self.doc.caret.line
+    match k
+        "a" => self.doc.select_all()
+        "c" => self.copy()
+        "x" => self.cut()
+        "z" =>
+            if shift then self.doc.redo() else self.doc.undo()
+            self.after_edit()
+        "left" => self.go(Pos(line: line, col: 0), shift)
+        "right" => self.go(Pos(line: line, col: self.doc.lines[line].len()), shift)
+        "up" => self.go(Pos(line: 0, col: 0), shift)
+        "down" => self.go(self.doc.end(), shift)
+        "backspace" =>
+            self.doc.backspace(false, true)
+            self.after_edit()
+        "delete" =>
+            self.doc.delete_forward(false, true)
+            self.after_edit()
+        _ => return
+
+## The Emacs keys every Cocoa text view has.
+fn Editor.control_key(mut self, k str, shift bool)
+    line := self.doc.caret.line
+    match k
+        "a" => self.go(Pos(line: line, col: 0), shift)
+        "e" => self.go(Pos(line: line, col: self.doc.lines[line].len()), shift)
+        "b" => self.horizontal(-1, false, shift)
+        "f" => self.horizontal(1, false, shift)
+        "p" => self.vertical(-1, shift)
+        "n" => self.vertical(1, shift)
+        "d" =>
+            self.doc.delete_forward(false, false)
+            self.after_edit()
+        "h" =>
+            self.doc.backspace(false, false)
+            self.after_edit()
+        "k" =>
+            self.doc.delete_forward(false, true)
+            self.after_edit()
+        "o" =>
+            at := self.doc.caret
+            self.doc.insert("\n")
+            self.doc.move_to(at, false)
+            self.after_edit()
+        _ => return
+
+fn Editor.go(mut self, p Pos, extend bool)
+    self.doc.move_to(p, extend)
+    self.goal_x = -1.0
+    self.reveal()
+
+fn Editor.horizontal(mut self, dir int, word bool, extend bool)
+    d := self.doc
+    if d.has_selection() and not extend and not word
+        # An arrow without Shift collapses the selection to that side.
+        a, b := d.range()
+        self.go(if dir < 0 then a else b, false)
+        return
+    p := if word
+        if dir < 0 then d.word_left(d.caret) else d.word_right(d.caret)
+    elif dir < 0
+        d.left(d.caret)
+    else
+        d.right(d.caret)
+    self.go(p, extend)
+
+fn Editor.vertical(mut self, dir int, extend bool)
+    if self.rows.is_empty()
+        return
+    d := self.doc
+    if d.has_selection() and not extend
+        a, b := d.range()
+        self.doc.move_to(if dir < 0 then a else b, false)
+    r := self.row_of(self.doc.caret)
+    if self.goal_x < 0.0
+        self.goal_x = self.rows[r].x_of(self.doc.caret.col)
+    goal := self.goal_x
+    to := r + dir
+    p := if to < 0
+        Pos(line: 0, col: 0)
+    elif to >= self.rows.len()
+        self.doc.end()
+    else
+        row := self.rows[to]
+        mut col := row.col_at(goal)
+        last_of_line := to + 1 >= self.rows.len() or self.rows[to + 1].line != row.line
+        if col == row.end and not last_of_line and col > row.start
+            col -= 1
+        Pos(line: row.line, col: col)
+    self.doc.move_to(p, extend)
+    self.goal_x = goal
+    self.reveal()
+
+## The app's `measures()` and `measured()` go through here (std.app.13).
+pub fn Editor.wants(self) List[app.Measure]
+    self.widths.wants()
+
+pub fn Editor.measured(mut self, runs List[app.Measure], widths List[float])
+    self.widths.store(runs, widths)
+    self.relayout()
+    self.render()
+
+# ---- Drawing ----
+
+## Lyric-line numbers and section names for every line: a number for each
+## line that is not blank and not a tag, and the section each line is in.
+pub fn gutter(lines List[str])(List[int], List[str?])
+    mut numbers := List[int]()
+    mut n := 0
+    for l in lines
+        if l.trim() != "" and not song.is_tag(l)
+            n += 1
+            numbers.push(n)
+        else
+            numbers.push(0)
+    (numbers, song.section_names(lines))
+
+fn number_measure(label str) app.Measure
+    app.Measure(text: label, font: theme.SANS, size: NUMBER_SIZE, bold: false, italic: false)
+
+## Rebuilds the display list.
+pub fn Editor.render(mut self)
+    if self.rows.is_empty() or self.first_row.len() != self.doc.lines.len()
+        self.relayout()
+    c := colors_for(self.palette)
+    rh := self.row_h()
+    tx := self.text_x()
+    mut ops := [
+        app.Op.Fill(x: 0.0, y: 0.0, w: self.w, h: self.h, color: c.background),
+        app.Op.Clip(x: 0.0, y: 0.0, w: self.w, h: self.h),
+    ]
+    lines := [self.doc.line(i) for i in 0..self.doc.lines.len()]
+    numbers, sections := gutter(lines)
+    first_visible := ((self.scroll - INSET_Y) / rh).floor().to_int().max(0)
+    last_visible := ((self.scroll + self.h - INSET_Y) / rh).ceil().to_int().min(self.rows.len() - 1)
+    sel_a, sel_b := self.doc.range()
+    has_sel := self.doc.has_selection()
+    num_h := if self.sans_line > 0.0 then self.sans_line * NUMBER_SIZE / 13.0 else NUMBER_SIZE * 1.2
+    for r in first_visible..=last_visible
+        row := self.rows[r]
+        y := self.row_y(r)
+        line := lines[row.line]
+        tag := song.tag_name(line)
+        # The selection: to the row's right edge where it runs on past the row.
+        if has_sel and sel_a.line <= row.line and row.line <= sel_b.line
+            a := if sel_a.line == row.line then sel_a.col.max(row.start) else row.start
+            last_row := r + 1 >= self.rows.len() or self.rows[r + 1].line != row.line
+            to_edge := sel_b.line > row.line or (sel_b.col > row.end and not last_row)
+            b := if sel_b.line == row.line then sel_b.col.min(row.end) else row.end
+            if a <= b and (a < b or to_edge) and (sel_a.line < row.line or sel_a.col <= row.end)
+                x0 := tx + row.x_of(a)
+                x1 := if to_edge then self.w - INSET_X else tx + row.x_of(b)
+                if x1 > x0
+                    ops.push(app.Op.Fill(
+                        x: x0,
+                        y: y,
+                        w: x1 - x0,
+                        h: rh,
+                        color: if self.focused then c.selection else c.selection_idle,
+                    ))
+        # The text, in pieces split at tabs (which the host would not place at our stops).
+        fg := if t := tag then theme.section_color(self.palette, t) else c.text
+        bold := tag != none
+        gs := self.doc.lines[row.line]
+        mut k := row.start
+        while k < row.end
+            if gs[k] == "\t"
+                k += 1
+                continue
+            mut e := k
+            while e < row.end and gs[e] != "\t"
+                e += 1
+            piece := gs[k..e].join("").trim_end()
+            if piece != ""
+                ops.push(app.Op.Str(
+                    x: tx + row.x_of(k),
+                    y: y,
+                    text: piece,
+                    font: theme.MONO,
+                    size: FONT_SIZE,
+                    fg: fg,
+                    bold: bold,
+                    italic: false,
+                    underline: false,
+                ))
+            k = e
+    # The caret: a 2-point bar in the accent color, as macOS 14 draws it.
+    if self.focused and self.caret_on and not has_sel and not self.rows.is_empty()
+        r := self.row_of(self.doc.caret)
+        x := tx + self.rows[r].x_of(self.doc.caret.col) - 1.0
+        ops.push(app.Op.Fill(x: x, y: self.row_y(r), w: 2.0, h: self.line_h(), color: c.caret))
+    if self.doc.lines.len() == 1 and self.doc.lines[0].is_empty() and self.placeholder != ""
+        ops.push(app.Op.Str(
+            x: tx + 1.0,
+            y: INSET_Y,
+            text: self.placeholder,
+            font: theme.SANS,
+            size: theme.BODY,
+            fg: c.placeholder,
+            bold: false,
+            italic: false,
+            underline: false,
+        ))
+    # The gutter (LineNumberRuler.drawHashMarksAndLabels).
+    ops.push(app.Op.Fill(x: 0.0, y: 0.0, w: RULER, h: self.h, color: c.background))
+    for r in first_visible..=last_visible
+        row := self.rows[r]
+        if row.start != 0
+            continue
+        y := self.row_y(r)
+        i := row.line
+        if sec := sections[i]
+            if lines[i].trim() != ""
+                n_rows := (if i + 1 < self.first_row.len() then self.first_row[i + 1] else self.rows.len()) -
+                    r
+                ops.push(app.Op.Fill(
+                    x: 3.0,
+                    y: y,
+                    w: 3.0,
+                    h: n_rows.to_float() * rh,
+                    color: theme.section_color(self.palette, sec),
+                ))
+        if numbers[i] > 0
+            label := "{numbers[i]}"
+            lw := self.widths.or(number_measure(label), label.len().to_float() * NUMBER_SIZE * 0.6)
+            ops.push(app.Op.Str(
+                x: RULER - lw - 6.0,
+                y: y + (rh - num_h) / 2.0,
+                text: label,
+                font: theme.SANS,
+                size: NUMBER_SIZE,
+                fg: c.numbers,
+                bold: false,
+                italic: false,
+                underline: false,
+            ))
+    ops.push(app.Op.Fill(x: RULER - 1.0, y: 0.0, w: 1.0, h: self.h, color: c.separator))
+    ops.push(app.Op.Unclip)
+    self.ops = ops
+
+# ---- Tests: the editor driven by events, with no host ----
+
+fn sized(text str) Editor
+    mut e := new_editor("lyrics", text, theme.light())
+    mut ev := app.event(app.EventKind.Resize)
+    ev.id = "lyrics"
+    ev.dx = 400.0
+    ev.dy = 300.0
+    e.handle(ev)
+    e
+
+fn key(name str) app.Event
+    mut ev := app.key(name)
+    ev.id = "lyrics"
+    ev
+
+fn cmd(name str) app.Event
+    mut ev := key(name)
+    ev.meta = true
+    ev
+
+fn down(x float, y float, clicks int) app.Event
+    mut ev := app.event(app.EventKind.Down)
+    ev.id = "lyrics"
+    ev.x = x
+    ev.y = y
+    ev.text = "left"
+    ev.clicks = clicks
+    ev
+
+@test fn typing_changes_the_text()
+    mut e := sized("")
+    assert(e.focused)
+    for k in ["h", "i", "enter", "y", "o"]
+        assert(e.handle(key(k)))
+    assert_eq(e.text(), "hi\nyo")
+    assert(not e.handle(key("left")))
+    assert(e.handle(key("backspace")))
+    assert_eq(e.text(), "hi\no")
+    e.handle(cmd("z"))
+    assert_eq(e.text(), "hi\nyo")
+
+@test fn other_canvases_are_ignored()
+    mut e := sized("x")
+    mut ev := key("a")
+    ev.id = "other"
+    assert(not e.handle(ev))
+    assert_eq(e.text(), "x")
+
+@test fn copy_and_paste_go_through_the_host()
+    mut e := sized("hold up")
+    e.handle(cmd("a"))
+    e.handle(cmd("c"))
+    assert_eq(e.take_lines(), [app.clipboard("hold up")])
+    mut p := app.event(app.EventKind.Paste)
+    p.id = "lyrics"
+    p.text = "one\r\ntwo"
+    assert(e.handle(p))
+    assert_eq(e.text(), "one\ntwo")
+
+@test fn clicks_place_the_caret_and_pick_words()
+    mut e := sized("hold up\nwait now")
+    cell := MONO_ADVANCE * FONT_SIZE
+    y2 := INSET_Y + e.row_h() * 1.5
+    e.handle(down(e.text_x() + cell * 5.2, y2, 1))
+    assert_eq(e.doc.caret, Pos(line: 1, col: 5))
+    e.handle(down(e.text_x() + cell * 1.2, y2, 2))
+    assert_eq(e.doc.selected_text(), "wait")
+    e.handle(down(e.text_x(), INSET_Y + 1.0, 3))
+    assert_eq(e.doc.selected_text(), "hold up\n")
+
+@test fn up_and_down_keep_the_column()
+    mut e := sized("abcdef\nab\nabcdef")
+    e.doc.move_to(Pos(line: 0, col: 5), false)
+    e.handle(key("down"))
+    assert_eq(e.doc.caret, Pos(line: 1, col: 2))
+    e.handle(key("down"))
+    assert_eq(e.doc.caret, Pos(line: 2, col: 5))
+    e.handle(key("up"))
+    e.handle(key("up"))
+    e.handle(key("up"))
+    assert_eq(e.doc.caret, Pos(line: 0, col: 0))
+
+@test fn gutter_numbers_only_lyric_lines()
+    numbers, sections := gutter(["intro?", "[Verse 1]", "a", "", "b", "[Chorus]", "c"])
+    assert_eq(numbers, [1, 0, 2, 0, 3, 0, 4])
+    assert_eq(sections[0], none)
+    assert_eq(sections[2], "Verse 1")
+
+@allow("expr.match.3")
+@test fn tags_draw_bold_in_their_section_color()
+    e := sized("[Chorus]\nla la")
+    p := theme.light()
+    mut found := false
+    for op in e.draw_ops()
+        match op
+            Str(_, _, text, _, _, fg, bold, _, _) =>
+                if text == "[Chorus]"
+                    assert(bold)
+                    assert_eq(fg, p.orange)
+                    found = true
+            _ => continue
+    assert(found)
+
+@test fn long_lines_wrap_inside_the_editor()
+    e := sized("word ".repeat(30))
+    assert(e.rows.len() > 1)
+    assert(e.rows.all(|r| r.line == 0))

@@ -1,0 +1,257 @@
+# Tests for the engine bridge: the Swift app's RenderJobTests and the engine
+# parts of OpusLaneTests, plus the gate and a fake engine run end to end.
+use std.test
+
+@test fn exit_explanations()
+    traceback := ["Traceback (most recent call last):", "ModuleNotFoundError: No module named 'mlx_lm'"]
+    assert_eq(explain_exit(1, false, traceback).kind, "missing")
+    assert(explain_exit(1, false, ["ModuleNotFoundError: No module named 'mlx_lm'"]).message.contains("mlx_lm"))
+    assert_eq(explain_exit(137, false, []).kind, "memory")
+    assert_eq(explain_exit(1, false, ["GUARD: footprint 7.20G > limit 7.0G, killing"]).kind, "memory")
+    assert_eq(explain_exit(143, true, []).message, "Cancelled.")
+    crash := explain_exit(2, false, ["something odd happened"])
+    assert_eq(crash.kind, "crash")
+    assert(crash.message.contains("something odd happened"))
+    assert(not crash.message.contains("exit"))
+    sig := explain_exit(139, false, [])
+    assert_eq(sig.kind, "crash")
+    assert(sig.message.contains("signal 11"))
+
+@test fn tail_keeps_the_last_lines()
+    mut t := Tail(limit: 3)
+    for l in ["one", "two", "", "three", "four", "fi"]
+        t.add(l)
+    assert_eq(t.lines, ["three", "four", "fi"])
+    assert_eq(t.last(2), ["four", "fi"])
+    assert_eq(t.last(9), ["three", "four", "fi"])
+
+@test @needs(fs) fn recorded_draft_render_updates_the_job()
+    text := fs.read_text("src/engine/testdata/draft-render.jsonl")?
+    mut job := Job.new("j1", Draft)
+    mut overall := List[float]()
+    for line in text.lines()
+        obj := parse_json(line) else continue
+        job.handle(obj)
+        overall.push(job.overall)
+    assert(overall.len() > 50)
+    assert_eq(overall, overall.sorted())
+    assert_eq(job.overall, 1.0)
+    assert_eq(job.error_text, none)
+    assert((job.plan_summary else "").contains("BPM"))
+    assert_eq(job.plan_summary, "167 BPM · G major")
+    assert((job.finished_file else "").ends_with(".mp3"))
+
+@test fn error_event_is_shown()
+    mut job := Job.new("j", Final)
+    job.handle(parse_json("""\{"event": "error", "message": "Stopped: the planner went over the memory limit."}""")?)
+    assert_eq(job.error_text, "Stopped: the planner went over the memory limit.")
+
+@test fn retry_and_error_events()
+    mut job := Job.new("j", Final)
+    job.handle(parse_json("""\{"event": "retry", "message": "The music step ran out of memory, so I'm trying again."}""")?)
+    assert_eq(job.retry_notes.len(), 1)
+    job.handle(parse_json("""\{"event": "error", "kind": "memory", "message": "Out of memory.", "detail": ["a", "b"], "log": "/tmp/x.log"}""")?)
+    assert_eq(job.error_kind, "memory")
+    assert_eq(job.error_detail, ["a", "b"])
+    assert_eq(job.log_path, "/tmp/x.log")
+    assert(job.can_try_draft())
+    mut quick := Job.new("d", Draft)
+    quick.handle(parse_json("""\{"event": "error", "message": "x"}""")?)
+    assert(not quick.can_try_draft())
+
+@test fn progress_never_goes_back_or_past_one()
+    mut job := Job.new("j", Draft)
+    job.handle(parse_json("""\{"event": "progress", "overall": 0.5, "message": "a"}""")?)
+    job.handle(parse_json("""\{"event": "progress", "overall": 0.2, "message": "b"}""")?)
+    assert_eq(job.overall, 0.5)
+    assert_eq(job.message, "b")
+    job.handle(parse_json("""\{"event": "progress", "overall": 3.0}""")?)
+    assert_eq(job.overall, 1.0)
+    assert_eq(job.message, "b")
+
+@test fn done_names_the_first_file()
+    mut job := Job.new("j", Draft)
+    job.handle(parse_json("""\{"event": "done", "mp3": null, "wav": "/x/a.wav", "retried": ["smaller decode tiles"]}""")?)
+    assert_eq(job.finished_file, "/x/a.wav")
+    assert_eq(job.retry_notes, ["smaller decode tiles"])
+    assert_eq(job.result.text("wav", ""), "/x/a.wav")
+
+@test fn modes_and_suggestions()
+    assert_eq(mode_title(Draft), "Draft")
+    assert_eq(mode_detail(Final), "Best quality · about 10 min")
+    s := parse_suggestions("""\{"source": "pattern", "suggestions": [\{"start": 3, "end": 10, "section": "Chorus", "reason": "repeats", "first_line": "a", "last_line": "b"}, \{"start": 0, "end": 0, "section": "Intro", "reason": "", "first_line": "x", "last_line": "x"}]}""") else return
+    assert_eq(s.source, "pattern")
+    assert_eq(s.items[0].question(), "Make lines 4–11 the chorus?")
+    assert_eq(s.items[1].question(), "Make line 1 the intro?")
+    assert_eq(s.items[0].id(), "3-10-Chorus")
+    assert_eq(parse_suggestions("nope"), none)
+
+@test fn gate_lets_one_job_in()
+    g := Gate.new()
+    assert(not g.busy())
+    assert(g.try_acquire())
+    assert(g.busy())
+    assert(not g.try_acquire())
+    g.release()
+    assert(not g.busy())
+    g.acquire()
+    assert(g.busy())
+    g.release()
+
+fn hold_then_release(g Gate, order Channel[str])
+    time.sleep_ms(100)
+    order.send("released")
+    g.release()
+
+fn wait_turn(g Gate, order Channel[str])
+    g.acquire()
+    order.send("acquired")
+    g.release()
+
+@test fn gate_waits_for_the_holder()
+    g := Gate.new()
+    g.acquire()
+    order := Channel[str](4)
+    tg := TaskGroup()
+    tg.add(spawn wait_turn(g, order))
+    tg.add(spawn hold_then_release(g, order))
+    tg.wait_all()?
+    assert_eq(order.recv(), "released")
+    assert_eq(order.recv(), "acquired")
+
+@test fn default_paths()
+    c := Config(folder: "/e", home: "/h")
+    assert_eq(c.python(), "/e/.venv-llm/bin/python")
+    assert_eq(c.script(), "/e/engine.py")
+    l := c.launch(["render", "x"])
+    assert_eq(l.cmd, "/e/.venv-llm/bin/python")
+    assert_eq(l.args, ["/e/engine.py", "render", "x"])
+    assert_eq(l.opts.cwd, "/e")
+    assert_eq(l.opts.env["PYTHONUNBUFFERED"], "1")
+    assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
+    assert(l.opts.env["PATH"].starts_with("/opt/homebrew/bin:"))
+
+## A fake engine folder: `python` is sh, and engine.py a shell script that
+## answers each command the way engine.py does.
+fn fake_engine() Config ! fs.IoError | proc.ProcError
+    dir := test.temp_dir()
+    fs.make_dir(path.join(dir, ".venv-llm/bin"))?
+    py := path.join(dir, ".venv-llm/bin/python")
+    fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
+    _ := proc.run("chmod", ["+x", py])?
+    fs.write_text(path.join(dir, "engine.py"), FAKE)?
+    Config(folder: dir, home: dir)
+
+FAKE := """
+case "$1" in
+  info) echo '\{"event": "info", "home": "'"$LYRIC_STUDIO_HOME"'"}' ;;
+  bad) echo "Traceback (most recent call last):" >&2; echo "ModuleNotFoundError: No module named 'torch'" >&2; exit 1 ;;
+  said) echo '\{"event": "error", "message": "That file is not a song.", "kind": "input"}'; exit 1 ;;
+  suggest) cat >/dev/null; echo '\{"source": "pattern", "suggestions": []}' ;;
+  render)
+    echo '\{"event": "progress", "overall": 0.5, "message": "Making the music"}'
+    echo '\{"event": "plan", "bpm": 90, "key": "A minor"}'
+    echo "some log line" >&2
+    echo '\{"event": "done", "wav": "/out/a.wav", "mp3": "/out/a.mp3"}' ;;
+  crash) echo "loading" >&2; echo "boom" >&2; exit 3 ;;
+  slow) trap 'exit 130' TERM; echo '\{"event": "progress", "overall": 0.1, "message": "Working"}'; sleep 20 & wait ;;
+esac
+"""
+
+@test @needs(fs) @needs(proc) fn quick_runs_and_explains()
+    e := Engine.new(fake_engine()?)
+    r := e.quick(["info"])?
+    assert_eq(r.text("event", ""), "info")
+    assert_eq(r.text("home", ""), e.cfg.home)
+    bad := e.quick(["bad"]) else err
+        assert_eq(err.kind, "missing")
+        assert(err.message.contains("torch"))
+        Json.Null
+    assert_eq(bad, Json.Null)
+    said := e.quick(["said"]) else err
+        assert_eq(err.message, "That file is not a song.")
+        assert_eq(err.kind, "input")
+        Json.Null
+    assert_eq(said, Json.Null)
+    assert(e.running().is_empty())
+    s := e.suggest("a\nb\n", true)?
+    assert_eq(s.source, "pattern")
+
+@test @needs(fs) @needs(proc) fn missing_engine_says_how_to_set_it_up()
+    e := Engine.new(Config(folder: "/nowhere/engine"))
+    _ := e.quick(["info"]) else err
+        assert_eq(err.kind, "missing")
+        assert(err.message.contains("isn't set up at /nowhere/engine"))
+        return
+    assert(false)
+
+@test @needs(fs) @needs(proc) fn render_job_streams_to_the_end()
+    e := Engine.new(fake_engine()?)
+    job := Mutex(Job.new("r1", Draft))
+    e.run_job(job, ["render"], Watcher())
+    j := job.get()
+    assert(not j.is_running)
+    assert_eq(j.error_text, none)
+    assert_eq(j.finished_file, "/out/a.mp3")
+    assert_eq(j.plan_summary, "90 BPM · A minor")
+    assert(not e.gate.busy())
+
+@test @needs(fs) @needs(proc) fn crashed_job_shows_its_last_words()
+    e := Engine.new(fake_engine()?)
+    job := Mutex(Job.new("c1", Final))
+    e.run_job(job, ["crash"], Watcher())
+    j := job.get()
+    assert_eq(j.error_kind, "crash")
+    assert((j.error_text else "").contains("“boom”"))
+    assert_eq(j.error_detail, ["loading", "boom"])
+    assert(j.can_try_draft())
+
+fn cancel_soon(e Engine, job Mutex[Job])
+    while job.get().pid == 0
+        time.sleep_ms(20)
+    time.sleep_ms(100)
+    e.cancel(job)
+
+@test @needs(fs) @needs(proc) fn cancel_stops_a_running_job()
+    e := Engine.new(fake_engine()?)
+    job := Mutex(Job.new("s1", Final))
+    start := time.mono_ns()
+    tg := TaskGroup()
+    tg.add(spawn cancel_soon(e, job))
+    e.run_job(job, ["slow"], Watcher())
+    tg.wait_all()?
+    j := job.get()
+    assert_eq(j.error_text, "Cancelled.")
+    assert_eq(j.error_kind, "cancelled")
+    assert(not j.can_try_draft())
+    assert(time.since_ms(start) < 10000)
+
+@test @needs(fs) @needs(proc) fn cancelled_while_waiting_never_starts()
+    e := Engine.new(fake_engine()?)
+    e.gate.acquire()
+    job := Mutex(Job.new("w1", Draft))
+    e.cancel(job)
+    e.gate.release()
+    e.run_job(job, ["render"], Watcher())
+    j := job.get()
+    assert_eq(j.error_text, "Cancelled.")
+    assert_eq(j.finished_file, none)
+
+@test @needs(fs) fn files_for_writes_the_spec()
+    dir := test.temp_dir()
+    r := files_for(["compose", "-", "--out", "-"], "\{\"layers\": []}", dir)?
+    assert_eq(r.0, ["compose", path.join(dir, "spec.json"), "--out", path.join(dir, "mix.wav")])
+    assert_eq(r.1, path.join(dir, "mix.wav"))
+    assert_eq(fs.read_text(path.join(dir, "spec.json"))?, "\{\"layers\": []}")
+    plain := files_for(["bake", "/x/spec.json", "--strength", "medium"], none, dir)?
+    assert_eq(plain.0, ["bake", "/x/spec.json", "--strength", "medium"])
+    assert_eq(plain.1, "")
+
+@test @needs(fs) @needs(proc) fn chat_is_busy_during_a_render()
+    e := Engine.new(fake_engine()?)
+    e.gate.acquire()
+    _ := e.chat(Json.Obj([])) else err
+        assert_eq(err.kind, "busy")
+        e.gate.release()
+        return
+    assert(false)
