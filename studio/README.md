@@ -17,6 +17,9 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh edit-demo [timeline|select|layers|chat|lines|empty] [dark]   the Edit step (lane 8)
     ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+    ./run.sh sheet-demo history list|empty|confirm|selected [dark]   the History sheet
+    ./run.sh sheet-demo settings found|missing|long [dark]           the Settings window on demo folders
+    ./run.sh settings [dark]   the Settings window on the saved settings
     ./run.sh fx ...      vocal and song effects on WAV files (lane 17); python3 tools/fx_parity.py
                          compares them with the Python engine, tools/fx_speed.py times both
     ./run.sh goldens     rewrite the glue modules' goldens from the Python engine (lane 15)
@@ -60,6 +63,8 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/tracks/` | the beat grid, `tracks.json`, `rows.json`, `lines/lines.json` and where a take's track folder is | `Tracks.swift` (data; the split job is lane 12's) |
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on `std.kit`, sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
+| `src/history/` | the History sheet: a song's earlier versions newest first ("Today, 9:12 PM", first line, line count), Restore with its confirmation, Show in Finder; restore, reveal and close go to the window as `Action`s (the window saves the song before opening it); demo states (`sheet-demo history NAME`) | `HistoryView.swift` |
+| `src/settings/` | the Settings window: library folder, engine folder with the engine check, notifications, as a grouped form; folder choosers through std.app's picker; `Window` saves choices to the prefs file (`engineFolder` joins `libraryFolder`); `studio settings`, demo states (`sheet-demo settings NAME`). Allow Notifications stays disabled until std.app can post notifications | `SettingsView.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
 | `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
 | `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |

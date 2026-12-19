@@ -28,6 +28,8 @@ pub struct Prefs
     pub last_song str = ""
     ## `.lyric` files opened from outside the library folder.
     pub external List[str] = []
+    ## The engine folder chosen in Settings (`engineFolder`); "" is the default.
+    pub engine_folder str = ""
 
 pub fn load_prefs(file str) Prefs
     mut p := Prefs(file: file)
@@ -40,6 +42,7 @@ pub fn load_prefs(file str) Prefs
             "libraryFolder" => p.library_folder = value
             "lastSong" => p.last_song = value
             "externalSong" => p.external.push(value)
+            "engineFolder" => p.engine_folder = value
             _ => continue
     p
 
@@ -47,6 +50,8 @@ pub fn Prefs.save(self)
     if self.file == ""
         return
     mut out := ["libraryFolder={self.library_folder}", "lastSong={self.last_song}"]
+    if self.engine_folder != ""
+        out.push("engineFolder={self.engine_folder}")
     for e in self.external
         out.push("externalSong={e}")
     fs.make_dir(path.dir(self.file)) else return
@@ -453,6 +458,6 @@ fn test_library() Library
 @needs(fs) @test fn prefs_round_trip()
     dir := fs.make_temp_dir("lyric-prefs") else unreachable("temp dir")
     f := path.join(dir, "prefs")
-    p := Prefs(file: f, library_folder: "/x/Songs", last_song: "/x/Songs/a.lyric", external: ["/y/b.lyric", "/z/c=d.lyric"])
+    p := Prefs(file: f, library_folder: "/x/Songs", last_song: "/x/Songs/a.lyric", external: ["/y/b.lyric", "/z/c=d.lyric"], engine_folder: "/e/engine")
     p.save()
     assert_eq(load_prefs(f), p)

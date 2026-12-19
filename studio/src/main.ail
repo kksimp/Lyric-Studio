@@ -11,6 +11,7 @@
 ##   studio voice [demo:NAME]                       the voice copier (voice.DEMOS)
 ##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
 ##   studio edit-demo [timeline|select|layers|chat|lines|empty] [dark]   the Edit step
+##   studio settings [dark]                         the Settings window on the saved settings
 ##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
 ##   studio release|safety|tiktok|reference|sound|beatgrid|bassnote ...   engine commands, JSON lines (release/cli.ail)
 ##   studio fx song|vocal|limit|f0|sung-end|polish ...          vocal and song effects on WAV files
@@ -41,8 +42,9 @@ use editstep
 use glue.cli
 use words
 use sheets
+use settings
 
-USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | words align|lock|wordedit|score ... | fx ... | edit-demo [NAME] [dark] | sheet-demo export|profiles|sound|fx NAME [dark] | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | words align|lock|wordedit|score ... | fx ... | edit-demo [NAME] [dark] | sheet-demo export|profiles|sound|fx|history|settings NAME [dark] | settings [dark] | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
 
 fn main() !
     args := env.args()
@@ -88,6 +90,7 @@ fn main() !
         "lines-demo" => lines.run_demo(args[1..])?
         "edit-demo" => editstep.run_demo(args[1..])?
         "sheet-demo" => sheets.run_demo(args[1..])?
+        "settings" => settings.run_window(shell.prefs_file(env.get("HOME") else "."), args.contains("dark"))?
         "guard" => io.exit(guard.cli(args[1..]))
         "release" => io.exit(release.release_cli(args[1..]))
         "safety" => io.exit(release.safety_cli(args[1..]))
