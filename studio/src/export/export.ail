@@ -6,7 +6,6 @@
 # Ported from the Swift app's ExportView.swift at claude/project-thread-iqdd3z 8461078
 # (2026-12-19); the sheet is drawn in view.ail.
 
-use jsonx
 
 ## A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
 ## (which would hide it in Finder), never empty.
@@ -39,16 +38,16 @@ pub struct Prefs
     pub hook_count int = 3
 
 pub fn Prefs.to_json(self) Json
-    mut o := jsonx.obj()
-    o.bool("export.streaming", self.streaming)
-    o.int("export.bits", self.bits)
-    o.bool("export.mp3", self.mp3)
-    o.str("release.artist", self.artist)
-    o.str("release.writers", self.writers)
-    o.str("release.producer", self.producer)
-    o.str("release.genre", self.genre)
-    o.int("tiktok.count", self.hook_count)
-    o.done()
+    mut o := Json.Obj([])
+    o.set("export.streaming", Json.Bool(self.streaming))
+    o.set("export.bits", Json.Num(self.bits.to_float()))
+    o.set("export.mp3", Json.Bool(self.mp3))
+    o.set("release.artist", Json.Str(self.artist))
+    o.set("release.writers", Json.Str(self.writers))
+    o.set("release.producer", Json.Str(self.producer))
+    o.set("release.genre", Json.Str(self.genre))
+    o.set("tiktok.count", Json.Num(self.hook_count.to_float()))
+    o
 
 pub fn prefs_from_json(j Json) Prefs
     d := Prefs()
@@ -89,7 +88,7 @@ pub fn checks_from(r Json) List[Check]
             detail: c.text("detail", ""),
             ok: c.flag("ok", false),
             todo: c.flag("todo", false),
-            names: jsonx.opt_strs(c, "names") else [],
+            names: c.strs("names") else [],
         ))
     out
 
@@ -345,16 +344,16 @@ pub fn Sheet.release_disabled_help(self) str?
 ## What `release.py` is told about the release (style is only checked for artists' names,
 ## never sent anywhere).
 pub fn Sheet.meta(self) Json
-    mut o := jsonx.obj()
-    o.str("title", self.clean_title())
-    o.str("artist", self.prefs.artist)
-    o.str("genre", self.prefs.genre)
-    o.str("producer", self.prefs.producer)
-    o.str("performer", self.prefs.artist)
-    o.strs("songwriters", [w.trim() for w in self.prefs.writers.split(",") if w.trim() != ""])
-    o.str("style", self.style)
-    o.str("art_prompt", self.prompt)
-    o.done()
+    mut o := Json.Obj([])
+    o.set("title", Json.Str(self.clean_title()))
+    o.set("artist", Json.Str(self.prefs.artist))
+    o.set("genre", Json.Str(self.prefs.genre))
+    o.set("producer", Json.Str(self.prefs.producer))
+    o.set("performer", Json.Str(self.prefs.artist))
+    o.set("songwriters", [w.trim() for w in self.prefs.writers.split(",") if w.trim() != ""].to_json())
+    o.set("style", Json.Str(self.style))
+    o.set("art_prompt", Json.Str(self.prompt))
+    o
 
 ## `engine.py release release ...`: masters the song and writes the Amuse files.
 pub fn Sheet.release_args(self, meta_file str) List[str]
@@ -466,13 +465,14 @@ pub fn Sheet.load_meta(mut self)
             self.release = f
 
 pub fn Sheet.save_meta(self)
-    mut o := jsonx.obj()
-    o.str("title", self.title)
-    o.str("prompt", self.prompt)
-    o.str("hook_text", self.hook_text)
+    mut o := Json.Obj([])
+    o.set("title", Json.Str(self.title))
+    o.set("prompt", Json.Str(self.prompt))
+    o.set("hook_text", Json.Str(self.hook_text))
     if r := self.release
-        o.str("folder", r)
-    jsonx.write_atomic(self.meta_file(), o.done().pretty(2)) else return
+        o.set("folder", Json.Str(r))
+    fs.make_dir(path.dir(self.meta_file())) else return
+    fs.write_atomic(self.meta_file(), o.pretty(2)) else return
 
 # ---- Tests (ExportUITests.swift and more) ----------------------------------------------
 

@@ -43,7 +43,7 @@ request, and studio switches to it once it lands. Candidates found on 2026-12-19
 | `procx/` (SIGTERM, a process's memory footprint) | `std.proc` | to open; lane 12 |
 | `guard/` (run a command under a memory limit) | `std.proc` option | to open; lane 12 |
 | `ui/`, `textedit/`, `fields/` (canvas widget kit: buttons, sliders, pickers, lists, scroll, menus, sheets, text field and editor) | a widget kit beside `std.app` | to open; lanes 2 to 4 |
-| `jsonx/` (atomic file writes; JSON objects that leave out `none`) | `std.fs`, `Json` | to open; lane 11 |
+| `jsonx/` (atomic file writes; JSON objects that leave out `none`) | `std.fs`, `Json` | done: kksimp/ail#2791 (`fs.write_atomic`), #2798 (`Json.with_opt`, `strs`); studio switched, `jsonx/` deleted |
 | `dsp/` `interp`, `gradient`, `argmax`, `nanmedian` | `std.stats` | to open; lane 17 |
 | `listen/`, `dsp/` FFT, STFT, windows; `limiter/` | already in `std.audio` (chain 2) | switch studio to std; lanes 17 and 18 |
 
