@@ -178,6 +178,30 @@ pub fn get(v Val, key str) Val?
             none
         _ => none
 
+## The items of an array, [] for anything else.
+@allow("expr.match.3")
+pub fn items(v Val?) List[Val]
+    x := v else return []
+    match x
+        Arr(xs) => xs
+        _ => []
+
+@allow("expr.match.3")
+pub fn is_obj(v Val) bool
+    match v
+        Obj => true
+        _ => false
+
+## Python's `str(x)` for a scalar (lists and objects as JSON).
+pub fn py_str(v Val) str
+    match v
+        Null => "None"
+        Bool(b) => if b then "True" else "False"
+        Int(n) => "{n}"
+        Num(x) => "{x}"
+        Str(s) => s
+        Arr | Obj => dumps(v)
+
 @allow("expr.match.3")
 ## Sets `key` in an object: replaced in place, or added at the end (a dict's order).
 pub fn set(mut v Val, key str, val Val)
