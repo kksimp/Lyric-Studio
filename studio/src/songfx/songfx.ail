@@ -73,16 +73,21 @@ fn lowpass_blocks(x dsp.Audio, sr int, cutoffs List[float], block int) dsp.Audio
     win := dsp.hanning(block)
     hop := block / 2
     f := dsp.rfftfreq(block, sr.to_float())
+    p := dsp.plan(block)
     mut i := 0
+    mut fc_at := -1.0
+    mut g := List[float]()
     while i < 1.max(n - hop)
         fc := cutoffs[(cutoffs.len() - 1).min((i + block / 2) * cutoffs.len() / 1.max(n))]
-        g := [1.0 / (1.0 + (v / fc).pow(6.0)) for v in f]
+        if fc != fc_at                             # 64 cutoffs: the gains change every few blocks
+            g = [1.0 / (1.0 + (v / fc).pow(6.0)) for v in f]
+            fc_at = fc
         m := block.min(n - i)
         for c in 0..chans
             mut seg := dsp.zeros(block)
             for k in 0..m
                 seg[k] = x.ch[c][i + k] * win[k]
-            y := dsp.irfft(dsp.rfft(seg, block).scaled(g), block)
+            y := dsp.irfft_with(p, dsp.rfft_with(p, seg).scaled(g))
             for k in 0..m
                 out.ch[c][i + k] += y[k]
         for k in 0..m

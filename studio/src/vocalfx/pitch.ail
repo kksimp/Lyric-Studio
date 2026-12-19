@@ -62,14 +62,15 @@ pub fn track_f0(mono List[float], sr int, hop_s float = 0.01, fmin float = 70.0,
     energy := [dsp.rms(m[k * hop..k * hop + W]) for k in 0..n]
     gate := 0.0001.max(dsp.percentile(energy, 60.0) * 0.15)
     half := W / 2
+    p2 := dsp.plan(2 * W)
     for k in 0..n
         if energy[k] <= gate
             continue
         fr := m[k * hop..k * hop + W]
         # autocorrelation r(tau), tau < W/2, through a 2W FFT
-        F := dsp.rfft(fr, 2 * W)
+        F := dsp.rfft_with(p2, fr)
         pw := dsp.Spec(re: [F.re[i] * F.re[i] + F.im[i] * F.im[i] for i in 0..F.re.len()], im: dsp.zeros(F.re.len()))
-        ac := dsp.irfft(pw, 2 * W)
+        ac := dsp.irfft_with(p2, pw)
         # difference function d(tau) = r(0) + r_tau(0) - 2 r(tau), with the window's energy
         mut e := dsp.zeros(W)
         mut run := 0.0

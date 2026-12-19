@@ -27,6 +27,7 @@ pub struct Stft
 
 pub fn stft(x List[float], n int = 2048, hop int = 512) Stft
     w := dsp.hanning(n)
+    p := dsp.plan(n)
     half := n / 2
     total := half + x.len() + n
     count := 1 + (total - n) / hop
@@ -37,7 +38,7 @@ pub fn stft(x List[float], n int = 2048, hop int = 512) Stft
             j := f * hop + i - half          # padded index -> x index
             if j >= 0 and j < x.len()
                 seg[i] = x[j] * w[i]
-        frames.push(dsp.rfft(seg, n))
+        frames.push(dsp.rfft_with(p, seg))
     Stft(frames: frames, win: w, n: n, hop: hop)
 
 ## Overlap-add back to `length` samples (normalised by the window squared).
@@ -47,8 +48,9 @@ pub fn istft(s Stft, length int) List[float]
     total := hop * (s.frames.len() - 1) + n
     mut out := dsp.zeros(total)
     mut norm := dsp.zeros(total)
+    p := dsp.plan(n)
     for f in 0..s.frames.len()
-        y := dsp.irfft(s.frames[f], n)
+        y := dsp.irfft_with(p, s.frames[f])
         o := f * hop
         for i in 0..n
             out[o + i] += y[i] * s.win[i]
@@ -96,16 +98,23 @@ pub fn per_sample(g List[float], hop int, n int) List[float]
     t := [(i.to_float() + 0.5) * hop.to_float() for i in 0..g.len()]
     dsp.interp([i.to_float() for i in 0..n], t, g)
 
-# smooth each bin along time (columns of a frames x bins grid)
+# smooth each bin along time (columns of a frames x bins grid), edges padded as smooth() does
 fn smooth_time(g List[List[float]], k int) List[List[float]]
-    if g.is_empty()
+    if g.is_empty() or k <= 1
         return g
+    rows := g.len()
     bins := g[0].len()
-    mut out := g
-    for b in 0..bins
-        col := smooth([row[b] for row in g], k)
-        for f in 0..g.len()
-            out[f][b] = col[f]
+    lo := k / 2
+    inv := 1.0 / k.to_float()
+    mut out := List[List[float]]()
+    for f in 0..rows
+        mut acc := dsp.zeros(bins)
+        for j in 0..k
+            src := (f + j - lo).max(0).min(rows - 1)
+            row := g[src]
+            for b in 0..bins
+                acc[b] += row[b]
+        out.push([v * inv for v in acc])
     out
 
 # ---------------------------------------------------------------- dereverb
@@ -337,7 +346,11 @@ pub fn deess_eq(x List[float], sr int, deess float = 1.0, harsh float = 1.0) Lis
     cut := smooth([dsp.clip(r - (reference + 6.0), 0.0, 8.0) * deess for r in ratio], 3)   # dB, only over the usual S level
     shape := [dsp.clip((v - 4500.0) / 500.0, 0.0, 1.0) * dsp.clip((10000.0 - v) / 2000.0, 0.0, 1.0) for v in f]   # 4.5-10 kHz
     bell := [-1.5 * harsh * (-0.5 * ((v.max(1.0) / 3200.0).log2() / 0.6).pow(2.0)).exp() for v in f]
-    g := [[10.0.pow((-cut[i] * shape[k] + bell[k]) / 20.0) for k in 0..bins] for i in 0..P.len()]
+    # 10^((-cut * shape + bell) / 20): the bell's gain is the same every frame, and frames with
+    # no cut (most of them) use it as is
+    bell_g := [10.0.pow(b / 20.0) for b in bell]
+    c := 10.0.ln() / 20.0
+    g := [if cut[i] == 0.0 then bell_g else [bell_g[k] * (-cut[i] * shape[k] * c).exp() for k in 0..bins] for i in 0..P.len()]
     istft(X.gained(g), x.len())
 
 ## Gentle, slow-attack compression of the loud parts (2.5:1 above the vocal's typical level).

@@ -121,8 +121,126 @@ fn bluestein(mut re List[float], mut im List[float], inverse bool)
         re[k] = r * cr[k] - i * ci[k]
         im[k] = r * ci[k] + i * cr[k]
 
+## A precomputed real FFT of one power-of-two size n: bit reversal and twiddles for the
+## half-size complex FFT, and the split twiddles that turn it into n/2+1 real bins. Use it for
+## many transforms of the same size (STFT frames, blocks).
+pub struct Plan
+    pub n int
+    rev List[int]
+    wr List[float]
+    wi List[float]
+    sr List[float]
+    si List[float]
+
+pub fn plan(n int) Plan
+    h := n / 2
+    bits := h.log2()
+    rev := [bitrev(i, bits) for i in 0..h]
+    # twiddles of the half-size FFT: exp(-2 pi i k / h), k < h/2
+    wr := [(-2.0 * float.PI * k.to_float() / h.to_float()).cos() for k in 0..(h / 2)]
+    wi := [(-2.0 * float.PI * k.to_float() / h.to_float()).sin() for k in 0..(h / 2)]
+    # split twiddles exp(-2 pi i k / n), k <= h
+    sr := [(-2.0 * float.PI * k.to_float() / n.to_float()).cos() for k in 0..(h + 1)]
+    si := [(-2.0 * float.PI * k.to_float() / n.to_float()).sin() for k in 0..(h + 1)]
+    Plan(n: n, rev: rev, wr: wr, wi: wi, sr: sr, si: si)
+
+fn bitrev(i int, bits int) int
+    mut r := 0
+    mut v := i
+    for _ in 0..bits
+        r = (r << 1) | (v & 1)
+        v = v >> 1
+    r
+
+# in-place complex FFT of size h with the plan's tables (inverse: conjugate twiddles)
+fn plan_fft(p Plan, mut re List[float], mut im List[float], inverse bool)
+    h := p.n / 2
+    for i in 0..h
+        j := p.rev[i]
+        if i < j
+            re.swap(i, j)
+            im.swap(i, j)
+    sign := if inverse then -1.0 else 1.0
+    mut len := 2
+    while len <= h
+        half := len / 2
+        step := h / len
+        mut s := 0
+        while s < h
+            for k in 0..half
+                cr := p.wr[k * step]
+                ci := p.wi[k * step] * sign
+                a := s + k
+                b := a + half
+                tr := re[b] * cr - im[b] * ci
+                ti := re[b] * ci + im[b] * cr
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] = re[a] + tr
+                im[a] = im[a] + ti
+            s += len
+        len *= 2
+
+## rfft(x, p.n) through the plan (x cut or zero-padded to n).
+pub fn rfft_with(p Plan, x List[float]) Spec
+    n := p.n
+    h := n / 2
+    mut zr := zeros(h)
+    mut zi := zeros(h)
+    m := x.len().min(n)
+    for i in 0..h
+        if 2 * i < m
+            zr[i] = x[2 * i]
+        if 2 * i + 1 < m
+            zi[i] = x[2 * i + 1]
+    plan_fft(p, mut zr, mut zi, false)
+    mut re := zeros(h + 1)
+    mut im := zeros(h + 1)
+    for k in 0..(h + 1)
+        a := k % h
+        b := (h - k) % h
+        # even part E = (Z[k] + conj Z[h-k]) / 2, odd part O = (Z[k] - conj Z[h-k]) / 2i
+        er := (zr[a] + zr[b]) * 0.5
+        ei := (zi[a] - zi[b]) * 0.5
+        orr := (zi[a] + zi[b]) * 0.5
+        oi := -(zr[a] - zr[b]) * 0.5
+        re[k] = er + orr * p.sr[k] - oi * p.si[k]
+        im[k] = ei + orr * p.si[k] + oi * p.sr[k]
+    Spec(re: re, im: im)
+
+## irfft(s, p.n) through the plan.
+pub fn irfft_with(p Plan, s Spec) List[float]
+    n := p.n
+    h := n / 2
+    mut zr := zeros(h)
+    mut zi := zeros(h)
+    for k in 0..h
+        xr := s.re[k]
+        xi := if k == 0 then 0.0 else s.im[k]
+        yr := s.re[h - k]
+        yi := if h - k == h or h - k == 0 then 0.0 else -s.im[h - k]
+        # E = (X[k] + conj X[h-k]) / 2, O = (X[k] - conj X[h-k]) / 2 * exp(+2 pi i k / n)
+        er := (xr + yr) * 0.5
+        ei := (xi + yi) * 0.5
+        dr := (xr - yr) * 0.5
+        di := (xi - yi) * 0.5
+        orr := dr * p.sr[k] + di * p.si[k]
+        oi := di * p.sr[k] - dr * p.si[k]
+        # Z = E + i O
+        zr[k] = er - oi
+        zi[k] = ei + orr
+    plan_fft(p, mut zr, mut zi, true)
+    inv := 1.0 / h.to_float()
+    mut out := zeros(n)
+    for i in 0..h
+        out[2 * i] = zr[i] * inv
+        out[2 * i + 1] = zi[i] * inv
+    out
+
 ## NumPy's rfft(x, n): x cut or zero-padded to n, n/2+1 bins.
 pub fn rfft(x List[float], n int) Spec
+    if n >= 4 and n.is_pow2()
+        return rfft_with(plan(n), x)
     mut re := zeros(n)
     mut im := zeros(n)
     m := x.len().min(n)
@@ -134,6 +252,8 @@ pub fn rfft(x List[float], n int) Spec
 
 ## NumPy's irfft(s, n): n real samples (bins past s are zero, extra bins ignored).
 pub fn irfft(s Spec, n int) List[float]
+    if n >= 4 and n.is_pow2() and s.re.len() >= n / 2 + 1
+        return irfft_with(plan(n), s)
     mut re := zeros(n)
     mut im := zeros(n)
     h := n / 2 + 1
@@ -465,3 +585,23 @@ pub fn round_even(x float) float
     if (r - x).abs() == 0.5 and (r / 2.0).floor() * 2.0 != r
         return r - (r - x) * 2.0
     r
+
+@test fn planned_fft_matches_the_plain_one()
+    n := 64
+    x := [(i.to_float() * 0.3).sin() + 0.2 * (i.to_float() * 1.7).cos() + (if i == 5 then 1.0 else 0.0) for i in 0..n]
+    p := plan(n)
+    a := rfft_with(p, x)
+    mut re := x
+    mut im := zeros(n)
+    fft2(mut re, mut im, false)
+    for k in 0..(n / 2 + 1)
+        assert((a.re[k] - re[k]).abs() < 0.000000001)
+        assert((a.im[k] - im[k]).abs() < 0.000000001)
+    y := irfft_with(p, a)
+    for i in 0..n
+        assert((y[i] - x[i]).abs() < 0.000000001)
+    # an odd length goes through Bluestein and back
+    z := [(i.to_float() * 0.11).sin() for i in 0..45]
+    w := irfft(rfft(z, 45), 45)
+    for i in 0..45
+        assert((w[i] - z[i]).abs() < 0.000000001)

@@ -15,7 +15,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
     ./run.sh fx ...      vocal and song effects on WAV files (lane 17); python3 tools/fx_parity.py
-                         compares them with the Python engine
+                         compares them with the Python engine, tools/fx_speed.py times both
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
