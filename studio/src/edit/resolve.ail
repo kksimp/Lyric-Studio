@@ -61,18 +61,78 @@ pub fn sound_kind(raw str) SoundKind?
         "kick" => kind(raw, "Kick", "punchy kick drum", 50.0, 30.0, 110.0, 0.45, 0.3, true)
         "snare" => kind(raw, "Snare", "crisp snare", 190.0, 120.0, 320.0, 0.22, 0.2, true)
         "clap" => kind(raw, "Clap", "layered claps", 1200.0, 600.0, 2500.0, 0.3, 0.1, true)
-        "hihat" => kind(raw, "Hi-hat", "crisp trap hi-hats", 8000.0, 4000.0, 12000.0, 0.06, 0.0, true)
+        "hihat" => kind(
+            raw,
+            "Hi-hat",
+            "crisp trap hi-hats",
+            8000.0,
+            4000.0,
+            12000.0,
+            0.06,
+            0.0,
+            true,
+        )
         "openhat" => kind(raw, "Open hat", "open hi-hats", 7500.0, 4000.0, 12000.0, 0.4, 0.0, true)
         "crash" => kind(raw, "Crash", "crash cymbal", 5000.0, 2500.0, 9000.0, 2.2, 0.0, true)
         "808" => kind(raw, "808", "deep 808 bass", 50.0, 30.0, 110.0, 0.9, 0.4, true)
-        "bassdrop" => kind(raw, "Bass drop", "heavy 808 bass drop", 55.0, 30.0, 110.0, 2.5, 0.5, false)
-        "impact" => kind(raw, "Impact", "big cinematic impact hit", 45.0, 30.0, 110.0, 1.5, 0.3, false)
-        "riser" => kind(raw, "Riser", "white noise riser build-up", 400.0, 150.0, 1200.0, 4.0, 0.0, false)
+        "bassdrop" => kind(
+            raw,
+            "Bass drop",
+            "heavy 808 bass drop",
+            55.0,
+            30.0,
+            110.0,
+            2.5,
+            0.5,
+            false,
+        )
+        "impact" => kind(
+            raw,
+            "Impact",
+            "big cinematic impact hit",
+            45.0,
+            30.0,
+            110.0,
+            1.5,
+            0.3,
+            false,
+        )
+        "riser" => kind(
+            raw,
+            "Riser",
+            "white noise riser build-up",
+            400.0,
+            150.0,
+            1200.0,
+            4.0,
+            0.0,
+            false,
+        )
         _ => none
 
-fn kind(raw str, title str, describe str, pitch float, lo float, hi float, length float, drive float, drum bool) SoundKind
-    SoundKind(raw: raw, title: title, describe: describe, pitch: pitch, pitch_lo: lo, pitch_hi: hi, length: length,
-        drive: drive, slide: if raw == "bassdrop" then 12.0 else 2.0, drum: drum)
+fn kind(
+    raw str,
+    title str,
+    describe str,
+    pitch float,
+    lo float,
+    hi float,
+    length float,
+    drive float,
+    drum bool,
+) SoundKind
+    SoundKind(
+        raw: raw,
+        title: title,
+        describe: describe,
+        pitch: pitch,
+        pitch_lo: lo,
+        pitch_hi: hi,
+        length: length,
+        drive: drive,
+        slide: if raw == "bassdrop" then 12.0 else 2.0,
+        drum: drum,
+    )
 
 pub fn kind_title(raw str) str
     if k := sound_kind(raw) then k.title else raw
@@ -168,7 +228,14 @@ pub fn sections(m EditModel, lyrics str) List[SectionInfo]
         s := line_start(m, r.1) else continue
         e := line_end(m, r.2) else continue
         count[r.0] += 1
-        out.push(SectionInfo(name: r.0, occurrence: count[r.0], first: r.1, last: r.2, start: s, end: e))
+        out.push(SectionInfo(
+            name: r.0,
+            occurrence: count[r.0],
+            first: r.1,
+            last: r.2,
+            start: s,
+            end: e,
+        ))
     out
 
 ## Lowercase letters and digits only, a plural "s" dropped: "Choruses!" -> "choruse".
@@ -206,7 +273,7 @@ fn duration_of(m EditModel, v SongView) float
     if t := m.word_timing then t.duration else 0.0
 
 ## A moment in the song from the AI's WHERE, and how to say it.
-pub fn where_time(m EditModel, v SongView, w Json?) (float, str)?
+pub fn where_time(m EditModel, v SongView, w Json?)(float, str)?
     here := (v.playhead, "at the playhead ({short_time(v.playhead)})")
     j := w else return here
     if not is_obj(w) or j.get("here") != none
@@ -223,7 +290,10 @@ pub fn where_time(m EditModel, v SongView, w Json?) (float, str)?
         t := m.word_timing else return none
         e := m.edits else return none
         q := norm(word)
-        hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q and not t.words[i].is_skipped()]
+        hits := [
+            i
+            for i in 0..t.words.len() if norm(t.words[i].word) == q and not t.words[i].is_skipped()
+        ]
         k := (j.int("occurrence") else 1) - 1
         if k >= 0 and k < hits.len()
             at := e.spans[hits[k]].start
@@ -278,7 +348,8 @@ pub fn word_spots(m EditModel, v SongView, r Json?) Spots?
     if pick.is_empty()
         return none
     shown := trim_punctuation(t.words[pick[0]].word)
-    label := if pick.len() == 1 then "“{shown}” ({short_time(e.spans[pick[0]].start)})" else "every “{shown}”"
+    label := if pick.len()
+        == 1 then "“{shown}” ({short_time(e.spans[pick[0]].start)})" else "every “{shown}”"
     Spots(spots: [spot(m, v, i) for i in pick], label: label)
 
 ## RANGE {"phrase": "took her to the O", "word": "O"}: every time the phrase is sung,
@@ -322,7 +393,7 @@ pub fn phrase_spots(m EditModel, v SongView, phrase str, word str?, occurrence i
     Spots(spots: spots, label: whole)
 
 ## A stretch of the song from the AI's RANGE: (start, end, how to say it).
-pub fn range_times(m EditModel, v SongView, r Json?) (float, float, str)?
+pub fn range_times(m EditModel, v SongView, r Json?)(float, float, str)?
     if w := word_spots(m, v, r)
         if a := w.spots.first()
             if b := w.spots.last()
@@ -444,8 +515,13 @@ pub fn find_layer(m EditModel, name str) LayerRef?
     q := norm(without_time(name))
     if q == ""
         return none
-    matches := m.stack.sounds.filter(|l|
-        [norm(l.title(kind_title, rhythm_or_raw)), norm(l.kind), norm(kind_title(l.kind))].any(|n| n != "" and (n.contains(q) or q.contains(n))))
+    matches := m.stack.sounds.filter(
+        |l| [
+            norm(l.title(kind_title, rhythm_or_raw)),
+            norm(l.kind),
+            norm(kind_title(l.kind)),
+        ].any(|n| n != "" and (n.contains(q) or q.contains(n))),
+    )
     if t := mentioned_time(name)
         if best := matches.min(by: |l| (l.at - t).abs())
             return LayerRef.SoundRef(id: best.id)
@@ -461,16 +537,63 @@ pub fn find_layer(m EditModel, name str) LayerRef?
                 return LayerRef.WordRef(group: w.group)
     none
 
-fn sound_layer(k SoundKind, rhythm str, bars int, bpm float, at float, gain float, describe str) layers.SoundLayer
-    layers.SoundLayer(id: layers.new_id(), kind: k.raw, rhythm: rhythm, bars: bars, bpm: bpm, swing: 0.0, at: at,
-        pitch: k.pitch, length: k.length, drop: k.slide, punch: 0.5, drive: k.drive, gain: gain, describe: describe)
+fn sound_layer(
+    k SoundKind,
+    rhythm str,
+    bars int,
+    bpm float,
+    at float,
+    gain float,
+    describe str,
+) layers.SoundLayer
+    layers.SoundLayer(
+        id: layers.new_id(),
+        kind: k.raw,
+        rhythm: rhythm,
+        bars: bars,
+        bpm: bpm,
+        swing: 0.0,
+        at: at,
+        pitch: k.pitch,
+        length: k.length,
+        drop: k.slide,
+        punch: 0.5,
+        drive: k.drive,
+        gain: gain,
+        describe: describe,
+    )
 
-FX_NAMES := {"reverb": "reverb", "echo": "echo", "double": "double", "backup": "backup", "ai_harmonies": "aiBackup",
-    "harmonies": "aiBackup", "radio": "radio", "vocal_gain": "vocalGain", "beat_dropout": "beatMute", "beat_mute": "beatMute",
-    "filter_build": "filterSweep", "filter_sweep": "filterSweep", "tape_stop": "tapeStop", "fade_in": "fadeIn",
-    "fade_out": "fadeOut", "autotune": "autotune", "auto_tune": "autotune", "stutter": "stutter", "swell": "swell",
-    "reverse_reverb": "swell", "pan": "pan", "tone": "tone", "eq": "tone", "beat_pump": "beatPump", "pump": "beatPump",
-    "sidechain": "beatPump", "volume": "volume", "song_volume": "volume"}
+FX_NAMES := {
+    "reverb": "reverb",
+    "echo": "echo",
+    "double": "double",
+    "backup": "backup",
+    "ai_harmonies": "aiBackup",
+    "harmonies": "aiBackup",
+    "radio": "radio",
+    "vocal_gain": "vocalGain",
+    "beat_dropout": "beatMute",
+    "beat_mute": "beatMute",
+    "filter_build": "filterSweep",
+    "filter_sweep": "filterSweep",
+    "tape_stop": "tapeStop",
+    "fade_in": "fadeIn",
+    "fade_out": "fadeOut",
+    "autotune": "autotune",
+    "auto_tune": "autotune",
+    "stutter": "stutter",
+    "swell": "swell",
+    "reverse_reverb": "swell",
+    "pan": "pan",
+    "tone": "tone",
+    "eq": "tone",
+    "beat_pump": "beatPump",
+    "pump": "beatPump",
+    "sidechain": "beatPump",
+    "volume": "volume",
+    "song_volume": "volume",
+}
+
 ECHO_NOTES := ["16th", "8th-triplet", "8th", "dotted-8th", "quarter"]
 
 ## New tone for a layer from "pitch_hz" or "pitch_change_semitones" (none = unchanged).
@@ -511,7 +634,10 @@ pub fn resolve(m EditModel, v SongView, a Json) Step?
                     return none
             w := t.words[i]
             dir := if secs >= 0.0 then "longer" else "shorter"
-            Step(text: "Make “{w.word}” (L{w.line + 1}) {secs.abs():.2} s {dir}", op: Op.Stretch(word: i, secs: secs))
+            Step(
+                text: "Make “{w.word}” (L{w.line + 1}) {secs.abs():.2} s {dir}",
+                op: Op.Stretch(word: i, secs: secs),
+            )
         "adjust_layer" => resolve_adjust(m, a)
         "duplicate_layer" =>
             name := a.str("layer") else return none
@@ -535,26 +661,40 @@ pub fn resolve(m EditModel, v SongView, a Json) Step?
             if copy.at != src.at
                 diff.push("moved to {short_time(copy.at)}")
             more := if diff.is_empty() then "" else ", {diff.join(", ")}"
-            Step(text: "Duplicate {src.title(kind_title, rhythm_or_raw)} at {short_time(src.at)}{more}",
-                op: Op.Duplicate(layer: copy))
+            Step(
+                text: "Duplicate {src.title(kind_title, rhythm_or_raw)} at {short_time(src.at)}{more}",
+                op: Op.Duplicate(layer: copy),
+            )
         "hide_layer" | "show_layer" | "remove_layer" =>
             name := a.str("layer") else return none
             reference := find_layer(m, name) else return none
             kind := a.text("type", "")
-            verb := if kind == "hide_layer" then "hide" elif kind == "show_layer" then "show" else "remove"
+            verb := if kind
+                == "hide_layer" then "hide" elif kind
+                == "show_layer" then "show" else "remove"
             label := if verb == "hide" then "Hide" elif verb == "show" then "Show" else "Remove"
             match reference
                 SoundRef(id) =>
                     l := m.stack.sounds.find(|s| s.id == id) else return none
-                    Step(text: "{label} {l.title(kind_title, rhythm_or_raw)}", op: Op.SetSound(id: id, verb: verb))
+                    Step(
+                        text: "{label} {l.title(kind_title, rhythm_or_raw)}",
+                        op: Op.SetSound(id: id, verb: verb),
+                    )
                 FxRef(id) =>
                     f := m.stack.vocal_fx.find(|x| x.id == id) else return none
-                    Step(text: "{label} {f.title()} ({short_time(f.start)})", op: Op.SetEffect(id: id, verb: verb))
-                WordRef(g) => Step(text: "{label} the word edit", op: Op.SetWordLayer(group: g, verb: verb))
+                    Step(
+                        text: "{label} {f.title()} ({short_time(f.start)})",
+                        op: Op.SetEffect(id: id, verb: verb),
+                    )
+                WordRef(g) => Step(
+                    text: "{label} the word edit",
+                    op: Op.SetWordLayer(group: g, verb: verb),
+                )
         "hear_mix" => Step(text: "Play the mix", op: Op.HearMix)
         "bake" =>
             q := if a.str("quality") == "fast" then "fast" else "best"
-            text := if q == "best" then "Bake it with the AI (best quality)" else "Bake it with the AI (fast)"
+            text := if q
+                == "best" then "Bake it with the AI (best quality)" else "Bake it with the AI (fast)"
             Step(text: text, op: Op.Bake(quality: q))
         _ => none
 
@@ -568,10 +708,21 @@ fn resolve_add_sound(m EditModel, v SongView, a Json, bpm float) Step?
         if w.spots.len() > 1 # e.g. a crash on every "shit"
             gain := a.num("volume_db") else default_gain
             ls := [
-                sound_layer(k, "one", 1, bpm, if free then sp[0] else snap(m, v, sp[0], Grid.Sixteenth), gain, k.describe)
+                sound_layer(
+                    k,
+                    "one",
+                    1,
+                    bpm,
+                    if free then sp[0] else snap(m, v, sp[0], Grid.Sixteenth),
+                    gain,
+                    k.describe,
+                )
                 for sp in w.spots
             ]
-            return Step(text: "Add {k.title} on {w.label} ({ls.len()}×)", op: Op.AddSounds(layers: ls, focus: ls[0].at))
+            return Step(
+                text: "Add {k.title} on {w.label} ({ls.len()}×)",
+                op: Op.AddSounds(layers: ls, focus: ls[0].at),
+            )
     range := range_times(m, v, a.get("range"))
     t, wdesc := if r := range
         (r.0, "from {r.2}")
@@ -708,8 +859,14 @@ fn resolve_effect(m EditModel, v SongView, a Json, bpm float) Step?
             (blocks.len().to_float() * 1.2).round().to_int().max(1)
         else
             1
-        return Step(text: "Have the AI sing backing vocals on {rdesc}{times} (about {mins} min)", op: Op.Harmonize(fx: fx))
-    Step(text: "Add {fx.title().to_lower()}{washed} on {rdesc}{times}", op: Op.AddEffects(fx: [fx], focus: s))
+        return Step(
+            text: "Have the AI sing backing vocals on {rdesc}{times} (about {mins} min)",
+            op: Op.Harmonize(fx: fx),
+        )
+    Step(
+        text: "Add {fx.title().to_lower()}{washed} on {rdesc}{times}",
+        op: Op.AddEffects(fx: [fx], focus: s),
+    )
 
 ## "apply_preset": the best-matching preset (`layers.find`) placed on the range, or on each
 ## word spot when the range names a word.
@@ -725,7 +882,10 @@ pub fn resolve_preset(m EditModel, v SongView, a Json) Step?
         return none
     times := if x := w then " ({x.spots.len()}×)" else ""
     titles := [f.title().to_lower() for f in fx].join(" + ")
-    Step(text: "Use the “{preset.name}” preset on {rdesc}{times}: {titles}", op: Op.AddEffects(fx: fx, focus: s))
+    Step(
+        text: "Use the “{preset.name}” preset on {rdesc}{times}: {titles}",
+        op: Op.AddEffects(fx: fx, focus: s),
+    )
 
 fn resolve_adjust(m EditModel, a Json) Step?
     name := a.str("layer") else return none
@@ -743,8 +903,10 @@ fn resolve_adjust(m EditModel, a Json) Step?
             p := new_pitch(l, a)
             if hz := p
                 parts.push("to {hz:.0} Hz")
-            Step(text: "Change {l.title(kind_title, rhythm_or_raw)} at {short_time(l.at)}: {parts.join(", ")}",
-                op: Op.AdjustSound(id: id, dv: dv, mv: mv, pitch: p))
+            Step(
+                text: "Change {l.title(kind_title, rhythm_or_raw)} at {short_time(l.at)}: {parts.join(", ")}",
+                op: Op.AdjustSound(id: id, dv: dv, mv: mv, pitch: p),
+            )
         FxRef(id) =>
             f := m.stack.vocal_fx.find(|x| x.id == id) else return none
             # effect settings: echo timing, delay, wash, repeats, reverb size, a new level
@@ -753,8 +915,16 @@ fn resolve_adjust(m EditModel, a Json) Step?
             if n := note
                 if not ECHO_NOTES.contains(n)
                     valid = none
-            c := FxChange(dv: dv, mv: mv, level: a.num("amount_db"), note: valid, delay_ms: a.num("delay_ms"),
-                wash: a.num("wash"), repeats: if a.num("repeats") != none then a.num("repeats") else a.num("feedback"), size: a.num("size"))
+            c := FxChange(
+                dv: dv,
+                mv: mv,
+                level: a.num("amount_db"),
+                note: valid,
+                delay_ms: a.num("delay_ms"),
+                wash: a.num("wash"),
+                repeats: if a.num("repeats") != none then a.num("repeats") else a.num("feedback"),
+                size: a.num("size"),
+            )
             if n := c.note
                 parts.push("repeat every {n.replace("-", " ")}")
             if x := c.delay_ms
@@ -770,7 +940,10 @@ fn resolve_adjust(m EditModel, a Json) Step?
             if parts.is_empty()
                 return none
             on := if tg := f.target then " on {tg}" else ""
-            Step(text: "Change {f.title()}{on}: {parts.join(", ")}", op: Op.AdjustFx(id: id, change: c))
+            Step(
+                text: "Change {f.title()}{on}: {parts.join(", ")}",
+                op: Op.AdjustFx(id: id, change: c),
+            )
         WordRef(_) => none
 
 ## A plain explanation for an action that couldn't be turned into a step.
@@ -813,9 +986,13 @@ pub fn with_bass(a Json, hz float, note str) Json
 pub fn layer_names(m EditModel) List[(str, bool)]
     mut out := List[(str, bool)]()
     for l in m.stack.sounds
-        tone := if ["808", "kick", "bassdrop", "impact"].contains(l.kind) then ", {l.pitch:.0} Hz" else ""
-        out.push(("{l.title(kind_title, rhythm_or_raw).replace(" · ", " ")} at {short_time(l.at)}{tone}, {l.gain:+.0} dB",
-            l.enabled))
+        tone := if [
+            "808",
+            "kick",
+            "bassdrop",
+            "impact",
+        ].contains(l.kind) then ", {l.pitch:.0} Hz" else ""
+        out.push(("{l.title(kind_title, rhythm_or_raw).replace(" · ", " ")} at {short_time(l.at)}{tone}, {l.gain:+.0} dB", l.enabled))
     for f in m.stack.vocal_fx
         on := if t := f.target then " on {t}" else ""
         out.push(("{f.title()}{on} at {short_time(f.start)}", f.enabled))
@@ -846,8 +1023,11 @@ pub fn song_context(m EditModel, v SongView) Json
         mut lines := List[Json]()
         for n in 0..tm.lines.len()
             s := line_start(m, n + 1) else continue
-            lines.push(Json.Obj([member("n", num((n + 1).to_float())), member("start", num(s)),
-                member("text", Json.Str(tm.lines[n]))]))
+            lines.push(Json.Obj([
+                member("n", num((n + 1).to_float())),
+                member("start", num(s)),
+                member("text", Json.Str(tm.lines[n])),
+            ]))
         ctx.push(member("lines", Json.Arr(lines)))
         if e := m.edits
             for i, sp in e.spans.enumerate()
@@ -855,14 +1035,21 @@ pub fn song_context(m EditModel, v SongView) Json
                     ctx.push(member("playhead_line", num((tm.words[i].line + 1).to_float())))
                     break
     secs := [
-        Json.Obj([member("name", Json.Str(s.name)), member("occurrence", num(s.occurrence.to_float())),
-            member("first_line", num(s.first.to_float())), member("last_line", num(s.last.to_float())),
-            member("start", num(s.start)), member("end", num(s.end))])
+        Json.Obj([
+            member("name", Json.Str(s.name)),
+            member("occurrence", num(s.occurrence.to_float())),
+            member("first_line", num(s.first.to_float())),
+            member("last_line", num(s.last.to_float())),
+            member("start", num(s.start)),
+            member("end", num(s.end)),
+        ])
         for s in sections(m, v.lyrics)
     ]
     ctx.push(member("sections", Json.Arr(secs)))
-    ctx.push(member("layers", Json.Arr([Json.Obj([member("name", Json.Str(n.0)), member("visible", Json.Bool(n.1))])
-        for n in layer_names(m)])))
+    ctx.push(member("layers", Json.Arr([
+        Json.Obj([member("name", Json.Str(n.0)), member("visible", Json.Bool(n.1))])
+        for n in layer_names(m)
+    ])))
     if name := v.take_name
         ctx.push(member("take", Json.Str(name)))
     if not v.liked_effects.is_empty()
@@ -881,7 +1068,7 @@ pub fn lines_sung(m EditModel, a float, b float) str
 
 ## Start and end of the lyric line sung around `t` (or the next line in a pause),
 ## with 0.15 s either side.
-pub fn line_range(m EditModel, t float) (float, float)?
+pub fn line_range(m EditModel, t float)(float, float)?
     tm := m.word_timing else return none
     e := m.edits else return none
     if e.spans.is_empty()
@@ -892,7 +1079,10 @@ pub fn line_range(m EditModel, t float) (float, float)?
             i = k
             break
     line := tm.words[i].line
-    idx := [k for k in 0..tm.words.len() if tm.words[k].line == line and not tm.words[k].is_skipped()]
+    idx := [
+        k
+        for k in 0..tm.words.len() if tm.words[k].line == line and not tm.words[k].is_skipped()
+    ]
     a := idx.first() else return none
     b := idx.last() else return none
     ((e.spans[a].start - 0.15).max(0.0), (e.spans[b].end + 0.15).min(tm.duration))

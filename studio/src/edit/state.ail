@@ -130,7 +130,12 @@ pub fn load_note(t timing.WordTiming) str
 ## Changed words as word-edit layers; `group_of` says which dragged word caused each.
 pub fn layer_changes(e timing.WordEdits, group_of Map[int, int]) List[layers.WordChange]
     [
-        layers.WordChange(i: i, start: e.spans[i].start, end: e.spans[i].end, group: group_of.get(i) else i)
+        layers.WordChange(
+            i: i,
+            start: e.spans[i].start,
+            end: e.spans[i].end,
+            group: group_of.get(i) else i,
+        )
         for i in e.changed_indices()
     ]
 
@@ -241,6 +246,39 @@ pub fn EditModel.resize(mut self, i int, end_edge bool, t float, now_ms int) boo
     self.set_edits(e, now_ms)
     true
 
+## Move word `i` so it starts at `new_start`, keeping its length: the same ripple rules as
+## stretching (later words make room until a pause takes it up). LineEditorView.moveWord.
+pub fn EditModel.move_word(mut self, i int, new_start float, now_ms int) bool
+    mut e := self.edits else return false
+    if i < 0 or i >= e.spans.len()
+        return false
+    before := e.spans
+    s := e.spans[i]
+    d := new_start - s.start
+    if d.abs() <= 0.0001
+        return false
+    mut ok := false
+    if d > 0.0
+        ok = e.set_end(i, s.end + d)
+        if ok
+            ok = e.set_start(i, s.start + d)
+    else
+        ok = e.set_start(i, s.start + d)
+        # the word before may stop it early
+        moved := e.spans[i].start - s.start
+        if ok
+            ok = e.set_end(i, s.end + moved)
+    if not ok
+        self.note = "There's no pause close enough to move this word that far."
+        return false
+    for j in 0..e.spans.len()
+        if e.spans[j] != before[j]
+            self.group_of[j] = i
+    self.group_of[i] = i
+    self.selected = i
+    self.set_edits(e, now_ms)
+    true
+
 ## The − and + buttons: 0.05 s shorter or longer.
 pub fn EditModel.nudge_end(mut self, i int, d float, now_ms int) bool
     e := self.edits else return false
@@ -281,7 +319,7 @@ pub fn mix_line(st layers.LayerStack) str
     if st.has_active_changes() then "Mix: {active_summary(st)}" else "No layers on yet. Stretch a word or add a sound."
 
 ## Where a sound layer plays: (start, length) in seconds (a riser *ends* at `at`).
-pub fn sound_span(l layers.SoundLayer) (float, float)
+pub fn sound_span(l layers.SoundLayer)(float, float)
     start := if l.kind == "riser" then (l.at - l.length).max(0.0) else l.at
     len := if l.rhythm == "one" then l.length else (l.bars * 4).to_float() * 60.0 / l.bpm.max(1.0)
     (start, len)
@@ -330,8 +368,14 @@ pub struct LayerRow
     pub by_chat bool
 
 ## The Layers panel's sections: (title, rows), empty sections left out.
-pub fn layer_rows(st layers.LayerStack, t timing.WordTiming?, chat_made Set[str], kind_title fn(str) str,
-    rhythm_title fn(str) str, is_drum fn(str) bool) List[(str, List[LayerRow])]
+pub fn layer_rows(
+    st layers.LayerStack,
+    t timing.WordTiming?,
+    chat_made Set[str],
+    kind_title fn(str) str,
+    rhythm_title fn(str) str,
+    is_drum fn(str) bool,
+) List[(str, List[LayerRow])]
     mut out := List[(str, List[LayerRow])]()
     if tt := t
         n := tt.words.len()
@@ -471,8 +515,13 @@ pub fn resing_note(line int, r ResingResult, had_layers bool) str
 
 ## Timing for a take made from this one: the same words, at the edited times when
 ## word edits are on; its vocal split is its own.
-pub fn timing_for_new_take(t timing.WordTiming, e timing.WordEdits, words_on bool, take str,
-    resung List[List[float]]) timing.WordTiming
+pub fn timing_for_new_take(
+    t timing.WordTiming,
+    e timing.WordEdits,
+    words_on bool,
+    take str,
+    resung List[List[float]],
+) timing.WordTiming
     mut out := t
     if not resung.is_empty()
         mut r := t.resung else []
