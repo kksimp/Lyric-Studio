@@ -1,9 +1,10 @@
 # Running the engine pieces word timing still needs from outside: the vocal
-# splitter (demucs-mlx) and the Python model steps in
+# splitter (htdemucs on ail-llm, src/models) and the Python model steps in
 # bridge/words_models.py (Whisper, the CTC aligner; onsets, notes and held
 # notes until std.audio.fft and vocalfx land).
 
 use std.audio
+use audiomodels
 
 ## Where the Python engine lives (its venvs, models and scripts).
 pub struct Engine
@@ -90,31 +91,11 @@ pub fn heard_list(j Json) List[Heard]
     out
 
 ## The vocal splitter's four stems of a take, cached in out_dir/<take name>/
-## (made again when the take is newer). align.separate.
+## (made again when the take is newer). align.separate, on ail-llm's htdemucs
+## (audiomodels.separate) instead of demucs-mlx.
 pub fn Engine.separate(self, take str, out_dir str) Map[str, str] ! StepFailed | fs.IoError | proc.ProcError
-    stem_dir := path.join(out_dir, path.stem(take))
-    vocals := path.join(stem_dir, "vocals.wav")
-    take_meta := fs.metadata(take)?
-    take_ms := take_meta.modified_ms
-    stale := not fs.exists(vocals) or modified(vocals) < take_ms
-    if stale
-        fs.make_dir(out_dir)?
-        work := path.join(out_dir, ".sep-{proc.pid()}-{time.now_ms()}")
-        fs.make_dir(work)?
-        defer remove_tree(work)
-        demucs := path.join(folder, ".venv-llm/bin/demucs-mlx")
-        # fixed seed: the same stems every run
-        out := proc.run(demucs, ["-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take], none, none)?
-        if out.status != 0
-            return StepFailed(what: "The vocal splitter (Demucs)", code: out.status, tail: last_lines(out.err, 3))
-        made := path.join(work, path.stem(take))
-        if fs.exists(stem_dir)
-            remove_tree(stem_dir)
-        fs.rename(made, stem_dir)?
-    mut m := Map[str, str]()
-    for s in ["vocals", "drums", "bass", "other"]
-        m[s] = path.join(stem_dir, "{s}.wav")
-    m
+    audiomodels.separate(take, out_dir) else err
+        return StepFailed(what: "The vocal splitter (Demucs)", code: 1, tail: err.msg)
 
 ## A file's modification time in ms, 0 when it can't be read.
 pub fn modified(p str) int
