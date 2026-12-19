@@ -1,0 +1,193 @@
+# Tests for `score render`: determinism, --only locality, rows from the notes,
+# audio tracks, and refusing to overwrite a file the score plays. Tiny
+# synthetic takes at 8 kHz; instruments are the stub's test tones.
+use dsp
+use mixing
+
+TEST_SR := 8000
+
+fn sine(f float, seconds float, amp float) dsp.Audio
+    n := (seconds * TEST_SR.to_float()).to_int()
+    x := [amp * (2.0 * float.PI * f * i.to_float() / TEST_SR.to_float()).sin() for i in 0..n]
+    dsp.Audio(ch: [x, x])
+
+fn test_score(dir str) Score
+    mut s := Score(
+        source_take: "",
+        mode: "written",
+        sample_rate: TEST_SR,
+        duration: 2.0,
+        grid: Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+        recipe: "hard-808-rap",
+        seed: 1,
+        lyric_aware: true,
+    )
+    s.tracks.push(note_track("drums", "Drums", "drums", sampler("synth:default"), [
+        hit(0.0, 0.0, "kick", 1.0),
+        hit(0.5, 0.0, "snare", 0.8),
+        hit(0.25, 0.0, "hat", 0.5),
+        hit(1.0, 0.0, "clap", 0.6),
+    ]))
+    s.tracks.push(note_track("bass", "808", "bass", eight08(0.6, 1.0, 0.5), [
+        tone(0.0, 0.5, 26.0, 1.0),
+        tone(1.0, 0.5, 28.4, 0.9),
+    ]))
+    s.tracks.push(note_track("keys", "Keys", "keys", synth("pluck"), [tone(0.1, 0.4, 62.0, 0.6)]))
+    s.tracks.push(audio_track("music", "Music", path.join(dir, "src-other.wav")))
+    s.tracks.push(audio_track("vocals", "Vocal", "vocals.wav"))
+    s
+
+# A score take in a fresh folder: the score, its vocal and a source music file.
+fn setup(name str, s Score) str
+    dir := fs.make_temp_dir("score-render-{name}") else unreachable("temp dir")
+    p := paths_of(path.join(dir, "T (new beat 1).score.json"))
+    fs.make_dir(p.stems) else err
+        unreachable("stems: {err}")
+    fs.write_bytes(
+        path.join(p.stems, "vocals.wav"),
+        mixing.wav16(sine(330.0, 2.0, 0.3), TEST_SR),
+    ) else err
+        unreachable("vocal: {err}")
+    fs.write_bytes(
+        path.join(dir, "src-other.wav"),
+        mixing.wav16(sine(110.0, 1.5, 0.2), TEST_SR),
+    ) else err
+        unreachable("music: {err}")
+    mut s2 := s
+    s2.tracks[3].file = path.join(dir, "src-other.wav")
+    save_score(s2, p.score) else err
+        unreachable("save: {err}")
+    p.score
+
+fn tones(only str = "") Options
+    Options(only: only, tones: true)
+
+fn files_of(p Paths) List[str]
+    [
+        p.mix,
+        path.join(p.stems, "drums.wav"),
+        path.join(p.stems, "bass.wav"),
+        path.join(p.stems, "other.wav"),
+        path.join(p.stems, "tracks.json"),
+        path.join(p.stems, "rows.json"),
+    ].concat([p.track_file(t) for t in ["drums", "bass", "keys", "music", "vocals"]])
+
+fn bytes_of(f str) bytes
+    fs.read_bytes(f) else unreachable("read {f}")
+
+@test fn render_writes_every_file_and_is_deterministic()
+    file := setup("det", test_score(""))
+    r := render(file, tones()) else err
+        unreachable("{err}")
+    assert_eq(r.rendered, ["drums", "bass", "keys", "music", "vocals"])
+    assert_eq(r.groups, ["drums.wav", "bass.wav", "other.wav"])
+    first := [bytes_of(f) for f in files_of(r.paths)]
+    # 2 s at 8 kHz, stereo 16-bit: 44 + 8000 * 2 * 4 bytes
+    assert_eq(first[0].len(), 44 + 64000)
+    r2 := render(file, tones()) else unreachable("again")
+    assert_eq([bytes_of(f) for f in files_of(r2.paths)], first)
+
+@test fn only_leaves_other_tracks_alone_and_matches_a_full_render()
+    file := setup("only", test_score(""))
+    r := render(file, tones()) else unreachable("render")
+    before := [bytes_of(f) for f in files_of(r.paths)]
+    # move one kick
+    mut s := load_score(file) else unreachable("load")
+    s.tracks[0].notes[0].t = 0.125
+    s.tracks[0].sort_notes()
+    save_score(s, file)?
+    r2 := render(file, tones(only: "drums")) else err
+        unreachable("{err}")
+    assert_eq(r2.rendered, ["drums"])
+    assert_eq(r2.groups, ["drums.wav"])
+    after := [bytes_of(f) for f in files_of(r2.paths)]
+    names := files_of(r.paths)
+    for i in 0..names.len()
+        if names[i].ends_with("tracks.json")
+            continue
+        changed := before[i] != after[i]
+        want := names[i].ends_with("drums.wav")
+            or names[i] == r.paths.mix
+            or names[i].ends_with("rows.json")
+        assert(changed == want, names[i])
+    # the same score rendered whole in another folder gives the same bytes
+    full := setup("full", test_score(""))
+    s.tracks[3].file = path.join(path.dir(full), "src-other.wav")
+    save_score(s, full)?
+    r3 := render(full, tones()) else unreachable("full")
+    others := [bytes_of(f) for f in files_of(r3.paths)]
+    for i in 0..names.len()
+        if not names[i].ends_with(".json")
+            assert(others[i] == after[i], names[i])
+
+@test fn rows_come_from_the_notes()
+    file := setup("rows", test_score(""))
+    r := render(file, tones()) else unreachable("render")
+    rows := parse_json(
+        fs.read_text(path.join(r.paths.stems, "rows.json")) else "",
+    ) else unreachable("rows")
+    drums := rows.arr("drums") else []
+    assert_eq([d.text("kind", "") for d in drums], ["kick", "hat", "snare", "snare"])
+    assert_eq([d.num("level") else 0.0 for d in drums], [1.0, 0.5, 0.8, 0.6])
+    bass := rows.arr("bass") else []
+    assert_eq([b.num("midi") else 0.0 for b in bass], [26.0, 28.0])
+    assert_eq(bass[0].num("end"), 0.5)
+    env := rows.get("env") else Json.Null
+    for k in ["vocals", "drums", "bass", "music"]
+        assert((env.arr(k) else []).len() == 100, k)
+    tracks := parse_json(
+        fs.read_text(path.join(r.paths.stems, "tracks.json")) else "",
+    ) else unreachable("tracks")
+    assert_eq(tracks.num("bpm"), 120.0)
+    assert_eq(tracks.num("beat"), 0.5)
+    assert_eq(tracks.str("take"), r.paths.mix)
+
+@test fn mute_and_gain_change_the_track_file()
+    mut s := test_score("")
+    s.tracks[1].mute = true
+    s.tracks[2].gain_db = -6.0
+    file := setup("mute", s)
+    r := render(file, tones()) else unreachable("render")
+    bass := read_audio(r.paths.track_file("bass"), TEST_SR, 16000) else unreachable("bass")
+    assert_eq(dsp.maxf(bass.ch[0].map(|v| v.abs())), 0.0)
+    keys := read_audio(r.paths.track_file("keys"), TEST_SR, 16000) else unreachable("keys")
+    peak := dsp.maxf(keys.ch[0].map(|v| v.abs()))
+    assert(peak > 0.1 and peak < 0.16, "keys peak {peak}")
+    rows := parse_json(
+        fs.read_text(path.join(r.paths.stems, "rows.json")) else "",
+    ) else unreachable("rows")
+    assert_eq((rows.arr("bass") else []).len(), 0)
+
+@test fn refuses_to_overwrite_a_file_it_plays()
+    mut s := test_score("")
+    file := setup("clash", s)
+    s = load_score(file) else unreachable("load")
+    s.tracks[3].file = "other.wav"
+    save_score(s, file)?
+    _ := render(file, tones()) else err
+        assert(err.msg.contains("which this render rewrites"))
+        return
+    unreachable("should refuse")
+
+@test fn bad_scores_and_tracks_are_refused()
+    mut s := test_score("")
+    s.tracks[0].notes[0].name = "cowbell"
+    file := setup("bad", s)
+    _ := render(file, tones()) else err
+        assert(err.msg.contains("unknown sampler sound \"cowbell\""))
+        return
+    unreachable("should refuse")
+
+@test fn only_an_unknown_track_is_refused()
+    file := setup("unknown", test_score(""))
+    _ := render(file, tones(only: "horns")) else err
+        assert_eq(err.msg, "The score has no track \"horns\"")
+        return
+    unreachable("should refuse")
+
+@test fn paths_follow_the_take_name()
+    p := paths_of("/r/Song/Final 1 (kept beat).score.json")
+    assert_eq(p.take, "Final 1 (kept beat)")
+    assert_eq(p.stems, "/r/Song/.stems/Final 1 (kept beat)")
+    assert_eq(p.mix, "/r/Song/Final 1 (kept beat).wav")
+    assert_eq(p.track_file("bass"), "/r/Song/.stems/Final 1 (kept beat)/score/bass.wav")
