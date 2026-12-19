@@ -25,6 +25,7 @@
 # for those two steps, as the port plan says.
 
 use listen
+use std.audio.fft
 
 FPS := 10
 WIN := 10.0
@@ -99,7 +100,7 @@ pub fn chroma(x List[float]) List[List[float]]
     hop := 2205
     if x.len() < nfft
         return []
-    freqs := listen.rfftfreq(nfft, 1.0 / CHROMA_SR.to_float())
+    freqs := fft.rfftfreq(nfft, 1.0 / CHROMA_SR.to_float())
     mut bins := List[int]()
     mut pcs := List[int]()
     for k in 0..freqs.len()
@@ -108,8 +109,8 @@ pub fn chroma(x List[float]) List[List[float]]
             bins.push(k)
             q := listen.round_even(12.0 * (f / 440.0).log2()) + 9
             pcs.push(((q % 12) + 12) % 12)
-    pow := listen.stft_mag(x, nfft, hop, true)
-    frames := [fold_classes(row, bins, pcs) for row in pow]
+    st := fft.stft_mag(x, fft.hanning(nfft), hop, fft.Pad.Off)
+    frames := [fold_classes(st, f, bins, pcs) for f in 0..st.frames]
     # ~10 fps -> CHROMA_FPS
     per := listen.round_even(CHROMA_SR.to_float() / hop.to_float() / CHROMA_FPS.to_float()).max(1)
     k := frames.len() / per
@@ -126,10 +127,13 @@ pub fn chroma(x List[float]) List[List[float]]
         out.push([v / nrm.max(1e-6) for v in centred])
     out
 
-fn fold_classes(row List[float], bins List[int], pcs List[int]) List[float]
+## A frame's power folded into the 12 pitch classes.
+fn fold_classes(st fft.Stft, f int, bins List[int], pcs List[int]) List[float]
     mut out := [0.0 for _ in 0..12]
+    at := f * st.bins
     for i in 0..bins.len()
-        out[pcs[i]] += row[bins[i]]
+        m := st.re[at + bins[i]]
+        out[pcs[i]] += m * m
     out
 
 ## The sung tune from a pitch track (Hz per frame, 0 = unvoiced, frames `hop_s`

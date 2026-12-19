@@ -7,6 +7,8 @@
 # The slow "deep" listen (Demucs for the vocal delivery, CLAP for instruments)
 # still runs the engine's Python models as programs, as the port plan says.
 
+use std.audio.fft
+
 pub SR := 22050
 HOP := 512
 NFFT := 2048
@@ -43,15 +45,17 @@ pub fn load(file str, seconds float) List[float] ! str
 ## The onset strength per 128-sample frame (spectral flux on log magnitudes, with
 ## the slow swell removed).
 pub fn onset_flux(x List[float]) List[float]
-    logs := stft_logmag(x, 1024, 128)
-    n := logs.len()
+    st := fft.stft_mag(x, fft.hanning(1024), 128, fft.Pad.Off)
+    # log(1 + 100 |X|) per bin, frame-major
+    logs := [(100.0 * v).log1p() for v in st.re]
+    nb := st.bins
     mut flux := List[float]()
-    for t in 0..(n - 1)
-        a := logs[t]
-        b := logs[t + 1]
+    for t in 0..(st.frames - 1)
+        a := t * nb
+        b := a + nb
         mut s := 0.0
-        for k in 0..a.len()
-            d := b[k] - a[k]
+        for k in 0..nb
+            d := logs[b + k] - logs[a + k]
             if d > 0.0
                 s += d
         flux.push(s)
@@ -123,13 +127,15 @@ fn pitch_class(f float) int
 ## Key name and a 0-1 confidence, from chroma correlated with the major and
 ## minor profiles. None for silence.
 pub fn key(x List[float]) Key?
-    pow := stft_mag(x, 8192, 2048, true)
-    freqs := rfftfreq(8192, 1.0 / SR.to_float())
+    st := fft.stft_mag(x, fft.hanning(8192), 2048, fft.Pad.Off)
+    freqs := fft.rfftfreq(8192, 1.0 / SR.to_float())
     ks := [k for k in 0..freqs.len() if freqs[k] > 55.0 and freqs[k] < 4000.0]
     mut energy := [0.0 for _ in 0..ks.len()]
-    for row in pow
+    for f in 0..st.frames
+        at := f * st.bins
         for i, k in ks.enumerate()
-            energy[i] += row[k]
+            m := st.re[at + k]
+            energy[i] += m * m
     mut chroma := [0.0 for _ in 0..12]
     for i, k in ks.enumerate()
         chroma[pitch_class(freqs[k])] += energy[i]
@@ -166,12 +172,14 @@ pub fn tone(x List[float]) Tone?
         rms_db.push(20.0 * ((s / frame.to_float()).sqrt() + 1e-9).log10())
     top := rms_db.max() else 0.0
     loud := [v for v in rms_db if v > top - 40.0]
-    pow := stft_mag(x, NFFT, HOP, true)
-    freqs := rfftfreq(NFFT, 1.0 / SR.to_float())
+    st := fft.stft_mag(x, fft.hanning(NFFT), HOP, fft.Pad.Off)
+    freqs := fft.rfftfreq(NFFT, 1.0 / SR.to_float())
     mut spec := [0.0 for _ in 0..freqs.len()]
-    for row in pow
-        for k in 0..row.len()
-            spec[k] += row[k]
+    for f in 0..st.frames
+        at := f * st.bins
+        for k in 0..st.bins
+            m := st.re[at + k]
+            spec[k] += m * m
     total := spec.sum() + 1e-12
     mut bass := 0.0
     mut weighted := 0.0
