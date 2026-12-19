@@ -7,6 +7,10 @@ use song
 use shell
 use lyrics
 use beat
+use edit
+use std.fs
+use std.path
+use std.time
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -135,3 +139,107 @@ fn meta_key(k str) app.Event
     assert(not m.hist_open)
     assert(not m.sh.show_history)
     assert_eq(m.pane, Pane.Lyrics)
+
+# ---- The engine hookup -------------------------------------------------------
+
+@needs(fs) @test fn lyric_builder_runs_reach_the_engine_and_answer_back()
+    mut m := demo_main("library")
+    # an edit makes the builder ask for sections: a timer, then a quick call
+    m.lyr.send(lyrics.Msg.Edited("one\ntwo\none\ntwo\n"))
+    m.after_pane()
+    m.lyr.send(lyrics.Msg.SuggestAgain)
+    m.after_pane()
+    m.timers = [Timer(due: 0, song_path: t.song_path, job: t.job, generation: t.generation) for t in m.timers]
+    m.fire_timers()
+    assert(not m.sent.is_empty())
+    q := m.sent[m.sent.len() - 1]
+    assert_eq(q.args[0], "suggest")
+    run := m.lyric_runs.find(|r| r.id == q.id) else unreachable("run kept")
+    m.answered("{q.id}\nok\n\{\"source\": \"repeats\", \"suggestions\": []}")
+    assert(m.lyric_runs.find(|r| r.id == q.id) == none)
+    _ := run
+
+@needs(fs) @test fn a_render_runs_and_its_take_is_listed()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    m.beat_action(beat.Action.Render(beat.RenderMode.Draft))
+    assert(m.rendering)
+    r := m.queued_runs[0]
+    assert_eq(r.args[0], "render")
+    assert(r.args.contains("--mode") and r.args.contains("draft"))
+    assert(m.bt.job != none)
+    # the engine finishes: a new take in the renders folder
+    out := m.sh.lib.renders_folder(m.song_path)
+    take := path.join(out, "Draft 2026-12-19 20.00.00.mp3")
+    fs.write_text(take, "x")?
+    with m.render as mut j
+        j.is_running = false
+        j.finished_file = take
+    m.render_changed()
+    assert(not m.rendering)
+    assert(m.bt.takes.any(|t| t.path == take))
+    assert_eq(m.player.now().url, take)
+
+@needs(fs) @test fn the_queue_renders_one_song_after_another_and_is_saved()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    m.queue.add(m.song_path, m.bt.file, "rap", beat.RenderMode.Final, 2, time.now_ms())
+    m.queue.start(none, time.now_ms())
+    m.save_queue()
+    m.run_queue()
+    assert(m.rendering)
+    assert(m.render_queue_id != "")
+    first := m.render_queue_id
+    with m.render as mut j
+        j.is_running = false
+        j.error_text = "stopped"
+        j.error_kind = "crash"
+    m.render_changed()
+    # the second one starts on its own
+    assert(m.rendering)
+    assert(m.render_queue_id != first)
+    assert(fs.exists(path.join(m.sh.lib.app_data(), "Queue.json")))
+
+@needs(fs) @test fn thumbs_and_trash_on_a_take()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := m.bt.takes[0].path
+    m.beat_action(beat.Action.Rate(take, 1))
+    assert_eq(m.bt.takes[0].rating, 1)
+    m.reload_takes()
+    assert_eq(m.bt.takes[0].rating, 1)
+    m.beat_action(beat.Action.Trash(take))
+    assert(not fs.exists(take))
+    assert(m.bt.takes.is_empty())
+
+@needs(fs) @test fn the_edit_step_loads_its_take_and_runs_the_engine()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    assert_eq(m.pane, Pane.Edit)
+    assert_eq(m.player.now().url, m.take)
+    m.ed.screen.find_words()
+    m.edit_effects()
+    assert_eq(m.edit_runs.len(), 1)
+    r := m.edit_runs[0]
+    with r.job as mut j
+        j.is_running = false
+        j.error_text = "no model"
+        j.error_kind = "missing"
+    m.edit_changed()
+    assert(m.edit_runs.is_empty())
+
+@needs(fs) @test fn the_edit_steps_question_waits_for_an_answer()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen.effects.push(edit.Effect.Confirm(title: "Remove?", message: "Gone for good.", button: "Remove", then: "nothing"))
+    m.edit_effects()
+    assert(m.ask != none)
+    assert(shows(m, "Remove?"))
+    m.update(app.key("escape"))
+    assert(m.ask == none)
+
+@test fn bars_are_200_and_scaled()
+    ps := [0.1 * (i % 10).to_float() for i in 0..1000]
+    bars := bars_of(ps)
+    assert_eq(bars.len(), 200)
+    assert_eq(bars.max() else 0.0, 1.0)

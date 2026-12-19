@@ -29,6 +29,8 @@ use editstep
 use voice
 use profiles
 use taste
+use engine
+use playback
 use history
 use settings
 
@@ -60,6 +62,37 @@ pub struct Main
     ## What the beat and edit steps asked for that the engine bridge runs.
     pub beat_pending List[beat.Action] = []
     pub edit_pending List[edit.Effect] = []
+    ## The engine (shared with the voice copier), the player, the taste log.
+    pub eng engine.Engine
+    pub player playback.Player
+    pub tastes taste.Store
+    ## Whether `serve_quick` and `serve_jobs` run beside the window (not in tests).
+    pub worker bool = false
+    pub light_calls Channel[Quick]
+    pub heavy_calls Channel[Quick]
+    pub job_runs Channel[JobRun]
+    ## With no tasks: the calls and renders asked for, oldest first.
+    pub sent List[Quick] = []
+    pub queued_runs List[JobRun] = []
+    pub lyric_runs List[LyricRun] = []
+    pub timers List[Timer] = []
+    next_id int = 0
+    ## The one render at a time: its job, its song and its queue item ("" from the beat step).
+    pub render Mutex[engine.Job]
+    pub rendering bool = false
+    pub render_song str = ""
+    pub render_queue_id str = ""
+    pub queue beat.Queue
+    ## The Edit step's runs, their task, its alert, and the takes' waveform peaks.
+    pub edit_runs List[EditRun] = []
+    pub edit_jobs Channel[JobRun]
+    pub ask Ask? = none
+    pub peaks Map[str, List[float]] = {}
+    peaks_asked Set[str] = Set[str]()
+    pub peak_files Channel[str]
+    ## Settings, a window of its own (`serve_settings`).
+    pub settings_asks Channel[str]
+    settings_open bool = false
     ## The song's History sheet, while `Shell.show_history` is set.
     pub hist history.View
     pub hist_open bool = false
@@ -71,15 +104,30 @@ pub struct Main
 ## The window around `sh`; the screens open as the shell's selection asks.
 pub fn new_main(sh shell.Shell) Main
     blank := song.new_song()
+    eng := engine.Engine.new(engine.Config(folder: sh.engine, home: sh.lib.app_data()))
+    mut vc := voice.new_app(voice.new_screen("/nonexistent/Voices", none, "", "", true), dark: true)
+    vc.eng = eng
     mut m := Main(
         sh: sh,
+        eng: eng,
+        player: vc.player,
+        tastes: taste.open(sh.lib.app_data()),
+        light_calls: Channel[Quick](16),
+        heavy_calls: Channel[Quick](16),
+        job_runs: Channel[JobRun](4),
+        render: Mutex(engine.Job.new("", engine.Mode.Draft)),
+        queue: beat.load("", 0),
+        settings_asks: Channel[str](1),
+        edit_jobs: Channel[JobRun](4),
+        peak_files: Channel[str](64),
         lyr: lyrics.window(lyrics.screen(blank)),
         bt: beat.open(blank, ""),
         ed: editstep.new_app(edit.open(blank, "", "", [], none), true),
-        vc: voice.new_app(voice.new_screen("/nonexistent/Voices", none, "", "", true), dark: true),
+        vc: vc,
         pr: profiles.page(profiles.Store(folder: "/nonexistent/Profiles"), taste.Profile(), true),
         hist: history.open(library.Backups(folder: "/nonexistent/Backups"), true),
     )
+    m.load_queue()
     m.sync_nav()
     m
 
@@ -144,21 +192,20 @@ fn Main.open_beat(mut self)
     b.ui.widths = self.sh.ui.widths
     b.engine_folder = self.sh.engine
     b.now = time.now_ms()
-    b.takes = [take_of(t) for t in self.sh.lib.takes(self.song_path)]
+    b.queue = self.queue
     self.bt = b
-
-## A take as the beat step lists it: its file, name and when it was made.
-fn take_of(file str) beat.Take
-    beat.Take(path: file, name: path.stem(file), created: library.mtime(file))
+    self.reload_takes()
+    self.show_render()
+    self.show_player()
 
 fn Main.open_edit(mut self)
     renders := self.sh.lib.takes(self.song_path)
     folder := self.sh.lib.renders_folder(self.song_path)
     mut sc := edit.open(self.entry_song(), self.song_path, folder, renders, self.take)
-    self.edit_pending.extend(sc.take_effects())
     mut a := editstep.new_app(sc, self.dark)
     a.ui.widths = self.sh.ui.widths
     self.ed = a
+    self.edit_effects()
 
 fn Main.open_voice(mut self)
     lib := self.sh.lib
@@ -289,42 +336,14 @@ fn Main.sync_song(mut self)
 ## What a pane asked of the window: moving between steps, its song changing.
 fn Main.after_pane(mut self)
     match self.pane
-        Lyrics =>
-            mut keep := List[lyrics.Effect]()
-            for e in self.lyr.pending
-                if e == lyrics.Effect.Next
-                    self.sh.go(shell.Step.Beat)
-                else
-                    keep.push(e)
-            self.lyr.pending = keep
+        Lyrics => self.lyrics_effects()
         Beat =>
             for a in self.bt.actions()
                 self.beat_action(a)
-        Edit =>
-            for e in self.ed.screen.take_effects()
-                if e == edit.Effect.Back
-                    self.sh.go(shell.Step.Beat)
-                else
-                    self.edit_pending.push(e)
+        Edit => self.edit_effects()
         Nothing | Voice | Profiles => return
     self.sync_song()
     self.sync_nav()
-
-fn Main.beat_action(mut self, a beat.Action)
-    match a
-        Changed => self.sync_song()
-        Back => self.sh.go(shell.Step.Lyrics)
-        EditMix(take) =>
-            if t := take
-                self.sync_song()
-                self.sh.step = shell.Step.Edit
-                self.sh.edit_take = t
-            else
-                self.sh.go(shell.Step.Edit)
-        Voice(take) =>
-            self.voice_take = take
-            self.sh.area = shell.Area.Voice
-        _ => self.beat_pending.push(a)
 
 # ---- Events -----------------------------------------------------------------
 
@@ -397,6 +416,22 @@ fn Main.pointer(mut self, ev app.Event)
     self.after_pane()
 
 @allow("expr.match.3") fn Main.handle(mut self, ev app.Event)
+    if self.ask != none
+        match ev.kind
+            Click =>
+                if c := self.ask_canvas()
+                    hit := c.at(ev.x, ev.y)
+                    if hit == "ask:yes" or hit == "ask:no"
+                        self.answer_ask(hit == "ask:yes")
+                return
+            Key =>
+                if ev.text == "escape" or ev.text == "Escape"
+                    self.answer_ask(false)
+                elif ev.text == "enter" or ev.text == "Return"
+                    self.answer_ask(true)
+                return
+            Down | Up | Move | Scroll | KeyUp | Paste => return
+            _ => self.ask = self.ask
     if self.hist_open
         match ev.kind
             Down | Click | Up | Move | Leave | Scroll | Key | KeyUp =>
@@ -413,13 +448,31 @@ fn Main.pointer(mut self, ev app.Event)
         External =>
             if ev.id == "tick" or ev.id == "disk"
                 self.to_shell(ev)
-                if ev.id == "tick" and self.pane == Pane.Beat
-                    mut t := ev
-                    t.text = "{time.now_ms()}"
-                    self.bt.update(t)
+                if ev.id == "tick"
+                    self.fire_timers()
+                    self.run_queue()
+                    if self.pane == Pane.Beat
+                        mut t := ev
+                        t.text = "{time.now_ms()}"
+                        self.bt.update(t)
+                        self.bt.queue = self.queue
+            elif ev.id == "quick"
+                self.answered(ev.text)
+            elif ev.id == "settings"
+                self.settings_closed(ev.text)
+            elif ev.id == "peaks"
+                self.peaks_read(ev.text)
             else
-                # the mic, the player and the voice engine jobs are the copier's
+                if ev.id == "engine-job"
+                    self.render_changed()
+                    self.edit_changed()
+                elif ev.id == "player"
+                    self.show_player()
+                    if self.pane == Pane.Beat
+                        self.bt.update(ev)
+                # the mic, the player and the voice engine jobs are the copier's too
                 self.vc.update(ev)
+            self.after_pane()
         Close =>
             self.sync_song()
             self.feed(self.to_pane(ev))
@@ -434,7 +487,9 @@ fn Main.pointer(mut self, ev app.Event)
             self.feed(ev)
             self.after_pane()
         Key | KeyUp | Paste | Compose =>
-            if shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
+            if ev.kind == app.EventKind.Key and ev.meta and ev.text == ","
+                self.open_settings()
+            elif shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
                 self.to_shell(ev)
             else
                 self.feed(self.to_pane(ev))
@@ -480,6 +535,8 @@ pub fn Main.ops(self) List[app.Op]
         for op in self.hist.cv.ops
             out.push(lyrics.shift(op, ox, oy))
         out.push(app.Op.Unclip)
+    if c := self.ask_canvas()
+        out.extend(c.ops)
     out
 
 fn Main.pane_popup(self) app.Popup?
@@ -517,6 +574,8 @@ impl app.App for Main
 
     fn measures(self) List[app.Measure]
         mut out := self.sh.measures()
+        if c := self.ask_canvas()
+            out.extend(self.sh.ui.measures(c))
         if self.hist_open
             out.extend(self.hist.ui.measures(self.hist.cv))
         match self.pane

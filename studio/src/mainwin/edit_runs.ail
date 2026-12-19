@@ -1,0 +1,221 @@
+# What the Edit step asks the window for: playback, its engine runs (find the
+# words, mix, bake, re-sing, chat...), its files next to the take, and the
+# "are you sure?" alert. Ported from the Swift app's EditView.swift extensions
+# (claude/project-thread-iqdd3z @ 8461078, 2026-12-19). Waveform peaks for the
+# takes are read by `serve_peaks` beside the window.
+
+use std.app
+use std.fs
+use std.path
+use std.kit
+use edit
+use engine
+use layers
+use timing
+use listen
+use shell
+use beat
+
+## An Edit step engine run while it runs: a streaming job, or a quick call (`quick` > 0).
+pub struct EditRun
+    pub kind edit.JobKind
+    pub job Mutex[engine.Job]
+    pub quick int = 0
+    pub song_path str
+
+## The Edit step's "are you sure?": what it asked and the press its yes stands for.
+pub struct Ask
+    pub title str
+    pub message str
+    pub button str
+    pub then str
+
+## Peaks every 20 ms of `file`, loudest kept, as the Edit step's waveform wants them.
+pub fn peaks_of(file str) List[float]
+    samples := listen.decode_mono(file, 4000, 0.0, 0.0) else return []
+    mut out := List[float]()
+    mut i := 0
+    while i < samples.len()
+        end := (i + 80).min(samples.len())
+        mut m := 0.0
+        for k in i..end
+            m = m.max(samples[k].abs())
+        out.push(m)
+        i = end
+    out
+
+## Reads waveform peaks off the window's task: posts "peaks" with "FILE\nP1 P2 ...".
+pub fn serve_peaks(files Channel[str], inbox app.Inbox)
+    for f in files
+        ps := peaks_of(f)
+        inbox.post(app.external("peaks", "{f}\n{["{p}" for p in ps].join(" ")}"))
+
+## The beat step's 200 bars from 20 ms peaks.
+pub fn bars_of(ps List[float]) List[float]
+    if ps.is_empty()
+        return []
+    n := 200
+    mut raw := List[float]()
+    for b in 0..n
+        a := b * ps.len() / n
+        e := ((b + 1) * ps.len() / n).max(a + 1).min(ps.len())
+        mut m := 0.0
+        for k in a..e
+            m = m.max(ps[k])
+        raw.push(m)
+    beat.normalized(raw)
+
+## A take's peaks: known ones now, else asked for (they arrive as "peaks").
+pub fn Main.peaks_for(mut self, file str) List[float]
+    if ps := self.peaks.get(file)
+        return ps
+    if self.worker and not self.peaks_asked.contains(file)
+        self.peaks_asked.add(file)
+        self.peak_files.send(file)
+    []
+
+## Peaks arrived: the open screens show them.
+pub fn Main.peaks_read(mut self, text str)
+    nl := text.find("\n") else return
+    file := text.slice(0, nl)
+    ps := [x.to_float() else 0.0 for x in text.slice(nl + 1, text.len()).split(" ") if x != ""]
+    self.peaks[file] = ps
+    if self.pane == Pane.Beat
+        for i in 0..self.bt.takes.len()
+            if self.bt.takes[i].path == file
+                self.bt.takes[i].peaks = bars_of(ps)
+                self.bt.takes[i].duration = ps.len().to_float() * 0.02
+    if self.pane == Pane.Edit and self.ed.screen.model.take == file
+        self.ed.screen.model.peaks = ps
+
+# ---- Effects ---------------------------------------------------------------------
+
+## Carries out the Edit step's effects; Back goes to the beat step.
+pub fn Main.edit_effects(mut self)
+    # an effect can answer at once (a take loaded), and the answer asks for more
+    mut rounds := 0
+    while not self.ed.screen.effects.is_empty() and rounds < 8
+        rounds += 1
+        for e in self.ed.screen.take_effects()
+            self.edit_effect(e)
+
+fn Main.edit_effect(mut self, e edit.Effect)
+    sc := self.ed.screen
+    match e
+        Back => self.sh.go(shell.Step.Beat)
+        Play(p, from, play) =>
+            self.player.play(p, from: from)
+            if not play
+                self.player.pause()
+        Pause => self.player.pause()
+        Resume => self.player.resume()
+        Seek(t) => self.player.seek(t)
+        Stop => self.player.stop()
+        RunEngine(kind, args, stdin) => self.edit_run(kind, args, stdin)
+        CancelJob =>
+            for r in self.edit_runs
+                if r.quick == 0
+                    self.eng.cancel(r.job)
+        SaveStack(take, stack) =>
+            stack.save(take) else err
+                self.sh.lib.last_error = "Couldn't save the layers: {err}"
+        SaveTiming(take, t) =>
+            timing.save(t, take) else err
+                self.sh.lib.last_error = "Couldn't save the word timing: {err}"
+        SaveSong =>
+            self.sync_song()
+            self.sh.flush_save()
+            self.sh.lib.save(self.song_path)
+        LoadTake(take) => self.load_take(take)
+        ReloadTiming(take) =>
+            if t := timing.load(take)
+                self.ed.screen.timing_reloaded(take, t)
+        Confirm(title, message, button, then) =>
+            self.ask = Ask(title: title, message: message, button: button, then: then)
+        CopyPlan(to) =>
+            if from := sc.model.take
+                text := fs.read_text(plan_file(from)) else ""
+                if text != ""
+                    fs.write_text(plan_file(to), text) else
+                        self.sh.lib.last_error = "Couldn't copy the take's plan."
+        EditSound | EditEffect => self.edit_pending.push(e)
+
+fn plan_file(take str) str
+    path.join(path.dir(take), "{path.stem(take)}.plan.json")
+
+## Reads a take's layers, word timing, peaks and plan for the Edit step.
+fn Main.load_take(mut self, take str)
+    st := layers.load(take)
+    t := timing.load(take)
+    text := fs.read_text(plan_file(take)) else ""
+    plan := if text == "" then none else text
+    j := parse_json(text) else Json.Null
+    bpm := j.num("bpm")
+    ps := self.peaks_for(take)
+    self.ed.screen.take_loaded(take, st, t, ps, plan, bpm)
+
+fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
+    self.next_id += 1
+    heavy := match kind
+        Bake(_) | Resing(_) | Harmonize(_, _) => true
+        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
+    mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
+    j.heavy = heavy
+    job := Mutex(j)
+    if stdin != ""
+        # the chat: one JSON answer, read from standard input
+        self.edit_runs.push(EditRun(kind: kind, job: job, quick: self.next_id, song_path: self.song_path))
+        self.call(Quick(id: self.next_id, args: args, input: stdin, heavy: heavy, cfg: self.eng.cfg))
+        return
+    self.edit_runs.push(EditRun(kind: kind, job: job, song_path: self.song_path))
+    run := JobRun(job: job, args: args, cfg: self.eng.cfg)
+    if self.worker then self.edit_jobs.send(run) else self.queued_runs.push(run)
+
+## An Edit step run changed ("engine-job"): progress, or its end.
+pub fn Main.edit_changed(mut self)
+    mut left := List[EditRun]()
+    for r in self.edit_runs
+        if r.quick > 0
+            left.push(r)
+            continue
+        j := r.job.get()
+        here := self.pane == Pane.Edit and r.song_path == self.song_path
+        if j.is_running
+            if here
+                self.ed.screen.job_progress(j.overall, j.message)
+            left.push(r)
+        elif here
+            self.ed.screen.job_done(r.kind, j.result, j.finished_file else "", j.error_text else "", j.error_kind else "")
+    self.edit_runs = left
+    if self.pane == Pane.Edit
+        self.edit_effects()
+
+## A quick call that was the Edit step's (the chat); false when it wasn't.
+pub fn Main.edit_answered(mut self, id int, ok bool, body str) bool
+    r := self.edit_runs.find(|x| x.quick == id) else return false
+    self.edit_runs = self.edit_runs.filter(|x| x.quick != id)
+    if self.pane == Pane.Edit and r.song_path == self.song_path
+        if ok
+            j := parse_json(body) else Json.Null
+            self.ed.screen.job_done(r.kind, j, "", "", "")
+        else
+            self.ed.screen.job_done(r.kind, Json.Null, "", body, "crash")
+        self.edit_effects()
+    true
+
+# ---- The alert -------------------------------------------------------------------
+
+## The alert's answer: yes presses what the Edit step asked for.
+pub fn Main.answer_ask(mut self, yes bool)
+    a := self.ask else return
+    self.ask = none
+    if yes and self.pane == Pane.Edit
+        self.ed.screen.confirmed(a.then)
+        self.edit_effects()
+
+## The alert over the window, and its hits.
+pub fn Main.ask_canvas(self) kit.Canvas?
+    a := self.ask else return none
+    mut c := kit.Canvas.new()
+    shell.draw_alert(mut c, self.sh.ui, self.sh.w, self.sh.h, a.title, a.message, a.button, "ask:yes", "ask:no", true)
+    c
