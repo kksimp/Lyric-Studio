@@ -455,6 +455,11 @@ VOCABLES = {"yeah", "yea", "ya", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "
             "yo", "ha", "haha", "damn", "lets", "come", "on", "no", "woah", "ooo", "oo", "eh", "ugh", "bah", "pow"}
 
 
+# off-centre, only sounds that are never ordinary lyric words
+WIDE_VOCABLES = {"yeah", "yea", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "woah",
+                 "skrrt", "skrt", "brr", "grr", "ha", "haha", "mm", "mmm", "ooo"}
+
+
 def uncovered_stretches(env, words, hop=0.01, min_len=0.25, join=0.2, floor_db=28.0):
     """Stretches (start, end) in seconds where the vocal track is clearly sounding but no found word
     sits: the places backup vocals, echoes and ad-libs hide. `env` is the vocal level in dB per `hop`."""
@@ -511,9 +516,31 @@ def label_backing(heard, stretches, words, lines, wide=False):
                 break
         return cur
 
+    H = sorted(heard, key=lambda h: h[1])
+    # Off-centre, single small words ("the", "a", "I") are heard everywhere, so there a lyric echo or
+    # a written ad-lib only counts as part of a run: two heard words in a row that are two words in
+    # a row of a nearby line (or of its ad-lib).
+    lyric_run, adlib_run = set(), set()
+    if wide:
+        for n in range(len(H) - 1):
+            x, y = H[n], H[n + 1]
+            if y[1] - x[2] > 0.8:
+                continue
+            li = line_at(x[1])
+            pos = order.index(li) if li in order else 0
+            near = order[max(0, pos - 2):pos + 2]
+            for l in near:
+                lw = lyric.get(l, [])
+                if any(_similar(lw[i], x[0]) and _similar(lw[i + 1], y[0]) for i in range(len(lw) - 1)):
+                    lyric_run.update((n, n + 1))
+            for gl, ws in groups:
+                if gl in near and any(_similar(norm(ws[i]), x[0]) and _similar(norm(ws[i + 1]), y[0])
+                                      for i in range(len(ws) - 1)):
+                    adlib_run.update((n, n + 1))
     out, run_line, run_k = [], None, 0
-    for h in sorted(heard, key=lambda h: h[1]):
+    for n, h in enumerate(H):
         tok, a, b = h[0], h[1], h[2]
+        b = min(b, a + 0.8)                           # a backup word never spans a whole phrase
         raw = h[3] if len(h) > 3 else h[0]
         mid = (a + b) / 2
         if not tok or b - a < 0.04:
@@ -534,7 +561,7 @@ def label_backing(heard, stretches, words, lines, wide=False):
             if gl not in near[-3:]:
                 continue
             for j, w in enumerate(ws):
-                if (gl, j) not in have_adlib and _similar(norm(w), tok):
+                if (gl, j) not in have_adlib and _similar(norm(w), tok) and (not wide or len(ws) == 1 or n in adlib_run):
                     hit = (gl, j, w)
                     break
             if hit:
@@ -544,8 +571,8 @@ def label_backing(heard, stretches, words, lines, wide=False):
             out.append(dict(line=hit[0], index=hit[1], word=hit[2], start=round(a, 3), end=round(b, 3),
                             matched=True, adlib=True, backing=True, **({"wide": True} if wide else {})))
             continue
-        echo = any(_similar(x, tok) for l in near for x in lyric.get(l, []))
-        if not echo and not (tok in VOCABLES and a < last_sung + 6.0):
+        echo = any(_similar(x, tok) for l in near for x in lyric.get(l, [])) and (not wide or n in lyric_run)
+        if not echo and not (tok in (WIDE_VOCABLES if wide else VOCABLES) and a < last_sung + 6.0):
             continue
         if run_line != li or (out and a - out[-1]["end"] > 1.0):
             run_line, run_k = li, 0
@@ -628,7 +655,7 @@ def second_listen(path, vocals):
     mid_rms = float(np.sqrt(np.mean(x ** 2))) or 1e-9
     side_rms = float(np.sqrt(np.mean(sd ** 2)))
     info["side_db"] = round(20 * np.log10(side_rms / mid_rms + 1e-9), 1)
-    if side_rms > 0.03 * mid_rms:                      # a mono voice has nothing off-centre
+    if info["side_db"] >= -22.0:                       # a (nearly) mono voice has nothing off-centre
         peak = float(np.percentile(np.abs(sd), 99.9)) or 1.0
         heard2 = _hear(sd * min(40.0, 0.5 / peak), sr)
         ks = len(sd) // hop
@@ -638,6 +665,7 @@ def second_listen(path, vocals):
         top = float(np.percentile(senv, 95))
         wide = [w for w in wide if float(np.max(senv[int(w["start"] / 0.01):int(w["end"] / 0.01) + 1])) >= top - 18]
         info["side_heard"], info["side_found"] = len(heard2), len(wide)
+        wide = drop_faint(wide, env, words)            # and it must be audible in the voice itself
         found += wide
     info["found"] = len(found)
     t["words"] = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
@@ -886,7 +914,8 @@ def confirmed(w):
 def timing_summary(t, onsets=None):
     """Top-level timing_score (share of sung words that are confirmed) and timing_detail
     {"sure", "total", "median_onset_ms"} (in place)."""
-    sung = [w for w in t.get("words", []) if _sung(w)]
+    # the score is about your lyrics: backup words found by the second listen don't count in it
+    sung = [w for w in t.get("words", []) if _sung(w) and not w.get("backing")]
     sure = sum(1 for w in sung if confirmed(w))
     t["timing_score"] = round(sure / len(sung), 3) if sung else None
     d = dict(sure=sure, total=len(sung))

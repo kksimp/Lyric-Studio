@@ -453,9 +453,13 @@ check("second listen: keeps an echo of the lyric and a written ad-lib, drops gue
       [(w["word"], bool(w.get("adlib")), bool(w.get("echo"))) for w in bfound] == [("go", False, True), ("ride", True, False)]
       and all(w["backing"] for w in bfound) and bfound[1]["line"] == 0 and bfound[1]["index"] == 1, str(bfound))
 
-bwide = align.label_backing([("go", 1.05, 1.3, "go"), ("go", 1.6, 1.9, "go"), ("ride", 1.2, 1.5, "ride")], [], bwords, blines, wide=True)
-check("second listen, off-centre: the lead leaking in is dropped, an echo and an ad-lib under the lead are kept",
-      [(w["word"], round(w["start"], 2)) for w in bwide] == [("ride", 1.2), ("go", 1.6)] and all(w["wide"] for w in bwide), str(bwide))
+bwide = align.label_backing([("go", 1.05, 1.3, "go"), ("lets", 1.2, 1.4, "let's"), ("ride", 1.42, 1.7, "ride"),
+                             ("go", 3.0, 3.2, "go"), ("yeah", 3.5, 3.8, "yeah"), ("home", 4.0, 4.2, "home")],
+                            [], bwords, blines, wide=True)
+check("second listen, off-centre: a written ad-lib run under the lead and a real ad-lib sound are kept; the lead "
+      "leaking in and lone lyric words are dropped",
+      [(w["word"], round(w["start"], 2)) for w in bwide] == [("let's", 1.2), ("ride", 1.42), ("yeah", 3.5)]
+      and all(w["wide"] for w in bwide), str(bwide))
 bf = align.drop_faint([dict(word="a", start=2.3, end=2.9), dict(word="b", start=8.0, end=8.3)], benv, bwords)
 check("second listen: barely-there finds are left out", [w["word"] for w in bf] == ["a"], str(bf))
 
