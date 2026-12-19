@@ -194,7 +194,9 @@ def convert(take, vdir, out_dir, name, shift=0, steps=30, limit_gb=7.5):
         emit(event="progress", stage="voice", overall=0.08, message="Loading the voice model")
         env = dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="1")
         log = open(os.path.join(work, "vc.log"), "w")
-        rc = g.run([VC_PY, os.path.join(HERE, "vc_run.py"), jp], on_line, env=env, log=log)
+        # AIL_LLM set: the same jobs through ail-llm (vc_ail.py: same chunk lines and output files)
+        worker = "vc_ail.py" if os.environ.get("AIL_LLM") else "vc_run.py"
+        rc = g.run([VC_PY, os.path.join(HERE, worker), jp], on_line, env=env, log=log)
         log.close()
         if g.killed_for_memory:
             raise RuntimeError("Stopped: the voice model went over the memory limit.")
