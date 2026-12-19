@@ -1,11 +1,18 @@
 ## Lyric Studio, written in AIL. For now: prints a .lyric file's summary.
 ##   studio FILE.lyric
+##   studio demo lyrics NAME [dark]   the lyric builder in a demo state (lyrics.DEMOS)
 use song
+use lyrics
 
 fn main() !
     args := env.args()
     if args.is_empty()
         print("usage: studio FILE.lyric")
+        return
+    if args[0] == "demo" and args.len() >= 3 and args[1] == "lyrics"
+        mut w := lyrics.window(lyrics.demo(args[2]) else return Fail(msg: "demos: {lyrics.DEMOS.join(", ")}"))
+        w.dark = args.len() > 3 and args[3] == "dark"
+        app.run(mut w)?
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
