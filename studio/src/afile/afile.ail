@@ -1,0 +1,385 @@
+# Audio files in AIL, in place of ffmpeg (Kaleb 2026-12-19: all of the app's
+# code in AIL). Reading (WAV and FLAC now; MP3 and M4A once std.audio has
+# their decoders), writing WAV/FLAC/MP3 through std.audio, durations and
+# formats from the file headers, cutting, fading, and ffmpeg's two-pass
+# `loudnorm` as a gain plus a true-peak limiter.
+#
+# Samples are std.audio clips: interleaved floats in -1..1.
+
+use std.audio
+use std.audio.wav
+use std.audio.flac
+use std.audio.mp3
+use std.audio.loudness
+use std.audio.limiter
+use std.audio.resampler
+
+# ---------------------------------------------------------------- reading
+
+## The kind of audio file `data` holds, from its first bytes: "wav", "flac",
+## "mp3", "m4a", "ogg" or "".
+pub fn kind_of(data bytes) str
+    if data.len() >= 12 and data[0..4].starts_with(b"RIFF") and data[8..12].starts_with(b"WAVE")
+        return "wav"
+    if data.len() >= 4 and data[0..4].starts_with(b"fLaC")
+        return "flac"
+    if data.len() >= 12 and data[4..8].starts_with(b"ftyp")
+        return "m4a"
+    if data.len() >= 4 and data[0..4].starts_with(b"OggS")
+        return "ogg"
+    if data.len() >= 3 and data[0..3].starts_with(b"ID3")
+        return "mp3"
+    if data.len() >= 2 and data[0].to_int() == 255 and data[1].to_int().bit_and(224) == 224
+        return "mp3"
+    ""
+
+## The audio in `data` (any kind `kind_of` names that std.audio can decode).
+pub fn decode(data bytes, name str) audio.Clip ! Fail
+    k := kind_of(data)
+    if k == "wav"
+        c := audio.decode_wav(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    if k == "flac"
+        c := audio.decode_flac(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    if k == "mp3"
+        return Fail(msg: "{name}: reading MP3 files needs AIL's MP3 decoder (on its way); use the WAV")
+    if k == "m4a"
+        return Fail(msg: "{name}: reading M4A/AAC files needs AIL's AAC decoder (on its way); use a WAV, FLAC or MP3")
+    Fail(msg: "{name}: not an audio file the app can read (WAV, FLAC, MP3, M4A)")
+
+## The audio of `file`, as it is stored.
+pub fn read(file str) audio.Clip ! Fail
+    data := fs.read_bytes(file) else err
+        return Fail(msg: "can't read {file}: {err}")
+    decode(data, path.base(file))?
+
+## `file` at `rate` Hz with `channels` channels (1 or 2), as ffmpeg's
+## `-ar RATE -ac CHANNELS` gives it: band-limited resampling, stereo to mono
+## as the mean of the two, mono to stereo doubled, more channels than two cut
+## to the first two (the front pair).
+pub fn read_at(file str, rate int, channels int) audio.Clip ! Fail
+    c := read(file)?
+    convert(c, rate, channels)
+
+## `c` at `rate` Hz with `channels` channels (see `read_at`).
+pub fn convert(c audio.Clip, rate int, channels int) audio.Clip
+    remix(resampler.to_rate(c, rate), channels)
+
+pub fn remix(c audio.Clip, channels int) audio.Clip
+    if c.channels == channels
+        return c
+    n := audio.frames(c)
+    ch := c.channels
+    mut out := List[float]()
+    out.reserve(n * channels)
+    for i in 0..n
+        if channels == 1
+            out.push(if ch == 1 then c.samples[i] else (c.samples[i * ch] + c.samples[i * ch + 1]) / 2.0)
+        else
+            l := c.samples[i * ch]
+            r := if ch == 1 then l else c.samples[i * ch + 1]
+            out.push(l)
+            out.push(r)
+            for _ in 2..channels
+                out.push(0.0)
+    audio.Clip(rate: c.rate, channels: channels, samples: out)
+
+## Mono samples of `file` at `rate`, from `start` seconds for `seconds`
+## (0 = to the end), as `ffmpeg -ss -t -ac 1 -ar RATE -f f32le` gives them.
+pub fn mono(file str, rate int, start float, seconds float) List[float] ! Fail
+    c := read_at(file, rate, 1)?
+    cut(c, start, seconds).samples
+
+## `seconds` of `c` from `start` (0 seconds = to the end).
+pub fn cut(c audio.Clip, start float, seconds float) audio.Clip
+    n := audio.frames(c)
+    a := (start * c.rate.to_float()).round().to_int().max(0).min(n)
+    b := if seconds > 0.0 then (a + (seconds * c.rate.to_float()).round().to_int()).min(n) else n
+    frames(c, a, b)
+
+## Frames `a..b` of `c` (ffmpeg's `atrim=start_sample:end_sample`).
+pub fn frames(c audio.Clip, a int, b int) audio.Clip
+    lo := a.max(0).min(audio.frames(c))
+    hi := b.max(lo).min(audio.frames(c))
+    audio.Clip(rate: c.rate, channels: c.channels, samples: c.samples.slice(lo * c.channels, hi * c.channels))
+
+# ---------------------------------------------------------------- writing
+
+## Writes `c` to `file`, the format from its name: `.mp3` (`kbps`, constant),
+## `.flac` (`bits`), else WAV (`bits` 16, 24 or 32; 16 with high-passed
+## triangular dither when `dither`, else rounded, as ffmpeg's pcm_s16le).
+## MP3 wants 32, 44.1 or 48 kHz; other rates are converted to 48 kHz first.
+pub fn write(file str, c audio.Clip, bits int, kbps int = 320, dither bool = false) ! Fail
+    data := encode(file, c, bits, kbps, dither) else err
+        return Fail(msg: "{path.base(file)}: {err.why}")
+    fs.write_bytes(file, data) else err
+        return Fail(msg: "can't write {file}: {err}")
+
+pub fn encode(file str, c audio.Clip, bits int, kbps int, dither bool) bytes ! audio.AudioError
+    if file.ends_with(".mp3")
+        x := if c.rate == 32000 or c.rate == 44100 or c.rate == 48000 then c else resampler.to_rate(c, 48000)
+        return mp3.encode(remix(x, x.channels.min(2)), kbps)?
+    if file.ends_with(".flac")
+        return flac.encode(c, bits)?
+    if bits == 16 and dither
+        return wav.encode16_dither(c, 1)
+    match bits
+        24 => wav.encode(c, wav.Kind.Int24)
+        32 => wav.encode(c, wav.Kind.Int32)
+        _ => wav.encode(c, wav.Kind.Int16)
+
+## Writes a 16-bit WAV of `c` (ffmpeg's `-c:a pcm_s16le`).
+pub fn write16(file str, c audio.Clip) ! Fail
+    write(file, c, 16)?
+
+# ---------------------------------------------------------------- editing
+
+## `c` with a `seconds` linear fade in at the start.
+pub fn fade_in(c audio.Clip, seconds float) audio.Clip
+    n := audio.frames(c)
+    k := (seconds * c.rate.to_float()).round().to_int().min(n)
+    mut out := c.samples
+    for i in 0..k
+        g := i.to_float() / k.to_float()
+        for ch in 0..c.channels
+            out[i * c.channels + ch] = out[i * c.channels + ch] * g
+    audio.Clip(rate: c.rate, channels: c.channels, samples: out)
+
+## `c` fading out over `seconds` from `start` seconds, with ffmpeg's
+## quarter-sine `qsin` curve; silent after the fade.
+pub fn fade_out_qsin(c audio.Clip, start float, seconds float) audio.Clip
+    n := audio.frames(c)
+    s0 := (start * c.rate.to_float()).round().to_int().max(0)
+    k := (seconds * c.rate.to_float()).round().to_int().max(1)
+    mut out := c.samples
+    for i in s0.min(n)..n
+        j := i - s0
+        g := if j >= k then 0.0 else ((1.0 - j.to_float() / k.to_float()) * float.PI / 2.0).sin()
+        for ch in 0..c.channels
+            out[i * c.channels + ch] = out[i * c.channels + ch] * g
+    audio.Clip(rate: c.rate, channels: c.channels, samples: out)
+
+# ---------------------------------------------------------------- loudness
+
+## A file's integrated loudness and true peak.
+pub struct Level
+    pub lufs float
+    pub true_peak float
+
+pub fn level(c audio.Clip) Level
+    Level(lufs: loudness.lufs(c), true_peak: loudness.true_peak_db(c))
+
+## ffmpeg's two-pass `loudnorm=I=lufs:TP=tp:linear=true`: one gain that puts
+## `c` at `lufs`. Where that gain would push the true peak over `tp` (ffmpeg
+## then turns to its dynamic mode), the peaks are held under `tp` by a
+## look-ahead limiter and the gain is raised again until the loudness is on
+## target, so the result is at `lufs` and at or under `tp`.
+pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
+    before := loudness.lufs(c)
+    if before <= -70.0
+        return c
+    mut gain := lufs - before
+    mut out := audio.gain(c, db(gain))
+    if loudness.true_peak_db(out) <= tp
+        return out
+    # the limiter takes some of each extra dB back, so the gain steps grow
+    # by how much of the last step came through
+    mut ceiling := tp - 0.1
+    mut last_gain := gain
+    mut last_now := 0.0 - float.INF
+    for _ in 0..16
+        out = limiter.limit_clip(audio.gain(c, db(gain)), ceiling: db(ceiling))
+        peak := loudness.true_peak_db(out)
+        now := loudness.lufs(out)
+        if peak > tp
+            ceiling -= peak - tp + 0.05
+            continue
+        if (now - lufs).abs() <= 0.05
+            return out
+        mut slope := 1.0
+        if last_now > -1000.0 and gain != last_gain and now != last_now
+            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
+        last_gain = gain
+        last_now = now
+        gain += (lufs - now) / slope
+    out
+
+fn db(x float) float
+    (10.0).pow(x / 20.0)
+
+# ---------------------------------------------------------------- headers
+
+## A file's audio format, read from its header (what ffprobe printed).
+pub struct Info
+    pub sample_rate int
+    pub channels int
+    pub bits int
+    ## ffmpeg's codec name: pcm_s16le, pcm_s24le, pcm_s32le, pcm_f32le, flac, mp3, aac
+    pub codec str
+    pub seconds float
+
+pub fn empty_info() Info
+    Info(sample_rate: 0, channels: 0, bits: 0, codec: "", seconds: 0.0)
+
+pub fn info(file str) Info
+    data := fs.read_bytes(file) else return empty_info()
+    info_of(data)
+
+pub fn info_of(data bytes) Info
+    match kind_of(data)
+        "wav" => wav_info(data)
+        "flac" => flac_info(data)
+        "mp3" => mp3_info(data)
+        _ => empty_info()
+
+## The length of `file` in seconds (0 when unknown).
+pub fn seconds(file str) float
+    info(file).seconds
+
+fn wav_info(b bytes) Info
+    mut pos := 12
+    mut tag := 0
+    mut channels := 0
+    mut rate := 0
+    mut bits := 0
+    while pos + 8 <= b.len()
+        size := b.u32_le(pos + 4)
+        body := pos + 8
+        if b[pos..pos + 4].starts_with(b"fmt ") and body + 16 <= b.len()
+            tag = b.u16_le(body)
+            channels = b.u16_le(body + 2)
+            rate = b.u32_le(body + 4)
+            bits = b.u16_le(body + 14)
+            if tag == 65534 and body + 26 <= b.len()
+                tag = b.u16_le(body + 24)
+        elif b[pos..pos + 4].starts_with(b"data")
+            if channels == 0 or rate == 0 or bits == 0
+                return empty_info()
+            have := (b.len() - body).min(size)
+            frames := have / (channels * bits / 8)
+            codec := if tag == 3 then "pcm_f{bits}le" elif bits == 8 then "pcm_u8" else "pcm_s{bits}le"
+            return Info(sample_rate: rate, channels: channels, bits: bits, codec: codec, seconds: frames.to_float() / rate.to_float())
+        pos = body + size + size % 2
+    empty_info()
+
+fn flac_info(b bytes) Info
+    # STREAMINFO is the first block: 20 bits rate, 3 channels-1, 5 bits-1, 36 total samples
+    if b.len() < 42
+        return empty_info()
+    at := 8 + 10
+    rate := b[at].to_int().shl(12) + b[at + 1].to_int().shl(4) + b[at + 2].to_int().shr(4)
+    channels := b[at + 2].to_int().shr(1).bit_and(7) + 1
+    bits := b[at + 2].to_int().bit_and(1).shl(4) + b[at + 3].to_int().shr(4) + 1
+    mut total := b[at + 3].to_int().bit_and(15)
+    for k in 4..8
+        total = total.shl(8) + b[at + k].to_int()
+    Info(sample_rate: rate, channels: channels, bits: bits, codec: "flac", seconds: if rate > 0 then total.to_float() / rate.to_float() else 0.0)
+
+MP3_RATES := [44100, 48000, 32000]
+MP3_KBPS1 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+MP3_KBPS2 := [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+
+## An MP3's format and length, from walking its frame headers (layer III).
+fn mp3_info(b bytes) Info
+    mut pos := 0
+    if b.len() >= 10 and b[0..3].starts_with(b"ID3")
+        size := b[6].to_int().bit_and(127).shl(21) + b[7].to_int().bit_and(127).shl(14) + b[8].to_int().bit_and(127).shl(7) + b[9].to_int().bit_and(127)
+        pos = 10 + size + (if b[5].to_int().bit_and(16) != 0 then 10 else 0)
+    mut samples := 0
+    mut rate := 0
+    mut channels := 0
+    while pos + 4 <= b.len()
+        h0 := b[pos].to_int()
+        h1 := b[pos + 1].to_int()
+        h2 := b[pos + 2].to_int()
+        h3 := b[pos + 3].to_int()
+        if h0 != 255 or h1.bit_and(224) != 224 or h1.shr(1).bit_and(3) != 1
+            pos += 1
+            continue
+        ver := h1.shr(3).bit_and(3)
+        bi := h2.shr(4)
+        ri := h2.shr(2).bit_and(3)
+        if bi == 0 or bi == 15 or ri == 3 or ver == 1
+            pos += 1
+            continue
+        r := MP3_RATES[ri] / (if ver == 3 then 1 elif ver == 2 then 2 else 4)
+        kbps := if ver == 3 then MP3_KBPS1[bi] else MP3_KBPS2[bi]
+        per := if ver == 3 then 1152 else 576
+        pad := h2.shr(1).bit_and(1)
+        len := per / 8 * kbps * 1000 / r + pad
+        if len < 4
+            pos += 1
+            continue
+        rate = r
+        channels = if h3.shr(6) == 3 then 1 else 2
+        samples += per
+        pos += len
+    Info(sample_rate: rate, channels: channels, bits: 0, codec: if rate > 0 then "mp3" else "", seconds: if rate > 0 then samples.to_float() / rate.to_float() else 0.0)
+
+# ---------------------------------------------------------------- file to file
+
+## `src` as a 16-bit WAV at `rate` Hz with `channels` channels
+## (`ffmpeg -i SRC -ar RATE -ac CH -c:a pcm_s16le DST`).
+pub fn convert_file(src str, dst str, rate int, channels int) ! Fail
+    write16(dst, read_at(src, rate, channels)?)?
+
+## Frames `s0..s1` of `src` as a 16-bit WAV (`atrim=start_sample:end_sample`).
+pub fn trim_file(src str, dst str, s0 int, s1 int) ! Fail
+    write16(dst, frames(read(src)?, s0, s1))?
+
+## Seconds `a..b` of `src` as a 16-bit WAV (`atrim=start=A:end=B`).
+pub fn trim_secs(src str, dst str, a float, b float) ! Fail
+    c := read(src)?
+    r := c.rate.to_float()
+    write16(dst, frames(c, (a * r).round().to_int(), (b * r).round().to_int()))?
+
+## `seconds` of `src` from `start` as a 16-bit WAV (`-ss START -t SECONDS`).
+pub fn cut_file(src str, dst str, start float, seconds float) ! Fail
+    write16(dst, cut(read(src)?, start, seconds))?
+
+## `src` as an MP3 of `kbps` (`ffmpeg -i SRC -b:a KBPSk DST`).
+pub fn mp3_file(src str, dst str, kbps int) ! Fail
+    write(dst, read(src)?, 16, kbps: kbps)?
+
+## `song` with frames `w0..w1` replaced by `blended` (padded with silence or
+## cut to fit), crossfaded over `cf` frames on each side the way ffmpeg's
+## `acrossfade=ns=CF:c1=tri:c2=tri` does; frames outside the fades are
+## `song`'s own. Both must have the same rate and channels.
+pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio.Clip
+    ch := song.channels
+    n := audio.frames(song)
+    len := w1 - w0
+    bn := audio.frames(blended)
+    b := |i int, k int| if i < bn then blended.samples[i * ch + k] else 0.0
+    s := |i int, k int| song.samples[i * ch + k]
+    head := w0 > cf
+    tail := w1 < n - cf
+    mut out := List[float]()
+    out.reserve(n * ch)
+    # the song before the window (its last cf frames fade into the blend)
+    if head
+        for i in 0..w0
+            for k in 0..ch
+                out.push(s(i, k))
+    # the window, crossfaded at its ends
+    for j in 0..len
+        for k in 0..ch
+            mut v := b(j, k)
+            if head and j < cf
+                g0 := (cf - 1 - j).to_float() / cf.to_float()
+                g1 := j.to_float() / cf.to_float()
+                v = s(w0 + j, k) * g0 + v * g1
+            if tail and j >= len - cf
+                i := j - (len - cf)
+                g0 := (cf - 1 - i).to_float() / cf.to_float()
+                g1 := i.to_float() / cf.to_float()
+                v = v * g0 + s(w1 - cf + i, k) * g1
+            out.push(v)
+    if tail
+        for i in w1..n
+            for k in 0..ch
+                out.push(s(i, k))
+    audio.Clip(rate: song.rate, channels: ch, samples: out)

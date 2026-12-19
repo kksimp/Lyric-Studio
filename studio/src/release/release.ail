@@ -18,10 +18,12 @@
 # vocals); lyrics go to Musixmatch, not Amuse. AI releases: at most 10 per 7
 # days, not sent to Meta or YouTube Content ID, no imitating real artists.
 #
-# ffmpeg (loudness, encoding), sips (macOS pictures), the image model (FLUX.2
-# klein via mflux) and Real-ESRGAN stay programs for now, as the port plan says.
+# Loudness and encoding are AIL (afile, std.audio). sips (macOS pictures), the
+# image model (FLUX.2 klein via mflux) and Real-ESRGAN stay programs for now.
 # The cover lettering is drawn in AIL (letter.ail, std.font).
 
+use std.audio
+use afile
 use listen
 use safety
 use song
@@ -55,30 +57,31 @@ pub fn sources(take str) Sources
     timing := if fs.exists("{base}.words.json") then "{base}.words.json" else none
     Sources(audio: wav, timing: timing)
 
-## Stereo float audio at `sr` from any audio file (through ffmpeg's 32-bit PCM,
-## as the engine does).
+## Stereo float audio at `sr` from any audio file (std.audio through afile;
+## ffmpeg's `-ar SR -ac 2` before).
 pub fn read_float(file str, sr int) listen.Wav ! str
-    exe := listen.find_ffmpeg() else return "ffmpeg not found"
-    r := proc.run_bytes(exe, ["-v", "error", "-i", file, "-ar", "{sr}", "-ac", "2", "-f", "s32le", "-"], none, none) else err
-        return "ffmpeg failed: {err}"
-    n := r.out.len() / 8
-    vals := r.out.i32s_le(0, n * 2)
-    listen.Wav(rate: sr, left: [vals[2 * i].to_float() / 2147483648.0 for i in 0..n], right: [vals[2 * i + 1].to_float() / 2147483648.0 for i in 0..n])
+    c := afile.read_at(file, sr, 2) else err
+        return err.msg
+    wav_of(c)
 
-## Writes float audio as a 32-bit WAV, then lets ffmpeg make the final file
-## (dither at 16 bits).
+## A listen.Wav of a stereo clip, and back.
+pub fn wav_of(c audio.Clip) listen.Wav
+    n := audio.frames(c)
+    listen.Wav(rate: c.rate, left: [c.samples[2 * i] for i in 0..n], right: [c.samples[2 * i + 1] for i in 0..n])
+
+pub fn clip_of(w listen.Wav) audio.Clip
+    mut s := List[float]()
+    s.reserve(w.frames() * 2)
+    for i in 0..w.frames()
+        s.push(w.left[i])
+        s.push(w.right[i])
+    audio.Clip(rate: w.rate, channels: 2, samples: s)
+
+## Writes float audio as the final file: MP3 320k, FLAC of `bits`, or WAV
+## (16-bit with high-passed triangular dither, else 24-bit), as the engine's
+## ffmpeg options made it.
 pub fn write(file str, w listen.Wav, bits int) ! Fail
-    tmp := temp_folder()?
-    raw := path.join(tmp, "x.wav")
-    fs.write_bytes(raw, listen.wav32(w.left, w.right, w.rate)) else err
-        return Fail(msg: "can't write {raw}: {err}")
-    mut args := ["-i", raw]
-    args.extend(codec(file, bits))
-    args.push(file)
-    listen.ff(args) else err
-        listen.remove_tree(tmp)
-        return err
-    listen.remove_tree(tmp)
+    write_clip(file, clip_of(w), bits)?
 
 fn temp_folder() str ! Fail
     dir := path.join(fs.temp_dir(), "lyric-release-{proc.pid()}-{time.mono_ns()}")
@@ -86,15 +89,11 @@ fn temp_folder() str ! Fail
         return Fail(msg: "can't make {dir}: {err}")
     dir
 
-## ffmpeg's encoder options for a file name and bit depth.
-pub fn codec(file str, bits int) List[str]
-    if file.ends_with(".mp3")
-        return ["-c:a", "libmp3lame", "-b:a", "320k"]
+pub fn write_clip(file str, c audio.Clip, bits int) ! Fail
     if file.ends_with(".flac")
-        return ["-c:a", "flac", "-sample_fmt", if bits == 16 then "s16" else "s32", "-bits_per_raw_sample", "{bits}"]
-    if bits == 16
-        return ["-af", "aresample=osf=s16:dither_method=triangular_hp", "-c:a", "pcm_s16le"]
-    ["-c:a", "pcm_s24le"]
+        afile.write(file, c, if bits == 16 then 16 else 24)?
+    else
+        afile.write(file, c, if bits == 16 then 16 else 24, kbps: 320, dither: bits == 16)?
 
 # ---------------------------------------------------------------- measuring
 
@@ -104,22 +103,14 @@ pub struct Loudness
     pub true_peak float?
 
 pub fn measure(file str) Loudness
-    exe := listen.find_ffmpeg() else return Loudness(lufs: none, true_peak: none)
-    r := proc.run(exe, ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], none, none) else return Loudness(lufs: none, true_peak: none)
-    parse_ebur128(r.err)
+    c := afile.read(file) else return Loudness(lufs: none, true_peak: none)
+    level(c)
 
-## The last integrated loudness and true peak in ffmpeg's ebur128 report.
-pub fn parse_ebur128(err str) Loudness
-    li := regex.compile(r"I:\s+(-?[\d.]+) LUFS") else unreachable("pattern")
-    tp := regex.compile(r"Peak:\s+(-?[\d.]+|-inf) dBFS") else unreachable("pattern")
-    i := regex.group_all(li, err, 1).last()
-    p := regex.group_all(tp, err, 1).last()
-    Loudness(
-        lufs: if s := i then s.to_float() else none,
-        true_peak: if s := p then (if s == "-inf" then none else s.to_float()) else none,
-    )
+pub fn level(c audio.Clip) Loudness
+    l := afile.level(c)
+    Loudness(lufs: listen.round_to(l.lufs, 1), true_peak: if l.true_peak < -200.0 then none else listen.round_to(l.true_peak, 1))
 
-## A WAV file's format, from ffprobe.
+## An audio file's format, from its header (afile; ffprobe before).
 pub struct WavInfo
     pub sample_rate int
     pub channels int
@@ -128,19 +119,8 @@ pub struct WavInfo
     pub seconds float
 
 pub fn wav_info(file str) WavInfo
-    empty := WavInfo(sample_rate: 0, channels: 0, bits: 0, codec: "", seconds: 0.0)
-    probe := listen.find_ffprobe() else return empty
-    r := proc.run(probe, ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,bits_per_sample,codec_name:format=duration", "-of", "json", file], none, none) else return empty
-    d := parse_json(r.out) else return empty
-    s := (d.arr("streams") else List[Json]()).first() else Json.Null
-    dur := (d.get("format") else Json.Null).str("duration") else "0"
-    WavInfo(
-        sample_rate: (s.str("sample_rate") else "0").to_int() else 0,
-        channels: s.int("channels") else 0,
-        bits: s.int("bits_per_sample") else 0,
-        codec: s.str("codec_name") else "",
-        seconds: listen.round_to(dur.to_float() else 0.0, 2),
-    )
+    i := afile.info(file)
+    WavInfo(sample_rate: i.sample_rate, channels: i.channels, bits: i.bits, codec: i.codec, seconds: listen.round_to(i.seconds, 2))
 
 ## A picture's size and format (macOS `sips`).
 pub struct ImageInfo
@@ -178,38 +158,15 @@ pub struct Exported
     pub loudness Loudness
     pub info WavInfo
 
-## The JSON block loudnorm prints (the one holding "input_i").
-pub fn loudnorm_json(err str) Json?
-    key := err.find("\"input_i\"") else return none
-    open := err.slice(0, key).rfind("\{") else return none
-    rest := err.slice(key, err.len())
-    close := rest.find("}") else return none
-    parse_json(err.slice(open, key + close + 1)) else return none
-
-## Streaming master: 44.1 kHz, loudness-normalised to `lufs` (two-pass EBU R128,
-## true peak `tp`). `audio` (float, 44.1 kHz) replaces the take's own audio (the
-## instrumental).
+## Streaming master: 44.1 kHz, loudness-normalised to `lufs` (true peak
+## `tp`; afile.loudnorm, ffmpeg's two-pass linear loudnorm before). `audio`
+## (float, 44.1 kHz) replaces the take's own audio (the instrumental).
 pub fn export(take str, out str, bits int, lufs float, tp float, audio listen.Wav?) Exported ! Fail
-    mut src := sources(take).audio
-    tmp := temp_folder()?
-    if a := audio
-        src = path.join(tmp, "in.wav")
-        write(src, a, 24)?
-    exe := listen.find_ffmpeg() else return Fail(msg: "ffmpeg not found")
-    probe := proc.run(exe, ["-hide_banner", "-i", src, "-af", "loudnorm=I={lufs}:TP={tp}:LRA=11:print_format=json", "-f", "null", "-"], none, none) else err
-        return Fail(msg: "ffmpeg failed: {err}")
-    meas := loudnorm_json(probe.err) else return Fail(msg: "Couldn't measure the loudness.")
-    field := |k str| meas.str(k) else "0"
-    af := "loudnorm=I={lufs}:TP={tp}:LRA=11:measured_I={field("input_i")}:measured_TP={field("input_tp")}:measured_LRA={field("input_lra")}:measured_thresh={field("input_thresh")}:offset={field("target_offset")}:linear=true,aresample={SR}"
-    # loudnorm works at 192 kHz inside: a 32-bit wav first, then the final format
-    mid := path.join(tmp, "norm.wav")
-    listen.ff(["-i", src, "-af", af, "-ac", "2", "-c:a", "pcm_s32le", mid])?
-    mut args := ["-i", mid]
-    args.extend(codec(out, bits))
-    args.push(out)
-    listen.ff(args)?
-    listen.remove_tree(tmp)
-    Exported(file: out, lufs_before: field("input_i").to_float() else 0.0, loudness: measure(out), info: wav_info(out))
+    src := if a := audio then clip_of(a) else afile.read(sources(take).audio)?
+    before := afile.level(src).lufs
+    done := afile.convert(afile.loudnorm(src, lufs, tp), SR, 2)
+    write_clip(out, done, bits)?
+    Exported(file: out, lufs_before: listen.round_to(before, 2), loudness: level(done), info: wav_info(out))
 
 # ---------------------------------------------------------------- words
 

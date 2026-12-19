@@ -4,7 +4,7 @@
 #
 # The app does the "ripple"; this only warps time: anchors old -> new at every
 # word start and end, each stretch of the vocal between anchors time-stretched
-# (ffmpeg atempo keeps the pitch), and in each edited spot original mix - old
+# (a WSOLA stretch keeps the pitch, afile.stretch_to), and in each edited spot original mix - old
 # vocal + warped vocal, with the original take everywhere else.
 
 ## Crossfade between warped pieces (s).
@@ -69,7 +69,7 @@ pub fn edit_windows(words List[Word], new List[Span], changed List[int], total f
     [Span(start: (0.0).max(s.start), end: total.min(s.end)) for s in out]
 
 ## How to stretch one piece: the samples of a channel and the length wanted.
-## `stretch` is ffmpeg atempo in the command (pitch kept); tests pass a stub.
+## `stretch` keeps the pitch in the command (afile.stretch_to); tests pass a stub.
 pub fn warp(vocals Track, sr int, anchors List[Anchor], stretch fn(List[List[float]], int) List[List[float]]) Track
     nc := vocals.ch.len()
     nv := vocals.frames()
@@ -136,19 +136,6 @@ pub fn edit_mix(orig Track, vocals Track, warped Track, windows List[Span], sr i
                     1.0
                 out.ch[c][i] = orig.ch[c][i] * (1.0 - f) + remix * f
     out
-
-## The ffmpeg atempo chain for stretching by `ratio` (factors outside 0.5..2 chained).
-pub fn atempo_chain(ratio float) str
-    mut tempo := 1.0 / ratio
-    mut chain := List[str]()
-    while tempo < 0.5
-        chain.push("atempo=0.5")
-        tempo /= 0.5
-    while tempo > 2.0
-        chain.push("atempo=2.0")
-        tempo /= 2.0
-    chain.push("atempo={tempo:.6}")
-    chain.join(",")
 
 ## A short piece or a ratio within 0.1%: linear resampling of channel 0 (as
 ## wordedit._stretch does), copied to every channel.

@@ -28,6 +28,7 @@ use blend
 use words
 use synth
 use fxcmd
+use afile
 
 
 ## A changed stretch of the song, in seconds. fx: an audio effect, which already sounds
@@ -55,23 +56,16 @@ fn read_any(p str) (dsp.Audio, int) ! Fail
     dsp.read_wav(b) else err
         return Fail(msg: "{p}: {err}")
 
-## Seconds of audio in a file: from the WAV header, else ffprobe (common._duration).
+## Seconds of audio in a file, from its header (common._duration).
 pub fn duration(p str) float
-    if p.ends_with(".wav")
-        b := fs.read_bytes(p) else return 0.0
-        x, sr := dsp.read_wav(b) else return 0.0
-        return x.frames().to_float() / sr.to_float()
-    ff := common.find_ffmpeg() else return 0.0
-    probe := path.join(path.dir(ff), "ffprobe")
-    r := proc.run(probe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p]) else return 0.0
-    r.out.trim().to_float() else 0.0
+    afile.seconds(p)
 
 ## A `sr` Hz stereo 16-bit copy of a file (the file itself when it already is one).
 fn to_sr(p str, sr int, work str) str ! Fail
     if wav_rate(p) == sr
         return p
     out := path.join(work, "conv-{path.stem(p)}-{time.mono_ns()}.wav")
-    common.ff(["-i", p, "-ar", "{sr}", "-ac", "2", "-c:a", "pcm_s16le", out])?
+    afile.convert_file(p, out, sr, 2)?
     out
 
 fn wav_rate(p str) int
@@ -168,7 +162,7 @@ pub fn make_sound(snd Json) dsp.Audio ! Fail
 
 fn take_phase(take str, bpm float, work str) float ! Fail
     p := path.join(work, "grid.wav")
-    common.ff(["-i", take, "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", p])?
+    afile.convert_file(take, p, 24000, 1)?
     x, sr := read_any(p)?
     synth.beat_phase(x.mono(), sr, bpm)
 
@@ -271,7 +265,7 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     work := new_dir(temp_root(), "compose-")?
     defer render.remove_tree(work)
     base := path.join(work, "base.wav")
-    common.ff(["-i", take, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", base])?
+    afile.convert_file(take, base, 48000, 2)?
     # the mix stays in memory from here (the engine wrote a 16-bit file after every layer)
     mut mix := read_take(base)?.0
     mut regions := List[Region]()
@@ -298,7 +292,7 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
         if (res.str("event") else "") != "done"
             return Fail(msg: res.str("message") else "word edit failed")
         base2 := path.join(work, "base2.wav")
-        common.ff(["-i", edited, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", base2])?
+        afile.convert_file(edited, base2, 48000, 2)?
         mix = read_take(base2)?.0
         vocal_stem = warped
         rs := list_of(res, "regions")
@@ -468,7 +462,7 @@ pub fn bake_cmd(a BakeArgs) int
     move_file(cur, out_wav) else err
         return error_event(err.msg)
     mp3 := path.join(a.out, "{a.name}.mp3")
-    common.ff(["-i", out_wav, "-b:a", "192k", mp3]) else err
+    afile.mp3_file(out_wav, mp3, 192) else err
         return error_event(err.msg)
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
