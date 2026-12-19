@@ -232,6 +232,16 @@ with _tf.TemporaryDirectory() as _d:
     _r = json.load(open(os.path.join(_d, "r.json")))
     check("double time: the switch reaches the request", "[Verse 2 - double-time rap]" in _r["lyrics"]
           and "double-time rap flow" in _r["caption"] and _r["bpm"] == 100, json.dumps(_r)[:300])
+    open(os.path.join(_d, "s.lyric"), "w").write("#style: dark\n#bpm: 100\n#double_time_beat: on\n" + _lyr + "\n")
+    _sp.run([sys.executable, os.path.join(os.path.dirname(lyric2req.__file__), "lyric2req.py"),
+             os.path.join(_d, "s.lyric"), os.path.join(_d, "r.json")], check=True, capture_output=True)
+    _r = json.load(open(os.path.join(_d, "r.json")))
+    check("double time bass alone: bass sentence only, verses and chorus unchanged",
+          _r["caption"] == "dark. " + lyric2req.BASS_NOTE and "double-time" not in _r["lyrics"] and "half-time" not in _r["lyrics"],
+          json.dumps(_r)[:300])
+    check("both double time switches: both sentences",
+          lyric2req.caption_notes({"double_time_beat": "on"}, _dt).endswith(lyric2req.BASS_NOTE)
+          and lyric2req.caption_notes({"double_time_beat": "on"}, _dt).startswith("Verse 2 switches"))
 
 # JSON answer parsing + number spelling
 import polish  # noqa: E402

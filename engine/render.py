@@ -59,8 +59,9 @@ def render(args):
     req = json.load(open(req_path))
     if args.style:
         import lyric2req
-        # the double-time sentence follows the tags lyric2req wrote (caption and tags must agree)
-        req["caption"] = lyric2req.with_note(lyric2req.tidy_caption(args.style), lyric2req.double_time_note(req["lyrics"]))
+        # the double-time sentences: lyrics follow the tags lyric2req wrote (caption and tags must agree), bass the switch
+        song_meta, _ = lyric2req.parse_header(open(args.song, encoding="utf-8").read().splitlines())
+        req["caption"] = lyric2req.with_note(lyric2req.tidy_caption(args.style), lyric2req.caption_notes(song_meta, req["lyrics"]))
     # no artist names ever reach the model ("like <artist>" is dropped, the rest of the style stays)
     import safety
     try:

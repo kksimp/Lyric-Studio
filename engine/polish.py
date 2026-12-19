@@ -255,7 +255,7 @@ def polish_cmd(args):
         return 0
     bpm = args.bpm or float(meta.get("bpm") or 0) or None
     double = ()
-    if meta.get("double_time", "").strip().lower() in ("on", "yes", "true", "1", "auto"):
+    if lyric2req.is_on(meta.get("double_time")):
         _, body = lyric2req.parse_header(text.splitlines())
         double = set(lyric2req.plan_double_time(lyric2req.tag_sections([l for l in body if l.strip()]), bpm or 0)[0])
     info, notes = notes_for(lines, bpm, double)

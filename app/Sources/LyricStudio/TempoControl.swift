@@ -117,23 +117,38 @@ struct TempoControl: View {
     }
 }
 
-/// "Double time" switch: wordy verses rap twice as fast over the same beat and the chorus slows to half-time.
-/// The engine decides per song at render time from the lyrics (`lyric2req.plan_double_time`).
+/// Two Double time switches, each saved in the .lyric file:
+/// - lyrics (`#double_time:`): wordy verses rap twice as fast and the chorus slows to half-time; the AI picks the
+///   verses from the lyrics at render time (`lyric2req.plan_double_time`).
+/// - bass (`#double_time_beat:`): the drums and 808s run at double speed under vocals at a normal pace.
 struct DoubleTimeSwitch: View {
     @Bindable var song: Song
 
-    private var on: Bool { ["on", "yes", "true", "1", "auto"].contains((song.file.header("double_time") ?? "").lowercased()) }
+    private func isOn(_ key: String) -> Bool {
+        ["on", "yes", "true", "1", "auto"].contains((song.file.header(key) ?? "").lowercased())
+    }
 
-    var body: some View {
+    private func row(_ title: String, key: String, line: String, help: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Toggle("Double time", isOn: Binding(get: { on }, set: { song.file.setHeader("double_time", $0 ? "on" : nil) }))
+            Toggle(title, isOn: Binding(get: { isOn(key) }, set: { song.file.setHeader(key, $0 ? "on" : nil) }))
                 .toggleStyle(.switch).controlSize(.small)
-                .help("Fast double-time rap on your wordiest verses, slower half-time chorus. Same beat, same tempo: "
-                      + "the AI only speeds up verses written with lots of syllables per line.")
-            Text("Enables double time based on your lyrics: the AI speeds up wordy verses and slows the chorus.")
+                .help(help)
+            Text(line)
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: 300, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            row("Double time bass", key: "double_time_beat",
+                line: "Drums and 808s at double speed, vocals at a normal pace.",
+                help: "Fast rolling hi-hats and rapid 808 hits under a normal-pace vocal. Same tempo; the words don't change.")
+            row("Double time lyrics", key: "double_time",
+                line: "Enables double time based on your lyrics: the AI speeds up wordy verses and slows the chorus.",
+                help: "Fast double-time rap on your wordiest verses, slower half-time chorus. Same beat, same tempo: "
+                      + "the AI only speeds up verses written with lots of syllables per line.")
         }
     }
 }

@@ -11,7 +11,8 @@ top set metadata, e.g.:
     #profile: Kaleb's Hard Mix (a song with a profile keeps its description exactly: the planner doesn't rewrite it)
     #planner_rewrite: on  (let the planner rewrite the description anyway)
     #section_style: verse=aggressive rap|chorus=melodic sung (from the profile: how each kind of part is performed)
-    #double_time: on   (the Double time switch: wordy verses go double-time rap, the chorus drops to half-time)
+    #double_time: on   (the Double time lyrics switch: wordy verses go double-time rap, the chorus drops to half-time)
+    #double_time_beat: on (the Double time bass switch: drums and 808s at double speed, vocals at normal pace)
 Lines already tagged like "[Chorus]" are kept as-is. Untagged files get sections
 inferred: the most-repeated block of >= 4 consecutive lines becomes [Chorus], text
 before the first chorus is [Intro], between choruses [Verse N], after the last [Outro].
@@ -318,6 +319,19 @@ def double_time_note(lyrics):
             + ("; the chorus drops into a slower half-time feel." if slow else "."))
 
 
+BASS_NOTE = ("The drums and 808 bass run at double speed under vocals at a normal pace: fast rolling hi-hats and "
+             "busy, rapid sliding 808 hits.")
+
+
+def is_on(value):
+    return (value or "").strip().lower() in ("on", "yes", "true", "1", "auto")
+
+
+def caption_notes(meta, lyrics):
+    """Every sentence the switches add to the description: double-time lyrics (from the tags) and double-time bass."""
+    return " ".join(n for n in (double_time_note(lyrics), BASS_NOTE if is_on(meta.get("double_time_beat")) else "") if n)
+
+
 def with_note(caption, note):
     caption = (caption or "").strip()
     if not note or note in caption:
@@ -337,7 +351,7 @@ def main():
     tagged = tag_sections(body)
     lyrics = apply_section_styles(tagged, parse_section_style(meta.get("section_style", "")))
     dt_note = ""
-    if meta.get("double_time", "").strip().lower() in ("on", "yes", "true", "1", "auto"):
+    if is_on(meta.get("double_time")):
         verses, why = plan_double_time(tagged, bpm)     # before the profile's directions: those aren't the song's own
         lyrics = apply_double_time(lyrics, verses)
         dt_note = f"double time: {', '.join(verses)} ({why})" if verses else f"double time: none ({why})"
@@ -345,7 +359,7 @@ def main():
     if not dur:  # rough rap pacing: ~3 s per line, plus intro/outro room
         dur = min(600, max(30, round(len(body) * 3.0 + 10)))
     req = {
-        "caption": with_note(tidy_caption(meta.get("style", DEFAULT_STYLE)), double_time_note(lyrics)),
+        "caption": with_note(tidy_caption(meta.get("style", DEFAULT_STYLE)), caption_notes(meta, lyrics)),
         "lyrics": lyrics,
         "bpm": bpm,
         "duration": dur,
@@ -367,7 +381,7 @@ def main():
     json.dump(req, open(dst, "w"), indent=1)
     secs = re.findall(r"^\[(.+)\]$", lyrics, re.M)
     print(f"{len(body)} lines -> sections {secs}; duration {dur}s; bpm {req['bpm'] or 'planner'}"
-          + (f"; {dt_note}" if dt_note else ""))
+          + (f"; {dt_note}" if dt_note else "") + ("; double-time beat" if is_on(meta.get("double_time_beat")) else ""))
 
 
 if __name__ == "__main__":
