@@ -91,7 +91,7 @@ pub fn Sheet.begin(
     c.hit("sheet:block", 0.0, 0.0, win_w, win_h)
     x, y, w, h := self.rect(win_w, top, now)
     c.clip(0.0, top, win_w, win_h - top)
-    shadow(mut c, x, y, w, h, SHEET_RADIUS, p.dark)
+    sheet_shadow(mut c, x, y, w, h, SHEET_RADIUS, p.dark)
     c.round(x, y, w, h, SHEET_RADIUS, p.window)
     c.outline_a(
         x,
@@ -111,7 +111,7 @@ pub fn end_sheet(mut c Canvas)
     c.unclip()
 
 ## A soft drop shadow under a rounded rectangle: rings of falling opacity.
-pub fn shadow(mut c Canvas, x float, y float, w float, h float, r float, dark bool)
+pub fn sheet_shadow(mut c Canvas, x float, y float, w float, h float, r float, dark bool)
     base := if dark then 0.10 else 0.05
     for i in 1..=8
         g := i.to_float() * 2.0
@@ -139,7 +139,7 @@ pub struct AlertButton
     pub label str
     pub role Role
 
-pub fn button(id str, label str, role Role) AlertButton
+pub fn alert_button(id str, label str, role Role) AlertButton
     AlertButton(id: id, label: label, role: role)
 
 ## An alert or confirmation dialog: a title, a message and its buttons in order.
@@ -236,9 +236,9 @@ pub fn Alert.draw(
     for i, b in self.buttons.enumerate()
         bx := if side then x + ALERT_PAD + i.to_float() * (bw + BUTTON_GAP) else x + ALERT_PAD
         by := if side then cy else cy + i.to_float() * (BUTTON_H + BUTTON_GAP)
-        alert_button(mut c, b, bx, by, bw, p, measure, hover == "alert:{b.id}")
+        draw_alert_button(mut c, b, bx, by, bw, p, measure, hover == "alert:{b.id}")
 
-fn alert_button(
+fn draw_alert_button(
     mut c Canvas,
     b AlertButton,
     x float,
@@ -302,8 +302,8 @@ fn trash_alert() Alert
         title: "Move this take to the Trash?",
         message: "“Take 3” and its plan, words and layers go to the Trash. You can put them back from there.",
         buttons: [
-            button("trash", "Move to Trash", Role.Destructive),
-            button("cancel", "Cancel", Role.Cancel),
+            alert_button("trash", "Move to Trash", Role.Destructive),
+            alert_button("cancel", "Cancel", Role.Cancel),
         ],
     )
 
@@ -349,8 +349,8 @@ fn trash_alert() Alert
 
 @test fn two_short_buttons_share_a_row()
     a := Alert(title: "Restore this version?", message: "", buttons: [
-        button("cancel", "Cancel", Role.Cancel),
-        button("ok", "Restore", Role.Default),
+        alert_button("cancel", "Cancel", Role.Cancel),
+        alert_button("ok", "Restore", Role.Default),
     ])
     assert(a.side_by_side(mono6), "side by side")
     assert_eq(a.key("return"), "ok")
