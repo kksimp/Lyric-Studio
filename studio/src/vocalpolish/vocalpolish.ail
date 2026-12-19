@@ -14,6 +14,7 @@
 # Not ported here: neural_dereverb (the dereverb_room ONNX model); it moves with the models
 # (lane 20). Callers use dereverb() when the model is missing, as the Python does.
 use dsp
+use std.stats
 use vocalfx
 use std.audio.fft as afft
 
@@ -79,7 +80,7 @@ pub fn smooth(a List[float], k int) List[float]
 ## Per-hop values spread over n samples (linear between hop centres).
 pub fn per_sample(g List[float], hop int, n int) List[float]
     t := [(i.to_float() + 0.5) * hop.to_float() for i in 0..g.len()]
-    dsp.interp([i.to_float() for i in 0..n], t, g)
+    stats.interp([i.to_float() for i in 0..n], t, g) else dsp.zeros(n)
 
 # smooth each bin along time (columns of a frames x bins grid), edges padded as smooth() does
 fn smooth_time(g List[List[float]], k int) List[List[float]]
