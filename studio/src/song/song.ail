@@ -397,3 +397,37 @@ pub fn clock(seconds float) str
     assert_eq(st.words, 5)
     assert_eq(summary(st), "2 lines · 5 words · 1 section · about 0:02")
     assert_eq(clock(225.0), "3:45")
+
+# ---- Header lines the app doesn't edit (ReferenceTrack.swift's LyricFile extension) ----
+
+## A header value such as "bpm" or "key"; `none` when unset or "0".
+pub fn header_value(s Song, key str) str?
+    for h in s.others
+        if h.key == key
+            if h.value == "" or h.value == "0"
+                return none
+            return h.value
+    none
+
+## Sets a header line, keeping its place in the file; `none` removes it.
+pub fn set_header(mut s Song, key str, value str?)
+    for i in 0..s.others.len()
+        if s.others[i].key == key
+            if v := value
+                s.others[i].value = v
+            else
+                _ := s.others.remove_at(i)
+            return
+    if v := value
+        s.others.push(Header(key: key, value: v))
+
+@test fn headers_set_and_remove_in_place()
+    mut s := parse("#title: A\n#bpm: 90\n#key: C minor\n\nla\n")
+    set_header(mut s, "bpm", "120")
+    set_header(mut s, "profile", "Mix")
+    assert_eq(header_value(s, "bpm"), "120")
+    assert_eq(text(s), "#title: A\n#status: in-progress\n#bpm: 120\n#key: C minor\n#profile: Mix\n\nla\n")
+    set_header(mut s, "key", none)
+    assert_eq(header_value(s, "key"), none)
+    set_header(mut s, "bpm", "0")
+    assert_eq(header_value(s, "bpm"), none)

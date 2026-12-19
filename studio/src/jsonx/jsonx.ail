@@ -1,0 +1,83 @@
+# Small JSON helpers shared by the studio's file formats: an object builder that leaves
+# out missing optionals (as Swift's JSONEncoder does), optional reads, and atomic writes.
+
+## Builds a JSON object member by member, in order.
+pub struct Obj
+    members List[JsonMember] = []
+
+pub fn obj() Obj
+    Obj()
+
+pub fn Obj.put(mut self, key str, value Json)
+    self.members.push(JsonMember(key: key, value: value))
+
+pub fn Obj.str(mut self, key str, v str)
+    self.put(key, Json.Str(v))
+
+pub fn Obj.num(mut self, key str, v float)
+    self.put(key, Json.Num(v))
+
+pub fn Obj.int(mut self, key str, v int)
+    self.put(key, Json.Num(v.to_float()))
+
+pub fn Obj.bool(mut self, key str, v bool)
+    self.put(key, Json.Bool(v))
+
+pub fn Obj.strs(mut self, key str, v List[str])
+    self.put(key, Json.Arr([Json.Str(s) for s in v]))
+
+## Leaves the member out when `v` is `none`.
+pub fn Obj.opt_num(mut self, key str, v float?)
+    if x := v
+        self.num(key, x)
+
+pub fn Obj.opt_int(mut self, key str, v int?)
+    if x := v
+        self.int(key, x)
+
+pub fn Obj.opt_str(mut self, key str, v str?)
+    if x := v
+        self.str(key, x)
+
+pub fn Obj.with_num(self, key str, v float) Obj
+    mut o := self
+    o.num(key, v)
+    o
+
+pub fn Obj.with_int(self, key str, v int) Obj
+    mut o := self
+    o.int(key, v)
+    o
+
+pub fn Obj.done(self) Json
+    Json.Obj(self.members)
+
+## Member `key` as a float; `none` when missing, `null` or not a number.
+pub fn opt_num(j Json, key str) float?
+    j.num(key)
+
+## Member `key` as a list of strings (non-strings skipped); `none` when missing.
+pub fn opt_strs(j Json, key str) List[str]?
+    items := j.arr(key) else return none
+    mut out := List[str]()
+    for x in items
+        if s := x.as_str()
+            out.push(s)
+    out
+
+## Writes `text` next to `path` first, then renames it over, so a failed write never
+## costs the old file.
+pub fn write_atomic(path_ str, text str) ! fs.IoError
+    dir := path.dir(path_)
+    if dir != "" and not fs.exists(dir)
+        fs.make_dir(dir)?
+    tmp := "{path_}.tmp-{time.mono_ns()}"
+    fs.write_text(tmp, text)?
+    fs.rename(tmp, path_)?
+
+@test fn builder_leaves_out_none()
+    mut o := obj()
+    o.str("a", "x")
+    o.opt_num("b", none)
+    o.opt_int("c", 3)
+    assert_eq(o.done().to_text(), "\{\"a\":\"x\",\"c\":3}")
