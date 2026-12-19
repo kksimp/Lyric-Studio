@@ -1,0 +1,192 @@
+# Recipes: one small JSON file per style that sets every choice the rules make, so
+# a new style is data, not code. `recipes/hard-808-rap.json` is the one that ships
+# (built in as BUILTIN, kept equal to the file by a test). A recipe named on the
+# command line is a path to a .json file, a name in <home>/Recipes/NAME.json, or
+# a built-in name.
+
+## A chord of a progression: root in semitones above the key's tonic, and its kind.
+pub struct Chord
+    pub offset int
+    pub quality str
+
+pub struct Progression
+    pub name str
+    pub chords List[Chord]
+
+## What plays in one kind of section ("intro", "verse", "chorus", "bridge", "outro").
+pub struct Role
+    pub drums bool = true
+    pub bass bool = true
+    pub keys bool = true
+    pub pad bool = false
+    pub lead bool = false
+    pub open_hat bool = false
+    pub clap bool = false
+    ## 0-1: scales the keys' and hats' loudness.
+    pub energy float = 0.7
+
+## A track the recipe writes; `instrument` is copied into the score unchanged.
+pub struct TrackSpec
+    pub id str
+    pub name str
+    pub kind str
+    pub gain_db float
+    pub instrument Json
+
+pub struct Recipe
+    pub name str
+    pub minor List[Progression]
+    pub major List[Progression]
+    pub bass_lo int = 21
+    pub keys_lo int = 57
+    ## Seeded choices, one list per part; seed 1 takes the first of each.
+    pub kick_fill List[int]
+    pub blind_kicks List[List[int]]
+    pub hats List[str]
+    pub keys List[str]
+    pub bass List[str]
+    pub lead List[str]
+    pub roles Map[str, Role]
+    ## Other section names and the role they play as ("hook" -> "chorus").
+    pub aliases Map[str, str]
+    ## The lyric rules, each switchable: name -> on/off.
+    pub rules Map[str, bool]
+    pub max_kicks int = 4
+    pub dense_words int = 11
+    pub gap_min float = 0.3
+    pub gap_max float = 2.5
+    pub fill_every int = 8
+    pub tracks List[TrackSpec]
+
+## Is the rule `name` on? A rule the recipe doesn't name is on.
+pub fn Recipe.on(self, name str) bool
+    self.rules.get(name) else true
+
+## The role a section plays: its own name, an alias, the name without a number
+## ("verse 2" -> "verse"), else "verse".
+pub fn Recipe.role_name(self, section str) str
+    s := section.to_lower().trim()
+    mut base := s
+    while base.len() > 0
+        and (base.ends_with(" ") or (base.char_at(base.len() - 1) else 'a').is_digit())
+        base = base.slice(0, base.len() - 1)
+    for k in [s, base]
+        if self.roles.contains(k)
+            return k
+        if a := self.aliases.get(k)
+            return a
+    "verse"
+
+pub fn Recipe.role(self, section str) Role
+    self.roles.get(self.role_name(section)) else Role()
+
+fn ints(j Json) List[int]
+    items := j.as_arr() else []
+    [x.as_int() else 0 for x in items]
+
+fn progressions(j Json) List[Progression]
+    mut out := List[Progression]()
+    for p in j.as_arr() else []
+        mut chords := List[Chord]()
+        for c in p.arr("chords") else []
+            items := c.as_arr() else []
+            if items.len() == 2
+                chords.push(Chord(
+                    offset: items[0].as_int() else 0,
+                    quality: items[1].as_str() else "maj",
+                ))
+        if not chords.is_empty()
+            out.push(Progression(name: p.text("name", ""), chords: chords))
+    out
+
+## Reads a recipe; a missing setting takes its default.
+pub fn parse_recipe(j Json) Recipe ! Fail
+    if j.as_obj() == none
+        return Fail(msg: "A recipe is a JSON object.")
+    prog := j.get("progressions") else Json.Null
+    styles := j.get("styles") else Json.Null
+    rules_j := j.get("rules") else Json.Null
+    mut roles := Map[str, Role]()
+    for m in (j.get("sections") else Json.Null).as_obj() else []
+        r := m.value
+        roles[m.key] = Role(
+            drums: r.flag("drums", true),
+            bass: r.flag("bass", true),
+            keys: r.flag("keys", true),
+            pad: r.flag("pad", false),
+            lead: r.flag("lead", false),
+            open_hat: r.flag("open_hat", false),
+            clap: r.flag("clap", false),
+            energy: r.num("energy") else 0.7,
+        )
+    mut aliases := Map[str, str]()
+    for m in (j.get("section_names") else Json.Null).as_obj() else []
+        if s := m.value.as_str()
+            aliases[m.key] = s
+    mut rules := Map[str, bool]()
+    for m in rules_j.as_obj() else []
+        if b := m.value.as_bool()
+            rules[m.key] = b
+    mut tracks := List[TrackSpec]()
+    for t in j.arr("tracks") else []
+        id := t.text("id", "")
+        if id != ""
+            tracks.push(TrackSpec(
+                id: id,
+                name: t.text("name", id),
+                kind: t.text("kind", id),
+                gain_db: t.num("gain_db") else 0.0,
+                instrument: t.get("instrument") else Json.Obj([]),
+            ))
+    ranges := j.get("ranges") else Json.Null
+    minor := progressions(prog.get("minor") else Json.Null)
+    major := progressions(prog.get("major") else Json.Null)
+    fill := ints(styles.get("kick_fill") else Json.Null)
+    blind_j := styles.arr("blind_kicks") else []
+    blind := [ints(x) for x in blind_j]
+    r := Recipe(
+        name: j.text("name", "recipe"),
+        minor: minor,
+        major: major,
+        bass_lo: ints(ranges.get("bass") else Json.Null).first() else 21,
+        keys_lo: ints(ranges.get("keys") else Json.Null).first() else 57,
+        kick_fill: if fill.is_empty() then [10] else fill,
+        blind_kicks: if blind.is_empty() then [[0, 6, 10]] else blind,
+        hats: styles.strs("hats") else ["straight"],
+        keys: styles.strs("keys") else ["broken"],
+        bass: styles.strs("bass") else ["follow"],
+        lead: styles.strs("lead") else ["hold"],
+        roles: roles,
+        aliases: aliases,
+        rules: rules,
+        max_kicks: rules_j.int("max_kicks") else 4,
+        dense_words: rules_j.int("dense_words") else 11,
+        gap_min: rules_j.num("gap_min") else 0.3,
+        gap_max: rules_j.num("gap_max") else 2.5,
+        fill_every: rules_j.int("fill_every") else 8,
+        tracks: tracks,
+    )
+    if r.minor.is_empty() and r.major.is_empty()
+        return Fail(msg: "The recipe {r.name} has no chord progressions.")
+    if r.tracks.is_empty()
+        return Fail(msg: "The recipe {r.name} has no tracks.")
+    r
+
+## The built-in recipe (hard-808-rap).
+pub fn builtin() Recipe
+    j := parse_json(BUILTIN) else unreachable("composer: BUILTIN is not JSON")
+    parse_recipe(j) else unreachable("composer: BUILTIN is not a recipe")
+
+## Finds a recipe by path, by name in `<home>/Recipes/`, or built in.
+pub fn load_recipe(name str, home str) Recipe ! Fail
+    if name == ""
+        or (name == "hard-808-rap" and not fs.exists(path.join(home, "Recipes/hard-808-rap.json")))
+        return builtin()
+    mut p := name
+    if not name.ends_with(".json")
+        p = path.join(home, "Recipes/{name}.json")
+    if not fs.exists(p)
+        return Fail(msg: "There's no recipe called \"{name}\" (looked for {p}).")
+    text := fs.read_text(p) else return Fail(msg: "Couldn't read the recipe {p}.")
+    j := parse_json(text) else return Fail(msg: "The recipe {p} isn't valid JSON.")
+    parse_recipe(j)?
