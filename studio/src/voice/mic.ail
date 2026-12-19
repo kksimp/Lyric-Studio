@@ -1,0 +1,362 @@
+# The live microphone for the voice copier. Ported from VoiceView.swift's
+# VoiceRecorder and PitchTools.swift's PitchTracker (claude/project-thread-iqdd3z
+# at 84610786, 2026-12-19): takes are 48 kHz mono WAV files, the level meter
+# reads the input every 50 ms ((dB + 50) / 50, as AVAudioRecorder's average
+# power), and the pitch tracker hears blocks of 2048 frames, as the Swift tap.
+#
+# Two halves: `MicTap`, a task that owns the audio host and gathers what the
+# default input records (std.audio.device, std.audio.15), and `Live`, plain
+# state that turns gathered sound into takes, levels and pitch blocks, so every
+# rule here is a test.
+use std.app
+use std.audio
+use std.audio.device
+
+pub TAKE_RATE := 48000
+pub BLOCK := 2048
+## How often the tap reads the input and the meter moves.
+pub READ_MS := 50
+
+## What a recording or listen is doing with the sound as it arrives.
+pub struct Live
+    ## The input's rate, from `input_open`.
+    pub rate int = 0
+    pub recording bool = false
+    pub purpose Purpose = Purpose.Take
+    pub path str = ""
+    pub max_seconds float = 0.0
+    pub quiet_lead float = 0.0
+    ## The take so far, mono at `rate`.
+    pub take List[float] = []
+    pub listening bool = false
+    ## Sound not yet a whole pitch block.
+    pub pending List[float] = []
+
+## What one read gave the screen: the meter's level and whole pitch blocks.
+pub struct Fed
+    pub level float
+    pub blocks List[List[float]]
+
+pub fn Live.active(self) bool
+    self.recording or self.listening
+
+## Seconds recorded so far.
+pub fn Live.seconds(self) float
+    if self.rate <= 0 then 0.0 else self.take.len().to_float() / self.rate.to_float()
+
+pub fn Live.start_recording(
+    mut self,
+    purpose Purpose,
+    file str,
+    max_seconds float,
+    quiet_lead float,
+)
+    self.recording = true
+    self.purpose = purpose
+    self.path = file
+    self.max_seconds = max_seconds
+    self.quiet_lead = quiet_lead
+    self.take = []
+
+pub fn Live.start_listening(mut self)
+    self.listening = true
+    self.pending = []
+
+pub fn Live.stop_listening(mut self)
+    self.listening = false
+    self.pending = []
+
+## New mono sound at `rate`: kept for the take, cut into pitch blocks.
+pub fn Live.feed(mut self, x List[float], rate int) Fed
+    if rate > 0
+        self.rate = rate
+    if self.recording
+        self.take.extend(x)
+    mut blocks := List[List[float]]()
+    if self.listening
+        self.pending.extend(x)
+        mut at := 0
+        while at + BLOCK <= self.pending.len()
+            blocks.push(self.pending[at..at + BLOCK])
+            at += BLOCK
+        if at > 0
+            self.pending = self.pending[at..self.pending.len()]
+    Fed(level: meter_level(x), blocks: blocks)
+
+## Whether a recording with a length limit has reached it.
+pub fn Live.due(self) bool
+    self.recording and self.max_seconds > 0.0 and self.seconds() >= self.max_seconds
+
+## Ends the recording and gives its sound, resampled to 48 kHz when the input
+## ran at another rate.
+pub fn Live.finish(mut self) audio.Clip
+    self.recording = false
+    c := audio.Clip(rate: self.rate.max(1), channels: 1, samples: self.take)
+    self.take = []
+    if c.rate == TAKE_RATE then c else audio.resample(c, TAKE_RATE)
+
+## The meter: the RMS level in dB, -50 dB and below empty, 0 dB full.
+pub fn meter_level(x List[float]) float
+    if x.is_empty()
+        return 0.0
+    mut sum := 0.0
+    for v in x
+        sum += v * v
+    rms := (sum / x.len().to_float()).sqrt()
+    if rms <= 0.0
+        return 0.0
+    db := 20.0 * rms.log10()
+    ((db + 50.0) / 50.0).max(0.0).min(1.0)
+
+## A take as WAV bytes. Takes are 24-bit in the Swift app; std.audio writes only
+## 16-bit until the audio file writers land (port lane 14: `wav.encode(c,
+## wav.Kind.Int24)`), and this is the one place to switch.
+pub fn take_wav(c audio.Clip) bytes
+    audio.encode_wav(c)
+
+## Writes a take, making its folder.
+pub fn write_take(file str, c audio.Clip) ! Fail
+    d := path.dir(file)
+    if not fs.exists(d)
+        parent := path.dir(d)
+        if not fs.exists(parent)
+            fs.make_dir(parent) else err
+                return Fail(msg: "Couldn't make {parent}: {err}")
+        fs.make_dir(d) else err
+            return Fail(msg: "Couldn't make {d}: {err}")
+    fs.write_bytes(file, take_wav(c)) else err
+        return Fail(msg: "Couldn't save the take: {err}")
+
+# ---- The tap: a task that owns the audio host -------------------------------
+
+## Asks of the tap task.
+pub enum TapCmd
+    ## Start gathering from the default input.
+    Open
+    ## Stop gathering (the host stays up for the next take).
+    Close
+    ## Read the default input's name and Bluetooth flag.
+    Probe
+    Quit
+
+## Which host the tap starts: the real input, or the silent one (tests).
+pub enum Source
+    Input
+    Silent
+
+## What the tap has gathered, shared with the window.
+pub struct Gathered
+    pub rate int = 0
+    pub samples List[float] = []
+    pub open bool = false
+    pub name str = ""
+    pub bluetooth bool = false
+    pub probed bool = false
+    pub error str = ""
+
+## The window's handle on the tap. Copies share the tap.
+pub struct MicTap
+    cmds Channel[TapCmd]
+    pub got Mutex[Gathered]
+
+pub fn MicTap.new() MicTap
+    MicTap(cmds: Channel[TapCmd](16), got: Mutex(Gathered()))
+
+pub fn MicTap.open(self)
+    self.cmds.send(TapCmd.Open)
+
+pub fn MicTap.close(self)
+    self.cmds.send(TapCmd.Close)
+
+pub fn MicTap.probe(self)
+    self.cmds.send(TapCmd.Probe)
+
+pub fn MicTap.quit(self)
+    self.cmds.send(TapCmd.Quit)
+    self.cmds.close()
+
+## Takes what the tap gathered since the last call (mono).
+pub fn MicTap.take(self) Gathered
+    mut out := Gathered()
+    with self.got as mut g
+        out = g
+        g.samples = []
+        g.error = ""
+        g.probed = false
+    out
+
+## The tap task: run it once beside the window. It starts the audio host when
+## first asked (launch stays quick), reads the input every READ_MS while open,
+## and posts `external("mic", "")` to `inbox` when there is something new.
+pub fn serve_tap(t MicTap, src Source, inbox app.Inbox?)
+    while true
+        first := t.cmds.recv() else return
+        match first
+            Quit => return
+            Close => continue
+            Open | Probe =>
+                mut c := start_host(src) else err
+                    tap_error(t, "No microphone: {err}")
+                    notify(inbox)
+                    continue
+                quit := run_tap(mut c, t, inbox, first)
+                device.close(move c)
+                if quit
+                    return
+
+fn start_host(src Source) proc.Child ! device.DeviceError
+    match src
+        Input => device.open()
+        Silent => device.open_null()
+
+## Serves `first` and what follows on a running host: true on Quit, false
+## when the host failed.
+fn run_tap(mut c proc.Child, t MicTap, inbox app.Inbox?, first TapCmd) bool
+    mut open := false
+    mut next := first
+    while true
+        match next
+            Quit =>
+                if open
+                    tap_close(mut c, t)
+                return true
+            Open =>
+                if not open
+                    open = tap_open(mut c, t)
+                    if not open
+                        notify(inbox)
+                        return false
+            Close =>
+                if open
+                    tap_close(mut c, t)
+                    open = false
+            Probe =>
+                if not open
+                    if tap_open(mut c, t)
+                        tap_close(mut c, t)
+                    else
+                        notify(inbox)
+                        return false
+                set_probed(t)
+                notify(inbox)
+        while true
+            if open
+                got := t.cmds.try_recv()
+                if cmd := got
+                    next = cmd
+                    break
+                time.sleep_ms(READ_MS)
+                if not tap_read(mut c, t)
+                    notify(inbox)
+                    return false
+                notify(inbox)
+            else
+                cmd := t.cmds.recv() else return true
+                next = cmd
+                break
+    true
+
+fn set_probed(t MicTap)
+    with t.got as mut g
+        g.probed = true
+
+fn tap_open(mut c proc.Child, t MicTap) bool
+    info := device.input_open(mut c, TAKE_RATE, 1) else err
+        tap_error(t, "Couldn't start the microphone: {err}")
+        return false
+    with t.got as mut g
+        g.rate = info.rate
+        g.open = true
+        g.name = info.name
+        g.bluetooth = info.bluetooth
+    true
+
+fn tap_read(mut c proc.Child, t MicTap) bool
+    clip := device.input_read(mut c) else err
+        tap_error(t, "The microphone stopped: {err}")
+        with t.got as mut g
+            g.open = false
+        return false
+    if clip.samples.is_empty()
+        return true
+    mono := audio.to_mono(clip)
+    with t.got as mut g
+        g.rate = mono.rate
+        g.samples.extend(mono.samples)
+    true
+
+fn tap_close(mut c proc.Child, t MicTap)
+    device.input_close(mut c) else err
+        tap_error(t, "{err}")
+    with t.got as mut g
+        g.open = false
+
+fn tap_error(t MicTap, why str)
+    with t.got as mut g
+        g.error = why
+        g.probed = true
+
+fn notify(inbox app.Inbox?)
+    if i := inbox
+        i.post(app.external("mic", ""))
+
+@test fn feed_cuts_pitch_blocks_and_keeps_the_rest()
+    mut l := Live()
+    l.start_listening()
+    f := l.feed([0.0 for _ in 0..5000], 48000)
+    assert_eq(f.blocks.len(), 2)
+    assert_eq(l.pending.len(), 5000 - 2 * BLOCK)
+    g := l.feed([0.0 for _ in 0..3000], 48000)
+    assert_eq(g.blocks.len(), 1)
+
+@test fn recording_keeps_every_sample_and_stops_at_the_limit()
+    mut l := Live()
+    l.start_recording(Purpose.MicCheck, "x.wav", 0.5, 0.0)
+    _ := l.feed([0.1 for _ in 0..12000], 48000)
+    assert(not l.due())
+    _ := l.feed([0.1 for _ in 0..12000], 48000)
+    assert(l.due())
+    c := l.finish()
+    assert_eq(c.samples.len(), 24000)
+    assert(not l.recording)
+
+@test fn takes_at_another_rate_are_resampled_to_48k()
+    mut l := Live()
+    l.start_recording(Purpose.Take, "x.wav", 0.0, 0.0)
+    _ := l.feed([0.0 for _ in 0..44100], 44100)
+    c := l.finish()
+    assert_eq(c.rate, 48000)
+    assert(c.samples.len() >= 47990 and c.samples.len() <= 48010, "{c.samples.len()}")
+
+@test fn the_meter_reads_like_average_power()
+    assert_eq(meter_level([]), 0.0)
+    assert_eq(meter_level([0.0, 0.0]), 0.0)
+    assert_eq(meter_level([1.0, -1.0]), 1.0)
+    # 0.01 RMS is -40 dB: a fifth of the meter
+    l := meter_level([0.01, -0.01])
+    assert(l > 0.19 and l < 0.21, "{l}")
+
+@needs(fs) @test fn a_take_is_written_and_reads_back()
+    dir := path.join(path.join(test.temp_dir(), "Voices"), "Me")
+    file := path.join(dir, "001.wav")
+    tone := audio.tone(220.0, 1000, 48000, 0.3)
+    write_take(file, tone)?
+    assert(fs.exists(file))
+    s := wav_seconds(file)
+    assert(s > 0.99 and s < 1.01, "{s}")
+
+@needs(proc) @test fn the_tap_gathers_silence_from_the_silent_device()
+    t := MicTap.new()
+    g := TaskGroup()
+    g.add(spawn serve_tap(t, Source.Silent, none))
+    t.open()
+    time.sleep_ms(400)
+    got := t.take()
+    t.quit()
+    g.wait_all()?
+    if got.error.contains("No microphone")
+        return
+    assert(got.open, got.error)
+    assert_eq(got.name, "silent")
+    assert(not got.bluetooth)
+    assert(got.samples.len() > 4800, "{got.samples.len()}")
