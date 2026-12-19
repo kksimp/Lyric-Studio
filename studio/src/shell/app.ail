@@ -88,6 +88,18 @@ pub fn Shell.content(self) (float, float, float, float)
 
 # ---- Actions ---------------------------------------------------------------
 
+## Opens a `.lyric` file from anywhere (Finder, the Dock) and shows it, as the
+## Swift app's document open does; files outside the library stay where they are.
+pub fn Shell.open_file(mut self, file str)
+    if not file.to_lower().ends_with(".lyric")
+        return
+    if prev := self.lib.selection
+        self.flush_save()
+        self.lib.save(prev)
+    self.lib.open(file)
+    self.select(self.lib.selection)
+    self.area = Area.Songs
+
 pub fn Shell.select(mut self, song_path str?)
     if prev := self.lib.selection
         if song_path != self.lib.selection
@@ -391,6 +403,9 @@ impl app.App for Shell
                     self.popup_picked(ev.id, ev.text)
             External =>
                 self.on_external(ev.id, ev.text)
+            Open =>
+                # std.app.46: a .lyric file Finder opened with the app
+                self.open_file(ev.text)
             Close =>
                 self.flush_save()
                 self.lib.save_all()
@@ -596,3 +611,21 @@ fn temp_shell() Shell
         disk.Item(group: disk.Group.Other, title: "Tools", detail: "", path: "/x/t", bytes: 0, removal: none),
     ]
     assert_eq(decode_items(encode_items(items)), items)
+
+@needs(fs) @test fn finder_opens_a_song_from_outside_the_library()
+    mut s := temp_shell()
+    s.area = Area.Voice
+    out := fs.make_temp_dir("finder-open")?
+    f := path.join(out, "Elsewhere.lyric")
+    fs.write_text(f, "#title: Elsewhere\n\n[Verse]\nline\n")?
+    mut ev := app.event(app.EventKind.Open)
+    ev.text = f
+    s.update(ev)
+    assert_eq(s.lib.selection, path.abs(f))
+    assert(s.lib.is_external(path.abs(f)))
+    assert_eq(s.area, Area.Songs)
+    # anything but a song is left alone
+    mut other := app.event(app.EventKind.Open)
+    other.text = path.join(out, "cover.png")
+    s.update(other)
+    assert_eq(s.lib.selection, path.abs(f))

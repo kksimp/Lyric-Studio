@@ -14,25 +14,23 @@ Kaleb (2026-12-19): replace the Swift app as soon as the AIL app works; speed co
 From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and audio hosts, and
 `build/studio`, then puts `~/Applications/Lyric Studio AIL.app` together:
 
-- `Contents/MacOS/LyricStudioAIL`: `macos/launcher.sh`. It points `AIL_APP_HOST`,
-  `AIL_AUDIO_HOST` and `LYRIC_STUDIO_BIN` into the bundle, adds Homebrew to `PATH`, and runs
-  `studio --window`. Its errors go to `~/Library/Logs/Lyric Studio AIL.log`.
-- `Contents/Helpers/`: `AIL App Host.app` and `ail-audio-host`.
-- `Info.plist`: `LSUIElement`, so the only Dock icon is the window's, named "Lyric Studio AIL"
-  (`AIL_APP_NAME`). It also carries the microphone prompt text.
-
-Once AIL PR 2835 (`env.executable`) is in the pin, `studio` can find its bundle itself, and the
-launcher shrinks to one `exec`.
+- `Contents/MacOS/LyricStudioAIL`: AIL's app host in launcher mode (kksimp/ail#2837, std.app.46).
+  Finder starts it; it runs `Contents/MacOS/studio --window` through `ail-app-relay`, so the
+  Dock icon, the name "Lyric Studio AIL", the `.lyric` files Finder opens and the microphone prompt
+  all belong to this bundle. studio's errors go to `~/Library/Logs/Lyric Studio AIL.log`.
+- studio finds the rest from `AIL_APP_BUNDLE`: itself for the engine commands, the audio host in
+  `Contents/Helpers/`, and Homebrew on `PATH` (ffmpeg, rubberband).
+- `Info.plist` imports the Swift app's `.lyric` type and is an **Alternate** handler: the AIL app is
+  in Finder's Open With menu, and a double-click still opens the Swift app.
+- An icon: put a 1024 px `studio/macos/icon.png` in place and `run.sh app` makes `AppIcon.icns`.
 
 ## Still blocking day-to-day use
 
 1. **The Mac check.** It's running now, and the screens it finds broken go to their lanes.
-2. **Opening a .lyric file from Finder.** The app host had no open-document event, so a
-   double-click couldn't reach the app. kksimp/ail#2837 (std.app.46, ADR 1644) adds one: the host
-   becomes the bundle's own executable ("launcher mode", `AILProgram` in Info.plist), starts
-   `studio --window` itself, and sends each file Finder opens as an `open` event. Once it is in the
-   pin, the bundle drops `launcher.sh` and `LSUIElement`, the window handles `open`, and the bundle
-   claims `.lyric` (only after "go"; until then Finder keeps opening them with the Swift app).
+2. **Opening a .lyric file from Finder.** Needs kksimp/ail#2837 in the pin (it waits for an AIL
+   batch after AIL's pause). Then Open With > Lyric Studio AIL, a drop on its Dock icon and
+   `open -a "Lyric Studio AIL" song.lyric` open the song in the window (outside songs join the
+   list as in the Swift app).
 3. **Settings carry-over (done).** On its first start (no
    `~/Library/Application Support/Lyric Studio AIL/prefs` yet) the AIL app reads the Swift app's
    settings with `defaults export com.kksimp.lyricstudio` and saves the library folder, engine
@@ -49,10 +47,12 @@ launcher shrinks to one `exec`.
 ## The swap (after Kaleb's go)
 
 1. Use Lyric Studio AIL day to day for a while, with the Swift app still installed.
-2. On "go": rename it to Lyric Studio, take over `.lyric` (once item 2 above is fixed), and move
-   the Swift app out of `~/Applications`. Keep it in `app/` so it can come back.
+2. On "go": rename it to Lyric Studio (`CFBundleName`, bundle file name), export the `.lyric` type
+   and set `LSHandlerRank` to Owner in `studio/macos/Info.plist`, move the Swift app out of
+   `~/Applications` (keep `app/` so it can come back), and run `./run.sh app --install`. Finder
+   then opens songs with the AIL app. The AIL app's prefs, already carried over, stay.
 
 ## Not done yet
 
 - Speed parity: model decode, std StoneMask on one core (AIL chain176), and the TikTok renderer.
-- An app icon: put `studio/macos/icon.png` (512 px) in place and `run.sh app` will include it.
+- An app icon: none yet; `studio/macos/icon.png` (1024 px) is picked up when it exists.
