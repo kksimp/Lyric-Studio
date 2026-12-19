@@ -1,72 +1,165 @@
 # The lyric builder in a std.app window, and its demo states: the look check
 # compares these, drawn by the host (`AIL_APP_SHOT`), with the Swift app's
-# screenshots of the same states. Until lane 5's ContentView hosts the step and
-# lane 12 runs the engine, effects wait in `pending` and typing is the stand-in
-# editor's: keys and pastes add at the end, Backspace takes the last character.
+# screenshots of the same states. The lyrics editor (src/textedit) draws inside
+# the screen's one canvas: its events are passed on with its own id and origin.
+# Until the shell hosts this step and runs the engine, effects wait in
+# `pending`. The chat field's typing adds at the end until lane 3's text field.
 
+use std.app
 use song
 use theme
+use ui as wk
+use textedit
 
 pub struct Window
     pub screen Screen
-    pub dark bool = false
+    pub ui wk.Ui
+    pub editor textedit.Editor
     pub w float = 1000.0
     pub h float = 680.0
     ## Effects for the shell (lane 12), oldest first.
     pub pending List[Effect] = []
+    ## A press that started in the editor: its drag stays the editor's.
+    in_editor bool = false
+
+## The editor's canvas id: events forwarded to it carry this id.
+EDITOR_ID := "lyrics-editor"
 
 pub fn window(s Screen) Window
-    Window(screen: s)
+    mut ui := wk.Ui.new(false)
+    ui.accent = theme.ACCENT
+    mut e := textedit.new_editor(EDITOR_ID, s.file.lyrics, ui.p)
+    e.focused = s.editing
+    mut w := Window(screen: s, ui: ui, editor: e)
+    w.place_editor()
+    w
 
-pub fn Window.palette(self) theme.Palette
-    if self.dark then theme.dark() else theme.light()
+pub fn Window.set_dark(mut self, dark bool)
+    self.ui.p = if dark then theme.dark() else theme.light()
+    self.editor.set_palette(self.ui.p)
+
+pub fn Window.frame(self) Frame
+    draw(self.screen, self.ui, self.editor, self.w, self.h)
+
+## Tells the editor its size (as a host `resize` on its own canvas would).
+fn Window.place_editor(mut self)
+    box := self.frame().editor
+    mut r := app.event(Resize)
+    r.id = EDITOR_ID
+    r.dx = box.w
+    r.dy = box.h
+    r.sans_line = self.ui.sans_line
+    _ := self.editor.handle(r)
 
 pub fn Window.send(mut self, m Msg)
+    before := self.screen.file.lyrics
     self.pending.extend(self.screen.update(m))
+    if self.screen.file.lyrics != before
+        self.editor.set_text(self.screen.file.lyrics)
+    if self.editor.focused != self.screen.editing
+        self.editor.set_focused(self.screen.editing)
 
-fn is_key(ev app.Event, names List[str]) bool
-    names.contains(ev.text.to_lower())
+## `ev` for the editor's canvas: its id, and positions from the editor's corner.
+fn Window.to_editor(self, ev app.Event) app.Event
+    box := self.frame().editor
+    mut e := ev
+    e.id = EDITOR_ID
+    e.x = ev.x - box.x
+    e.y = ev.y - box.y
+    e
 
-fn Window.typed(mut self, ev app.Event)
+fn Window.editor_event(mut self, ev app.Event)
+    if self.editor.handle(self.to_editor(ev))
+        self.send(Edited(self.editor.text()))
+
+fn Window.inside_editor(self, ev app.Event) bool
+    box := self.frame().editor
+    ev.x >= box.x and ev.x < box.x + box.w and ev.y >= box.y and ev.y < box.y + box.h
+
+## The chat field's typing (lane 3 brings a real text field).
+fn Window.typed_chat(mut self, ev app.Event)
     if ev.meta or ev.ctrl
         return
-    chat := not self.screen.editing
-    text := if chat then self.screen.chat.input else self.screen.file.lyrics
+    text := self.screen.chat.input
+    name := ev.text.to_lower()
     mut next := text
-    if is_key(ev, ["enter", "return"])
-        if chat
-            self.send(ChatSend)
-            return
-        next = "{text}\n"
-    elif is_key(ev, ["backspace", "delete"])
+    if name == "enter" or name == "return"
+        self.send(ChatSend)
+        return
+    elif name == "backspace"
         if text != ""
             next = text.slice(0, text.len() - 1)
-    elif ev.text.len() == 1
-        next = "{text}{ev.text}"
-    elif ev.kind == Paste
+    elif ev.kind == Paste or ev.text.len() == 1
         next = "{text}{ev.text}"
     if next != text
-        self.send(if chat then ChatInput(next) else Edited(next))
+        self.send(ChatInput(next))
+
+## Kit actions back to the screen's messages.
+fn Window.acts(mut self, acts List[wk.Act])
+    for a in acts
+        match a
+            Press(id) =>
+                if m := msg_of(self.screen, id, 0)
+                    self.send(m)
+            Pick(id, i) =>
+                if m := msg_of(self.screen, id, i)
+                    self.send(m)
+            Toggle | Value | Step => continue
 
 ## A host event: events the screen doesn't use are ignored.
 @allow("expr.match.3") fn Window.handle(mut self, ev app.Event)
+    frame := self.frame()
+    hits := frame.canvas.hits
     match ev.kind
-        Start => self.send(Appear)
+        Start =>
+            _ := self.ui.handle(ev, hits)
+            self.place_editor()
+            self.send(Appear)
         Resize =>
+            _ := self.ui.handle(ev, hits)
             if ev.dx > 0.0 and ev.dy > 0.0
                 self.w = ev.dx
                 self.h = ev.dy
-        Appearance => self.dark = ev.text == "dark"
-        Click =>
-            pen := draw(self.screen, self.palette(), self.w, self.h)
-            if m := hit_at(pen.hits, ev.x, ev.y)
-                self.send(m)
+            self.place_editor()
+        Appearance => self.set_dark(ev.text == "dark")
+        Down | Click =>
+            if self.inside_editor(ev)
+                self.in_editor = ev.kind == Down
+                if not self.screen.editing
+                    self.send(ChatFocus(false))
+                self.editor_event(ev)
+            else
+                self.acts(self.ui.handle(ev, hits))
+                if ev.kind == Down and self.ui.hover == "chatfield//0.0"
+                    self.send(ChatFocus(true))
+                elif ev.kind == Click and frame.canvas.at(ev.x, ev.y) == "chatfield"
+                    self.send(ChatFocus(true))
+        Move | Up =>
+            if self.in_editor
+                self.editor_event(ev)
+                if ev.kind == Up
+                    self.in_editor = false
+            else
+                self.acts(self.ui.handle(ev, hits))
+        Leave => _ := self.ui.handle(ev, hits)
         Scroll =>
-            if ev.x < self.w - SIDE
-                self.screen.scroll_lyrics = (self.screen.scroll_lyrics + ev.dy).max(0.0)
+            if self.inside_editor(ev)
+                self.editor_event(ev)
+            elif ev.x < self.w - SIDE
+                self.screen.scroll_cards = (self.screen.scroll_cards + ev.dy).max(0.0)
             else
                 self.screen.scroll_side = (self.screen.scroll_side + ev.dy).max(0.0)
-        Key | Paste => self.typed(ev)
+        Key | KeyUp | Paste =>
+            if self.screen.editing
+                self.editor_event(ev)
+            elif ev.kind != KeyUp
+                self.typed_chat(ev)
+        Popup =>
+            if ev.id == EDITOR_ID
+                if self.editor.handle(ev)
+                    self.send(Edited(self.editor.text()))
+            else
+                self.acts(self.ui.handle(ev, hits))
         Close => self.send(Disappear)
         _ => return
 
@@ -75,14 +168,33 @@ impl app.App for Window
         self.handle(ev)
 
     fn view(self) app.Node
-        pen := draw(self.screen, self.palette(), self.w, self.h)
-        app.canvas("lyrics", self.w, self.h, pen.ops)
+        app.canvas("lyrics", self.w, self.h, self.frame().canvas.ops)
 
     fn title(self) str
         self.screen.file.title
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: self.w.to_int(), h: self.h.to_int())
+
+    fn hover(self) bool
+        true
+
+    fn measures(self) List[app.Measure]
+        mut out := self.ui.measures(self.frame().canvas)
+        out.extend(self.editor.wants())
+        out
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.editor.measured(runs, widths)
+
+    fn lines(mut self) List[str]
+        self.editor.take_lines()
+
+    fn popup(self) app.Popup?
+        if p := self.editor.popup()
+            return p
+        self.ui.popup
 
 # ---- Demo states ---------------------------------------------------------------
 
@@ -202,56 +314,64 @@ pub fn demo(name str) Screen?
 pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat"]
 
 ## The text runs drawn.
-@allow("expr.match.3") fn texts(pen Pen) List[str]
+@allow("expr.match.3") fn texts(c wk.Canvas) List[str]
     mut out := List[str]()
-    for op in pen.ops
+    for op in c.ops
         match op
             Str(_, _, t, _, _, _, _, _, _) => out.push(t)
+            StrStyled(_, _, t, _, _, _, _, _, _, _, _) => out.push(t)
             _ => continue
     out
 
-fn shows(pen Pen, want str) bool
-    texts(pen).any(|t| t.contains(want))
+fn shows(c wk.Canvas, want str) bool
+    texts(c).any(|t| t.contains(want))
+
+fn drawn(name str, dark bool) wk.Canvas
+    mut w := window(demo(name) else unreachable("no demo {name}"))
+    w.set_dark(dark)
+    w.frame().canvas
 
 @test fn every_demo_draws_in_light_and_dark()
     for name in DEMOS
-        s := demo(name) else unreachable("no demo {name}")
-        for p in [theme.light(), theme.dark()]
-            pen := draw(s, p, 1000.0, 680.0)
-            assert(pen.ops.len() > 20)
-            assert(shows(pen, "Lyrics"))
-            assert(shows(pen, "Next: make the beat"))
+        for dark in [false, true]
+            c := drawn(name, dark)
+            assert(c.ops.len() > 20)
+            assert(shows(c, "Lyrics"))
+            assert(shows(c, "Next: make the beat"))
 
 @test fn demo_states_show_what_they_should()
     s := demo("suggestions") else unreachable("demo")
     assert_eq(s.builder.suggestions.len(), 3)
-    pen := draw(s, theme.light(), 1000.0, 680.0)
-    assert(shows(pen, "Make lines 5–8 the chorus?"))
-    assert(shows(pen, "Accept all 3"))
-    assert(shows(pen, "3 lines") == false)
-    empty := draw(demo("empty") else unreachable("demo"), theme.light(), 1000.0, 680.0)
+    c := drawn("suggestions", false)
+    assert(shows(c, "Make lines 5–8 the"))
+    assert(shows(c, "Accept all 3"))
+    # The editor's text is drawn inside the screen's canvas.
+    assert(shows(c, "Midnight on the highway"))
+    empty := drawn("empty", false)
     assert(shows(empty, "Paste lyrics here…"))
     assert(shows(empty, "No lyrics yet"))
-    chat := draw(demo("chat") else unreachable("demo"), theme.dark(), 1000.0, 680.0)
+    chat := drawn("chat", true)
     assert(shows(chat, "Two harder takes"))
     assert(not shows(chat, "Use all"))
-    fixes := draw(demo("fixes") else unreachable("demo"), theme.light(), 1000.0, 680.0)
+    fixes := drawn("fixes", false)
     assert(shows(fixes, "Empty pockets, big dream"))
     assert(shows(fixes, "shine · line · mine · sign"))
 
+fn click(mut w Window, h wk.Hit)
+    mut e := app.event(Click)
+    e.text = "left"
+    e.x = h.x + 2.0
+    e.y = h.y + 2.0
+    w.update(e)
+
 @test fn clicks_reach_the_right_message()
     mut w := window(demo("suggestions") else unreachable("demo"))
-    pen := draw(w.screen, w.palette(), w.w, w.h)
-    accept := pen.hits.find(|h| h.msg == Accept(0)) else unreachable("no Accept hit")
-    mut click := app.event(Click)
-    click.x = accept.x + 2.0
-    click.y = accept.y + 2.0
-    w.update(click)
+    hits := w.frame().canvas.hits
+    click(mut w, hits.find(|h| h.id == "accept:0") else unreachable("no Accept hit"))
     assert(w.screen.file.lyrics.starts_with("[Verse 1]\n"))
-    tab := pen.hits.find(|h| h.msg == ShowTab(Flow)) else unreachable("no tab hit")
-    click.x = tab.x + 2.0
-    click.y = tab.y + 2.0
-    w.update(click)
+    assert(w.editor.text().starts_with("[Verse 1]\n"))
+    hits2 := w.frame().canvas.hits
+    click(mut w, hits2.find(|h| h.id == "tab" and h.v == 1.0) else unreachable("no tab hit"))
     assert_eq(w.screen.tab, Flow)
     assert(w.pending.any(|e| e == Wait(
         job: PolishCheck,
@@ -259,17 +379,33 @@ fn shows(pen Pen, want str) bool
         ms: 0,
     )))
 
+@test fn every_target_means_a_message()
+    for name in DEMOS
+        s := demo(name) else unreachable("demo")
+        w := window(s)
+        for h in w.frame().canvas.hits
+            if h.id != "editor"
+                assert(msg_of(s, h.id, h.v.to_int()) != none)
+
 @test fn typing_goes_to_the_editor_or_the_chat()
     mut w := window(screen(song.new_song()))
-    w.update(app.key("h"))
-    w.update(app.key("i"))
-    w.update(app.key("Enter"))
-    w.update(app.key("x"))
-    w.update(app.key("Backspace"))
+    for k in ["h", "i", "enter", "x", "backspace"]
+        w.update(app.key(k))
     assert_eq(w.screen.file.lyrics, "hi\n")
-    w.update(app.key("Enter"))
-    _ := w.screen.update(ChatFocus(true))
+    hits := w.frame().canvas.hits
+    click(mut w, hits.find(|h| h.id == "chatfield") else unreachable("no field"))
+    assert(not w.screen.editing)
+    assert(not w.editor.focused)
     w.update(app.key("y"))
     assert_eq(w.screen.chat.input, "y")
-    w.update(app.key("Enter"))
+    assert_eq(w.screen.file.lyrics, "hi\n")
+    w.update(app.key("enter"))
     assert(w.screen.chat.thinking)
+    # A Use card puts its edit into the editor too.
+    _ := w.screen.update(Done(
+        ChatAsk,
+        w.screen.chat.generation,
+        answer("""\{"reply": "", "actions": [\{"type": "insert_after", "line": 1, "text": "there"}]}"""),
+    ))
+    w.send(ChatUse(0))
+    assert_eq(w.editor.text(), "hi\nthere\n")
