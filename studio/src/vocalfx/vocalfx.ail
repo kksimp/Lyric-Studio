@@ -350,15 +350,17 @@ pub fn wet_track(vocals dsp.Audio, sr int, fx Json) dsp.Audio ! str
 
 # RMS over the frames from `from` on where any channel is above -80 dB (1e-4)
 fn loud_rms(x dsp.Audio, from int) float
+    chans := x.channels()
     mut s := 0.0
     mut cnt := 0
     for i in from..x.frames()
         mut loud := false
-        for c in x.ch
-            if c[i].abs() > 0.0001
+        for c in 0..chans
+            if x.ch[c][i].abs() > 0.0001
                 loud = true
         if loud
-            for c in x.ch
-                s += c[i] * c[i]
-            cnt += x.channels()
+            for c in 0..chans
+                v := x.ch[c][i]
+                s += v * v
+            cnt += chans
     if cnt == 0 then 0.0 else (s / cnt.to_float()).sqrt()

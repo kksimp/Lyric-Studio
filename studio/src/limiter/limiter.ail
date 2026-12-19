@@ -5,10 +5,15 @@
 # turns the gain down smoothly a few ms *before* a peak and lets it back up over ~80 ms.
 # Everywhere the audio doesn't come near the ceiling the gain is exactly 1, so those samples
 # stay bit-identical.
+#
+# Two deliberate differences: a held reduction stays put instead of rippling (see the release),
+# and peaks in the first 5 ms are limited too (see min_filter).
+# Lane 13 ports this limiter into AIL's std.audio; this module then calls it.
 use dsp
 
 ## Running minimum over a centered window of w samples (van Herk / Gil-Werman, O(n)).
-## The first w/2 places read 1 (no reduction), as the Python does.
+## Near the start the window is cut at sample 0. (The Python read 1, no reduction, for the
+## first w/2 samples, so a peak in the first 5 ms of a song went through unlimited.)
 pub fn min_filter(r List[float], w int) List[float]
     if w <= 1
         return r
@@ -37,6 +42,14 @@ pub fn min_filter(r List[float], w int) List[float]
     for i in shift..n
         k := i - shift
         out[i] = suf[k].min(pre[k + w - 1])
+    # the first places: min over r[0 ..= i + shift]
+    mut run := float.INF
+    for j in 0..shift.min(n)
+        run = run.min(r[j])
+    for i in 0..shift.min(n)
+        if i + shift < n
+            run = run.min(r[i + shift])
+        out[i] = run
     out
 
 ## x with peaks held under `ceiling`; untouched (the same values) when nothing comes near it.
@@ -75,7 +88,9 @@ pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0
     mut cur := 1.0
     mut out := dsp.zeros(m)
     for i in 0..m
-        cur = if gd[i] < cur then gd[i] else 1.0 - (1.0 - cur) * a
+        # `<=`, where the Python has `<`: with `<` a held reduction (the same gain block after
+        # block) alternates between hold and one release step, a small 1.5 kHz gain ripple
+        cur = if gd[i] <= cur then gd[i] else 1.0 - (1.0 - cur) * a
         out[i] = cur
     mut env := dsp.zeros(n)
     for i in 0..n
@@ -101,5 +116,5 @@ pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0
 
 @test fn min_filter_is_a_centered_running_minimum()
     r := [5.0, 3.0, 8.0, 1.0, 9.0, 7.0, 6.0]
-    # w = 3: shift 1, out[i] = min(r[i-1..=i+1]), out[0] = 1
-    assert_eq(min_filter(r, 3), [1.0, 3.0, 1.0, 1.0, 1.0, 6.0, 1.0])
+    # w = 3: out[i] = min(r[i-1..=i+1]); past the end reads 1
+    assert_eq(min_filter(r, 3), [3.0, 3.0, 1.0, 1.0, 1.0, 6.0, 1.0])
