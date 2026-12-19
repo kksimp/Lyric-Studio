@@ -4,9 +4,8 @@
 # (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
 #
 # macOS lets a process grow far past physical RAM by compressing and swapping,
-# which is what froze the first run. The footprint read here (procx.footprint)
+# which is what froze the first run. The footprint read here (proc.memory, std.proc.21)
 # counts compressed and swapped pages, so a process can't hide its growth in swap.
-use procx
 
 ## The guard looks every half second, as guard.py does.
 TICK_MS := 500
@@ -72,7 +71,7 @@ fn watch(pid int, limit int, done Channel[int], seen Mutex[Watch])
         select
             _ := done.recv() => return
             after TICK_MS =>
-                fp := procx.footprint(pid) else 0
+                fp := proc.memory(pid) else 0
                 with seen as mut s
                     s.peak = s.peak.max(fp)
                 if fp > limit
@@ -84,10 +83,10 @@ fn watch(pid int, limit int, done Channel[int], seen Mutex[Watch])
 
 ## SIGTERM, then SIGKILL when it is still running after GRACE_MS.
 fn stop(pid int, done Channel[int])
-    _ := procx.terminate(pid)
+    _ := proc.terminate(pid)
     select
         _ := done.recv() => return
-        after GRACE_MS => _ := procx.kill_now(pid)
+        after GRACE_MS => _ := proc.kill_pid(pid)
         closed => return
 
 ## Standard output and standard error, merged into `lines` (and the log file
@@ -130,11 +129,18 @@ fn pump_plain(out Channel[str], err Channel[str], lines Channel[str])
 pub fn swap_used_mb() float?
     if fs.exists("/proc/meminfo")
         text := fs.read_text("/proc/meminfo") else return none
-        total := procx.status_kb(text, "SwapTotal:")?
-        free := procx.status_kb(text, "SwapFree:")?
+        total := status_kb(text, "SwapTotal:")?
+        free := status_kb(text, "SwapFree:")?
         return (total - free).to_float() / 1024.0
     r := proc.run("sysctl", ["-n", "vm.swapusage"]) else return none
     parse_swapusage(r.out)
+
+## The kB number on the line of /proc/meminfo that starts with `key`.
+fn status_kb(text str, key str) int?
+    for line in text.lines()
+        if rest := line.strip_prefix(key)
+            return rest.trim().split(" ")[0].to_int()
+    none
 
 ## The "used = N M" number of `sysctl -n vm.swapusage`.
 pub fn parse_swapusage(text str) float?
@@ -222,7 +228,7 @@ fn watch_ticks(pid int, limit int, limit_gb float, done Channel[int], seen Mutex
                 ticks.close()
                 return
             after TICK_MS =>
-                fp := procx.footprint(pid) else 0
+                fp := proc.memory(pid) else 0
                 sw := swap_used_mb() else 0.0
                 with seen as mut s
                     s.peak = s.peak.max(fp)

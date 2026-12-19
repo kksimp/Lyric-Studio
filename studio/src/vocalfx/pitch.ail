@@ -1,11 +1,11 @@
 # Pitch tracking and auto-tune. Ported from engine/vocalfx.py at app commit 84610786
 # (claude/project-thread-iqdd3z).
 #
-# Not yet the same as the Python: its auto-tune tracks pitch with WORLD's DIO + StoneMask
-# (pyworld) and falls back to WORLD resynthesis without Rubber Band. Here the YIN tracker
-# below runs at WORLD's 5 ms frame, and without Rubber Band the vocal is left as it is. A
-# port of DIO + StoneMask is the follow-up that makes it identical.
+# Auto-tune tracks pitch with WORLD's DIO + StoneMask (world.ail), as the Python does through
+# pyworld. One difference: without Rubber Band the Python falls back to WORLD resynthesis;
+# here the vocal is left as it is.
 use dsp
+use std.stats
 
 NOTE_NAMES := ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -166,18 +166,6 @@ fn rubberband_map(rb str, x dsp.Audio, sr int, semis List[float], period float) 
     n := x.frames()
     dsp.Audio(ch: [[if lat + k < c.len() then c[lat + k] else 0.0 for k in 0..n] for c in y.ch])
 
-# NumPy's gradient: central differences inside, one-sided at the ends; nan where a neighbour is.
-fn gradient(v List[float]) List[float]
-    n := v.len()
-    if n < 2
-        return dsp.zeros(n)
-    mut g := dsp.zeros(n)
-    g[0] = v[1] - v[0]
-    g[n - 1] = v[n - 1] - v[n - 2]
-    for i in 1..(n - 1)
-        g[i] = (v[i + 1] - v[i - 1]) / 2.0
-    g
-
 # start..end of each run of true values
 fn runs(flags List[bool]) List[(int, int)]
     mut out := List[(int, int)]()
@@ -199,7 +187,10 @@ fn runs(flags List[bool]) List[(int, int)]
 pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     rb := rubberband() else return x
     period := 5.0
-    f0 := track_f0(x.mono(), sr, hop_s: period / 1000.0, fmin: 60.0)
+    # the mid channel in float32, as NumPy's mean of the float32 take gives it
+    mid := [v.to_f32().to_float() for v in x.mono()]
+    f0d, t := dio(mid, sr, 60.0, 1000.0, period)
+    f0 := stonemask(mid, sr, t, f0d)
     allowed := scale_notes(key)
     nf := f0.len()
     voiced := [f > 0.0 for f in f0]
@@ -219,7 +210,7 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     # ~8 semitones/s. Rapped syllables slide all over and the stem also carries ad-libs and
     # doubles; "correcting" those just bends the voice around, which sounded distorted.
     hard := strength >= 0.95
-    slope := gradient([if voiced[i] then midi[i] else float.NAN for i in 0..nf])
+    slope := stats.gradient([if voiced[i] then midi[i] else float.NAN for i in 0..nf]) else dsp.zeros(nf)
     steady := [voiced[i] and not slope[i].is_nan() and slope[i].abs() / (period / 1000.0) < 8.0 for i in 0..nf]
     mut held := [false for _ in 0..nf]
     for r in runs(steady)

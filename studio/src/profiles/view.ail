@@ -9,7 +9,6 @@ use song
 use taste
 use forms
 use ui as wk
-use jsonx
 
 PAD := 24.0
 MAX_W := 720.0
@@ -129,11 +128,11 @@ pub fn Page.measure_done(mut self, file str, r Json)
     self.busy = false
     m := Measured(
         file: path.stem(file),
-        words: jsonx.opt_strs(r, "words") else [],
+        words: r.strs("words") else [],
         bpm: r.int("bpm"),
         key: r.str("key"),
         delivery: r.str("delivery"),
-        effects: jsonx.opt_strs(r, "effects"),
+        effects: r.strs("effects"),
     )
     mut list := [m]
     list.extend(self.draft.measured.filter(|x| x.file != m.file))
@@ -602,6 +601,9 @@ fn Page.chips(self, mut c wk.Canvas, x float, y float, w float, ws List[str], em
         return forms.para(mut c, self.kit, x, y, empty, theme.BODY, self.kit.p.secondary, 400, w)
     forms.tag_row(mut c, self.kit, x, y, w, ws)
 
+# The song files the measuring step reads (the Swift picker allowed any audio).
+AUDIO_TYPES := ["mp3", "wav", "m4a", "aac", "aiff", "aif", "flac", "ogg"]
+
 # ---- Acting -----------------------------------------------------------------------
 
 fn Page.press(mut self, id str)
@@ -618,6 +620,7 @@ fn Page.press(mut self, id str)
                 prompt: "Pick a song you own. Only words about its sound are kept.",
                 folders: false,
                 start: "",
+                types: AUDIO_TYPES,
             )
         _ =>
             if id.starts_with("sec:")

@@ -20,6 +20,7 @@
 # matches the Python engine sample for sample (synth_test.ail).
 
 use listen
+use std.audio.fft
 
 pub SR := 48000
 
@@ -89,11 +90,11 @@ fn uniform(n int, seed int) List[float]
 pub fn band(x List[float], lo float, hi float) List[float]
     if x.len() == 0
         return []
-    band_of(listen.rfft(x, x.len()), x.len(), lo, hi)
+    band_of(fft.rfft(x, x.len()), x.len(), lo, hi)
 
 ## `band` of a signal of length `n` whose rfft is `s` (one FFT for many bands).
-fn band_of(s listen.Spectrum, n int, lo float, hi float) List[float]
-    f := listen.rfftfreq(n, 1.0 / SR.to_float())
+fn band_of(s fft.Spectrum, n int, lo float, hi float) List[float]
+    f := fft.rfftfreq(n, 1.0 / SR.to_float())
     mut re := s.re
     mut im := s.im
     for k in 0..f.len()
@@ -104,7 +105,7 @@ fn band_of(s listen.Spectrum, n int, lo float, hi float) List[float]
             g = g * (1.0 / (1.0 + (f[k] / hi).pow(4.0)))
         re[k] = re[k] * g
         im[k] = im[k] * g
-    listen.irfft(listen.Spectrum(re: re, im: im), n)
+    fft.irfft(fft.Spectrum(re: re, im: im), n)
 
 fn drive_it(x List[float], d float, k float) List[float]
     if d <= 0.0
@@ -286,7 +287,7 @@ pub fn riser(k Knobs) List[float]
     # sweep the noise brightness upward by crossfading a stack of fixed bands
     nz := noise(n, 3)
     edges := [pitch * (9000.0 / pitch).pow(i.to_float() / 6.0) for i in 0..7]
-    spec := listen.rfft(nz, n)
+    spec := fft.rfft(nz, n)
     bands := [band_of(spec, n, edges[i], edges[i + 1]) par for i in 0..6]
     mut y := [0.0 for _ in 0..n]
     for i, b in bands.enumerate()
@@ -483,7 +484,7 @@ fn band_long(x List[float], sr int, hi float) List[float]
     n := 65536
     pad := 4096
     hop := n - 2 * pad
-    f := listen.rfftfreq(n, 1.0 / sr.to_float())
+    f := fft.rfftfreq(n, 1.0 / sr.to_float())
     g := [1.0 / (1.0 + (fk / hi).pow(8.0)) for fk in f]
     blocks := (x.len() + hop - 1) / hop
     parts := [low_block(x, i * hop - pad, n, g) par for i in 0..blocks]
@@ -495,8 +496,8 @@ fn band_long(x List[float], sr int, hi float) List[float]
 
 fn low_block(x List[float], from int, n int, g List[float]) List[float]
     seg := [if from + k >= 0 and from + k < x.len() then x[from + k] else 0.0 for k in 0..n]
-    s := listen.rfft(seg, n)
-    listen.irfft(listen.Spectrum(re: [s.re[k] * g[k] for k in 0..g.len()], im: [s.im[k] * g[k] for k in 0..g.len()]), n)
+    s := fft.rfft(seg, n)
+    fft.irfft(fft.Spectrum(re: [s.re[k] * g[k] for k in 0..g.len()], im: [s.im[k] * g[k] for k in 0..g.len()]), n)
 
 ## Where bars start (the downbeat): of the 4 beats, the one where low-end hits
 ## (kick/808/bass, under 150 Hz) are strongest across the song. The time of the
@@ -557,9 +558,9 @@ pub fn bass_note(a List[float], sr int) BassNote?
     if a.len().to_float() < sr.to_float() * 0.1
         return none
     n := 1 << (((a.len() * 4).to_float()).log2().ceil().to_int())
-    win := listen.hanning(a.len())
-    spec := listen.magnitude(listen.rfft([a[i] * win[i] for i in 0..a.len()], n))
-    f := listen.rfftfreq(n, 1.0 / sr.to_float())
+    win := fft.hanning(a.len())
+    spec := fft.magnitudes(fft.rfft([a[i] * win[i] for i in 0..a.len()], n))
+    f := fft.rfftfreq(n, 1.0 / sr.to_float())
     mut best := 0.0
     mut score := -1.0
     for i in 0..400

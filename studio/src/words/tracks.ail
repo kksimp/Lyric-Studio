@@ -4,9 +4,12 @@
 # envelope, drum hit picking and classing, notes from a pitch track, the
 # bass pitch tracker, the leftover fold and the residual check.
 #
-# The band-pass filters that feed drum_hits and bass_f0 are FFT filters
-# (tracks._bands); they come with std.audio.fft (lane 13). Until then
-# `studio words tracks` hands those two steps to the Python engine.
+# The band-pass filters that feed drum_hits and bass_f0 are zero-phase FFT
+# filters on std.audio.fft (tracks._bands). `studio words rows` writes rows.json
+# (tracks.py rows); the split itself (Demucs, the beat grid) is still Python.
+
+use std.audio.fft
+use std.audio.pitch
 
 ## rows.json time step for the waveforms.
 pub HOP := 0.02
@@ -66,7 +69,7 @@ fn window_max(a List[float], lo int, hi int) float
 ## percentile of the hop peaks = 1.0). `x` is the track's samples with every
 ## channel's |sample| maxed into one. tracks.envelope.
 pub fn envelope(x List[float], sr int, hop float = 0.02) List[float]
-    pk := block_peak(x, 1.max((hop * sr.to_float()).round().to_int()))
+    pk := block_peak(x, 1.max(round_half_even(hop * sr.to_float())))
     r := if pk.is_empty() then 0.0 else percentile(pk, 99.5)
     if r <= (10.0).pow(ENV_SILENT_DB / 20.0)
         return [0.0 for _ in pk]
@@ -117,7 +120,7 @@ pub fn notes_from_f0(f0 List[float], hop float, t0 float, tol float, min_len flo
         if close
             if cur.len() > 0 and cur.len().to_float() * hop >= min_len - 1e-9
                 md := median([c.1 for c in cur])
-                value := if digits < 0 then md.round() else round_to(md, digits)
+                value := if digits < 0 then round_half_even(md).to_float() else round_to(md, digits)
                 notes.push(Note(start: r3(t0 + cur[0].0.to_float() * hop), end: r3(t0 + (cur[cur.len() - 1].0 + 1).to_float() * hop),
                     midi: value))
             cur.clear()
@@ -128,16 +131,15 @@ pub fn notes_from_f0(f0 List[float], hop float, t0 float, tol float, min_len flo
     notes
 
 fn round_to(x float, digits int) float
-    s := (10.0).pow(digits.to_float())
-    (x * s).round() / s
+    round_exact(x, (10.0).pow(digits.to_float()))
 
 ## Per pitch frame: is the track within `below_db` of its loud level (so
 ## leakage in quiet parts doesn't become notes)? Frame k covers [k*hop,
 ## k*hop + win_s]. tracks._gate on a mono signal.
 pub fn gate(mono List[float], sr int, hop float, n int, below_db float, win_s float = 0.064) List[bool]
-    h := (hop * sr.to_float()).round().to_int()
+    h := round_half_even(hop * sr.to_float())
     p := block_power(mono, h)
-    win := 1.max((win_s / hop).round().to_int())
+    win := 1.max(round_half_even(win_s / hop))
     # forward window: mean of p[i .. i + win], zeros past the end
     mut rms := List[float]()
     mut s := 0.0
@@ -175,7 +177,7 @@ pub fn bass_f0(low List[float], sr int, hop float = 0.02, fmin float = 30.0, fma
     w := (BASS_WIN * BASS_SR.to_float()).to_int()
     tmin := (BASS_SR.to_float() / fmax).to_int()
     tmax := (BASS_SR.to_float() / fmin).ceil().to_int() + 1
-    h := (hop * BASS_SR.to_float()).round().to_int()
+    h := round_half_even(hop * BASS_SR.to_float())
     n := (m.len() - w - tmax) / h + 1
     if m.len() - w - tmax < 0 or n <= 0
         return []
@@ -339,7 +341,7 @@ fn refine_hit(env List[float], f int, lag int) int
 ## at once give two hits; a faint ghost note is missed rather than noise drawn.
 ## tracks.drum_hits after its _bands step.
 pub fn drum_hits(low List[float], mid List[float], upper List[float], high List[float], sr int) List[Hit]
-    n := 1.max((0.001 * sr.to_float()).round().to_int())
+    n := 1.max(round_half_even(0.001 * sr.to_float()))
     sig := [low, mid, upper, high]
     pk := [block_peak(s, n) for s in sig]
     pw := [block_power(s, n) for s in sig]
@@ -419,3 +421,115 @@ fn band_level(env List[float], t int, eff float) float
     for i in t..(t + 30).min(env.len())
         m = m.max(env[i])
     (m / eff).max(0.0).min(1.0)
+
+fn pow8(v float) float
+    v2 := v * v
+    v4 := v2 * v2
+    v4 * v4
+
+## A band-pass: Hz at each edge, 0.0 for an open edge.
+pub struct Band
+    pub lo float
+    pub hi float
+
+## Zero-phase FFT band-passes of a long mono signal, one per band, with soft
+## 8th-order edges; done in `block_s` blocks with 0.5 s of overlap each side so
+## memory stays small. tracks._bands.
+pub fn bands(x List[float], sr int, edges List[Band], block_s float = 30.0) List[List[float]]
+    mut out := [[0.0 for _ in 0..x.len()] for _ in edges]
+    blk := (block_s * sr.to_float()).to_int()
+    pad := (0.5 * sr.to_float()).to_int()
+    mut plan := fft.real_plan(1)
+    mut i := 0
+    while i < x.len()
+        a := 0.max(i - pad)
+        b := x.len().min(i + blk + pad)
+        n := b - a
+        if plan.n != n
+            plan = fft.real_plan(n)
+        spec := fft.rfft_at(plan, x[..b], a)
+        f := [v.max(1e-3) for v in fft.rfftfreq(n, 1.0 / sr.to_float())]
+        keep := blk.min(x.len() - i)
+        for e in 0..edges.len()
+            lo := edges[e].lo
+            hi := edges[e].hi
+            mut re := List[float]()
+            mut im := List[float]()
+            re.reserve(f.len())
+            im.reserve(f.len())
+            for k in 0..f.len()
+                mut g := 1.0
+                if lo != 0.0
+                    g /= 1.0 + pow8(lo / f[k])
+                if hi != 0.0
+                    g /= 1.0 + pow8(f[k] / hi)
+                re.push(spec.re[k] * g)
+                im.push(spec.im[k] * g)
+            y := fft.irfft_with(plan, fft.Spectrum(re: re, im: im))
+            for j in 0..keep
+                out[e][i + j] = y[i - a + j]
+        i += blk
+    out
+
+## The channels averaged (tracks._mono).
+pub fn mono_of(t Track) List[float]
+    if t.ch.len() == 1
+        return t.ch[0]
+    n := t.frames()
+    inv := 1.0 / t.ch.len().to_float()
+    mut out := [0.0 for _ in 0..n]
+    for k in 0..t.ch.len()
+        for i in 0..n
+            out[i] += t.ch[k][i]
+    for i in 0..n
+        out[i] *= inv
+    out
+
+## Every channel's |sample| maxed into one, for `envelope`.
+pub fn peak_of(t Track) List[float]
+    n := t.frames()
+    mut out := [0.0 for _ in 0..n]
+    for k in 0..t.ch.len()
+        for i in 0..n
+            out[i] = out[i].max(t.ch[k][i].abs())
+    out
+
+## Drum hits in a drum track, banded first. tracks.drum_hits.
+pub fn drum_hits_of(t Track, sr int) List[Hit]
+    s := bands(mono_of(t), sr, [Band(lo: 30.0, hi: 150.0), Band(lo: 150.0, hi: 5000.0), Band(lo: 1000.0, hi: 5000.0),
+        Band(lo: 6000.0, hi: 16000.0)])
+    drum_hits(s[0], s[1], s[2], s[3], sr)
+
+## Held bass notes of a bass track. tracks.bass_notes.
+pub fn bass_notes_of(t Track, sr int) List[Note]
+    m := mono_of(t)
+    low := bands(m, sr, [Band(lo: 0.0, hi: 400.0)])
+    bass_notes(bass_f0(low[0], sr), m, sr)
+
+## Sung pitch of a vocal track in steady pieces. tracks.melody_notes.
+pub fn melody_notes_of(t Track, sr int) List[Note]
+    m := mono_of(t)
+    melody_notes(pitch.yin(m, 1, sr, hop_s: 0.01), m, sr)
+
+## A note as rows.json writes it: midi whole when `whole`.
+pub fn Note.to_json(self, whole bool) Json
+    midi := if whole then Json.Num(self.midi.round()) else Json.Num(self.midi)
+    Json.Obj([JsonMember(key: "start", value: Json.Num(self.start)), JsonMember(key: "end", value: Json.Num(self.end)),
+        JsonMember(key: "midi", value: midi)])
+
+pub fn Hit.to_json(self) Json
+    Json.Obj([JsonMember(key: "t", value: Json.Num(self.t)), JsonMember(key: "kind", value: Json.Str(self.kind)),
+        JsonMember(key: "level", value: Json.Num(self.level))])
+
+@test fn bands_split_low_and_high()
+    sr := 8000
+    x := [(2.0 * 3.141592653589793 * 50.0 * i.to_float() / sr.to_float()).sin()
+        + (2.0 * 3.141592653589793 * 2000.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr]
+    s := bands(x, sr, [Band(lo: 0.0, hi: 400.0), Band(lo: 1000.0, hi: 0.0)], block_s: 0.3)
+    mut lo_err := 0.0
+    mut hi_err := 0.0
+    for i in 1000..7000
+        lo_err = lo_err.max((s[0][i] - (2.0 * 3.141592653589793 * 50.0 * i.to_float() / sr.to_float()).sin()).abs())
+        hi_err = hi_err.max((s[1][i] - (2.0 * 3.141592653589793 * 2000.0 * i.to_float() / sr.to_float()).sin()).abs())
+    assert(lo_err < 0.01)
+    assert(hi_err < 0.01)

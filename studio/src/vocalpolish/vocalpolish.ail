@@ -14,57 +14,41 @@
 # Not ported here: neural_dereverb (the dereverb_room ONNX model); it moves with the models
 # (lane 20). Callers use dereverb() when the model is missing, as the Python does.
 use dsp
+use std.stats
 use vocalfx
+use std.audio.fft as afft
 
 # ---------------------------------------------------------------- STFT helpers
 
-## Frames of a Hann-windowed STFT (n, hop), with the window (NumPy's hanning).
+## A Hann-windowed STFT (n, hop) with n/2 zeros before the take and n after, as the Python
+## pads it; std.audio.fft does the frames, on all cores.
 pub struct Stft
-    pub frames List[dsp.Spec]
+    pub s afft.Stft
     pub win List[float]
-    pub n int
-    pub hop int
 
 pub fn stft(x List[float], n int = 2048, hop int = 512) Stft
     w := dsp.hanning(n)
-    p := dsp.plan(n)
-    half := n / 2
-    total := half + x.len() + n
-    count := 1 + (total - n) / hop
-    mut frames := List[dsp.Spec]()
-    for f in 0..count
-        mut seg := dsp.zeros(n)
-        for i in 0..n
-            j := f * hop + i - half          # padded index -> x index
-            if j >= 0 and j < x.len()
-                seg[i] = x[j] * w[i]
-        frames.push(dsp.rfft_with(p, seg))
-    Stft(frames: frames, win: w, n: n, hop: hop)
+    Stft(s: afft.stft(x, w, hop, afft.Pad.Zeros), win: w)
 
 ## Overlap-add back to `length` samples (normalised by the window squared).
 pub fn istft(s Stft, length int) List[float]
-    n := s.n
-    hop := s.hop
-    total := hop * (s.frames.len() - 1) + n
-    mut out := dsp.zeros(total)
-    mut norm := dsp.zeros(total)
-    p := dsp.plan(n)
-    for f in 0..s.frames.len()
-        y := dsp.irfft_with(p, s.frames[f])
-        o := f * hop
-        for i in 0..n
-            out[o + i] += y[i] * s.win[i]
-            norm[o + i] += s.win[i] * s.win[i]
-    half := n / 2
-    [out[half + i] / norm[half + i].max(0.000001) for i in 0..length.min(total - half)]
+    afft.istft(s.s, s.win, length, floor: 0.000001)
 
 ## Every frame's bins times its row of gains (frames x bins).
 pub fn Stft.gained(self, g List[List[float]]) Stft
-    Stft(frames: [frames[f].scaled(g[f]) for f in 0..frames.len()], win: win, n: n, hop: hop)
+    mut t := s
+    for f in 0..t.frames
+        row := g[f]
+        base := f * t.bins
+        for k in 0..t.bins
+            t.re[base + k] = t.re[base + k] * row[k]
+            t.im[base + k] = t.im[base + k] * row[k]
+    Stft(s: t, win: win)
 
 ## Power |X|^2, frames x bins.
 pub fn Stft.power(self) List[List[float]]
-    [[fr.re[k] * fr.re[k] + fr.im[k] * fr.im[k] for k in 0..fr.re.len()] for fr in frames]
+    b := s.bins
+    [[s.re[f * b + k] * s.re[f * b + k] + s.im[f * b + k] * s.im[f * b + k] for k in 0..b] for f in 0..s.frames]
 
 ## Loudness in dB per hop of hop_s seconds.
 pub fn env_db(x List[float], sr int, hop_s float = 0.02) List[float]
@@ -96,7 +80,7 @@ pub fn smooth(a List[float], k int) List[float]
 ## Per-hop values spread over n samples (linear between hop centres).
 pub fn per_sample(g List[float], hop int, n int) List[float]
     t := [(i.to_float() + 0.5) * hop.to_float() for i in 0..g.len()]
-    dsp.interp([i.to_float() for i in 0..n], t, g)
+    stats.interp([i.to_float() for i in 0..n], t, g) else dsp.zeros(n)
 
 # smooth each bin along time (columns of a frames x bins grid), edges padded as smooth() does
 fn smooth_time(g List[List[float]], k int) List[List[float]]
@@ -410,12 +394,22 @@ pub struct Measures
     pub range_db float
 
 pub fn measures(x List[float], sr int) Measures
+    measures_with(x, sr, dsp.plan(pow2_at_least(x.len())))
+
+# the power of two the take is zero-padded to
+fn pow2_at_least(n int) int
+    mut m := 1
+    while m < n
+        m *= 2
+    m
+
+## `measures` with the FFT plan made once (the watchdog measures takes of one length again and
+## again; at a minute of audio the plan costs as much as a transform).
+fn measures_with(x List[float], sr int, p dsp.Plan) Measures
     # band powers of the whole take; a power-of-two FFT of the zero-padded take scales every
     # band alike, so the ratios are the same as NumPy's full-length rfft
-    mut m := 1
-    while m < x.len()
-        m *= 2
-    X := dsp.rfft(x, m)
+    m := pow2_at_least(x.len())
+    X := if m == p.n then dsp.rfft_with(p, x) else dsp.rfft(x, m)
     f := dsp.rfftfreq(m, sr.to_float())
     fn band(spec dsp.Spec, freqs List[float], a float, b float) float
         mut s := 0.0
@@ -447,14 +441,15 @@ pub struct Similarity
 ## if polishing makes it sound less like you, everything backs off.
 pub fn watchdog(raw List[float], sr int, amounts Amounts, similarity Similarity? = none, tries int = 3) Polished
     mut a := amounts
-    base := measures(raw, sr)
+    p := dsp.plan(pow2_at_least(raw.len()))
+    base := measures_with(raw, sr, p)
     mut notes := List[str]()
     mut y := raw
     for k in 0..(tries + 1)
         y = polish(raw, sr, a)
         if k == tries
             break                                       # last try: keep the eased-off result
-        m := measures(y, sr)
+        m := measures_with(y, sr, p)
         mut issues := List[(str, str)]()
         if base.air_db - m.air_db > 4.0
             issues.push(("deess", "too dull, de-essing eased off"))

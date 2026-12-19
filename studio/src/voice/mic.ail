@@ -11,6 +11,7 @@
 use std.app
 use std.audio
 use std.audio.device
+use std.audio.wav
 
 pub TAKE_RATE := 48000
 pub BLOCK := 2048
@@ -108,11 +109,9 @@ pub fn meter_level(x List[float]) float
     db := 20.0 * rms.log10()
     ((db + 50.0) / 50.0).max(0.0).min(1.0)
 
-## A take as WAV bytes. Takes are 24-bit in the Swift app; std.audio writes only
-## 16-bit until the audio file writers land (port lane 14: `wav.encode(c,
-## wav.Kind.Int24)`), and this is the one place to switch.
+## A take as WAV bytes: 24-bit, as the Swift app records them.
 pub fn take_wav(c audio.Clip) bytes
-    audio.encode_wav(c)
+    wav.encode(c, wav.Kind.Int24)
 
 ## Writes a take, making its folder.
 pub fn write_take(file str, c audio.Clip) ! Fail
@@ -344,6 +343,11 @@ fn notify(inbox app.Inbox?)
     assert(fs.exists(file))
     s := wav_seconds(file)
     assert(s > 0.99 and s < 1.01, "{s}")
+    # 24-bit PCM: bits per sample at byte 34 of the format chunk
+    b := fs.read_bytes(file)?
+    assert_eq(b.u16_le(34), 24)
+    back := audio.decode_wav(b)?
+    assert(audio.peak(back) > 0.29 and audio.peak(back) < 0.31)
 
 @needs(proc) @needs(fs) @test fn the_tap_gathers_silence_from_the_silent_device()
     t := MicTap.new()

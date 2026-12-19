@@ -67,33 +67,57 @@ pub fn beat_mute(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
 ## Time-varying low-pass: FFT filter per overlapping block (Hann, 50% overlap).
 fn lowpass_blocks(x dsp.Audio, sr int, cutoffs List[float], block int) dsp.Audio
     n := x.frames()
-    chans := x.channels()
-    mut out := dsp.silence(chans, n)
-    mut norm := dsp.zeros(n)
     win := dsp.hanning(block)
     hop := block / 2
     f := dsp.rfftfreq(block, sr.to_float())
     p := dsp.plan(block)
-    mut i := 0
+    # the gain curve of each block (64 cutoffs: they change every few blocks)
+    mut starts := List[int]()
+    nb := f.len()
+    mut gains := List[float]()                  # one curve after another, nb bins each
+    mut which := List[int]()
     mut fc_at := -1.0
-    mut g := List[float]()
+    mut i := 0
     while i < 1.max(n - hop)
         fc := cutoffs[(cutoffs.len() - 1).min((i + block / 2) * cutoffs.len() / 1.max(n))]
-        if fc != fc_at                             # 64 cutoffs: the gains change every few blocks
-            g = [1.0 / (1.0 + (v / fc).pow(6.0)) for v in f]
+        if fc != fc_at
+            gains.extend([1.0 / (1.0 + (v / fc).pow(6.0)) for v in f])
             fc_at = fc
-        m := block.min(n - i)
-        for c in 0..chans
-            mut seg := dsp.zeros(block)
-            for k in 0..m
-                seg[k] = x.ch[c][i + k] * win[k]
-            y := dsp.irfft_with(p, dsp.rfft_with(p, seg).scaled(g))
-            for k in 0..m
-                out.ch[c][i + k] += y[k]
-        for k in 0..m
-            norm[i + k] += win[k] * win[k]
+        starts.push(i)
+        which.push(gains.len() - nb)
         i += hop
-    out.times([1.0 / v.max(0.001) for v in norm])
+    mut norm := dsp.zeros(n)
+    for b in 0..starts.len()
+        s0 := starts[b]
+        for k in 0..block.min(n - s0)
+            norm[s0 + k] += win[k] * win[k]
+    inv := [1.0 / v.max(0.001) for v in norm]
+    mut chans := List[List[float]]()
+    for c in 0..x.channels()
+        src := x.ch[c]
+        mut out := dsp.zeros(n)
+        mut seg := dsp.zeros(block)
+        for b in 0..starts.len()
+            s0 := starts[b]
+            m := block.min(n - s0)
+            for k in 0..m
+                seg[k] = src[s0 + k] * win[k]
+            for k in m..block
+                seg[k] = 0.0
+            sp := dsp.rfft_with(p, seg)
+            g0 := which[b]
+            mut re := sp.re
+            mut im := sp.im
+            for k in 0..nb
+                re[k] = re[k] * gains[g0 + k]
+                im[k] = im[k] * gains[g0 + k]
+            y := dsp.irfft_with(p, dsp.Spec(re: re, im: im))
+            for k in 0..m
+                out[s0 + k] += y[k]
+        for k in 0..n
+            out[k] = out[k] * inv[k]
+        chans.push(out)
+    dsp.Audio(ch: chans)
 
 ## from_hz -> to_hz across the range (default 300 -> 18000: muffled beat opening up).
 pub fn filter_sweep(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio

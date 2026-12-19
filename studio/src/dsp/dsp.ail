@@ -1,9 +1,9 @@
 # Signal helpers the vocal and song effects share: FFT of any length, windows,
 # interpolation, convolution, percentiles and a seeded noise source. They match
 # NumPy's rfft/irfft, hanning, interp, convolve and percentile (the effects were
-# written against those). Lane 13 (sound toolkit) brings FFT and STFT to AIL's
-# std.audio; when it lands, the FFT here becomes a call to it.
+# written against those). The transforms themselves are std.audio.fft (lane 13).
 # Ported from engine/*.py at app commit 84610786 (claude/project-thread-iqdd3z).
+use std.audio.fft as afft
 
 ## A complex spectrum: real and imaginary parts.
 pub struct Spec
@@ -30,248 +30,49 @@ pub fn zeros(n int) List[float]
 pub fn ones(n int) List[float]
     [1.0 for _ in 0..n]
 
-## In-place FFT of any length (radix 2, or Bluestein for other lengths).
-## `inverse` uses the +i kernel and does not divide by n.
+## In-place FFT of any length (std.audio.fft). `inverse` uses the +i kernel and does not
+## divide by n.
 pub fn fft(mut re List[float], mut im List[float], inverse bool)
     n := re.len()
     if n <= 1
         return
-    if n.is_pow2()
-        fft2(mut re, mut im, inverse)
+    p := afft.plan(n)
+    mut x := afft.Spectrum(re: re, im: im)
+    if inverse
+        afft.inverse(p, mut x)
+        k := n.to_float()
+        re = [v * k for v in x.re]
+        im = [v * k for v in x.im]
     else
-        bluestein(mut re, mut im, inverse)
+        afft.forward(p, mut x)
+        re = x.re
+        im = x.im
 
-fn fft2(mut re List[float], mut im List[float], inverse bool)
-    n := re.len()
-    mut j := 0
-    for i in 1..n
-        mut bit := n >> 1
-        while (j & bit) != 0
-            j = j ^ bit
-            bit = bit >> 1
-        j = j ^ bit
-        if i < j
-            re.swap(i, j)
-            im.swap(i, j)
-    sign := if inverse then 1.0 else -1.0
-    mut len := 2
-    while len <= n
-        ang := sign * 2.0 * float.PI / len.to_float()
-        half := len / 2
-        # twiddles for this stage, computed directly (no drift)
-        mut wr := zeros(half)
-        mut wi := zeros(half)
-        for k in 0..half
-            wr[k] = (ang * k.to_float()).cos()
-            wi[k] = (ang * k.to_float()).sin()
-        mut s := 0
-        while s < n
-            for k in 0..half
-                a := s + k
-                b := a + half
-                tr := re[b] * wr[k] - im[b] * wi[k]
-                ti := re[b] * wi[k] + im[b] * wr[k]
-                re[b] = re[a] - tr
-                im[b] = im[a] - ti
-                re[a] = re[a] + tr
-                im[a] = im[a] + ti
-            s += len
-        len *= 2
-
-fn bluestein(mut re List[float], mut im List[float], inverse bool)
-    n := re.len()
-    mut m := 1
-    while m < 2 * n - 1
-        m *= 2
-    sign := if inverse then 1.0 else -1.0
-    # chirp w[k] = exp(sign * i * pi * k^2 / n); k^2 taken mod 2n keeps the angle exact
-    mut cr := zeros(n)
-    mut ci := zeros(n)
-    for k in 0..n
-        kk := (k * k) % (2 * n)
-        a := sign * float.PI * kk.to_float() / n.to_float()
-        cr[k] = a.cos()
-        ci[k] = a.sin()
-    mut ar := zeros(m)
-    mut ai := zeros(m)
-    for k in 0..n
-        ar[k] = re[k] * cr[k] - im[k] * ci[k]
-        ai[k] = re[k] * ci[k] + im[k] * cr[k]
-    mut br := zeros(m)
-    mut bi := zeros(m)
-    br[0] = cr[0]
-    bi[0] = -ci[0]
-    for k in 1..n
-        br[k] = cr[k]
-        bi[k] = -ci[k]
-        br[m - k] = cr[k]
-        bi[m - k] = -ci[k]
-    fft2(mut ar, mut ai, false)
-    fft2(mut br, mut bi, false)
-    for k in 0..m
-        r := ar[k] * br[k] - ai[k] * bi[k]
-        i := ar[k] * bi[k] + ai[k] * br[k]
-        ar[k] = r
-        ai[k] = i
-    fft2(mut ar, mut ai, true)
-    inv := 1.0 / m.to_float()
-    for k in 0..n
-        r := ar[k] * inv
-        i := ai[k] * inv
-        re[k] = r * cr[k] - i * ci[k]
-        im[k] = r * ci[k] + i * cr[k]
-
-## A precomputed real FFT of one power-of-two size n: bit reversal and twiddles for the
-## half-size complex FFT, and the split twiddles that turn it into n/2+1 real bins. Use it for
-## many transforms of the same size (STFT frames, blocks).
+## A real FFT of one size made once (std.audio.fft's real plan), for many transforms of the
+## same size (STFT frames, blocks).
 pub struct Plan
     pub n int
-    rev List[int]
-    wr List[float]
-    wi List[float]
-    sr List[float]
-    si List[float]
+    rp afft.RealPlan
 
 pub fn plan(n int) Plan
-    h := n / 2
-    bits := h.log2()
-    rev := [bitrev(i, bits) for i in 0..h]
-    # twiddles of the half-size FFT: exp(-2 pi i k / h), k < h/2
-    wr := [(-2.0 * float.PI * k.to_float() / h.to_float()).cos() for k in 0..(h / 2)]
-    wi := [(-2.0 * float.PI * k.to_float() / h.to_float()).sin() for k in 0..(h / 2)]
-    # split twiddles exp(-2 pi i k / n), k <= h
-    sr := [(-2.0 * float.PI * k.to_float() / n.to_float()).cos() for k in 0..(h + 1)]
-    si := [(-2.0 * float.PI * k.to_float() / n.to_float()).sin() for k in 0..(h + 1)]
-    Plan(n: n, rev: rev, wr: wr, wi: wi, sr: sr, si: si)
-
-fn bitrev(i int, bits int) int
-    mut r := 0
-    mut v := i
-    for _ in 0..bits
-        r = (r << 1) | (v & 1)
-        v = v >> 1
-    r
-
-# in-place complex FFT of size h with the plan's tables (inverse: conjugate twiddles)
-fn plan_fft(p Plan, mut re List[float], mut im List[float], inverse bool)
-    h := p.n / 2
-    for i in 0..h
-        j := p.rev[i]
-        if i < j
-            re.swap(i, j)
-            im.swap(i, j)
-    sign := if inverse then -1.0 else 1.0
-    mut len := 2
-    while len <= h
-        half := len / 2
-        step := h / len
-        mut s := 0
-        while s < h
-            for k in 0..half
-                cr := p.wr[k * step]
-                ci := p.wi[k * step] * sign
-                a := s + k
-                b := a + half
-                tr := re[b] * cr - im[b] * ci
-                ti := re[b] * ci + im[b] * cr
-                re[b] = re[a] - tr
-                im[b] = im[a] - ti
-                re[a] = re[a] + tr
-                im[a] = im[a] + ti
-            s += len
-        len *= 2
+    Plan(n: n, rp: afft.real_plan(n))
 
 ## rfft(x, p.n) through the plan (x cut or zero-padded to n).
 pub fn rfft_with(p Plan, x List[float]) Spec
-    n := p.n
-    h := n / 2
-    mut zr := zeros(h)
-    mut zi := zeros(h)
-    m := x.len().min(n)
-    for i in 0..h
-        if 2 * i < m
-            zr[i] = x[2 * i]
-        if 2 * i + 1 < m
-            zi[i] = x[2 * i + 1]
-    plan_fft(p, mut zr, mut zi, false)
-    mut re := zeros(h + 1)
-    mut im := zeros(h + 1)
-    for k in 0..(h + 1)
-        a := k % h
-        b := (h - k) % h
-        # even part E = (Z[k] + conj Z[h-k]) / 2, odd part O = (Z[k] - conj Z[h-k]) / 2i
-        er := (zr[a] + zr[b]) * 0.5
-        ei := (zi[a] - zi[b]) * 0.5
-        orr := (zi[a] + zi[b]) * 0.5
-        oi := -(zr[a] - zr[b]) * 0.5
-        re[k] = er + orr * p.sr[k] - oi * p.si[k]
-        im[k] = ei + orr * p.si[k] + oi * p.sr[k]
-    Spec(re: re, im: im)
+    s := afft.rfft_at(p.rp, x, 0)
+    Spec(re: s.re, im: s.im)
 
 ## irfft(s, p.n) through the plan.
 pub fn irfft_with(p Plan, s Spec) List[float]
-    n := p.n
-    h := n / 2
-    mut zr := zeros(h)
-    mut zi := zeros(h)
-    for k in 0..h
-        xr := s.re[k]
-        xi := if k == 0 then 0.0 else s.im[k]
-        yr := s.re[h - k]
-        yi := if h - k == h or h - k == 0 then 0.0 else -s.im[h - k]
-        # E = (X[k] + conj X[h-k]) / 2, O = (X[k] - conj X[h-k]) / 2 * exp(+2 pi i k / n)
-        er := (xr + yr) * 0.5
-        ei := (xi + yi) * 0.5
-        dr := (xr - yr) * 0.5
-        di := (xi - yi) * 0.5
-        orr := dr * p.sr[k] + di * p.si[k]
-        oi := di * p.sr[k] - dr * p.si[k]
-        # Z = E + i O
-        zr[k] = er - oi
-        zi[k] = ei + orr
-    plan_fft(p, mut zr, mut zi, true)
-    inv := 1.0 / h.to_float()
-    mut out := zeros(n)
-    for i in 0..h
-        out[2 * i] = zr[i] * inv
-        out[2 * i + 1] = zi[i] * inv
-    out
+    afft.irfft_with(p.rp, afft.Spectrum(re: s.re, im: s.im))
 
 ## NumPy's rfft(x, n): x cut or zero-padded to n, n/2+1 bins.
 pub fn rfft(x List[float], n int) Spec
-    if n >= 4 and n.is_pow2()
-        return rfft_with(plan(n), x)
-    mut re := zeros(n)
-    mut im := zeros(n)
-    m := x.len().min(n)
-    for i in 0..m
-        re[i] = x[i]
-    fft(mut re, mut im, false)
-    h := n / 2 + 1
-    Spec(re: re[..h], im: im[..h])
+    rfft_with(plan(n), x)
 
 ## NumPy's irfft(s, n): n real samples (bins past s are zero, extra bins ignored).
 pub fn irfft(s Spec, n int) List[float]
-    if n >= 4 and n.is_pow2() and s.re.len() >= n / 2 + 1
-        return irfft_with(plan(n), s)
-    mut re := zeros(n)
-    mut im := zeros(n)
-    h := n / 2 + 1
-    m := s.re.len().min(h)
-    for k in 0..m
-        re[k] = s.re[k]
-        im[k] = s.im[k]
-    # the DC bin and (for even n) the Nyquist bin are taken as real, as NumPy does
-    im[0] = 0.0
-    if n % 2 == 0 and m == h
-        im[n / 2] = 0.0
-    for k in 1..h
-        if n - k >= h or n - k > k
-            re[n - k] = re[k]
-            im[n - k] = -im[k]
-    fft(mut re, mut im, true)
-    inv := 1.0 / n.to_float()
-    [v * inv for v in re]
+    irfft_with(plan(n), s)
 
 ## Bin frequencies of rfft(n) at rate sr (NumPy's rfftfreq(n, 1 / sr)).
 pub fn rfftfreq(n int, sr float) List[float]
@@ -310,29 +111,6 @@ pub fn geomspace(a float, b float, n int) List[float]
     out[n - 1] = b
     out
 
-## NumPy's interp(x, xp, fp): xp increasing; ends held flat.
-pub fn interp(x List[float], xp List[float], fp List[float]) List[float]
-    mut out := zeros(x.len())
-    mut j := 0
-    last := xp.len() - 1
-    for i in 0..x.len()
-        v := x[i]
-        if v <= xp[0]
-            out[i] = fp[0]
-            continue
-        if v >= xp[last]
-            out[i] = fp[last]
-            continue
-        # x is usually sorted: walk on from the last place, else search
-        if j > 0 and xp[j] > v
-            j = 0
-        while xp[j + 1] < v
-            j += 1
-        x0 := xp[j]
-        x1 := xp[j + 1]
-        out[i] = if x1 == x0 then fp[j] else fp[j] + (fp[j + 1] - fp[j]) * (v - x0) / (x1 - x0)
-    out
-
 ## Linear interpolation of x at a fractional sample position (clamped to the ends).
 pub fn at(x List[float], pos float) float
     n := x.len()
@@ -364,24 +142,15 @@ pub fn fft_convolve(a List[float], k List[float]) List[float]
     mut m := 1
     while m < n
         m *= 2
-    mut ar := zeros(m)
-    mut ai := zeros(m)
-    mut br := zeros(m)
-    mut bi := zeros(m)
-    for i in 0..a.len()
-        ar[i] = a[i]
-    for i in 0..k.len()
-        br[i] = k[i]
-    fft2(mut ar, mut ai, false)
-    fft2(mut br, mut bi, false)
-    for i in 0..m
-        r := ar[i] * br[i] - ai[i] * bi[i]
-        im := ar[i] * bi[i] + ai[i] * br[i]
-        ar[i] = r
-        ai[i] = im
-    fft2(mut ar, mut ai, true)
-    inv := 1.0 / m.to_float()
-    [ar[i] * inv for i in 0..n]
+    p := plan(m)
+    fa := rfft_with(p, a)
+    fk := rfft_with(p, k)
+    mut re := zeros(fa.re.len())
+    mut im := zeros(fa.re.len())
+    for i in 0..re.len()
+        re[i] = fa.re[i] * fk.re[i] - fa.im[i] * fk.im[i]
+        im[i] = fa.re[i] * fk.im[i] + fa.im[i] * fk.re[i]
+    irfft_with(p, Spec(re: re, im: im))[..n]
 
 ## NumPy's convolve(a, k, "same"): the full result's middle max(len) samples.
 pub fn convolve_same(a List[float], k List[float]) List[float]
@@ -498,25 +267,34 @@ pub fn Audio.scale(self, g float) Audio
 
 ## self + o, frame by frame (o may be shorter).
 pub fn Audio.plus(self, o Audio) Audio
-    mut out := ch
-    for k in 0..out.len()
-        m := o.ch[k].len().min(out[k].len())
-        for i in 0..m
-            out[k][i] += o.ch[k][i]
-    Audio(ch: out)
+    combine(o, 1.0)
 
 pub fn Audio.minus(self, o Audio) Audio
-    plus(o.scale(-1.0))
+    combine(o, -1.0)
+
+# self + g * o, one channel list at a time (indexing ch[k][i] per sample cost twice as much)
+fn Audio.combine(self, o Audio, g float) Audio
+    mut out := List[List[float]]()
+    for k in 0..ch.len()
+        mut r := ch[k]
+        b := o.ch[k]
+        m := b.len().min(r.len())
+        for i in 0..m
+            r[i] += g * b[i]
+        out.push(r)
+    Audio(ch: out)
 
 ## Adds `src` into self starting at frame `at` (cut at self's end).
 pub fn Audio.add_at(mut self, src Audio, at int)
     for k in 0..ch.len()
-        n := ch[k].len()
+        mut r := ch[k]
+        n := r.len()
         s := src.ch[k]
-        for i in 0..s.len()
-            j := at + i
-            if j >= 0 and j < n
-                ch[k][j] += s[i]
+        lo := 0.max(-at)
+        hi := s.len().min(n - at)
+        for i in lo..hi
+            r[at + i] += s[i]
+        ch[k] = r
 
 ## A stereo copy (mono is copied to both sides).
 pub fn Audio.stereo(self) Audio
@@ -593,7 +371,7 @@ pub fn round_even(x float) float
     a := rfft_with(p, x)
     mut re := x
     mut im := zeros(n)
-    fft2(mut re, mut im, false)
+    fft(mut re, mut im, false)
     for k in 0..(n / 2 + 1)
         assert((a.re[k] - re[k]).abs() < 0.000000001)
         assert((a.im[k] - im[k]).abs() < 0.000000001)
