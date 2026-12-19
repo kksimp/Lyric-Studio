@@ -1,0 +1,837 @@
+# Getting a finished take out of the app: streaming WAVs, instrumentals, album
+# art and a release folder with everything a distributor (Amuse) asks for.
+# Ported from the app's engine/release.py (claude/project-thread-iqdd3z,
+# 8461078, 2026-12-19).
+#
+# Lyrics are never censored: no swear is ever muted, removed or starred (Kaleb,
+# 2026-10-18). Swears are only *detected*, so the checklist can say to mark the
+# track Explicit.
+#
+# A take is any of its files (.wav/.mp3); the lossless .wav next to it is always
+# the source, and its .words.json (word timing + vocal stem) is found next to it.
+#
+# Amuse rules (support.amuse.io, checked 2026-10-18): WAV/FLAC stereo, 16 or 24
+# bit, 44.1-192 kHz (above 16/44.1 counts as Hi-Res, only delivered on paid
+# plans); cover a perfect square 1400-6000 px, JPG or PNG, sharp, no URLs/
+# handles/logos/dates/QR codes/borders, text only if it is the exact artist/
+# title. Songwriters by legal name (composer always, lyricist when there are
+# vocals); lyrics go to Musixmatch, not Amuse. AI releases: at most 10 per 7
+# days, not sent to Meta or YouTube Content ID, no imitating real artists.
+#
+# ffmpeg (loudness, encoding), sips (macOS pictures), the image model (FLUX.2
+# klein via mflux), Real-ESRGAN and the cover lettering (Pillow) stay programs
+# for now, as the port plan says: AIL's std.font has no glyph outlines yet, so
+# text can't be drawn on a picture in AIL.
+
+use listen
+use safety
+use song
+
+pub SR := 44100
+
+## Words that make a track Explicit on the stores (detection only).
+PROFANE := ["fuck", "shit", "bitch", "nigga", "nigger", "pussy", "dick", "cock", "cunt", "whore", "motherfuck", "hoe", "ho"]
+## Only as whole words ("hold", "Hollywood", "dickens" stay).
+EXACT_ONLY := {"ho", "hoe", "dick", "cock"}
+
+## Where the engine lives: its folder and the Python that runs its scripts.
+pub struct Engine
+    pub dir str
+    pub python str
+
+fn img_python(e Engine) str
+    path.join(e.dir, ".venv-img/bin/python")
+
+# ---------------------------------------------------------------- a take's files
+
+## A take's files: its lossless audio and its words.json, if any.
+pub struct Sources
+    pub audio str
+    pub timing str?
+
+pub fn sources(take str) Sources
+    re := regex.compile(r"\.(wav|mp3|words\.json|layers\.json|plan\.json|log)$") else unreachable("pattern")
+    base := re.replace(take, "")
+    wav := if fs.exists("{base}.wav") then "{base}.wav" else take
+    timing := if fs.exists("{base}.words.json") then "{base}.words.json" else none
+    Sources(audio: wav, timing: timing)
+
+## Stereo float audio at `sr` from any audio file (through ffmpeg's 32-bit PCM,
+## as the engine does).
+pub fn read_float(file str, sr int) listen.Wav ! str
+    exe := listen.find_ffmpeg() else return "ffmpeg not found"
+    r := proc.run_bytes(exe, ["-v", "error", "-i", file, "-ar", "{sr}", "-ac", "2", "-f", "s32le", "-"], none, none) else err
+        return "ffmpeg failed: {err}"
+    n := r.out.len() / 8
+    vals := r.out.i32s_le(0, n * 2)
+    listen.Wav(rate: sr, left: [vals[2 * i].to_float() / 2147483648.0 for i in 0..n], right: [vals[2 * i + 1].to_float() / 2147483648.0 for i in 0..n])
+
+## Writes float audio as a 32-bit WAV, then lets ffmpeg make the final file
+## (dither at 16 bits).
+pub fn write(file str, w listen.Wav, bits int) ! Fail
+    tmp := temp_folder()?
+    raw := path.join(tmp, "x.wav")
+    fs.write_bytes(raw, listen.wav32(w.left, w.right, w.rate)) else err
+        return Fail(msg: "can't write {raw}: {err}")
+    mut args := ["-i", raw]
+    args.extend(codec(file, bits))
+    args.push(file)
+    listen.ff(args) else err
+        listen.remove_tree(tmp)
+        return err
+    listen.remove_tree(tmp)
+
+fn temp_folder() str ! Fail
+    dir := path.join(fs.temp_dir(), "lyric-release-{proc.pid()}-{time.mono_ns()}")
+    fs.make_dir(dir) else err
+        return Fail(msg: "can't make {dir}: {err}")
+    dir
+
+## ffmpeg's encoder options for a file name and bit depth.
+pub fn codec(file str, bits int) List[str]
+    if file.ends_with(".mp3")
+        return ["-c:a", "libmp3lame", "-b:a", "320k"]
+    if file.ends_with(".flac")
+        return ["-c:a", "flac", "-sample_fmt", if bits == 16 then "s16" else "s32", "-bits_per_raw_sample", "{bits}"]
+    if bits == 16
+        return ["-af", "aresample=osf=s16:dither_method=triangular_hp", "-c:a", "pcm_s16le"]
+    ["-c:a", "pcm_s24le"]
+
+# ---------------------------------------------------------------- measuring
+
+## Integrated loudness (LUFS) and true peak (dBTP) of a file.
+pub struct Loudness
+    pub lufs float?
+    pub true_peak float?
+
+pub fn measure(file str) Loudness
+    exe := listen.find_ffmpeg() else return Loudness(lufs: none, true_peak: none)
+    r := proc.run(exe, ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], none, none) else return Loudness(lufs: none, true_peak: none)
+    parse_ebur128(r.err)
+
+## The last integrated loudness and true peak in ffmpeg's ebur128 report.
+pub fn parse_ebur128(err str) Loudness
+    li := regex.compile(r"I:\s+(-?[\d.]+) LUFS") else unreachable("pattern")
+    tp := regex.compile(r"Peak:\s+(-?[\d.]+|-inf) dBFS") else unreachable("pattern")
+    i := regex.group_all(li, err, 1).last()
+    p := regex.group_all(tp, err, 1).last()
+    Loudness(
+        lufs: if s := i then s.to_float() else none,
+        true_peak: if s := p then (if s == "-inf" then none else s.to_float()) else none,
+    )
+
+## A WAV file's format, from ffprobe.
+pub struct WavInfo
+    pub sample_rate int
+    pub channels int
+    pub bits int
+    pub codec str
+    pub seconds float
+
+pub fn wav_info(file str) WavInfo
+    empty := WavInfo(sample_rate: 0, channels: 0, bits: 0, codec: "", seconds: 0.0)
+    probe := listen.find_ffprobe() else return empty
+    r := proc.run(probe, ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,bits_per_sample,codec_name:format=duration", "-of", "json", file], none, none) else return empty
+    d := parse_json(r.out) else return empty
+    s := (d.arr("streams") else List[Json]()).first() else Json.Null
+    dur := (d.get("format") else Json.Null).str("duration") else "0"
+    WavInfo(
+        sample_rate: (s.str("sample_rate") else "0").to_int() else 0,
+        channels: s.int("channels") else 0,
+        bits: s.int("bits_per_sample") else 0,
+        codec: s.str("codec_name") else "",
+        seconds: listen.round_to(dur.to_float() else 0.0, 2),
+    )
+
+## A picture's size and format (macOS `sips`).
+pub struct ImageInfo
+    pub width int
+    pub height int
+    pub format str
+    pub space str
+
+pub fn image_info(file str) ImageInfo
+    empty := ImageInfo(width: 0, height: 0, format: "", space: "")
+    r := proc.run("sips", ["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", "-g", "space", file], none, none) else return empty
+    parse_sips(r.out)
+
+pub fn parse_sips(out str) ImageInfo
+    re := regex.compile(r"^\s+(\w+): (.+)$") else unreachable("pattern")
+    mut g := Map[str, str]()
+    for line in out.split("\n")
+        if c := re.captures(line)
+            k := c.groups[1] else ""
+            v := c.groups[2] else ""
+            g[k] = v
+    ImageInfo(
+        width: (g.get("pixelWidth") else "0").to_int() else 0,
+        height: (g.get("pixelHeight") else "0").to_int() else 0,
+        format: g.get("format") else "",
+        space: g.get("space") else "",
+    )
+
+# ---------------------------------------------------------------- export
+
+## What `export` made.
+pub struct Exported
+    pub file str
+    pub lufs_before float
+    pub loudness Loudness
+    pub info WavInfo
+
+## The JSON block loudnorm prints (the one holding "input_i").
+pub fn loudnorm_json(err str) Json?
+    key := err.find("\"input_i\"") else return none
+    open := err.slice(0, key).rfind("\{") else return none
+    rest := err.slice(key, err.len())
+    close := rest.find("}") else return none
+    parse_json(err.slice(open, key + close + 1)) else return none
+
+## Streaming master: 44.1 kHz, loudness-normalised to `lufs` (two-pass EBU R128,
+## true peak `tp`). `audio` (float, 44.1 kHz) replaces the take's own audio (the
+## instrumental).
+pub fn export(take str, out str, bits int, lufs float, tp float, audio listen.Wav?) Exported ! Fail
+    mut src := sources(take).audio
+    tmp := temp_folder()?
+    if a := audio
+        src = path.join(tmp, "in.wav")
+        write(src, a, 24)?
+    exe := listen.find_ffmpeg() else return Fail(msg: "ffmpeg not found")
+    probe := proc.run(exe, ["-hide_banner", "-i", src, "-af", "loudnorm=I={lufs}:TP={tp}:LRA=11:print_format=json", "-f", "null", "-"], none, none) else err
+        return Fail(msg: "ffmpeg failed: {err}")
+    meas := loudnorm_json(probe.err) else return Fail(msg: "Couldn't measure the loudness.")
+    field := |k str| meas.str(k) else "0"
+    af := "loudnorm=I={lufs}:TP={tp}:LRA=11:measured_I={field("input_i")}:measured_TP={field("input_tp")}:measured_LRA={field("input_lra")}:measured_thresh={field("input_thresh")}:offset={field("target_offset")}:linear=true,aresample={SR}"
+    # loudnorm works at 192 kHz inside: a 32-bit wav first, then the final format
+    mid := path.join(tmp, "norm.wav")
+    listen.ff(["-i", src, "-af", af, "-ac", "2", "-c:a", "pcm_s32le", mid])?
+    mut args := ["-i", mid]
+    args.extend(codec(out, bits))
+    args.push(out)
+    listen.ff(args)?
+    listen.remove_tree(tmp)
+    Exported(file: out, lufs_before: field("input_i").to_float() else 0.0, loudness: measure(out), info: wav_info(out))
+
+# ---------------------------------------------------------------- words
+
+## One word of a take's words.json.
+pub struct Word
+    pub word str
+    pub start float
+    pub end float
+    pub line int
+    pub adlib bool = false
+    pub extra bool = false
+    pub skipped bool = false
+    pub matched bool = true
+    pub use_pick str = ""
+    pub heard str = ""
+    ## What is shown: `word`, or what was heard when "what was sung" was picked.
+    pub text str = ""
+
+## A take's word timing: the lyric lines and the words found in the audio.
+pub struct Timing
+    pub lines List[str]
+    pub words List[Word]
+    pub vocals str?
+
+pub fn parse_timing(j Json) Timing
+    mut words := List[Word]()
+    for w in j.arr("words") else List[Json]()
+        words.push(Word(
+            word: w.str("word") else "",
+            start: w.num("start") else 0.0,
+            end: w.num("end") else 0.0,
+            line: w.int("line") else 0,
+            adlib: w.flag("adlib", false),
+            extra: w.flag("extra", false),
+            skipped: w.flag("skipped", false),
+            matched: w.flag("matched", true),
+            use_pick: w.str("use") else "",
+            heard: w.str("heard") else "",
+        ))
+    lines := [l.as_str() else "" for l in (j.arr("lines") else List[Json]())]
+    vocals := (j.get("stems") else Json.Null).str("vocals")
+    Timing(lines: lines, words: words, vocals: vocals)
+
+pub fn read_timing(file str) Timing ! str
+    text := fs.read_text(file) else err
+        return "can't read {file}: {err}"
+    j := parse_json(text) else return "{file} isn't JSON"
+    parse_timing(j)
+
+## Whether a word makes a track Explicit.
+pub fn is_profane(word str) bool
+    w := ascii_lower_letters(word)
+    if w == ""
+        return false
+    for p in PROFANE
+        if EXACT_ONLY.contains(p)
+            if w == p or w == "{p}s"
+                return true
+        elif w.contains(p)
+            return true
+    false
+
+pub fn swears(t Timing) List[Word]
+    t.words.filter(|w| is_profane(w.word))
+
+## The words as they should be shown and exported, after the per-word "my lyric
+## / what was sung" picks: by default what the AI actually sang (left-out lyrics
+## hidden, added words shown) with your spelling; "sung" shows what Whisper heard
+## instead, "lyric" restores a left-out lyric word or hides an added one.
+pub fn shown_words(t Timing) List[Word]
+    mut out := List[Word]()
+    for w in t.words.sorted(by: |w| w.start)
+        if w.skipped and w.use_pick != "lyric"
+            continue
+        if w.extra and w.use_pick == "lyric"
+            continue
+        mut c := w
+        c.text = if w.use_pick == "sung" and w.heard != "" then w.heard else w.word
+        out.push(c)
+    out
+
+## Words to text; stutter parts ("J-") join the next word: "J-J-J-Just".
+pub fn join_words(ws List[str]) str
+    mut out := ""
+    for w in ws
+        out = if out == "" or out.ends_with("-") then "{out}{w}" else "{out} {w}"
+    out
+
+## A .lyric file's lyric lines with repeats written out, as the engine reads
+## them (lyric2req.parse_header).
+pub fn lyric_body(text str) List[str]
+    head := regex.compile(r"^#\s*(\w+)\s*:\s*(.*)$") else unreachable("pattern")
+    mut body := List[str]()
+    for ln in text.split("\n")
+        if body.is_empty() and head.is_match(ln)
+            continue
+        body.push(ln)
+    song.expand_repeats(body.join("\n"), true).split("\n")
+
+struct Run
+    line int
+    words List[Word]
+    end float
+
+## Lyrics.txt from what was sung: lines in the order they were sung (a repeated
+## chorus twice), a blank line between sections, ad-libs in parentheses.
+pub fn lyrics_sung(t Timing, lyric_text str?) str
+    mut sections := Map[int, str]()
+    if text := lyric_text
+        mut cur := ""
+        mut li := 0
+        for raw in lyric_body(text)
+            s := raw.trim()
+            if s == ""
+                continue
+            if s.starts_with("[") and s.ends_with("]")
+                cur = s
+                continue
+            sections[li] = cur
+            li += 1
+    mut runs := List[Run]()
+    for w in shown_words(t)
+        n := runs.len()
+        if n > 0 and runs[n - 1].line == w.line and w.start - runs[n - 1].end < 6.0
+            runs[n - 1].words.push(w)
+            runs[n - 1].end = runs[n - 1].end.max(w.end)
+        else
+            runs.push(Run(line: w.line, words: [w], end: w.end))
+    mut out := List[str]()
+    mut prev_sec := "\u{0}none"
+    mut prev_end := -1.0
+    for r in runs
+        main := join_words([x.text for x in r.words if not x.adlib])
+        ad := join_words([x.text for x in r.words if x.adlib])
+        text := if ad != "" then "{main} ({trim_parens(ad)})".trim() else main.trim()
+        if text == ""
+            continue
+        sec := sections.get(r.line) else "\u{0}none"
+        start := r.words[0].start
+        if out.len() > 0 and (sec != prev_sec or (prev_end >= 0.0 and start - prev_end > 4.0))
+            out.push("")
+        out.push(text)
+        prev_sec = sec
+        prev_end = r.end
+    "{out.join("\n").trim()}\n"
+
+fn trim_parens(s str) str
+    mut cs := s.chars()
+    while cs.len() > 0 and (cs[0] == '(' or cs[0] == ')')
+        cs.remove_at(0)
+    while cs.len() > 0 and (cs[cs.len() - 1] == '(' or cs[cs.len() - 1] == ')')
+        _ := cs.pop()
+    cs.join("")
+
+## Lyrics.txt from the lyric sheet alone.
+pub fn lyrics_plain(lyric_text str) str
+    mut out := List[str]()
+    mut blank := false
+    for line in lyric_body(lyric_text)
+        t := line.trim()
+        if (t.starts_with("[") and t.ends_with("]")) or t == ""
+            if out.len() > 0 and not blank
+                out.push("")
+                blank = true
+            continue
+        out.push(t)
+        blank = false
+    "{out.join("\n").trim()}\n"
+
+## A file name made safe: no slashes or colons.
+pub fn safe_name(s str) str
+    re := regex.compile(r"[/:\\]") else unreachable("pattern")
+    t := re.replace(s, "-").trim()
+    if t == "" then "Untitled" else t
+
+# ---------------------------------------------------------------- instrumental
+
+## The beat: the mix minus the separated vocal.
+pub fn instrumental(take str) listen.Wav ! str
+    src := sources(take)
+    tfile := src.timing else return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
+    t := read_timing(tfile)?
+    v := t.vocals else return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
+    if not fs.exists(v)
+        return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
+    mix := read_float(src.audio, SR)?
+    voc := read_float(v, SR)?
+    n := mix.frames()
+    at := |xs List[float], i int| if i < xs.len() then xs[i] else 0.0
+    listen.Wav(rate: SR, left: [mix.left[i] - at(voc.left, i) for i in 0..n], right: [mix.right[i] - at(voc.right, i) for i in 0..n])
+
+# ---------------------------------------------------------------- album art
+
+ART_RULES := "Textless artwork: absolutely no text, letters, words, numbers, logos, signs or watermarks anywhere in the image. No border, no frame. Sharp, detailed, professional square album cover art"
+
+## A painted cover.
+pub struct Art
+    pub file str
+    pub seed int
+    pub info ImageInfo
+
+## Paints a picture locally (FLUX.2 klein 4B, Apache-2.0: free for commercial
+## use), upscales it (Real-ESRGAN x4) and saves it at `size` (square) or width x
+## height scaled up to fit `size`. No artist names in the prompt either.
+pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int, width int, height int, seed int?, limit_gb float, progress fn(float, str)) Art ! Fail
+    model := path.join(e.dir, "models/image/flux2-klein-4b-q4")
+    if not fs.exists(model)
+        return Fail(msg: "The image model isn't installed (engine/models/image). See README.md.")
+    tmp := temp_folder()?
+    raw := path.join(tmp, "raw.png")
+    gen := path.join(path.dir(img_python(e)), "mflux-generate-flux2")
+    s := seed else (random.int(0, 65536))
+    cleaned := safety.clean_caption(prompt, names)
+    p := if cleaned == "" then "abstract album cover" else cleaned
+    lead := trim_end_dots(p.trim())
+    full := if width == height then "{lead}. {ART_RULES}" else "{lead}. no text, no letters, no logo, no watermark, vertical"
+    progress(0.05, "Painting the picture")
+    r := proc.run(e.python, [path.join(e.dir, "guard.py"), "--limit-gb", "{limit_gb}", "--", gen, "--model", model, "--base-model", "flux2-klein-4b", "--prompt", full, "--steps", "4", "--guidance", "1.0", "--width", "{width}", "--height", "{height}", "--seed", "{s}", "--low-ram", "--output", raw], none, none) else err
+        return Fail(msg: "The image model failed: {err}")
+    if r.status != 0 or not fs.exists(raw)
+        tail := "{r.out}{r.err}".trim().split("\n")
+        return Fail(msg: "The image model failed: {tail.slice((tail.len() - 3).max(0), tail.len()).join(" ")}")
+    progress(0.75, "Sharpening it up to full size")
+    mut big := raw
+    esrgan := path.join(e.dir, "tools/realesrgan/realesrgan-ncnn-vulkan")
+    if fs.exists(esrgan)
+        up := path.join(tmp, "up.png")
+        mut opts := proc.options()
+        opts.cwd = path.dir(esrgan)
+        status := (proc.run_with(esrgan, ["-i", raw, "-o", up, "-n", "realesrgan-x4plus"], opts) else proc.Output(status: 1, out: "", err: "")).status
+        if status == 0 and fs.exists(up)
+            big = up
+    w_out := if width == height then size else (size.to_float() * width.to_float() / height.to_float()).round().to_int()
+    h_out := size
+    fmt := if out.to_lower().ends_with(".jpg") or out.to_lower().ends_with(".jpeg") then "jpeg" else "png"
+    sized := path.join(tmp, "sized.png")
+    sips(["-z", "{h_out}", "{w_out}", big, "--out", sized])?
+    # 8-bit sRGB, as stores expect
+    sips(["-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", "-s", "format", fmt, "-s", "formatOptions", "92", sized, "--out", out])?
+    listen.remove_tree(tmp)
+    Art(file: out, seed: s, info: image_info(out))
+
+fn trim_end_dots(s str) str
+    mut t := s
+    while t.ends_with(".")
+        t = t.slice(0, t.len() - 1)
+    t
+
+fn sips(args List[str]) ! Fail
+    r := proc.run("sips", args, none, none) else err
+        return Fail(msg: "sips failed: {err}")
+    if r.status != 0
+        return Fail(msg: "sips failed: {r.err.trim()}")
+
+## A cover prompt from the song itself (the user can edit it in the app). The
+## title is left out on purpose: named in the prompt, the model paints it as
+## (misspelled) text.
+pub fn art_prompt(style str, lyrics str) str
+    strip := regex.compile(r"\[.*?\]|\(.*?\)") else unreachable("pattern")
+    body := strip.replace(lyrics, " ").to_lower()
+    noun := regex.compile(r"\b(?:the|a|my|her|his|your|this|that)\s+([a-z]{4,})\b") else unreachable("pattern")
+    # stores reject nudity, violence and drugs on covers: keep them out of the picture
+    skip := {"beat", "rules", "news", "first", "same", "other", "store", "stripper", "glock", "gun", "guns", "blick", "pistol", "dope", "weed", "pills", "blood", "body", "naked", "strap", "chopper", "draco", "knife", "corpse"}
+    mut count := Map[str, int]()
+    for w in regex.group_all(noun, body, 1)
+        if not skip.contains(w) and not is_profane(w)
+            count[w] += 1
+    things := count.keys().sorted(by: |k| -count[k]).take(5)
+    scene := if things.is_empty() then "a bold abstract scene" else "a moody scene with {things.join(", ")}"
+    st := if style == "" then "modern" else style
+    "Album cover: {scene}, at night, cinematic lighting, strong colors, gritty texture. Fits {st} music. No people's faces in close-up"
+
+TITLE_FONT := "/System/Library/Fonts/Supplemental/Arial Black.ttf"
+
+LETTER_PY := """
+    import sys
+    from PIL import Image, ImageDraw, ImageFont
+    p, artist, title, font = sys.argv[1:5]
+    im = Image.open(p).convert("RGB")
+    W, H = im.size
+    d = ImageDraw.Draw(im)
+    def fit(text, frac, maxw):
+        size = int(H * frac)
+        while size > 10:
+            f = ImageFont.truetype(font, size)
+            if d.textlength(text, font=f) <= maxw:
+                return f
+            size = int(size * 0.92)
+        return ImageFont.truetype(font, 10)
+    ft = fit(title.upper(), 0.085, W * 0.86)
+    fa = fit(artist.upper(), 0.045, W * 0.7) if artist else None
+    band = Image.new("L", (W, H), 0)
+    bd = ImageDraw.Draw(band)
+    top = int(H * 0.70)
+    for y in range(top, H):
+        bd.line([(0, y), (W, y)], fill=int(170 * (y - top) / (H - top)))
+    im = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), im, band)
+    d = ImageDraw.Draw(im)
+    y = int(H * 0.80)
+    if fa:
+        w = d.textlength(artist.upper(), font=fa)
+        d.text(((W - w) / 2, y - fa.size * 1.25), artist.upper(), font=fa, fill=(235, 235, 235),
+               stroke_width=max(2, fa.size // 18), stroke_fill=(0, 0, 0))
+    w = d.textlength(title.upper(), font=ft)
+    d.text(((W - w) / 2, y), title.upper(), font=ft, fill=(255, 255, 255),
+           stroke_width=max(2, ft.size // 16), stroke_fill=(0, 0, 0))
+    im.save(p, quality=92)
+    """
+
+## Exact artist/title lettering on a cover (Amuse only allows text that matches
+## the metadata, spelled exactly, so the app writes it instead of the AI).
+pub fn add_title(e Engine, file str, artist str, title str) ! Fail
+    py := if fs.exists(img_python(e)) then img_python(e) else e.python
+    r := proc.run(py, ["-c", LETTER_PY, file, artist, title, TITLE_FONT], none, none) else err
+        return Fail(msg: "Couldn't letter the cover: {err}")
+    if r.status != 0
+        lines := r.err.trim().split("\n")
+        return Fail(msg: "Couldn't letter the cover: {lines.last() else ""}")
+
+# ---------------------------------------------------------------- the checklist
+
+## The day the Amuse rules above were last read on support.amuse.io. Bump it only
+## after actually re-reading them; the checklist goes red once it is older than
+## the limit.
+pub AMUSE_RULES_CHECKED := "2026-10-18"
+AMUSE_RULES_MAX_AGE_DAYS := 30
+
+## Whole days since the Amuse rules were last checked, on `today` (days since
+## 1970-01-01).
+pub fn amuse_rules_age(today int) int
+    today - date.Date(year: 2026, month: 10, day: 18).days()
+
+## (detail, up to date) for the checklist row about the Amuse rules.
+pub fn amuse_rules_check(today int) (str, bool)
+    age := amuse_rules_age(today)
+    when := if age <= 0 then "today" elif age == 1 then "yesterday" else "{age} days ago"
+    detail := "The rules this app checks were last read on support.amuse.io on {AMUSE_RULES_CHECKED} ({when})"
+    if age > AMUSE_RULES_MAX_AGE_DAYS
+        return ("{detail}. That is over {AMUSE_RULES_MAX_AGE_DAYS} days: re-read Amuse's audio, artwork and AI rules before uploading", false)
+    ("{detail}. Skim Amuse's audio, artwork and AI pages once more before the first real upload", true)
+
+## One checklist row.
+pub struct Check
+    pub name str
+    pub ok bool
+    pub detail str
+    pub todo bool = false
+    pub names List[str] = []
+
+## The release info the user typed (meta.json).
+pub struct Meta
+    pub title str = ""
+    pub artist str = ""
+    pub featured List[str] = []
+    pub genre str = ""
+    pub subgenre str = ""
+    pub language str = "English"
+    pub explicit bool? = none
+    pub songwriters List[str] = []
+    pub composer str = ""
+    pub lyricist str = ""
+    pub producer str = ""
+    pub performer str = ""
+    pub label str = ""
+    pub release_date str = ""
+    pub isrc str = ""
+    pub style str = ""
+    pub art_prompt str = ""
+
+fn strs(j Json, k str) List[str]
+    [x.as_str() else "" for x in (j.arr(k) else List[Json]())]
+
+pub fn parse_meta(j Json) Meta
+    Meta(
+        title: j.text("title", ""), artist: j.text("artist", ""), featured: strs(j, "featured"),
+        genre: j.text("genre", ""), subgenre: j.text("subgenre", ""), language: j.text("language", "English"),
+        explicit: j.bool("explicit"), songwriters: strs(j, "songwriters"), composer: j.text("composer", ""),
+        lyricist: j.text("lyricist", ""), producer: j.text("producer", ""), performer: j.text("performer", ""),
+        label: j.text("label", ""), release_date: j.text("release_date", ""), isrc: j.text("isrc", ""),
+        style: j.text("style", ""), art_prompt: j.text("art_prompt", ""),
+    )
+
+## Checklist row: no other artist's name in the release info (your own names
+## are fine). Gives the row and the names found.
+pub fn name_check(m Meta, names Map[str, safety.Name]) Check
+    mut own := [x for x in [m.artist, m.performer, m.producer, m.label, m.composer, m.lyricist] if x != ""]
+    own.extend(m.songwriters.filter(|x| x != ""))
+    featured := m.featured.join(", ")
+    fields := [
+        ("title", m.title), ("featured artists", featured), ("genre", "{m.genre} {m.subgenre}"),
+        ("style", m.style), ("cover prompt", m.art_prompt),
+    ]
+    mut hits := List[str]()
+    mut found := List[str]()
+    for label, text in fields
+        # a cue isn't needed in a "featured" box: any listed name there is a name
+        t := if label == "featured artists" and text != "" then "feat {text}" else text
+        for h in safety.find_names(t, own, names)
+            hits.push("{h.name} (in the {label})")
+            if not found.contains(h.name)
+                found.push(h.name)
+    if hits.len() > 0
+        return Check(name: "No artist names", ok: false, detail: "Found: {hits.join("; ")}. Your rule is no other artist's name anywhere. Remove it, or if it's your own name or not an artist, tap “That's not an artist”.", todo: true, names: found)
+    Check(name: "No artist names", ok: true, detail: "No other artist's name in the title, style or release info")
+
+## Checklist row: the song isn't too close to a song in My Catalog.
+pub fn close_check(take str, t Timing?, ears safety.Ears, progress fn(float, str)) Check
+    vocals := if tt := t then tt.vocals else none
+    res := safety.check(take, none, vocals, safety.take_bpm(take), ears, |f, m| progress(0.9, m)) else err
+        return Check(name: "Not too close to a catalog song", ok: false, detail: "Couldn't run the check ({err.slice(0, err.len().min(120))})", todo: true)
+    Check(name: "Not too close to a catalog song", ok: res.verdict != safety.Verdict.TooClose, detail: res.message, todo: res.verdict != safety.Verdict.Clear or res.songs == 0)
+
+fn clock(s float) str
+    i := s.to_int()
+    "{i / 60}:{i % 60:02}"
+
+fn khz(rate int) str
+    k := rate.to_float() / 1000.0
+    if k == k.floor() then "{k.to_int()}" else "{k}"
+
+fn num_text(x float?) str
+    if v := x then "{v}" else "None"
+
+## What `release` made.
+pub struct Release
+    pub folder str
+    pub checks List[Check]
+    pub files List[(str, str)]
+    pub explicit bool?
+
+## Everything for an Amuse upload in one folder, plus a checklist of what's done
+## and what's left.
+pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, with_instrumental bool, lyric_text str?, names Map[str, safety.Name], ears safety.Ears, today int, progress fn(float, str)) Release ! Fail
+    title := if m.title == "" then "Untitled" else m.title
+    artist := m.artist
+    fs.make_dir(out_dir) else err
+        return Fail(msg: "can't make {out_dir}: {err}")
+    mut checks := List[Check]()
+    mut files := List[(str, str)]()
+    steps := if with_instrumental then 3 else 2
+    mut done := 0
+    step := |d int, msg str| progress(listen.round_to(0.05 + 0.85 * d.to_float() / steps.to_float(), 3), msg)
+
+    step(done, "Mastering the song")
+    main := export(take, path.join(out_dir, "{safe_name(title)}.wav"), bits, -14.0, -1.0, none)?
+    files.push(("audio", path.base(main.file)))
+    done += 1
+    i := main.info
+    hires := if i.bits == 24 then " (Hi-Res: only delivered on Amuse paid plans)" else ""
+    checks.push(Check(name: "Audio format", ok: i.sample_rate == SR and i.channels == 2 and (i.bits == 16 or i.bits == 24), detail: "WAV, {khz(i.sample_rate)} kHz, {i.bits}-bit, stereo{hires}"))
+    lu := main.loudness.lufs
+    checks.push(Check(name: "Loudness", ok: if l := lu then (l + 14.0).abs() < 1.0 else false, detail: "{num_text(lu)} LUFS (Spotify/Apple target -14)"))
+    pk := main.loudness.true_peak
+    checks.push(Check(name: "True peak", ok: if p := pk then p <= -0.9 else false, detail: "{num_text(pk)} dBTP (max -1)"))
+    checks.push(Check(name: "Length", ok: i.seconds >= 30.0 and i.seconds <= 900.0, detail: clock(i.seconds)))
+
+    src := sources(take)
+    timing := load_timing(src)
+    mut explicit := m.explicit
+    if t := timing
+        hits := swears(t)
+        explicit = hits.len() > 0
+        found := {ascii_lower_letters(h.word) for h in hits}.sorted()
+        checks.push(Check(name: "Explicit", ok: true, detail: if hits.len() > 0 then "Mark the track EXPLICIT in Amuse (heard: {found.join(", ")})" else "No swears heard: you can leave Explicit off"))
+        if with_instrumental
+            step(done, "Making the instrumental")
+            beat := instrumental(take) else err
+                return Fail(msg: err)
+            c := export(take, path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
+            files.push(("instrumental", path.base(c.file)))
+            checks.push(Check(name: "Instrumental", ok: true, detail: "For TikTok, sync licensing or a separate instrumental release"))
+            done += 1
+
+    step(done, "Checking the cover")
+    if cv := cover
+        if fs.exists(cv)
+            dest := path.join(out_dir, "Cover.jpg")
+            info := image_info(cv)
+            size := if info.width == info.height then info.width.max(1400).min(6000) else 3000
+            sips(["-z", "{size}", "{size}", "-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", "-s", "format", "jpeg", "-s", "formatOptions", "92", cv, "--out", dest])?
+            got := image_info(dest)
+            files.push(("cover", "Cover.jpg"))
+            rec := if got.width >= 3000 then "" else " (3000x3000 recommended)"
+            checks.push(Check(name: "Cover art", ok: got.width == got.height and got.width >= 1400 and got.width <= 6000, detail: "{got.width}x{got.height} JPG, sRGB{rec}"))
+            checks.push(Check(name: "Cover content", ok: true, detail: "Look it over: no URLs, @handles, logos, dates, QR codes, borders or real people; any text must be exactly the artist/title", todo: true))
+        else
+            checks.push(no_cover())
+    else
+        checks.push(no_cover())
+    done += 1
+
+    if lyric_text != none or timing != none
+        # what was actually sung (with your per-word picks), else the lyric sheet
+        text := if t := timing then lyrics_sung(t, lyric_text) else lyrics_plain(lyric_text else "")
+        fs.write_text(path.join(out_dir, "Lyrics.txt"), text) else err
+            return Fail(msg: "can't write Lyrics.txt: {err}")
+        files.push(("lyrics", "Lyrics.txt"))
+        checks.push(Check(name: "Lyrics", ok: true, detail: "Lyrics.txt: the words as sung, for Musixmatch (Amuse doesn't take lyrics; Spotify/Apple get them from Musixmatch)", todo: true))
+
+    writers := m.songwriters.filter(|w| w.trim() != "")
+    checks.push(Check(name: "Artist name", ok: artist != "", detail: if artist == "" then "Missing" else artist, todo: artist == ""))
+    checks.push(Check(name: "Songwriters (legal names)", ok: writers.len() > 0, detail: if writers.len() > 0 then writers.join(", ") else "Missing: Amuse needs the legal First Last name of the composer and lyricist", todo: writers.is_empty()))
+    performer := first_set([m.performer, artist], "?")
+    producer := first_set([m.producer, artist], "?")
+    checks.push(Check(name: "Credits for Apple Music", ok: true, detail: "Performer: {performer}; Producer: {producer} (at least one of each per track)", todo: true))
+    checks.push(Check(name: "ISRC", ok: true, detail: if m.isrc == "" then "Amuse assigns one (keep it if you ever re-upload this song)" else m.isrc))
+    checks.push(Check(name: "AI music rules", ok: true, detail: "Amuse takes AI music: max 10 releases a week, no Meta (Instagram/Facebook) or YouTube Content ID delivery, nothing imitating a real artist", todo: true))
+    checks.push(name_check(m, names))
+    step(done, "Checking it isn't too close to a catalog song")
+    checks.push(close_check(take, timing, ears, progress))
+    rules_detail, rules_fresh := amuse_rules_check(today)
+    checks.push(Check(name: "Amuse rules check", ok: rules_fresh, detail: rules_detail, todo: true))
+
+    ex := explicit
+    first_writer := writers.first() else ""
+    info := ReleaseInfo(
+        title: title, artist: artist, featured: m.featured, genre: m.genre, subgenre: m.subgenre, language: m.language,
+        explicit: ex, songwriters: writers, composer: if m.composer == "" then first_writer else m.composer,
+        lyricist: if m.lyricist == "" then first_writer else m.lyricist, producer: if m.producer == "" then artist else m.producer,
+        performer: if m.performer == "" then artist else m.performer, label: m.label, release_date: m.release_date, isrc: m.isrc,
+        files: files,
+    )
+    fs.write_text(path.join(out_dir, "release.json"), release_json(info, main).pretty(2)) else err
+        return Fail(msg: "can't write release.json: {err}")
+    fs.write_text(path.join(out_dir, "Release info.txt"), release_text(info, checks)) else err
+        return Fail(msg: "can't write Release info.txt: {err}")
+    progress(1.0, "Release folder ready")
+    Release(folder: out_dir, checks: checks, files: files, explicit: ex)
+
+fn load_timing(src Sources) Timing?
+    tf := src.timing else return none
+    read_timing(tf) else return none
+
+fn no_cover() Check
+    Check(name: "Cover art", ok: false, detail: "No cover yet: use \"Make album art\" or add a 3000x3000 JPG", todo: true)
+
+fn first_set(xs List[str], d str) str
+    for x in xs
+        if x != ""
+            return x
+    d
+
+fn ascii_lower_letters(s str) str
+    [c for c in s.to_lower().chars() if c >= 'a' and c <= 'z'].join("")
+
+## What goes in release.json and Release info.txt.
+pub struct ReleaseInfo
+    pub title str
+    pub artist str
+    pub featured List[str]
+    pub genre str
+    pub subgenre str
+    pub language str
+    pub explicit bool?
+    pub songwriters List[str]
+    pub composer str
+    pub lyricist str
+    pub producer str
+    pub performer str
+    pub label str
+    pub release_date str
+    pub isrc str
+    pub files List[(str, str)]
+
+fn release_json(i ReleaseInfo, main Exported) Json
+    mut j := Json.Obj([])
+    s := |v str| Json.Str(v)
+    ss := |xs List[str]| Json.Arr([Json.Str(x) for x in xs])
+    j.set("title", s(i.title))
+    j.set("artist", s(i.artist))
+    j.set("featured", ss(i.featured))
+    j.set("genre", s(i.genre))
+    j.set("subgenre", s(i.subgenre))
+    j.set("language", s(i.language))
+    j.set("explicit", if x := i.explicit then Json.Bool(x) else Json.Null)
+    j.set("songwriters", ss(i.songwriters))
+    j.set("composer", s(i.composer))
+    j.set("lyricist", s(i.lyricist))
+    j.set("producer", s(i.producer))
+    j.set("performer", s(i.performer))
+    j.set("label", s(i.label))
+    j.set("release_date", s(i.release_date))
+    j.set("isrc", s(i.isrc))
+    j.set("ai_generated", Json.Bool(true))
+    mut a := Json.Obj([])
+    a.set("file", s(main.file))
+    a.set("lufs_before", Json.Num(main.lufs_before))
+    a.set("lufs", if v := main.loudness.lufs then Json.Num(v) else Json.Null)
+    a.set("true_peak", if v := main.loudness.true_peak then Json.Num(v) else Json.Null)
+    a.set("sample_rate", Json.Num(main.info.sample_rate.to_float()))
+    a.set("channels", Json.Num(main.info.channels.to_float()))
+    a.set("bits", Json.Num(main.info.bits.to_float()))
+    a.set("codec", s(main.info.codec))
+    a.set("seconds", Json.Num(main.info.seconds))
+    j.set("audio", a)
+    mut f := Json.Obj([])
+    for k, v in i.files
+        f.set(k, s(v))
+    j.set("files", f)
+    j
+
+## Release info.txt: the fields to copy into Amuse, the files and the checklist.
+pub fn release_text(i ReleaseInfo, checks List[Check]) str
+    ex := if x := i.explicit then (if x then "Yes" else "No") else "?"
+    rows := [
+        ("Release title", i.title), ("Track title", i.title), ("Main artist", i.artist),
+        ("Featured artists", i.featured.join(", ")), ("Genre", i.genre), ("Subgenre", i.subgenre),
+        ("Language", i.language), ("Explicit", ex), ("Composer (legal name)", i.composer),
+        ("Lyricist (legal name)", i.lyricist), ("Producer", i.producer), ("Performer", i.performer),
+        ("Label", i.label), ("Release date", i.release_date), ("ISRC", if i.isrc == "" then "(Amuse assigns)" else i.isrc),
+    ]
+    head := if i.artist == "" then "(artist)" else i.artist
+    mut l := ["{head} - {i.title}", "=".repeat(50), "", "Copy these into the Amuse release builder:", ""]
+    for k, v in rows
+        l.push("  {"{k}:":<24}{v}")
+    l.extend(["", "Files:", ""])
+    for k, v in i.files
+        l.push("  {k:<13}{v}")
+    l.extend(["", "Checklist:", ""])
+    for c in checks
+        mark := if c.ok and not c.todo then "[x]" else "[ ]"
+        l.push("  {mark} {c.name}: {c.detail}")
+    l.extend(["", "Made with Lyric Studio (local AI: ACE-Step 1.5 music, FLUX.2 klein art)."])
+    "{l.join("\n")}\n"

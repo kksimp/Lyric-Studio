@@ -66,6 +66,10 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on the widget kit (`use ui as wk`), sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
+| `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
+| `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |
+| `src/synth/` | made sounds (kick to riser), rhythm patterns, the beat and bar grid of a take, snapping, the bass note under a point | `engine/sounds.py` |
+| `src/release/` | streaming masters, instrumentals, album art, the release folder and checklist (Amuse), swears, TikTok hook clips and captions; `cli.ail` is the `studio release\|safety\|tiktok\|reference\|sound\|beatgrid\|bassnote` commands, with engine.py's arguments and JSON lines | `engine/release.py`, `engine/tiktok.py`, `sound`/`beatgrid` in `engine/blend.py`, `bassnote` in `engine/tools.py` |
 | `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
 | `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
 | `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
@@ -82,6 +86,22 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
+
+## Lane 18 notes (release and safety scripts)
+
+- Each module's tests check it against the Python engine on the same inputs
+  (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
+- Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
+  Real-ESRGAN, the cover lettering and TikTok frame drawing (Pillow: AIL's std.font has no
+  glyph outlines yet), Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
+  and the deep reference listen (`--deep`, CLAP).
+- Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
+  the noise bursts sound the same but aren't sample-identical.
+- `src/listen/fft.ail` is a stand-in with `std.audio.fft`'s names (mixed radix 2/3/4/5 and
+  small primes, Bluestein for the rest, real FFTs packed as half-length complex ones, plans
+  reused across frames); it goes when that lands, if that one is as fast.
+- The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
+  blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 
 ## Lane 12 notes (engine bridge and playback)
 

@@ -12,6 +12,7 @@
 #   check   (are binaries and models in place?)
 #   lyric2req <file.lyric> <out.json> [--synth MODEL] [--lm MODEL] [--seed N]
 #   layer, blend, harmonize   sound layers, AI blends, AI backing vocals (lane 17, src/fxcmd)
+#   release|safety|tiktok|reference|sound|beatgrid|bassnote ...   (lane 18, release/cli.ail)
 use std.fs
 use std.io
 use std.path
@@ -26,6 +27,7 @@ use glue.suggest
 use glue.chat
 use glue.render
 use fxcmd
+use release
 
 pub struct Parsed
     pub pos List[str]
@@ -169,6 +171,14 @@ pub fn main(args List[str]) int
         "layer" => fxcmd.layer_cmd(rest)
         "blend" => fxcmd.blend_cmd(rest)
         "harmonize" => fxcmd.harmonize_cmd(rest)
+        "release" => release.release_cli(rest)
+        "safety" => release.safety_cli(rest)
+        "tiktok" => release.tiktok_cli(rest)
+        # the deep listen (Demucs, WORLD, CLAP) stays in Python for now
+        "reference" => if rest.contains("--deep") then pass_through(args) else release.reference_cli(rest)
+        "sound" => release.sound_cli(rest)
+        "beatgrid" => release.beatgrid_cli(rest)
+        "bassnote" => release.bassnote_cli(rest)
         _ => pass_through(args)
 
 @test fn parses_engine_args()
