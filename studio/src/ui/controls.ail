@@ -1,0 +1,695 @@
+# Buttons, toggles, sliders, steppers, pickers and progress, drawn to look like
+# the Swift app's AppKit controls (macOS 14 and later, light and dark, tinted
+# with Theme.accent as the app's windows are). Ported from the Swift app at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19): FilledButtonStyle from
+# Theme.swift, and the system controls SwiftUI draws for Button, Toggle, Slider,
+# Stepper, Picker and ProgressView. Sizes were measured on the app's
+# screenshots (r3-beat.png, r3-edit.png): a regular push button or pop-up is
+# 20 points tall, a small one 17, a regular slider knob 20.
+#
+# Every widget draws at (x, y), adds its hits and returns its frame, so a
+# screen lays out by the returned `Rect`. `*_size` functions give the frame
+# before drawing. A disabled widget adds no hit.
+use std.app
+use theme
+
+## How a button looks: SwiftUI's `.buttonStyle`.
+pub enum Look
+    ## `.bordered` and the default push button.
+    Bordered
+    ## `.borderedProminent`: the tint, white text.
+    Prominent
+    ## The app's `.filled(color)` (Theme.swift FilledButtonStyle).
+    Filled(color int)
+    ## `.borderless`: the label in the tint, no bezel.
+    Borderless
+    ## `.plain`: the label in the text color, no bezel.
+    Plain
+    ## `.link`: the system link color.
+    Link
+
+## The system link color (NSColor.linkColor), measured on the screenshots in dark.
+pub fn link_color(p theme.Palette) int
+    if p.dark then 0x3485d3 else 0x0068da
+
+## The font size of a control size (NSFont.systemFontSize(for:)).
+pub fn font_of(size ControlSize) float
+    match size
+        Mini => 9.0
+        Small => 11.0
+        Regular => 13.0
+        Large => 13.0
+
+## The bezel height of a push button, pop-up or segmented control.
+pub fn bezel_h(size ControlSize) float
+    match size
+        Mini => 14.0
+        Small => 17.0
+        Regular => 20.0
+        Large => 26.0
+
+fn bezel_r(size ControlSize) float
+    match size
+        Mini => 4.0
+        Small => 4.5
+        Regular => 5.5
+        Large => 6.5
+
+fn pad_x(size ControlSize) float
+    match size
+        Mini => 6.0
+        Small => 7.0
+        Regular => 9.0
+        Large => 13.0
+
+## The rounded push-button bezel: a raised plate in the appearance's style.
+## `lit` is the pressed (or a toggle button's on) state.
+pub fn bezel(
+    mut c Canvas,
+    ui Ui,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    lit bool,
+    enabled bool,
+)
+    a := if enabled then 1.0 else 0.5
+    if ui.p.dark
+        c.round_a(x, y + 1.0, w, h, r, 0x000000, 0.28 * a)
+        c.round_a(x, y, w, h, r, 0xffffff, (if lit then 0.42 else 0.25) * a)
+        c.round_a(x + r, y, w - 2.0 * r, 1.0, 0.0, 0xffffff, 0.06 * a)
+    else
+        c.round_a(x, y + 0.5, w, h, r, 0x000000, 0.22 * a)
+        c.round(x, y, w, h, r, if lit then 0xdedede else 0xffffff)
+        if not enabled
+            c.round_a(x, y, w, h, r, ui.p.window, 0.4)
+
+## A label's text color in a bezel, a disabled one dimmed.
+fn ink(ui Ui, enabled bool) int
+    if enabled then ui.p.text else ui.p.tertiary
+
+# Buttons.
+
+fn filled_pad(size ControlSize)(float, float)
+    match size
+        Mini | Small => (8.0, 3.0)
+        Large => (16.0, 8.0)
+        _ => (12.0, 5.0)
+
+fn label_font(look Look, size ControlSize)(float, int)
+    match look
+        Filled =>
+            if size == ControlSize.Small
+                or size == ControlSize.Mini then (12.0, 400) else (13.0, 500)
+        _ => (font_of(size), 400)
+
+## The width of an icon and text side by side (SwiftUI Label: 5 points apart).
+fn content_w(ui Ui, mut c Canvas, text str, icon str, fs float, weight int) float
+    mut w := 0.0
+    if icon != ""
+        w += icon_box(fs)
+    if text != ""
+        if icon != ""
+            w += 5.0
+        w += ui.text_w(mut c, text, fs, weight)
+    w
+
+## The square an icon takes next to text of size `fs`.
+pub fn icon_box(fs float) float
+    (fs * 1.15).round()
+
+## A button's size with its label laid out (before any fixed width).
+pub fn button_size(
+    ui Ui,
+    mut c Canvas,
+    size ControlSize,
+    text str,
+    look Look,
+    icon str = "",
+)(float, float)
+    fs, weight := label_font(look, size)
+    cw := content_w(ui, mut c, text, icon, fs, weight)
+    match look
+        Filled =>
+            px, py := filled_pad(size)
+            (cw + 2.0 * px, ui.line(fs) + 2.0 * py)
+        Bordered | Prominent =>
+            minw := if size == ControlSize.Large then 40.0 else 0.0
+            ((cw + 2.0 * pad_x(size)).max(minw).ceil(), bezel_h(size))
+        _ => (cw, ui.line(fs))
+
+## A button: `text` and an optional `icon` (an icons.ail name, as SwiftUI's
+## systemImage). `w` or `h` above 0 fix the frame (`.frame(maxWidth:)`), and
+## the label is centred in it.
+pub fn button(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    text str,
+    look Look,
+    icon str = "",
+    enabled bool = true,
+    w float = 0.0,
+    h float = 0.0,
+) Rect
+    nw, nh := button_size(ui, mut c, size, text, look, icon: icon)
+    bw := if w > 0.0 then w else nw
+    bh := if h > 0.0 then h else nh
+    down := ui.is_pressed(id, "button", 0.0)
+    fs, weight := label_font(look, size)
+    mut fg := ink(ui, enabled)
+    match look
+        Filled(color) =>
+            alpha := if enabled then (if down then 0.75 else 1.0) else 0.35
+            c.round_a(x, y, bw, bh, 7.0, color, alpha)
+            fg = 0xffffff
+        Prominent =>
+            c.round_a(x, y + 1.0, bw, bh, bezel_r(size), 0x000000, 0.2)
+            c.round_a(x, y, bw, bh, bezel_r(size), ui.accent, if enabled then 1.0 else 0.4)
+            if down
+                c.round_a(x, y, bw, bh, bezel_r(size), 0x000000, 0.15)
+            fg = 0xffffff
+        Bordered =>
+            bezel(mut c, ui, x, y, bw, bh, bezel_r(size), down, enabled)
+        Borderless =>
+            fg = if enabled then ui.accent else ui.p.tertiary
+            if down
+                fg = theme.blend(fg, ui.p.window, 0.6)
+        Plain =>
+            if down
+                fg = ui.p.secondary
+        Link =>
+            fg = if enabled then link_color(ui.p) else ui.p.tertiary
+    cw := content_w(ui, mut c, text, icon, fs, weight)
+    mut cx := x + (bw - cw) / 2.0
+    if icon != ""
+        ib := icon_box(fs)
+        draw_icon(mut c, icon, cx, y + (bh - ib) / 2.0, ib, fg)
+        cx += ib + 5.0
+    if text != ""
+        ui.text(mut c, cx, ui.text_top(y, bh, fs), text, fs, fg, weight)
+    if enabled
+        c.hits.push(Hit(id: id, x: x, y: y, w: bw, h: bh, part: "button"))
+    Rect(x: x, y: y, w: bw, h: bh)
+
+# Toggles.
+
+fn box_side(size ControlSize) float
+    match size
+        Mini => 10.0
+        Small => 12.0
+        _ => 14.0
+
+## A checkbox and its label to the right: the default Toggle on macOS.
+pub fn checkbox(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    on bool,
+    text str,
+    enabled bool = true,
+) Rect
+    fs := font_of(size)
+    s := box_side(size)
+    rowh := ui.line(fs).max(s)
+    by := y + (rowh - s) / 2.0
+    r := s * 0.25
+    down := ui.is_pressed(id, "toggle", if on then 1.0 else 0.0)
+    a := if enabled then 1.0 else 0.5
+    if on
+        c.round_a(x, by, s, s, r, ui.accent, a)
+        if down
+            c.round_a(x, by, s, s, r, 0x000000, 0.15)
+        check(mut c, x, by, s, 0xffffff)
+    else
+        bezel(mut c, ui, x, by, s, s, r, down, enabled)
+        if not ui.p.dark
+            c.outline_a(x, by, s, s, r, 0x000000, 0.25 * a, 0.5)
+    mut w := s
+    if text != ""
+        gap := if size == ControlSize.Mini then 4.0 else 6.0
+        ui.text(mut c, x + s + gap, ui.text_top(y, rowh, fs), text, fs, ink(ui, enabled), 400)
+        w += gap + ui.text_w(mut c, text, fs, 400)
+    if enabled
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: w,
+            h: rowh,
+            part: "toggle",
+            v: if on then 1.0 else 0.0,
+        ))
+    Rect(x: x, y: y, w: w, h: rowh)
+
+## The check mark in a box of side `s`.
+fn check(mut c Canvas, x float, y float, s float, color int)
+    c.line(
+        [x + s * 0.24, y + s * 0.52, x + s * 0.43, y + s * 0.72, x + s * 0.77, y + s * 0.3],
+        color,
+        (s * 0.13).max(1.3),
+    )
+
+pub fn switch_size(size ControlSize)(float, float)
+    match size
+        Mini => (26.0, 15.0)
+        Small => (32.0, 18.0)
+        _ => (38.0, 22.0)
+
+## A switch (`.toggleStyle(.switch)`): its label left, the switch at the
+## right edge of `w` (or right after the label when `w` is 0).
+pub fn switch(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    on bool,
+    text str = "",
+    enabled bool = true,
+    w float = 0.0,
+) Rect
+    fs := font_of(size)
+    sw, sh := switch_size(size)
+    mut lw := 0.0
+    if text != ""
+        lw = ui.text_w(mut c, text, fs, 400) + 8.0
+    total := if w > 0.0 then w else lw + sw
+    rowh := sh.max(ui.line(fs))
+    if text != ""
+        ui.text(mut c, x, ui.text_top(y, rowh, fs), text, fs, ink(ui, enabled), 400)
+    tx := x + total - sw
+    ty := y + (rowh - sh) / 2.0
+    a := if enabled then 1.0 else 0.5
+    r := sh / 2.0
+    if on
+        c.round_a(tx, ty, sw, sh, r, ui.accent, a)
+    elif ui.p.dark
+        c.round_a(tx, ty, sw, sh, r, 0xffffff, 0.16 * a)
+    else
+        c.round_a(tx, ty, sw, sh, r, 0x000000, 0.09 * a)
+        c.outline_a(tx, ty, sw, sh, r, 0x000000, 0.06, 0.5)
+    k := sh - 2.0
+    kx := if on then tx + sw - k - 1.0 else tx + 1.0
+    c.round_a(kx, ty + 1.5, k, k, k / 2.0, 0x000000, 0.18 * a)
+    c.round(kx, ty + 1.0, k, k, k / 2.0, if ui.p.dark and not on then 0xcfcfcf else 0xffffff)
+    if ui.is_pressed(id, "toggle", if on then 1.0 else 0.0)
+        c.round_a(kx, ty + 1.0, k, k, k / 2.0, 0x000000, 0.1)
+    if enabled
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: total,
+            h: rowh,
+            part: "toggle",
+            v: if on then 1.0 else 0.0,
+        ))
+    Rect(x: x, y: y, w: total, h: rowh)
+
+## A toggle drawn as a push button that stays in (`.toggleStyle(.button)`).
+pub fn toggle_button(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    on bool,
+    text str,
+    icon str = "",
+    enabled bool = true,
+) Rect
+    bw, bh := button_size(ui, mut c, size, text, Look.Bordered, icon: icon)
+    v := if on then 1.0 else 0.0
+    bezel(mut c, ui, x, y, bw, bh, bezel_r(size), on or ui.is_pressed(id, "toggle", v), enabled)
+    fs := font_of(size)
+    fg := ink(ui, enabled)
+    cw := content_w(ui, mut c, text, icon, fs, 400)
+    mut cx := x + (bw - cw) / 2.0
+    if icon != ""
+        ib := icon_box(fs)
+        draw_icon(mut c, icon, cx, y + (bh - ib) / 2.0, ib, fg)
+        cx += ib + 5.0
+    ui.text(mut c, cx, ui.text_top(y, bh, fs), text, fs, fg, 400)
+    if enabled
+        c.hits.push(Hit(id: id, x: x, y: y, w: bw, h: bh, part: "toggle", v: v))
+    Rect(x: x, y: y, w: bw, h: bh)
+
+# Sliders.
+
+fn knob_d(size ControlSize) float
+    match size
+        Mini => 12.0
+        Small => 15.0
+        _ => 20.0
+
+## A slider over `w` points: the track filled in the tint up to the knob.
+## `step` above 0 snaps the value it reports.
+pub fn slider(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    w float,
+    value float,
+    lo float,
+    hi float,
+    step float = 0.0,
+    enabled bool = true,
+) Rect
+    k := knob_d(size)
+    h := k + 2.0
+    th := if size == ControlSize.Mini then 3.0 else 4.0
+    ty := y + (h - th) / 2.0
+    span := hi - lo
+    f := if span == 0.0 then 0.0 else ((value - lo) / span).max(0.0).min(1.0)
+    kx := x + (w - k) * f
+    a := if enabled then 1.0 else 0.5
+    if ui.p.dark
+        c.round_a(x, ty, w, th, th / 2.0, 0xffffff, 0.1 * a)
+    else
+        c.round_a(x, ty, w, th, th / 2.0, 0x000000, 0.1 * a)
+    c.round_a(x, ty, kx + k / 2.0 - x, th, th / 2.0, ui.accent, a)
+    ky := y + 1.0
+    c.round_a(kx, ky + 0.5, k, k, k / 2.0, 0x000000, 0.25 * a)
+    if not ui.p.dark
+        c.round_a(kx - 0.5, ky - 0.5, k + 1.0, k + 1.0, (k + 1.0) / 2.0, 0x000000, 0.08 * a)
+    knob := if ui.p.dark then 0xcdcdcd else 0xffffff
+    c.round(
+        kx,
+        ky,
+        k,
+        k,
+        k / 2.0,
+        if ui.drag != none and ui.pressed.starts_with("{id}/slider/") then theme.blend(
+            knob,
+            0x808080,
+            0.85,
+        ) else knob,
+    )
+    if enabled
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            part: "slider",
+            v: k,
+            lo: lo,
+            hi: hi,
+            step: step,
+        ))
+    Rect(x: x, y: y, w: w, h: h)
+
+# Steppers.
+
+pub fn stepper_size(size ControlSize)(float, float)
+    match size
+        Mini => (9.0, 14.0)
+        Small => (11.0, 17.0)
+        _ => (13.0, 20.0)
+
+## A stepper's arrows, after `text` when it is not empty (`Stepper("Tempo")`
+## with its label shown). Up fires `Step(id, 1)`, down `Step(id, -1)`.
+pub fn stepper(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    text str = "",
+    enabled bool = true,
+    can_up bool = true,
+    can_down bool = true,
+) Rect
+    sw, sh := stepper_size(size)
+    fs := font_of(size)
+    mut lx := x
+    rowh := sh.max(ui.line(fs))
+    if text != ""
+        ui.text(mut c, x, ui.text_top(y, rowh, fs), text, fs, ink(ui, enabled), 400)
+        lx = x + ui.text_w(mut c, text, fs, 400) + 6.0
+    sy := y + (rowh - sh) / 2.0
+    bezel(mut c, ui, lx, sy, sw, sh, sw / 2.0 - 1.0, false, enabled)
+    half := sh / 2.0
+    if ui.is_pressed(id, "inc", 0.0)
+        c.ops.push(app_clip_top(lx, sy, sw, half))
+        bezel(mut c, ui, lx, sy, sw, sh, sw / 2.0 - 1.0, true, enabled)
+        c.unclip()
+    if ui.is_pressed(id, "dec", 0.0)
+        c.clip(lx, sy + half, sw, half)
+        bezel(mut c, ui, lx, sy, sw, sh, sw / 2.0 - 1.0, true, enabled)
+        c.unclip()
+    up_c := if enabled and can_up then ui.p.text else ui.p.tertiary
+    down_c := if enabled and can_down then ui.p.text else ui.p.tertiary
+    cw := sw * 0.42
+    cx := lx + sw / 2.0
+    lw := if size == ControlSize.Regular or size == ControlSize.Large then 1.3 else 1.1
+    c.line(
+        [cx - cw / 2.0, sy + half * 0.62, cx, sy + half * 0.38, cx + cw / 2.0, sy + half * 0.62],
+        up_c,
+        lw,
+    )
+    c.line(
+        [cx - cw / 2.0, sy + half * 1.38, cx, sy + half * 1.62, cx + cw / 2.0, sy + half * 1.38],
+        down_c,
+        lw,
+    )
+    if enabled and can_up
+        c.hits.push(Hit(id: id, x: lx, y: sy, w: sw, h: half, part: "inc"))
+    if enabled and can_down
+        c.hits.push(Hit(id: id, x: lx, y: sy + half, w: sw, h: half, part: "dec"))
+    Rect(x: x, y: y, w: lx - x + sw, h: rowh)
+
+fn app_clip_top(x float, y float, w float, h float) app.Op
+    app.Op.Clip(x: x, y: y, w: w, h: h)
+
+# Pickers.
+
+## A segmented picker (`.pickerStyle(.segmented)`): equal segments, each wide
+## enough for the longest label, or `w` split evenly.
+pub fn segmented(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    items List[str],
+    selected int,
+    enabled bool = true,
+    w float = 0.0,
+) Rect
+    fs := font_of(size)
+    h := bezel_h(size)
+    r := bezel_r(size)
+    n := items.len().max(1)
+    mut widest := 0.0
+    for it in items
+        widest = widest.max(ui.text_w(mut c, it, fs, 400))
+    seg := if w > 0.0 then w / n.to_float() else (widest + 2.0 * (pad_x(size) + 3.0)).ceil()
+    total := seg * n.to_float()
+    a := if enabled then 1.0 else 0.5
+    if ui.p.dark
+        c.round_a(x, y, total, h, r, 0xffffff, 0.1 * a)
+    else
+        c.round_a(x, y, total, h, r, 0x000000, 0.06 * a)
+    for i in 0..items.len()
+        sx := x + seg * i.to_float()
+        if i == selected
+            c.round_a(sx + 1.0, y + 1.5, seg - 2.0, h - 2.0, r - 1.0, 0x000000, 0.18 * a)
+            c.round(
+                sx + 1.0,
+                y + 1.0,
+                seg - 2.0,
+                h - 2.0,
+                r - 1.0,
+                if ui.p.dark then 0x656565 else 0xffffff,
+            )
+        elif ui.is_pressed(id, "seg", i.to_float())
+            c.round_a(
+                sx + 1.0,
+                y + 1.0,
+                seg - 2.0,
+                h - 2.0,
+                r - 1.0,
+                if ui.p.dark then 0xffffff else 0x000000,
+                0.08,
+            )
+        if i > 0 and i != selected and i - 1 != selected
+            c.round_a(
+                sx - 0.5,
+                y + h * 0.25,
+                1.0,
+                h * 0.5,
+                0.0,
+                if ui.p.dark then 0xffffff else 0x000000,
+                0.15,
+            )
+        tw := ui.text_w(mut c, items[i], fs, 400)
+        ui.text(
+            mut c,
+            sx + (seg - tw) / 2.0,
+            ui.text_top(y, h, fs),
+            items[i],
+            fs,
+            ink(ui, enabled),
+            400,
+        )
+        if enabled
+            c.hits.push(Hit(id: id, x: sx, y: y, w: seg, h: h, part: "seg", v: i.to_float()))
+    Rect(x: x, y: y, w: total, h: h)
+
+## A pop-up picker's width for its widest choice (SwiftUI's `.fixedSize()`).
+pub fn popup_w(ui Ui, mut c Canvas, size ControlSize, items List[str]) float
+    fs := font_of(size)
+    mut widest := 0.0
+    for it in items
+        widest = widest.max(ui.text_w(mut c, it, fs, 400))
+    (widest + pad_x(size) + 8.0 + chevrons_w(size) + 6.0).ceil()
+
+fn chevrons_w(size ControlSize) float
+    match size
+        Mini => 5.0
+        Small => 6.0
+        _ => 7.0
+
+## A pop-up picker (the default Picker on macOS): a push-button bezel with the
+## choice and the up-and-down chevrons. A click opens the host's own menu of
+## `items` (std.app.18); the choice comes back as `Pick(id, index)`. A `label`
+## goes before it (`Picker("Key")` with its label shown).
+pub fn popup(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    id str,
+    x float,
+    y float,
+    items List[str],
+    selected int,
+    label str = "",
+    enabled bool = true,
+    w float = 0.0,
+) Rect
+    fs := font_of(size)
+    h := bezel_h(size)
+    mut px := x
+    if label != ""
+        ui.text(mut c, x, ui.text_top(y, h, fs), label, fs, ink(ui, enabled), 400)
+        px = x + ui.text_w(mut c, label, fs, 400) + 6.0
+    bw := if w > 0.0 then w - (px - x) else popup_w(ui, mut c, size, items)
+    bezel(
+        mut c,
+        ui,
+        px,
+        y,
+        bw,
+        h,
+        bezel_r(size),
+        ui.is_pressed(
+            id,
+            "popup",
+            0.0,
+        ) or ui.popup != none and (ui.popup else app_popup_none()).id == id,
+        enabled,
+    )
+    shown := if selected >= 0 and selected < items.len() then items[selected] else ""
+    fg := ink(ui, enabled)
+    c.clip(px, y, bw - chevrons_w(size) - 8.0, h)
+    ui.text(mut c, px + pad_x(size), ui.text_top(y, h, fs), shown, fs, fg, 400)
+    c.unclip()
+    cw := chevrons_w(size)
+    cx := px + bw - 6.0 - cw
+    cy := y + h / 2.0
+    lw := if size == ControlSize.Regular or size == ControlSize.Large then 1.4 else 1.2
+    c.line([cx, cy - 1.5, cx + cw / 2.0, cy - 1.5 - cw * 0.45, cx + cw, cy - 1.5], fg, lw)
+    c.line([cx, cy + 1.5, cx + cw / 2.0, cy + 1.5 + cw * 0.45, cx + cw, cy + 1.5], fg, lw)
+    if enabled
+        c.hits.push(Hit(id: id, x: px, y: y, w: bw, h: h, part: "popup", items: items))
+    Rect(x: x, y: y, w: px - x + bw, h: h)
+
+fn app_popup_none() app.Popup
+    app.Popup(id: "", x: 0.0, y: 0.0, items: [])
+
+# Progress.
+
+## A linear progress bar (`ProgressView(value:)`), `value` 0 to 1.
+pub fn progress_bar(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    x float,
+    y float,
+    w float,
+    value float,
+) Rect
+    h := if size == ControlSize.Regular or size == ControlSize.Large then 6.0 else 4.0
+    if ui.p.dark
+        c.round_a(x, y, w, h, h / 2.0, 0xffffff, 0.12)
+    else
+        c.round_a(x, y, w, h, h / 2.0, 0x000000, 0.08)
+    f := value.max(0.0).min(1.0)
+    if f > 0.0
+        c.round(x, y, (w * f).max(h), h, h / 2.0, ui.accent)
+    Rect(x: x, y: y, w: w, h: h)
+
+## The spinner's diameter (`ProgressView()` with a control size).
+pub fn spinner_d(size ControlSize) float
+    match size
+        Mini => 10.0
+        Small => 16.0
+        _ => 32.0
+
+## An indeterminate spinner: 12 spokes, the brightest at `phase` (the screen
+## advances it on a timer, about 12 a second).
+pub fn spinner(mut c Canvas, ui Ui, size ControlSize, x float, y float, phase int) Rect
+    d := spinner_d(size)
+    cx := x + d / 2.0
+    cy := y + d / 2.0
+    r1 := d * 0.25
+    r2 := d * 0.48
+    half := (d * 0.045).max(0.6)
+    color := if ui.p.dark then 0xffffff else 0x000000
+    for i in 0..12
+        ang := i.to_float() * float.TAU / 12.0 - float.PI / 2.0
+        age := ((phase - i) % 12 + 12) % 12
+        alpha := 0.75 - age.to_float() * 0.05
+        dx := ang.cos()
+        dy := ang.sin()
+        nx := -dy * half
+        ny := dx * half
+        c.poly_a(
+            [
+                cx + dx * r1 + nx,
+                cy + dy * r1 + ny,
+                cx + dx * r2 + nx,
+                cy + dy * r2 + ny,
+                cx + dx * r2 - nx,
+                cy + dy * r2 - ny,
+                cx + dx * r1 - nx,
+                cy + dy * r1 - ny,
+            ],
+            color,
+            alpha,
+        )
+    Rect(x: x, y: y, w: d, h: d)
+
+# Dividers.
+
+## A one-point separator line (`Divider()`), across `w` or down `h`.
+pub fn divider(mut c Canvas, ui Ui, x float, y float, w float, h float = 1.0)
+    c.fill(x, y, w, h, ui.p.separator)

@@ -9,7 +9,7 @@ import json, os, sys
 sys.path.insert(0, os.path.abspath(sys.argv[1]))
 import chat  # noqa: E402
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "engine", "chat", "chat_text.ail")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "glue", "chat", "chat_text.ail")
 
 
 def raw_block(name, text):

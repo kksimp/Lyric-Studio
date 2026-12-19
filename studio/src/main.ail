@@ -1,15 +1,92 @@
-## Lyric Studio, written in AIL. For now:
-##   studio FILE.lyric          the song's summary
-##   studio engine CMD ...      the music engine's commands (as `engine.py CMD ...`)
+## Lyric Studio, written in AIL. While the port is in progress, each lane's
+## screen opens on its own in a window, on demo states for look checks.
+##   studio --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+##   studio FILE.lyric                              a song's summary
+##   studio --gallery [--light]                     the widget kit, for comparing with the Swift app
+##   studio --demo editor [dark]                    the lyric editor and style chips
+##   studio --beat-demo [empty|takes|job|queue]     the Beat step
+##   studio demo lyrics NAME [dark]                 the lyric builder (lyrics.DEMOS)
+##   studio voice [demo:NAME]                       the voice copier (voice.DEMOS)
+##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
+##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
+##   studio engine CMD ...                          the engine's commands, as engine.py CMD ... (lane 15)
+use std.ui
+use std.app
 use song
-use engine.cli
+use gallery
+use textedit
+use beat
+use lyrics
+use voice
+use lines
+use guard
+use engine
+use playback
+use library
+use shell
+use glue.cli
+
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ..."
 
 fn main() !
     args := env.args()
     if args.is_empty()
-        print("usage: studio FILE.lyric | studio engine CMD ...")
+        print(USAGE)
         return
-    if args[0] == "engine"
-        io.exit(cli.main(args[1..]))
-    s := song.parse(fs.read_text(args[0])?)
-    print("{s.title}: {song.summary(song.stats(s))}")
+    match args[0]
+        "--window" =>
+            demo := if args.len() > 2 and args[1] == "--demo" then args[2] else ""
+            window(demo)
+        "--gallery" => gallery.run(not args.contains("--light"))?
+        "--demo" =>
+            what := if args.len() > 1 then args[1] else ""
+            match what
+                "editor" =>
+                    mut d := textedit.demo(args.len() > 2 and args[2] == "dark")
+                    app.run(mut d)?
+                _ => print("demos: editor")
+        "--beat-demo" =>
+            mut b := beat.demo_state(if args.len() > 1 then args[1] else "takes", time.now_ms())
+            app.run(mut b)?
+        "demo" if args.len() >= 3 and args[1] == "lyrics" =>
+            mut w := lyrics.window(lyrics.demo(args[2]) else return Fail(msg: "demos: {lyrics.DEMOS.join(", ")}"))
+            w.dark = args.len() > 3 and args[3] == "dark"
+            app.run(mut w)?
+        "voice" =>
+            s := if args.len() > 1 and args[1].starts_with("demo:")
+                voice.demo(args[1].slice(5, args[1].len()))
+            else
+                home := env.get("HOME") else ""
+                voice.open(path.join(home, "Music/Lyric Studio/Voices"), none, "", "", true)
+            mut a := voice.new_app(s)
+            app.run(mut a)?
+        "lines-demo" => lines.run_demo(args[1..])?
+        "guard" => io.exit(guard.cli(args[1..]))
+        "engine" => io.exit(cli.main(args[1..]))
+        _ =>
+            s := song.parse(fs.read_text(args[0])?)
+            print("{s.title}: {song.summary(song.stats(s))}")
+
+fn window(demo str)
+    home := env.get("HOME") else "."
+    jobs := Channel[str](4)
+    inbox := app.new_inbox()
+    stop := Mutex(0)
+    mut a := shell.demo_shell(demo, jobs) else shell.Shell.new(
+        library.open_library(library.load_prefs(shell.prefs_file(home))),
+        env.get("LYRIC_STUDIO_ENGINE") else path.join(home, "Documents/Projects/music/engine"),
+        home,
+        jobs,
+        true,
+    )
+    host := app.host_path() else err
+        io.eprint("studio: no window ({err.kind}: {err.message})")
+        io.exit(1)
+    g := TaskGroup()
+    g.add(spawn shell.disk_loop(jobs, inbox))
+    g.add(spawn shell.ticker(inbox, stop, 200))
+    app.run_with(mut a, host, [], inbox) else err
+        io.eprint("studio: the window closed ({err.kind}: {err.message})")
+    stop.set(1)
+    jobs.close()
+    g.wait_all() else return

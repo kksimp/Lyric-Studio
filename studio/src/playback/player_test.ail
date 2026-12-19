@@ -1,0 +1,130 @@
+# Tests for the player: WAV reading, the clock, and playing on the silent device.
+use std.test
+use std.audio
+
+@test fn wav_header_and_16_bit_samples()
+    t := audio.tone(441.0, 500, 44100, 0.5)
+    b := audio.encode_wav(t)
+    w := parse_header("t.wav", b, b.len())?
+    assert_eq(w.rate, 44100)
+    assert_eq(w.channels, 1)
+    assert_eq(w.frames, 22050)
+    assert_eq(w.width, 2)
+    assert(not w.float_samples)
+    assert_eq(w.duration(), 0.5)
+
+@test fn decodes_every_width()
+    assert_eq(decode(b"\x00\x80\xff\x7f", 2, false), [-1.0, 32767.0 / 32768.0])
+    assert_eq(decode(b"\x00\x00\x80\xff\xff\x7f", 3, false), [-1.0, 8388607.0 / 8388608.0])
+    assert_eq(decode(b"\x80\x00", 1, false), [0.0, -1.0])
+    assert_eq(decode(b"\x00\x00\x00\x3f", 4, true), [0.5])
+    assert_eq(decode(b"\x00\x00\x00\x80", 4, false), [-1.0])
+
+@test fn not_a_wav()
+    _ := parse_header("x.mp3", b"ID3\x04", 4) else err
+        assert(err.message.contains("isn't a WAV"))
+        return
+    assert(false)
+
+@test fn clock_and_labels()
+    assert_eq(clock_string(125.7), "2:05")
+    assert_eq(clock_string(-3.0), "0:00")
+    assert_eq(speed_label(1.0), "1×")
+    assert_eq(speed_label(0.25), "0.25×")
+    assert_eq(speed_label(1.5), "1.5×")
+    assert_eq(fraction(50.0, 200.0), 0.25)
+    assert_eq(fraction(-5.0, 200.0), 0.0)
+    assert_eq(fraction(5.0, 0.0), 0.0)
+
+@test fn song_time_between_marks()
+    d := Deck(marks: [(0, 10.0), (960, 10.02), (1920, 10.04)])
+    assert_eq(song_time(d, 0), 10.0)
+    assert(((song_time(d, 480) - 10.01).abs()) < 0.000001)
+    assert_eq(song_time(d, 1920), 10.04)
+    assert_eq(song_time(d, 5000), 10.04)
+
+@test fn heard_time_follows_the_state()
+    s := State(is_playing: true, current_time: 10.0, output_delay: 0.2, rate: 1.0)
+    assert(((s.heard_time() - 9.8).abs()) < 0.000001)
+    paused := State(is_playing: false, current_time: 10.0, output_delay: 0.2)
+    assert_eq(paused.heard_time(), 10.0)
+    assert_eq(paused.playing(), none)
+
+@test @needs(fs) fn stretch_keeps_length_in_song_time()
+    dir := test.temp_dir()
+    p := path.join(dir, "t.wav")
+    fs.write_bytes(p, audio.encode_wav(audio.tone(220.0, 1000, 8000, 0.5)))?
+    w := open_wav(p)?
+    for r in [0.5, 2.0]
+        mut s := Stretch.new(r, 8000, 1, 0)
+        mut out := 0
+        mut reached := 0.0
+        while true
+            piece := s.next(w)?
+            if piece.0.is_empty()
+                break
+            out += piece.0.len()
+            reached = piece.1
+        # 1 s of song at speed r lasts 1/r s.
+        expect := 8000.0 / r
+        assert((out.to_float() - expect).abs() < 400.0)
+        assert(reached >= 8000.0)
+
+fn wait_until(p Player, ms int, ok fn(State) bool) bool
+    start := time.mono_ns()
+    while time.since_ms(start) < ms
+        if ok(p.now())
+            return true
+        time.sleep_ms(10)
+    false
+
+## Plays a 1 s take on the silent device (its clock runs in real time): play,
+## pause, seek, speed, and the end. Needs the audio host (run.sh builds it and
+## sets AIL_AUDIO_HOST).
+@test @needs(fs) @needs(proc) fn plays_pauses_seeks_and_ends()
+    if env.get("AIL_AUDIO_HOST") == none
+        print("skipped: no audio host (run through ./run.sh test)")
+        return
+    dir := test.temp_dir()
+    take := path.join(dir, "Draft 1.wav")
+    fs.write_bytes(take, audio.encode_wav(audio.tone(330.0, 1000, 8000, 0.4)))?
+    p := Player.new(path.join(dir, "cache"))
+    g := TaskGroup()
+    g.add(spawn serve(p, Silent, none))
+    p.play(take)
+    assert(wait_until(p, 3000, |s| s.is_playing and s.current_time > 0.2))
+    assert_eq(p.now().duration, 1.0)
+    assert_eq(p.now().url, take)
+    p.pause()
+    time.sleep_ms(50)
+    t := p.now().current_time
+    time.sleep_ms(200)
+    assert_eq(p.now().current_time, t)
+    assert(not p.now().is_playing)
+    p.seek(0.5)
+    assert_eq(p.now().current_time, 0.5)
+    p.set_rate(2.0)
+    p.resume()
+    # 0.5 s of song at 2x: about a quarter of a second.
+    assert(wait_until(p, 3000, |s| not s.is_playing))
+    assert_eq(p.now().current_time, 1.0)
+    # play again from the end starts over
+    p.toggle(take)
+    assert(wait_until(p, 3000, |s| s.is_playing and s.current_time < 0.5))
+    p.stop()
+    assert(wait_until(p, 3000, |s| s.url == none))
+    p.quit()
+    g.wait_all()?
+
+@test @needs(fs) @needs(proc) fn a_missing_take_says_why()
+    if env.get("AIL_AUDIO_HOST") == none
+        return
+    dir := test.temp_dir()
+    p := Player.new(dir)
+    g := TaskGroup()
+    g.add(spawn serve(p, Silent, none))
+    p.play(path.join(dir, "gone.wav"))
+    assert(wait_until(p, 3000, |s| s.problem != none))
+    assert(not p.now().is_playing)
+    p.quit()
+    g.wait_all()?

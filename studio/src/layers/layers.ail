@@ -1,0 +1,783 @@
+# A take's layers: sounds, vocal and song effects, and word edits, each switchable.
+# Ported from the Swift app's Layers.swift (data types only; views live in the Edit
+# view lane) at claude/project-thread-iqdd3z 8461078 (2026-12-19).
+#
+# Saved next to the take as "<take>.layers.json" in the same JSON the Swift app writes
+# (camelCase keys, missing optionals left out), so either app reads the other's files.
+
+use jsonx
+
+# ---- Sound layers -------------------------------------------------------------
+
+## A sound placed on a take (the same knobs as the Add-a-sound editor).
+pub struct SoundLayer
+    ## Stable id (an uppercase UUID, as Swift writes); the chat marks its layers by it.
+    pub id str
+    ## Engine sound name: kick, hihat, bassdrop, ...
+    pub kind str
+    ## "one" or a pattern name (8ths, trap-rolls, ...).
+    pub rhythm str
+    pub bars int
+    pub bpm float
+    pub swing float
+    ## Seconds; a riser *ends* here.
+    pub at float
+    pub pitch float
+    pub length float
+    pub drop float
+    pub punch float
+    pub drive float
+    pub gain float
+    pub enabled bool = true
+    ## Words for the AI blend ("crisp trap hi-hats playing 8ths").
+    pub describe str
+    ## Optional total length (e.g. until the next verse) and fades, in seconds.
+    pub span float? = none
+    pub fade_in float? = none
+    pub fade_out float? = none
+    ## Beats into the song's bar where the pattern starts, so it locks to the real downbeats.
+    pub phase_beats float? = none
+
+## A new layer id.
+pub fn new_id() str
+    uuid.v4().to_str().to_upper()
+
+## "Hi-hat · 8ths ×4" (the kind and pattern titles are the sound editor's).
+pub fn SoundLayer.title(self, kind_title fn(str) str, rhythm_title fn(str) str) str
+    name := kind_title(self.kind)
+    if self.rhythm == "one"
+        return name
+    "{name} · {rhythm_title(self.rhythm)} ×{self.bars}"
+
+## What `engine.py compose` gets for this sound.
+pub fn SoundLayer.engine_spec(self) Json
+    mut o := jsonx.obj()
+    o.str("kind", self.kind)
+    o.str("rhythm", self.rhythm)
+    o.int("bars", self.bars)
+    o.num("bpm", self.bpm)
+    o.num("swing", self.swing)
+    o.num("at", self.at)
+    o.num("pitch", self.pitch)
+    o.num("length", self.length)
+    o.num("drop", self.drop)
+    o.num("punch", self.punch)
+    o.num("drive", self.drive)
+    o.num("gain", self.gain)
+    o.opt_num("span", self.span)
+    o.opt_num("fade_in", self.fade_in)
+    o.opt_num("fade_out", self.fade_out)
+    o.opt_num("phase_beats", self.phase_beats)
+    o.done()
+
+pub fn SoundLayer.to_json(self) Json
+    mut o := jsonx.obj()
+    o.str("id", self.id)
+    o.str("kind", self.kind)
+    o.str("rhythm", self.rhythm)
+    o.int("bars", self.bars)
+    o.num("bpm", self.bpm)
+    o.num("swing", self.swing)
+    o.num("at", self.at)
+    o.num("pitch", self.pitch)
+    o.num("length", self.length)
+    o.num("drop", self.drop)
+    o.num("punch", self.punch)
+    o.num("drive", self.drive)
+    o.num("gain", self.gain)
+    o.bool("enabled", self.enabled)
+    o.str("describe", self.describe)
+    o.opt_num("span", self.span)
+    o.opt_num("fadeIn", self.fade_in)
+    o.opt_num("fadeOut", self.fade_out)
+    o.opt_num("phaseBeats", self.phase_beats)
+    o.done()
+
+pub fn sound_from_json(j Json) SoundLayer
+    SoundLayer(
+        id: j.text("id", new_id()),
+        kind: j.text("kind", "hihat"),
+        rhythm: j.text("rhythm", "one"),
+        bars: j.int("bars") else 4,
+        bpm: j.num("bpm") else 90.0,
+        swing: j.num("swing") else 0.0,
+        at: j.num("at") else 0.0,
+        pitch: j.num("pitch") else 0.0,
+        length: j.num("length") else 0.0,
+        drop: j.num("drop") else 0.0,
+        punch: j.num("punch") else 0.5,
+        drive: j.num("drive") else 0.0,
+        gain: j.num("gain") else -6.0,
+        enabled: j.flag("enabled", true),
+        describe: j.text("describe", ""),
+        span: jsonx.opt_num(j, "span"),
+        fade_in: jsonx.opt_num(j, "fadeIn"),
+        fade_out: jsonx.opt_num(j, "fadeOut"),
+        phase_beats: jsonx.opt_num(j, "phaseBeats"),
+    )
+
+# ---- Vocal and song effects ---------------------------------------------------
+
+pub enum FxKind
+    Reverb
+    Echo
+    Double
+    Backup
+    AiBackup
+    Radio
+    VocalGain
+    Autotune
+    Stutter
+    Swell
+    Pan
+    Tone
+    BeatMute
+    FilterSweep
+    TapeStop
+    FadeIn
+    FadeOut
+    BeatPump
+    Volume
+
+## Effects on the vocal, in the picker's order.
+pub VOCAL_KINDS := [
+    FxKind.Reverb,
+    FxKind.Echo,
+    FxKind.Double,
+    FxKind.AiBackup,
+    FxKind.Backup,
+    FxKind.Autotune,
+    FxKind.Stutter,
+    FxKind.Swell,
+    FxKind.Pan,
+    FxKind.Tone,
+    FxKind.Radio,
+    FxKind.VocalGain,
+]
+
+## Effects on the beat or the whole song, in the picker's order.
+pub SONG_KINDS := [
+    FxKind.BeatMute,
+    FxKind.FilterSweep,
+    FxKind.BeatPump,
+    FxKind.Volume,
+    FxKind.TapeStop,
+    FxKind.FadeIn,
+    FxKind.FadeOut,
+]
+
+pub ALL_KINDS := [
+    FxKind.Reverb,
+    FxKind.Echo,
+    FxKind.Double,
+    FxKind.Backup,
+    FxKind.AiBackup,
+    FxKind.Radio,
+    FxKind.VocalGain,
+    FxKind.Autotune,
+    FxKind.Stutter,
+    FxKind.Swell,
+    FxKind.Pan,
+    FxKind.Tone,
+    FxKind.BeatMute,
+    FxKind.FilterSweep,
+    FxKind.TapeStop,
+    FxKind.FadeIn,
+    FxKind.FadeOut,
+    FxKind.BeatPump,
+    FxKind.Volume,
+]
+
+## The name in the layers file (Swift's raw value).
+pub fn kind_raw(k FxKind) str
+    match k
+        Reverb => "reverb"
+        Echo => "echo"
+        Double => "double"
+        Backup => "backup"
+        AiBackup => "aiBackup"
+        Radio => "radio"
+        VocalGain => "vocalGain"
+        Autotune => "autotune"
+        Stutter => "stutter"
+        Swell => "swell"
+        Pan => "pan"
+        Tone => "tone"
+        BeatMute => "beatMute"
+        FilterSweep => "filterSweep"
+        TapeStop => "tapeStop"
+        FadeIn => "fadeIn"
+        FadeOut => "fadeOut"
+        BeatPump => "beatPump"
+        Volume => "volume"
+
+pub fn kind_from_raw(s str) FxKind?
+    for k in ALL_KINDS
+        if kind_raw(k) == s
+            return k
+    none
+
+pub fn kind_is_song(k FxKind) bool
+    SONG_KINDS.contains(k)
+
+pub fn kind_title(k FxKind) str
+    match k
+        Reverb => "Reverb"
+        Echo => "Echo"
+        Double => "Double"
+        Backup => "Quick backup (robotic)"
+        AiBackup => "AI backup vocals"
+        Radio => "Radio voice"
+        VocalGain => "Vocal volume"
+        Autotune => "Auto-tune"
+        Stutter => "Stutter"
+        Swell => "Swell (reverse reverb)"
+        Pan => "Pan"
+        Tone => "Vocal tone"
+        BeatMute => "Beat drop-out"
+        FilterSweep => "Filter build-up"
+        TapeStop => "Tape stop"
+        FadeIn => "Fade in"
+        FadeOut => "Fade out"
+        BeatPump => "Beat pump"
+        Volume => "Song volume"
+
+## The engine's name for it.
+@allow("expr.match.3") pub fn kind_engine_name(k FxKind) str
+    match k
+        VocalGain => "vocal_gain"
+        BeatMute => "beat_mute"
+        FilterSweep => "filter_sweep"
+        TapeStop => "tape_stop"
+        FadeIn => "fade_in"
+        FadeOut => "fade_out"
+        BeatPump => "beat_pump"
+        _ => kind_raw(k)
+
+pub fn kind_help(k FxKind) str
+    match k
+        Reverb => "Puts the vocal in a room or hall."
+        Echo => "Repeats that bounce left and right, on the beat. Add Wash for reverb on the repeats."
+        Double => "Two slightly different copies left and right: a thicker, wider vocal."
+        Backup => "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
+        AiBackup => "The AI sings real backing vocals for this part (base model, about a minute to make)."
+        Radio => "Thin telephone / radio voice on this part."
+        VocalGain => "Turn the vocal up or down here (the beat stays the same)."
+        BeatMute => "The beat drops out and leaves just the vocal, e.g. right before a drop."
+        FilterSweep => "The beat starts muffled and opens up across the range: a build-up into the next part."
+        TapeStop => "Everything slows down to a stop, ending at the end of the range."
+        FadeIn => "The song fades in over the range (silent before it)."
+        FadeOut => "The song fades out over the range (silent after it)."
+        Autotune => "Snaps the vocal onto the song's key. Hard = the robotic T-Pain sound, soft = natural pitch fixing."
+        Stutter => "Repeats the first slice of the range on the beat: “s-s-s-stop”."
+        Swell => "A reverse-reverb rush that builds up into the start of the range."
+        Pan => "Moves the vocal left or right, or sweeps it side to side."
+        Tone => "More or less bass and treble on the vocal (warmer or brighter)."
+        BeatPump => "The beat ducks on every beat and swells back (sidechain pumping); the vocal stays steady."
+        Volume => "Turns the whole song, or just the beat, up or down here."
+
+## Words for the AI so it knows what was added ("" for most).
+@allow("expr.match.3") pub fn kind_describe(k FxKind) str
+    match k
+        Reverb => "vocal reverb"
+        Echo => "vocal delay echoes"
+        Double => "doubled vocals"
+        Backup => "backing vocal harmonies"
+        AiBackup => "backing vocal harmonies"
+        _ => ""
+
+## Backup harmony intervals: (engine name, picker title).
+pub INTERVALS := [
+    ("third-up", "3rd above"),
+    ("fifth-up", "5th above"),
+    ("octave-up", "Octave above"),
+    ("third-down", "3rd below"),
+    ("octave-down", "Octave below"),
+]
+
+## A vocal or song effect on a time range (or on word spots).
+pub struct VocalFX
+    pub id str
+    pub kind FxKind
+    pub start float
+    pub end float
+    ## Wet level vs the dry vocal, dB (and the change for gain-like effects).
+    pub amount float = -8.0
+    ## Reverb and swell size, 0..1.
+    pub size float = 0.5
+    ## Echo, stutter and pan note: 16th, 8th, dotted-8th, quarter, half, ...
+    pub note str = "8th"
+    pub feedback float = 0.45
+    ## Echo: reverb on the repeats, 0..1.
+    pub wash float? = none
+    ## Echo: a free delay in ms (`none` = the tempo-synced `note`).
+    pub delay_ms float? = none
+    pub from_hz float? = none
+    pub to_hz float? = none
+    pub interval str = "third-up"
+    pub bpm float = 90.0
+    ## Auto-tune: 0 natural ... 1 hard.
+    pub strength float? = none
+    ## Pan: -1 left ... +1 right.
+    pub position float? = none
+    pub auto_pan bool? = none
+    pub bass float? = none
+    pub treble float? = none
+    ## Song volume: "all" or "beat".
+    pub part str? = none
+    pub enabled bool = true
+    ## AI harmonies: the generated vocal stem and the range it was made for.
+    pub stem_path str? = none
+    pub stem_start float? = none
+    pub stem_end float? = none
+    ## Just these spots (e.g. every time a word is sung) instead of start..end.
+    pub ranges List[List[float]]? = none
+    ## "every “shit”": what the spots are, for the layer list.
+    pub target str? = none
+    pub stem_ranges List[List[float]]? = none
+
+pub fn new_fx(kind FxKind, start float, end float) VocalFX
+    VocalFX(id: new_id(), kind: kind, start: start, end: end)
+
+pub fn VocalFX.title(self) str
+    kind_title(self.kind)
+
+fn near(a float, b float) bool
+    (a - b).abs() < 0.05
+
+## The generated harmonies still match the chosen range (and the stem file is there).
+pub fn VocalFX.stem_is_current(self) bool
+    p := self.stem_path else return false
+    if not fs.exists(p)
+        return false
+    stem_matches(self)
+
+## `stem_is_current` without the file check.
+pub fn stem_matches(fx VocalFX) bool
+    if r := fx.ranges
+        sr := fx.stem_ranges else return false
+        return sr == r
+    a := fx.stem_start else return false
+    b := fx.stem_end else return false
+    near(a, fx.start) and near(b, fx.end)
+
+## The stretches of song this effect covers, as (start, end).
+pub fn VocalFX.spans(self) List[(float, float)]
+    if r := self.ranges
+        if not r.is_empty()
+            mut out := List[(float, float)]()
+            for x in r
+                if x.len() >= 2
+                    out.push((x[0], x[0].max(x[1])))
+            return out
+    [(self.start, self.start.max(self.end))]
+
+fn ranges_json(r List[List[float]]) Json
+    Json.Arr([Json.Arr([Json.Num(v) for v in x]) for x in r])
+
+fn ranges_from(j Json, key str) List[List[float]]?
+    items := j.arr(key) else return none
+    mut out := List[List[float]]()
+    for x in items
+        mut row := List[float]()
+        for v in x.as_arr() else []
+            row.push(v.as_num() else 0.0)
+        out.push(row)
+    out
+
+## What `engine.py compose` gets for this effect.
+@allow("expr.match.3") pub fn VocalFX.engine_spec(self) Json
+    mut o := jsonx.obj()
+    if self.kind == AiBackup
+        o.str("kind", "stem")
+        o.str("path", self.stem_path else "")
+        offset := if self.ranges != none then 0.0 else (self.stem_start else self.start)
+        o.num("offset", offset)
+        o.num("amount", self.amount)
+        if r := self.ranges
+            o.put("ranges", ranges_json(r))
+        return o.done()
+    o.str("kind", kind_engine_name(self.kind))
+    o.num("start", self.start)
+    o.num("end", self.end)
+    o.num("amount", self.amount)
+    if r := self.ranges
+        o.put("ranges", ranges_json(r))
+    match self.kind
+        Reverb => o.num("size", self.size)
+        Echo =>
+            o.str("note", self.note)
+            o.num("feedback", self.feedback)
+            o.num("bpm", self.bpm)
+            o.opt_num("wash", self.wash)
+            o.opt_num("delay_ms", self.delay_ms)
+        Backup => o.str("interval", self.interval)
+        VocalGain => o.num("gain_db", self.amount)
+        BeatMute => o.num("depth", self.amount)
+        FilterSweep =>
+            o.num("from_hz", self.from_hz else 300.0)
+            o.num("to_hz", self.to_hz else 18000.0)
+        Autotune => o.num("strength", self.strength else 0.8)
+        Stutter =>
+            o.str("note", self.note)
+            o.num("bpm", self.bpm)
+        Swell => o.num("size", self.size)
+        Pan =>
+            o.num("position", self.position else -0.6)
+            o.bool("auto", self.auto_pan else false)
+            o.num("bpm", self.bpm)
+            if self.auto_pan == true
+                o.str("note", self.note)
+        Tone =>
+            o.num("bass", self.bass else 0.0)
+            o.num("treble", self.treble else 0.0)
+        BeatPump =>
+            o.num("depth", self.amount)
+            o.num("bpm", self.bpm)
+        Volume =>
+            o.num("gain_db", self.amount)
+            o.str("part", self.part else "all")
+        _ => return o.done()
+    o.done()
+
+pub fn VocalFX.to_json(self) Json
+    mut o := jsonx.obj()
+    o.str("id", self.id)
+    o.str("kind", kind_raw(self.kind))
+    o.num("start", self.start)
+    o.num("end", self.end)
+    o.num("amount", self.amount)
+    o.num("size", self.size)
+    o.str("note", self.note)
+    o.num("feedback", self.feedback)
+    o.opt_num("wash", self.wash)
+    o.opt_num("delayMs", self.delay_ms)
+    o.opt_num("fromHz", self.from_hz)
+    o.opt_num("toHz", self.to_hz)
+    o.str("interval", self.interval)
+    o.num("bpm", self.bpm)
+    o.opt_num("strength", self.strength)
+    o.opt_num("position", self.position)
+    if a := self.auto_pan
+        o.bool("autoPan", a)
+    o.opt_num("bass", self.bass)
+    o.opt_num("treble", self.treble)
+    o.opt_str("part", self.part)
+    o.bool("enabled", self.enabled)
+    o.opt_str("stemPath", self.stem_path)
+    o.opt_num("stemStart", self.stem_start)
+    o.opt_num("stemEnd", self.stem_end)
+    if r := self.ranges
+        o.put("ranges", ranges_json(r))
+    o.opt_str("target", self.target)
+    if r := self.stem_ranges
+        o.put("stemRanges", ranges_json(r))
+    o.done()
+
+## Reads a saved effect; `none` for a kind this app doesn't know.
+pub fn fx_from_json(j Json) VocalFX?
+    kind := kind_from_raw(j.text("kind", "")) else return none
+    VocalFX(
+        id: j.text("id", new_id()),
+        kind: kind,
+        start: j.num("start") else 0.0,
+        end: j.num("end") else 0.0,
+        amount: j.num("amount") else -8.0,
+        size: j.num("size") else 0.5,
+        note: j.text("note", "8th"),
+        feedback: j.num("feedback") else 0.45,
+        wash: jsonx.opt_num(j, "wash"),
+        delay_ms: jsonx.opt_num(j, "delayMs"),
+        from_hz: jsonx.opt_num(j, "fromHz"),
+        to_hz: jsonx.opt_num(j, "toHz"),
+        interval: j.text("interval", "third-up"),
+        bpm: j.num("bpm") else 90.0,
+        strength: jsonx.opt_num(j, "strength"),
+        position: jsonx.opt_num(j, "position"),
+        auto_pan: j.bool("autoPan"),
+        bass: jsonx.opt_num(j, "bass"),
+        treble: jsonx.opt_num(j, "treble"),
+        part: j.str("part"),
+        enabled: j.flag("enabled", true),
+        stem_path: j.str("stemPath"),
+        stem_start: jsonx.opt_num(j, "stemStart"),
+        stem_end: jsonx.opt_num(j, "stemEnd"),
+        ranges: ranges_from(j, "ranges"),
+        target: j.str("target"),
+        stem_ranges: ranges_from(j, "stemRanges"),
+    )
+
+# ---- The stack ----------------------------------------------------------------
+
+## A word moved in the word editor.
+pub struct WordChange
+    pub i int
+    pub start float
+    pub end float
+    ## The word you dragged that caused this change (words it pushed share its group).
+    pub group int? = none
+
+## One word-edit layer: the dragged word's index, its changes (in word order), shown or not.
+pub struct WordLayer
+    pub group int
+    pub changes List[WordChange]
+    pub visible bool
+
+## A take's stack of rough changes, like layers in Photoshop.
+pub struct LayerStack
+    ## Word changes that are switched on (in the mix and on the timeline).
+    pub words List[WordChange] = []
+    ## Word-edit layers that are switched off, kept so they can come back.
+    pub hidden_words List[WordChange] = []
+    pub words_enabled bool = true
+    pub sounds List[SoundLayer] = []
+    pub vocal_fx List[VocalFX] = []
+
+pub fn LayerStack.is_empty(self) bool
+    self.words.is_empty()
+        and self.hidden_words.is_empty()
+        and self.sounds.is_empty()
+        and self.vocal_fx.is_empty()
+
+## Something audible would change if we composed now.
+pub fn LayerStack.has_active_changes(self) bool
+    (self.words_enabled and not self.words.is_empty())
+        or self.sounds.any(|s| s.enabled)
+        or self.vocal_fx.any(|f| f.enabled)
+
+fn groups(list List[WordChange], visible bool) List[WordLayer]
+    mut by := Map[int, List[WordChange]]()
+    for c in list
+        by.push(c.group else c.i, c)
+    mut out := List[WordLayer]()
+    for g, cs in by
+        out.push(WordLayer(group: g, changes: cs.sorted(by: |c| c.i), visible: visible))
+    out
+
+## One layer per word you edited, in song order.
+pub fn LayerStack.word_layers(self) List[WordLayer]
+    mut all := groups(self.words, true)
+    all.extend(groups(self.hidden_words, false))
+    all.sorted(by: |l| l.group)
+
+## "<dir>/<name>.layers.json" for "<dir>/<name>.wav".
+pub fn file_for(take str) str
+    path.join(path.dir(take), "{path.stem(take)}.layers.json")
+
+fn change_json(c WordChange) Json
+    mut o := jsonx.obj()
+    o.int("i", c.i)
+    o.num("start", c.start)
+    o.num("end", c.end)
+    if g := c.group
+        o.int("group", g)
+    o.done()
+
+fn changes_from(j Json, key str) List[WordChange]
+    mut out := List[WordChange]()
+    for c in j.arr(key) else []
+        out.push(WordChange(
+            i: c.int("i") else 0,
+            start: c.num("start") else 0.0,
+            end: c.num("end") else 0.0,
+            group: c.int("group"),
+        ))
+    out
+
+pub fn LayerStack.to_json(self) Json
+    mut o := jsonx.obj()
+    o.put("words", Json.Arr([change_json(c) for c in self.words]))
+    o.put("hiddenWords", Json.Arr([change_json(c) for c in self.hidden_words]))
+    o.bool("wordsEnabled", self.words_enabled)
+    o.put("sounds", Json.Arr([s.to_json() for s in self.sounds]))
+    o.put("vocalFX", Json.Arr([f.to_json() for f in self.vocal_fx]))
+    o.done()
+
+## Reads a layers file's JSON, tolerating older files without newer keys.
+pub fn stack_from_json(j Json) LayerStack
+    mut fx := List[VocalFX]()
+    for f in j.arr("vocalFX") else []
+        if x := fx_from_json(f)
+            fx.push(x)
+    LayerStack(
+        words: changes_from(j, "words"),
+        hidden_words: changes_from(j, "hiddenWords"),
+        words_enabled: j.flag("wordsEnabled", true),
+        sounds: [sound_from_json(s) for s in (j.arr("sounds") else [])],
+        vocal_fx: fx,
+    )
+
+## The take's layers (an empty stack when it has none or the file can't be read).
+pub fn load(take str) LayerStack
+    text := fs.read_text(file_for(take)) else return LayerStack()
+    j := parse_json(text) else return LayerStack()
+    stack_from_json(j)
+
+## Saves the take's layers; an empty stack removes the file.
+pub fn LayerStack.save(self, take str) ! fs.IoError
+    f := file_for(take)
+    if self.is_empty()
+        if fs.exists(f)
+            fs.remove(f)?
+        return
+    jsonx.write_atomic(f, self.to_json().to_text())?
+
+## The JSON for `engine.py compose` / `bake` (only enabled layers).
+pub fn LayerStack.engine_spec(self, take str, timing str?, plan str?) Json
+    mut o := jsonx.obj()
+    o.str("take", take)
+    if self.words_enabled and not self.words.is_empty()
+        if t := timing
+            o.str("timing", t)
+            o.put("words", Json.Arr([
+                jsonx
+                    .obj()
+                    .with_int("i", c.i)
+                    .with_num("start", c.start)
+                    .with_num("end", c.end)
+                    .done()
+                for c in self.words
+            ]))
+    sounds := self.sounds.filter(|s| s.enabled)
+    o.put("sounds", Json.Arr([s.engine_spec() for s in sounds]))
+    on := self.vocal_fx.filter(|f| f.enabled and (f.kind != AiBackup or f.stem_is_current()))
+    o.put("vocal_fx", Json.Arr([f.engine_spec() for f in on if not kind_is_song(f.kind)]))
+    o.put("song_fx", Json.Arr([f.engine_spec() for f in on if kind_is_song(f.kind)]))
+    o.str("stems_dir", path.join(path.dir(take), ".stems"))
+    if p := plan
+        o.str("plan", p)
+    mut words := [s.describe for s in sounds]
+    for f in self.vocal_fx
+        if f.enabled
+            words.push(kind_describe(f.kind))
+    o.str("describe", words.join(", "))
+    o.done()
+
+# ---- Tests ----------------------------------------------------------------------
+
+fn hat() SoundLayer
+    SoundLayer(
+        id: "A",
+        kind: "hihat",
+        rhythm: "8ths",
+        bars: 4,
+        bpm: 90.0,
+        swing: 0.0,
+        at: 12.0,
+        pitch: 8000.0,
+        length: 0.06,
+        drop: 2.0,
+        punch: 0.5,
+        drive: 0.0,
+        gain: -6.0,
+        describe: "crisp trap hi-hats playing 8ths",
+    )
+
+@test fn sound_layer_round_trips_and_specs()
+    mut s := hat()
+    s.fade_out = 1.5
+    back := sound_from_json(parse_json(s.to_json().to_text())?)
+    assert_eq(back, s)
+    spec := s.engine_spec()
+    assert_eq(spec.num("fade_out"), 1.5)
+    assert_eq(spec.get("span"), none)
+    assert_eq(spec.int("bars"), 4)
+
+@test fn swift_layer_file_reads()
+    text := r"""{"words":[{"i":3,"start":1.5,"end":2,"group":3}],"sounds":[],"vocalFX":[{"id":"B1","kind":"echo","start":4,"end":8,"amount":-8,"size":0.5,"note":"dotted-8th","feedback":0.45,"wash":0.7,"interval":"third-up","bpm":120,"enabled":true},{"id":"X","kind":"laser","start":0,"end":1}]}"""
+    st := stack_from_json(parse_json(text)?)
+    assert_eq(st.words.len(), 1)
+    assert_eq(st.words[0].group, 3)
+    assert(st.words_enabled)
+    assert_eq(st.vocal_fx.len(), 1)
+    fx := st.vocal_fx[0]
+    assert_eq(fx.kind, FxKind.Echo)
+    assert_eq(fx.wash, 0.7)
+    spec := fx.engine_spec()
+    assert_eq(spec.str("kind"), "echo")
+    assert_eq(spec.str("note"), "dotted-8th")
+    assert_eq(spec.num("wash"), 0.7)
+    assert_eq(spec.get("delay_ms"), none)
+
+@test fn fx_round_trip()
+    mut f := new_fx(FxKind.Pan, 1.0, 3.0)
+    f.auto_pan = true
+    f.note = "half"
+    f.ranges = [[1.0, 2.0], [5.0, 4.0]]
+    f.target = "every “yeah”"
+    back := fx_from_json(parse_json(f.to_json().to_text())?) else unreachable("kind")
+    assert_eq(back, f)
+    assert_eq(f.spans(), [(1.0, 2.0), (5.0, 5.0)])
+    spec := f.engine_spec()
+    assert_eq(spec.str("kind"), "pan")
+    assert_eq(spec.num("position"), -0.6)
+    assert_eq(spec.str("note"), "half")
+    assert_eq(spec.bool("auto"), true)
+
+@test fn engine_names_and_song_kinds()
+    assert_eq(kind_engine_name(FxKind.BeatMute), "beat_mute")
+    assert_eq(kind_engine_name(FxKind.Reverb), "reverb")
+    assert(kind_is_song(FxKind.Volume))
+    assert(not kind_is_song(FxKind.Pan))
+    assert_eq(VOCAL_KINDS.len() + SONG_KINDS.len(), ALL_KINDS.len())
+
+@test fn stem_matching()
+    mut f := new_fx(FxKind.AiBackup, 10.0, 14.0)
+    assert(not stem_matches(f))
+    f.stem_start = 10.02
+    f.stem_end = 14.0
+    assert(stem_matches(f))
+    f.end = 15.0
+    assert(not stem_matches(f))
+    f.ranges = [[1.0, 2.0]]
+    f.stem_ranges = [[1.0, 2.0]]
+    assert(stem_matches(f))
+    spec := f.engine_spec()
+    assert_eq(spec.str("kind"), "stem")
+    assert_eq(spec.num("offset"), 0.0)
+
+@test fn word_layers_group_and_sort()
+    st := LayerStack(
+        words: [
+            WordChange(i: 7, start: 1.0, end: 2.0, group: 5),
+            WordChange(i: 5, start: 0.0, end: 1.0, group: 5),
+            WordChange(i: 9, start: 3.0, end: 4.0),
+        ],
+        hidden_words: [WordChange(i: 2, start: 0.0, end: 0.5)],
+    )
+    ls := st.word_layers()
+    assert_eq([l.group for l in ls], [2, 5, 9])
+    assert_eq([c.i for c in ls[1].changes], [5, 7])
+    assert(not ls[0].visible)
+    assert(st.has_active_changes())
+
+@test fn engine_spec_has_only_enabled_layers()
+    mut off := hat()
+    off.enabled = false
+    mut st := LayerStack(sounds: [hat(), off], vocal_fx: [
+        new_fx(FxKind.Reverb, 0.0, 4.0),
+        new_fx(FxKind.BeatMute, 4.0, 5.0),
+        new_fx(FxKind.AiBackup, 0.0, 4.0),
+    ])
+    spec := st.engine_spec("/s/Renders/Take 1.wav", none, "/s/Renders/Take 1.plan.json")
+    assert_eq((spec.arr("sounds") else []).len(), 1)
+    assert_eq((spec.arr("vocal_fx") else []).len(), 1)
+    assert_eq((spec.arr("song_fx") else []).len(), 1)
+    assert_eq(spec.str("stems_dir"), "/s/Renders/.stems")
+    assert_eq(
+        spec.str("describe"),
+        "crisp trap hi-hats playing 8ths, vocal reverb, , backing vocal harmonies",
+    )
+    assert_eq(file_for("/s/Renders/Take 1.wav"), "/s/Renders/Take 1.layers.json")
+    st.words_enabled = false
+    assert(st.has_active_changes())
+
+@needs(fs) @test fn save_and_load()
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    st := LayerStack(sounds: [hat()])
+    st.save(take)?
+    assert_eq(load(take), st)
+    LayerStack().save(take)?
+    assert(not fs.exists(file_for(take)))
+    assert_eq(load(take), LayerStack())

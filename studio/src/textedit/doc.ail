@@ -1,0 +1,469 @@
+# The text model of the lyric editor: lines of graphemes, a caret and a
+# selection, the editing commands of a macOS text view, and undo. Ported from
+# the Swift app's LyricTextView.swift (NSTextView, claude/project-thread-iqdd3z
+# at 8461078, 2026-12-19); NSTextView's own behaviour is the reference where
+# the Swift code leans on AppKit.
+#
+# A position is a line and a grapheme within it, so an emoji or an accented
+# letter is one caret step, as in AppKit.
+use std.unicode
+
+## A place between two graphemes: line `line`, before grapheme `col`.
+pub struct Pos
+    pub line int
+    pub col int
+
+impl Ord for Pos
+
+## One undo step: the whole text and the selection before (or after) a change.
+struct Snapshot
+    text str
+    caret Pos
+    anchor Pos
+
+## The editing kinds that group into one undo step while repeated (typing a
+## word, deleting with Backspace), as NSTextView coalesces them.
+enum Group
+    Nothing
+    Typing
+    Deleting
+
+UNDO_LIMIT := 200
+
+pub struct Doc
+    ## Each line's graphemes; there is always at least one line.
+    pub lines List[List[str]]
+    pub caret Pos
+    ## The other end of the selection; equal to `caret` when nothing is selected.
+    pub anchor Pos
+    ## Counts every change to the text, so a view can tell it changed.
+    pub version int = 0
+    undos List[Snapshot] = []
+    redos List[Snapshot] = []
+    group Group = Group.Nothing
+
+## A document holding `text`, caret at the start.
+pub fn from_text(text str) Doc
+    start := Pos(line: 0, col: 0)
+    Doc(lines: split_lines(text), caret: start, anchor: start)
+
+fn split_lines(text str) List[List[str]]
+    t := text.replace("\r\n", "\n").replace("\r", "\n")
+    [unicode.graphemes(l) for l in t.split("\n")]
+
+fn line_text(gs List[str]) str
+    gs.join("")
+
+## The whole text, lines joined by `\n`.
+pub fn Doc.text(self) str
+    [line_text(l) for l in self.lines].join("\n")
+
+## Line `i` as text.
+pub fn Doc.line(self, i int) str
+    line_text(self.lines[i])
+
+pub fn Doc.line_count(self) int
+    self.lines.len()
+
+## The start and end of the selection, in order.
+pub fn Doc.range(self)(Pos, Pos)
+    if self.caret < self.anchor then (self.caret, self.anchor) else (self.anchor, self.caret)
+
+pub fn Doc.has_selection(self) bool
+    self.caret != self.anchor
+
+pub fn Doc.end(self) Pos
+    last := self.lines.len() - 1
+    Pos(line: last, col: self.lines[last].len())
+
+## `p` moved into the text.
+pub fn Doc.clamp(self, p Pos) Pos
+    line := p.line.max(0).min(self.lines.len() - 1)
+    Pos(line: line, col: p.col.max(0).min(self.lines[line].len()))
+
+## The text between `a` and `b` (`a` first).
+pub fn Doc.slice(self, a Pos, b Pos) str
+    if a.line == b.line
+        return self.lines[a.line][a.col..b.col].join("")
+    mut parts := [self.lines[a.line][a.col..].join("")]
+    for i in a.line + 1..b.line
+        parts.push(self.line(i))
+    parts.push(self.lines[b.line][..b.col].join(""))
+    parts.join("\n")
+
+pub fn Doc.selected_text(self) str
+    a, b := self.range()
+    self.slice(a, b)
+
+# ---- Offsets: a position as a count of graphemes from the start, `\n` counting one ----
+
+pub fn Doc.offset(self, p Pos) int
+    mut n := 0
+    for i in 0..p.line
+        n += self.lines[i].len() + 1
+    n + p.col
+
+pub fn Doc.pos_at(self, offset int) Pos
+    mut left := offset.max(0)
+    for i in 0..self.lines.len()
+        if left <= self.lines[i].len()
+            return Pos(line: i, col: left)
+        left -= self.lines[i].len() + 1
+    self.end()
+
+# ---- Changing the text ----
+
+## Puts `text` in place of `a`..`b` and gives the position after it. The
+## primitive every edit goes through; it records nothing for undo.
+fn Doc.splice(mut self, a Pos, b Pos, text str) Pos
+    head := self.lines[a.line][..a.col]
+    tail := self.lines[b.line][b.col..]
+    mut new := split_lines(text)
+    last := new.len() - 1
+    end := Pos(line: a.line + last, col: (if last == 0 then a.col else 0) + new[last].len())
+    mut first := head
+    first.extend(new[0])
+    new[0] = first
+    new[last].extend(tail)
+    mut lines := self.lines[..a.line]
+    lines.extend(new)
+    lines.extend(self.lines[b.line + 1..])
+    self.lines = lines
+    self.version += 1
+    end
+
+fn Doc.snapshot(self) Snapshot
+    Snapshot(text: self.text(), caret: self.caret, anchor: self.anchor)
+
+## Opens an undo step for an edit of kind `g`, unless it continues the last one.
+fn Doc.begin(mut self, g Group)
+    if g != Group.Nothing and g == self.group
+        return
+    self.undos.push(self.snapshot())
+    if self.undos.len() > UNDO_LIMIT
+        self.undos.remove_at(0)
+    self.redos.clear()
+    self.group = g
+
+## Ends any typing group: the next edit starts a new undo step (a caret move,
+## a click, a paste).
+pub fn Doc.break_group(mut self)
+    self.group = Group.Nothing
+
+## Replaces the selection with `text` (typing, a paste, Return).
+pub fn Doc.insert(mut self, text str)
+    # A typed word ends its undo step at the space after it, as in TextEdit.
+    one := unicode.graphemes(text).len() == 1 and text != "\n"
+    if one and not self.has_selection()
+        self.begin(Group.Typing)
+    else
+        self.begin(Group.Nothing)
+    a, b := self.range()
+    end := self.splice(a, b, text)
+    self.caret = end
+    self.anchor = end
+    if not one or text == " " or text == "\t"
+        self.group = Group.Nothing
+
+## Deletes the selection, or from the caret to `to` when nothing is selected.
+fn Doc.delete_to(mut self, to Pos)
+    if self.has_selection()
+        self.begin(Group.Nothing)
+        a, b := self.range()
+        self.caret = self.splice(a, b, "")
+        self.anchor = self.caret
+        self.group = Group.Nothing
+        return
+    t := self.clamp(to)
+    if t == self.caret
+        return
+    self.begin(Group.Deleting)
+    a, b := if t < self.caret then (t, self.caret) else (self.caret, t)
+    self.caret = self.splice(a, b, "")
+    self.anchor = self.caret
+
+## Backspace: one grapheme, a word (Option) or to the line's start (Command).
+pub fn Doc.backspace(mut self, word bool, line bool)
+    to := if line then Pos(
+        line: self.caret.line,
+        col: 0,
+    ) elif word then self.word_left(self.caret) else self.left(self.caret)
+    # Command-Backspace at a line's start joins it to the line above, as AppKit does.
+    target := if line and self.caret.col == 0 then self.left(self.caret) else to
+    self.delete_to(target)
+
+## Forward Delete: one grapheme, a word (Option) or to the line's end (Control-K).
+pub fn Doc.delete_forward(mut self, word bool, line bool)
+    to := if line then Pos(
+        line: self.caret.line,
+        col: self.lines[self.caret.line].len(),
+    ) elif word then self.word_right(self.caret) else self.right(self.caret)
+    target := if line and to == self.caret then self.right(self.caret) else to
+    self.delete_to(target)
+
+## Replaces the whole text with `text` as one undoable edit that changes only
+## the part that differs, so the caret stays put (LyricTextView.minimalEdit).
+pub fn Doc.set_text(mut self, text str)
+    old := unicode.graphemes(self.text())
+    new := unicode.graphemes(text.replace("\r\n", "\n"))
+    prefix, suffix := common_ends(old, new)
+    if prefix == old.len() and prefix == new.len()
+        return
+    caret := self.offset(self.caret)
+    anchor := self.offset(self.anchor)
+    self.begin(Group.Nothing)
+    a := self.pos_at(prefix)
+    b := self.pos_at(old.len() - suffix)
+    self.splice(a, b, new[prefix..new.len() - suffix].join(""))
+    delta := new.len() - old.len()
+    self.caret = self.pos_at(follow(caret, prefix, old.len() - suffix, delta))
+    self.anchor = self.pos_at(follow(anchor, prefix, old.len() - suffix, delta))
+    self.group = Group.Nothing
+
+## The common prefix and suffix lengths of two grapheme lists, not overlapping.
+pub fn common_ends(a List[str], b List[str])(int, int)
+    most := a.len().min(b.len())
+    mut prefix := 0
+    while prefix < most and a[prefix] == b[prefix]
+        prefix += 1
+    mut suffix := 0
+    while suffix < most - prefix and a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+        suffix += 1
+    (prefix, suffix)
+
+# Where an offset ends up after `lo..hi` was replaced and the text grew by `delta`.
+fn follow(at int, lo int, hi int, delta int) int
+    if at <= lo
+        return at
+    if at >= hi
+        return at + delta
+    (hi + delta).max(lo)
+
+# ---- Undo ----
+
+pub fn Doc.can_undo(self) bool
+    not self.undos.is_empty()
+
+pub fn Doc.can_redo(self) bool
+    not self.redos.is_empty()
+
+pub fn Doc.undo(mut self)
+    s := self.undos.pop() else return
+    self.redos.push(self.snapshot())
+    self.restore(s)
+
+pub fn Doc.redo(mut self)
+    s := self.redos.pop() else return
+    self.undos.push(self.snapshot())
+    self.restore(s)
+
+fn Doc.restore(mut self, s Snapshot)
+    self.lines = split_lines(s.text)
+    self.caret = self.clamp(s.caret)
+    self.anchor = self.clamp(s.anchor)
+    self.version += 1
+    self.group = Group.Nothing
+
+# ---- Moving ----
+
+## Puts the caret at `p`; with `extend` the selection's other end stays.
+pub fn Doc.move_to(mut self, p Pos, extend bool)
+    self.caret = self.clamp(p)
+    if not extend
+        self.anchor = self.caret
+    self.group = Group.Nothing
+
+pub fn Doc.select(mut self, a Pos, b Pos)
+    self.anchor = self.clamp(a)
+    self.caret = self.clamp(b)
+    self.group = Group.Nothing
+
+pub fn Doc.select_all(mut self)
+    self.select(Pos(line: 0, col: 0), self.end())
+
+## One grapheme left of `p`, across line ends.
+pub fn Doc.left(self, p Pos) Pos
+    if p.col > 0
+        return Pos(line: p.line, col: p.col - 1)
+    if p.line > 0
+        return Pos(line: p.line - 1, col: self.lines[p.line - 1].len())
+    p
+
+pub fn Doc.right(self, p Pos) Pos
+    if p.col < self.lines[p.line].len()
+        return Pos(line: p.line, col: p.col + 1)
+    if p.line + 1 < self.lines.len()
+        return Pos(line: p.line + 1, col: 0)
+    p
+
+## A letter, digit or apostrophe: what Option-arrow treats as part of a word.
+pub fn is_word(g str) bool
+    c := g.char_at(0) else return false
+    c.is_alpha()
+        or c.is_digit()
+        or c == '\''
+        or c == '\u{2019}'
+        or unicode.is_letter(c)
+        or unicode.is_number(c)
+
+## The start of the word left of `p` (Option-Left), across line ends.
+pub fn Doc.word_left(self, p Pos) Pos
+    mut q := p
+    if q.col == 0
+        return self.left(q)
+    gs := self.lines[q.line]
+    mut c := q.col
+    while c > 0 and not is_word(gs[c - 1])
+        c -= 1
+    while c > 0 and is_word(gs[c - 1])
+        c -= 1
+    Pos(line: q.line, col: c)
+
+## The end of the word right of `p` (Option-Right), across line ends.
+pub fn Doc.word_right(self, p Pos) Pos
+    gs := self.lines[p.line]
+    if p.col == gs.len()
+        return self.right(p)
+    mut c := p.col
+    while c < gs.len() and not is_word(gs[c])
+        c += 1
+    while c < gs.len() and is_word(gs[c])
+        c += 1
+    Pos(line: p.line, col: c)
+
+## The word, or run of spaces or punctuation, around `p` (a double click).
+pub fn Doc.word_at(self, p Pos)(Pos, Pos)
+    gs := self.lines[p.line]
+    if gs.is_empty()
+        return (p, p)
+    # A click past a word's end picks the word it ends, as AppKit does.
+    at := if p.col == gs.len() then p.col - 1 else p.col
+    kind := word_kind(gs[at])
+    mut a := at
+    while a > 0 and word_kind(gs[a - 1]) == kind
+        a -= 1
+    mut b := at + 1
+    while b < gs.len() and word_kind(gs[b]) == kind
+        b += 1
+    (Pos(line: p.line, col: a), Pos(line: p.line, col: b))
+
+fn word_kind(g str) int
+    if is_word(g)
+        return 0
+    if g.trim() == ""
+        return 1
+    2
+
+## Line `i` with its line break (a triple click).
+pub fn Doc.line_range(self, i int)(Pos, Pos)
+    end := if i + 1 < self.lines.len() then Pos(line: i + 1, col: 0) else Pos(
+        line: i,
+        col: self.lines[i].len(),
+    )
+    (Pos(line: i, col: 0), end)
+
+# ---- Tests ----
+
+@test fn text_round_trips()
+    for t in ["", "a", "one\ntwo", "\n\n", "go 😀 now\n[Chorus]\n"]
+        assert_eq(from_text(t).text(), t)
+    assert_eq(from_text("a\r\nb").text(), "a\nb")
+
+@test fn typing_and_backspace()
+    mut d := from_text("")
+    for g in ["h", "i", " ", "y", "o"]
+        d.insert(g)
+    assert_eq(d.text(), "hi yo")
+    d.backspace(false, false)
+    assert_eq(d.text(), "hi y")
+    d.backspace(true, false)
+    assert_eq(d.text(), "hi ")
+    d.insert("\n")
+    d.insert("x")
+    assert_eq(d.text(), "hi \nx")
+    assert_eq(d.caret, Pos(line: 1, col: 1))
+    d.move_to(Pos(line: 1, col: 0), false)
+    d.backspace(false, false)
+    assert_eq(d.text(), "hi x")
+    assert_eq(d.caret, Pos(line: 0, col: 3))
+
+@test fn emoji_is_one_step()
+    mut d := from_text("a👍🏽b")
+    d.move_to(Pos(line: 0, col: 2), false)
+    d.backspace(false, false)
+    assert_eq(d.text(), "ab")
+
+@test fn selection_replace_and_slice()
+    mut d := from_text("one\ntwo\nthree")
+    d.select(Pos(line: 0, col: 1), Pos(line: 2, col: 2))
+    assert_eq(d.selected_text(), "ne\ntwo\nth")
+    d.insert("X")
+    assert_eq(d.text(), "oXree")
+    d.select_all()
+    d.insert("a\nb")
+    assert_eq(d.text(), "a\nb")
+    assert_eq(d.caret, Pos(line: 1, col: 1))
+
+@test fn undo_groups_words()
+    mut d := from_text("")
+    for g in ["w", "e", " ", "g", "o"]
+        d.insert(g)
+    d.undo()
+    assert_eq(d.text(), "we ")
+    d.undo()
+    assert_eq(d.text(), "")
+    d.redo()
+    assert_eq(d.text(), "we ")
+    d.redo()
+    assert_eq(d.text(), "we go")
+    assert(not d.can_redo())
+
+@test fn moving_breaks_the_typing_group()
+    mut d := from_text("")
+    d.insert("a")
+    d.move_to(Pos(line: 0, col: 0), false)
+    d.insert("b")
+    assert_eq(d.text(), "ba")
+    d.undo()
+    assert_eq(d.text(), "a")
+
+@test fn word_moves()
+    d := from_text("hold up, don't stop")
+    p := Pos(line: 0, col: 19)
+    assert_eq(d.word_left(p), Pos(line: 0, col: 15))
+    assert_eq(d.word_left(Pos(line: 0, col: 15)), Pos(line: 0, col: 9))
+    assert_eq(d.word_right(Pos(line: 0, col: 4)), Pos(line: 0, col: 7))
+    a, b := d.word_at(Pos(line: 0, col: 10))
+    assert_eq(d.slice(a, b), "don't")
+
+@test fn set_text_keeps_the_caret()
+    mut d := from_text("one\ntwo\nthree")
+    d.move_to(Pos(line: 2, col: 3), false)
+    d.set_text("one\ntwo\nTWO AND A HALF\nthree")
+    assert_eq(d.caret, Pos(line: 3, col: 3))
+    d.undo()
+    assert_eq(d.text(), "one\ntwo\nthree")
+
+@test fn common_ends_round_trip()
+    cases := [
+        ("", "abc"),
+        ("abc", ""),
+        ("abc", "abc"),
+        ("a\nb\nc", "a\nX\nb\nc"),
+        ("hello", "help"),
+        ("aa", "aaa"),
+        ("go 😀 now", "go 😁 now"),
+        ("[x2]", "line\nline"),
+    ]
+    for a, b in cases
+        ga := unicode.graphemes(a)
+        gb := unicode.graphemes(b)
+        p, s := common_ends(ga, gb)
+        out := "{ga[..p].join("")}{gb[p..gb.len() - s].join("")}{ga[ga.len() - s..].join("")}"
+        assert_eq(out, b)
+    p, s := common_ends(
+        unicode.graphemes("one\ntwo\nthree"),
+        unicode.graphemes("one\ntwo\nTWO AND A HALF\nthree"),
+    )
+    assert_eq(p, 8)
+    assert_eq(p + s, 13)

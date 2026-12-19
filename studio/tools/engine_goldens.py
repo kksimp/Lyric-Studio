@@ -2,7 +2,7 @@
 """Goldens for the AIL port of the engine's song scripts (lane 15).
 
 Runs the Python engine (lyric2req, polish, suggest, chat, common, render, compose) on the
-songs in src/engine/testdata/songs/ and writes what it gives to src/engine/testdata/golden/.
+songs in src/glue/testdata/songs/ and writes what it gives to src/glue/testdata/golden/.
 The AIL tests compare their own output with these files, so the port gives the same bytes.
 The model is never run: where the engine would ask the local AI, the prompt it would send is
 recorded and a fixed answer is fed back.
@@ -12,7 +12,7 @@ usage: python3 tools/engine_goldens.py ENGINE_DIR      (./run.sh goldens does it
 import contextlib, io, json, os, shutil, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, "..", "src", "engine", "testdata")
+DATA = os.path.join(HERE, "..", "src", "glue", "testdata")
 engine = os.path.abspath(sys.argv[1])
 sys.path.insert(0, engine)
 
