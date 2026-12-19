@@ -4,6 +4,7 @@
 # at claude/project-thread-iqdd3z 8461078 (2026-12-19). The sheet's logic is export.ail; the
 # engine runs (lane 12) go out as `Action`s and come back through `finished`.
 use std.app
+use std.image
 use theme
 use engine
 use forms
@@ -33,8 +34,6 @@ pub enum Action
     Ask(kind str, args List[str])
     ## Write `meta` as JSON to `file` (the Amuse run reads it).
     WriteMeta(file str, meta Json)
-    ## Turn a PNG into the JPEG Amuse wants, at `dest` (std has no JPEG writer yet).
-    ConvertCover(src str, dest str)
 
 ## The sheet on screen: export.Sheet plus what only the window has.
 pub struct View
@@ -789,6 +788,7 @@ fn View.press(mut self, id str)
                     prompt: "Pick the cover picture (square, at least 3000×3000 for Amuse).",
                     folders: false,
                     start: "",
+                    types: ["jpg", "jpeg", "png"],
                 )
         "release" => self.make_release()
         "tiktok" => self.make_tiktoks()
@@ -833,15 +833,30 @@ fn View.set_cover(mut self, src str)
         return
     staged := path.join(self.sheet.out(), ".cover-{time.mono_ns()}.jpg")
     if ext == "png"
-        self.emit(Action.ConvertCover(src: src, dest: staged))
-        return
-    fs.copy(src, staged) else err
-        self.sheet.show("Couldn't use that picture: {err}", true)
-        return
+        # Amuse wants a JPEG: a PNG is converted, not renamed (quality 95, as the Swift app)
+        jpg := png_to_jpeg(src) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
+        fs.write_bytes(staged, jpg) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
+    else
+        fs.copy(src, staged) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
     self.cover_ready(staged, path.base(src))
 
-## A staged JPEG becomes the cover (after `ConvertCover` too: the host calls this).
-pub fn View.cover_ready(mut self, staged str, from str)
+# A PNG file as JPEG bytes; the error says why it couldn't be read.
+fn png_to_jpeg(src str) bytes ! str
+    data := fs.read_bytes(src) else err
+        return "{err}"
+    img := png.decode(data) else err
+        return "{err.why}"
+    jpeg.encode(img, quality: 95) else err
+        return "{err.why}"
+
+## A staged JPEG becomes the cover.
+fn View.cover_ready(mut self, staged str, from str)
     self.sheet.archive_cover()
     s := self.sheet
     if fs.exists(s.plain_cover())
@@ -1065,3 +1080,17 @@ impl app.App for View
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: 640, h: 720)
+
+@needs(fs) @test fn a_png_cover_becomes_a_jpeg()
+    img := image.solid(40, 30, 0x336699FF) else unreachable("no image")
+    src := path.join(fs.temp_dir(), "cover-test-{time.mono_ns()}.png")
+    fs.write_bytes(src, png.encode(img) else unreachable("no png")) else
+        unreachable("no write")
+    jpg := png_to_jpeg(src) else unreachable("not converted")
+    fs.remove(src) else
+        unreachable("no remove")
+    back := jpeg.decode(jpg) else unreachable("not a jpeg")
+    assert_eq(back.width, 40)
+    assert_eq(back.height, 30)
+    missing := png_to_jpeg(src) else bytes.from_list(List[u8]())
+    assert_eq(missing.len(), 0)
