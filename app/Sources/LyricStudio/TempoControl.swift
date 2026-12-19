@@ -108,12 +108,15 @@ enum DoubleTime {
         return Plan(verses: [], why: "no verse is wordy enough yet (write about 13 to 16 syllables a line for a double-time verse)")
     }
 
-    /// "Verse 2 goes double time, the chorus slows to half-time." for under the switch.
+    /// The line under the switch: what the AI picks from the lyrics as they are now (it picks again on every edit
+    /// and at render time), so it never reads like a fixed setting.
     static func summary(_ p: Plan) -> String {
-        guard !p.verses.isEmpty else { return "Nothing changes: \(p.why)." }
-        let who = p.verses.count == 1 ? p.verses[0]
-            : p.verses.dropLast().joined(separator: ", ") + " and " + p.verses.last!
-        return "\(who) \(p.verses.count == 1 ? "goes" : "go") double time, the chorus slows to half-time."
+        guard !p.verses.isEmpty else { return "With your lyrics right now, the AI won't use double time: \(p.why)." }
+        let one = p.verses.count == 1
+        let who = one ? p.verses[0] : p.verses.dropLast().joined(separator: ", ") + " and " + p.verses.last!
+        let reason = one && p.why == "the wordiest verse" ? "it's your wordiest verse" : (one ? "it's written wordy" : "they're written wordy")
+        return "With your lyrics right now, the AI picks \(who) for double time (\(reason)) and slows the chorus "
+            + "to half-time. It picks again whenever you change the lyrics."
     }
 }
 

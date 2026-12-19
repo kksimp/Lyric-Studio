@@ -52,7 +52,8 @@ final class TempoControlTests: XCTestCase {
     func testDoubleTimePicksOnlyTheWordyVerse() {
         let p = DoubleTime.plan(lyrics: lyrics, bpm: 100)
         XCTAssertEqual(p.verses, ["Verse 2"])
-        XCTAssertEqual(DoubleTime.summary(p), "Verse 2 goes double time, the chorus slows to half-time.")
+        XCTAssertEqual(DoubleTime.summary(p), "With your lyrics right now, the AI picks Verse 2 for double time "
+                       + "(it's written wordy) and slows the chorus to half-time. It picks again whenever you change the lyrics.")
     }
 
     func testDoubleTimeStaysOffWhenItWouldNotFit() {
@@ -65,7 +66,7 @@ final class TempoControlTests: XCTestCase {
         XCTAssertEqual(DoubleTime.plan(lyrics: plain, bpm: 90).verses, [])
         XCTAssertEqual(DoubleTime.plan(lyrics: lyrics.replacingOccurrences(of: "[Verse 2]", with: "[Verse 2 - whispered]"),
                                        bpm: 100).verses, [])
-        XCTAssertTrue(DoubleTime.summary(DoubleTime.plan(lyrics: "no tags here", bpm: nil)).hasPrefix("Nothing changes"))
+        XCTAssertTrue(DoubleTime.summary(DoubleTime.plan(lyrics: "no tags here", bpm: nil)).hasPrefix("With your lyrics right now, the AI won't use double time"))
     }
 
     func testSectionKinds() {
