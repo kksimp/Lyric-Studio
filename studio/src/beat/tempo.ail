@@ -76,18 +76,49 @@ pub fn from_slider(x float) int
 
 DOUBLE_ON := ["on", "yes", "true", "1", "auto"]
 
-## The Double time switch: wordy verses rap twice as fast over the same beat
-## and the chorus slows to half-time. The engine decides per song at render
-## time from the lyrics (`lyric2req.plan_double_time`).
-pub fn double_time(s song.Song) bool
-    v := song.header_value(s, "double_time") else return false
+## The two Double time switches (TempoControl.swift at 3d35617), each a
+## header of the .lyric file the engine reads:
+## - bass (`#double_time_beat:`): the drums and 808s run at double speed under
+##   vocals at a normal pace;
+## - lyrics (`#double_time:`): wordy verses rap twice as fast and the chorus
+##   slows to half-time; the AI picks the verses from the lyrics at render
+##   time (`lyric2req.plan_double_time`).
+pub struct DoubleSwitch
+    pub title str
+    pub key str
+    pub line str
+    pub help str
+
+pub DOUBLE_SWITCHES := [
+    DoubleSwitch(
+        title: "Double time bass",
+        key: "double_time_beat",
+        line: "Drums and 808s at double speed, vocals at a normal pace.",
+        help: "Fast rolling hi-hats and rapid 808 hits under a normal-pace vocal. Same tempo; the words don't change.",
+    ),
+    DoubleSwitch(
+        title: "Double time lyrics",
+        key: "double_time",
+        line: "Enables double time based on your lyrics: the AI speeds up wordy verses and slows the chorus.",
+        help: "Fast double-time rap on your wordiest verses, slower half-time chorus. Same beat, same tempo: the AI only speeds up verses written with lots of syllables per line.",
+    ),
+]
+
+## Whether a Double time switch (`key`, a DOUBLE_SWITCHES key) is on.
+pub fn switch_on(s song.Song, key str) bool
+    v := song.header_value(s, key) else return false
     DOUBLE_ON.contains(v.to_lower())
 
-pub fn set_double_time(mut s song.Song, on bool)
-    song.set_header(mut s, "double_time", if on then "on" else none)
+pub fn set_switch(mut s song.Song, key str, on bool)
+    song.set_header(mut s, key, if on then "on" else none)
 
-pub DOUBLE_TIME_LINE := "Enables double time based on your lyrics: the AI speeds up wordy verses and slows the chorus."
-pub DOUBLE_TIME_HELP := "Fast double-time rap on your wordiest verses, slower half-time chorus. Same beat, same tempo: the AI only speeds up verses written with lots of syllables per line."
+## Double time lyrics.
+pub fn double_time(s song.Song) bool
+    switch_on(s, "double_time")
+
+## Double time bass.
+pub fn double_time_beat(s song.Song) bool
+    switch_on(s, "double_time_beat")
 
 ## The control's own state: what is typed and the recent taps.
 pub struct Tempo
@@ -158,16 +189,22 @@ pub fn Tempo.auto(mut self, mut s song.Song)
     assert_eq(slider_value(0, "107-125"), 116.0)
     assert_eq(slider_value(0, none), 100.0)
 
-@test fn double_time_switch_writes_the_header()
+@test fn double_time_switches_write_their_own_headers()
     mut s := song.new_song()
     assert(not double_time(s))
-    set_double_time(mut s, true)
+    assert(not double_time_beat(s))
+    set_switch(mut s, "double_time_beat", true)
+    assert(song.text(s).contains("#double_time_beat: on\n"))
+    assert(double_time_beat(song.parse(song.text(s))))
+    assert(not double_time(s))
+    set_switch(mut s, "double_time", true)
+    assert(double_time(s))
+    set_switch(mut s, "double_time_beat", false)
+    assert(not song.text(s).contains("double_time_beat"))
     assert(song.text(s).contains("#double_time: on\n"))
-    assert(double_time(song.parse(song.text(s))))
-    set_double_time(mut s, false)
-    assert(not song.text(s).contains("double_time"))
     song.set_header(mut s, "double_time", "Auto")
     assert(double_time(s))
+    assert_eq([d.title for d in DOUBLE_SWITCHES], ["Double time bass", "Double time lyrics"])
 
 @test fn tempo_control_types_steps_taps_and_goes_auto()
     mut s := song.new_song()
