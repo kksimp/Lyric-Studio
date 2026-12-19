@@ -1,0 +1,278 @@
+# The lines the voice copier asks for, which part of the script each is in,
+# and how a take of one is graded. Ported from the Swift app's VoiceView.swift
+# (prompts, section, kind, isNormalVoice, gradeTake, TakeGrade)
+# (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+use song
+
+## What a line asks for, so a take of it can be graded.
+pub enum Kind
+    Plain
+    Hold(zone Zone)
+    Slide
+    Sing
+
+## The script for one sitting: the fixed lines plus the song's own lyrics when
+## the screen was opened from a song.
+pub struct Script
+    ## The song's lyric lines (no section tags), empty with no song.
+    pub lyrics List[str] = []
+
+## The script for `s`, or the fixed one with no song.
+pub fn script_for(s song.Song?) Script
+    if x := s
+        return Script(lyrics: [l for l in song.lyric_lines(x) if l.trim() != ""])
+    Script()
+
+fn Script.lyric_prompts(self) List[str]
+    [ "Say it in rhythm, like you'd rap it:\n{l}" for l in self.lyrics.take(40) ]
+
+## Optional, but a sung sample beats a spoken one. Pitch doesn't matter: the
+## copier keeps the AI's melody and only learns how the voice holds notes.
+fn Script.sing_prompts(self) List[str]
+    src := if self.lyrics.is_empty() then SING_FALLBACK else self.lyrics.take(12)
+    [ "Sing it, any tune, off-key is totally fine (the AI keeps its own melody):\n{l}" for l in src ]
+
+## Every line, in order.
+pub fn Script.prompts(self) List[str]
+    mut p := List[str]()
+    p.extend(OPENING)
+    p.extend(self.lyric_prompts())
+    p.extend(SENTENCES)
+    p.extend(ENERGY)
+    p.extend(HELD)
+    p.extend(RAP)
+    p.extend(ENERGY_LEVELS)
+    p.extend(MORE_SENTENCES)
+    p.extend(self.sing_prompts())
+    p.push(FREE)
+    p
+
+## Line `i`, clamped to the last.
+pub fn Script.line(self, i int) str
+    p := self.prompts()
+    p[i.min(p.len() - 1).max(0)]
+
+## The parts of the script with how many lines each has, in order.
+fn Script.parts(self) List[(str, int)]
+    [
+        ("Warm up", OPENING.len()),
+        ("Your lyrics", self.lyric_prompts().len()),
+        ("Clear sentences (every sound in English)", SENTENCES.len()),
+        ("Big energy", ENERGY.len()),
+        ("Held notes (not singing, just stretching sounds)", HELD.len()),
+        ("Rap delivery and ad-libs", RAP.len()),
+        ("Energy levels: same words calm, normal, hyped", ENERGY_LEVELS.len()),
+        ("More clear sentences (every sound again, in new words)", MORE_SENTENCES.len()),
+        ("Optional: sing along (helps the most, skip with →)", self.sing_prompts().len()),
+    ]
+
+## Where part `name` starts.
+fn Script.start_of(self, name str) int
+    mut at := 0
+    for part, n in self.parts()
+        if part.starts_with(name)
+            return at
+        at += n
+    at
+
+## Which part of the script line `i` is in (shown above it).
+pub fn Script.section(self, i int) str
+    mut end := 0
+    for part, n in self.parts()
+        end += n
+        if i < end
+            return part
+    "Free talk (keep going as long as you like)"
+
+## Normal speaking-voice lines (the clear sentences): compared with the first
+## clean take of the day, so a drift in mic distance, input volume or room
+## noise shows straight away.
+pub fn Script.is_normal_voice(self, i int) bool
+    a := self.start_of("Clear sentences")
+    b := self.start_of("More clear sentences")
+    (i >= a and i < a + SENTENCES.len()) or (i >= b and i < b + MORE_SENTENCES.len())
+
+## What line `i` asks for.
+pub fn Script.kind(self, i int) Kind
+    text := self.line(i)
+    held := self.start_of("Held notes")
+    sing := self.start_of("Optional: sing along")
+    if text.contains("siren") or text.starts_with("Slide")
+        return Slide
+    if i >= held and i < held + HELD.len()
+        if text.contains("lowest note")
+            return Hold(Low)
+        if text.contains("highest note")
+            return Hold(High)
+        if text.contains("a, e, i, o, u")
+            return Plain
+        return Hold(Any)
+    if i >= sing and i < sing + self.sing_prompts().len()
+        return Sing
+    Plain
+
+## The part of the range line `i` asks for (held notes only).
+pub fn Script.zone(self, i int) Zone
+    match self.kind(i)
+        Hold(z) => z
+        _ => Any
+
+## How a take went: audio problems, and for held notes, slides and singing,
+## whether it did what the line asked.
+pub struct Grade
+    pub audio_ok bool
+    pub problems List[str]
+    pub good str = "Good take."
+    ## The color of the problems: orange for audio, else how far off the note was.
+    pub tone Tone = Tone.Orange
+
+pub enum Tone
+    Orange
+    Yellow
+    Red
+
+pub fn Grade.passed(self) bool
+    self.problems.is_empty()
+
+## Grades a take of line `i`: `check` is its sound, `heard` what the pitch
+## tracker heard, `range` the voice's range if found, `base` today's baseline.
+pub fn Script.grade(self, i int, check ClipCheck, heard List[Heard], range Range?, base Baseline?) Grade
+    mut g := Grade(audio_ok: check.problems().is_empty(), problems: check.problems())
+    if g.audio_ok and self.is_normal_voice(i)
+        if b := base
+            g.problems.extend(consistency(check, b))
+    match self.kind(i)
+        Plain => g.good = "Good take."
+        Hold(z) =>
+            h := hold_in(heard)
+            if h.seconds < 1.5
+                g.problems.push("Hold one steady note longer: you held {h.seconds:.1} s, aim for 2 or more.")
+            elif r := range
+                fit := r.fit(h.note, z)
+                if fit != Green
+                    want := match z
+                        Low => "lower, near {name(r.low)}"
+                        High => "higher, near {name(r.high)}"
+                        Any => "inside {r.text()}"
+                    g.problems.push("You held {name(h.note)}. Aim {want}.")
+                    g.tone = if fit == Yellow then Tone.Yellow else Tone.Red
+            g.good = "Held {name(h.note)} for {h.seconds:.1} s."
+        Slide =>
+            n := steady_in(heard)
+            spread := (n.max() else 0.0) - (n.min() else 0.0)
+            need := if r := range then 5.0.max(r.span() * 0.6) else 7.0
+            if spread < need
+                g.problems.push("Slide wider: that covered {spread.round().to_int()} notes, aim for {need.round().to_int()} (all the way low to all the way high).")
+            g.good = "Nice slide: {spread.round().to_int()} notes."
+        Sing =>
+            mut pitched := 0.0
+            mut inside := 0.0
+            for x in heard
+                if m := x.note
+                    pitched += x.seconds
+                    if r := range
+                        if r.fit(m, Any) == Green
+                            inside += x.seconds
+            if pitched < 1.5
+                g.problems.push("That sounded spoken. Sing it: stretch the words into notes (any tune).")
+            elif range != none and inside / pitched < 0.6
+                g.problems.push("Most of it was outside your range. Try it in a more comfortable key.")
+                g.tone = Tone.Yellow
+            g.good = "Sung: {pitched:.1} s of notes."
+    if not g.audio_ok
+        g.tone = Tone.Orange
+    g
+
+## "3:05 recorded · 12 takes".
+pub fn progress_text(seconds float, takes int) str
+    s := seconds.to_int()
+    "{s / 60}:{s % 60:02} recorded · {takes} takes"
+
+## Under the progress bar: how much more is worth recording.
+pub fn goal_text(seconds float) str
+    if seconds < 60.0
+        return "Goal: 1 minute to try it out, 10 minutes for a good copy, 15–20 minutes for the best one."
+    if seconds < 600.0
+        return "Enough to try it. Keep going to 10 minutes for a good copy."
+    if seconds < 900.0
+        return "Good amount. 15–20 minutes gives training the most to learn from."
+    "Plenty. More than about 30 minutes doesn't help, so move on whenever you like."
+
+fn good_check() ClipCheck
+    ClipCheck(seconds: 3.0, peak: 0.5, clipped: 0, voice_db: -20.0, noise_db: -70.0)
+
+@test fn the_script_has_every_part_in_order()
+    s := Script()
+    p := s.prompts()
+    assert_eq(p.len(), 2 + 30 + 8 + 10 + 12 + 9 + 70 + 4 + 1)
+    assert_eq(s.section(0), "Warm up")
+    assert_eq(s.section(2), "Clear sentences (every sound in English)")
+    assert_eq(s.section(p.len() - 1), "Free talk (keep going as long as you like)")
+    assert(s.is_normal_voice(2))
+    assert(not s.is_normal_voice(32))
+    assert_eq(s.line(10000), FREE)
+
+@test fn lyrics_add_rap_and_sing_lines()
+    x := song.parse("#title: T\n\n[Verse]\nfirst line\n\nsecond line\n")
+    s := script_for(x)
+    assert_eq(s.lyrics, ["first line", "second line"])
+    assert_eq(s.line(2), "Say it in rhythm, like you'd rap it:\nfirst line")
+    assert_eq(s.section(3), "Your lyrics")
+    assert(s.is_normal_voice(4))
+    n := s.prompts().len()
+    assert_eq(s.kind(n - 2), Sing)
+    assert(s.line(n - 2).ends_with("second line"))
+
+@test fn held_lines_ask_for_a_zone()
+    s := Script()
+    held := 2 + 30 + 8
+    assert_eq(s.kind(held), Hold(Any))
+    assert_eq(s.kind(held + 6), Hold(Low))
+    assert_eq(s.kind(held + 7), Hold(High))
+    assert_eq(s.kind(held + 8), Slide)
+    assert_eq(s.kind(held + 9), Plain)
+    assert_eq(s.kind(2 + 30 + 1), Slide)
+    assert_eq(s.zone(held + 6), Low)
+    assert_eq(s.zone(0), Any)
+
+@test fn held_notes_are_graded_against_the_range()
+    s := Script()
+    held := 2 + 30 + 8
+    r := Range(low: 48.0, high: 60.0)
+    short := [Heard(note: 50.0, seconds: 0.5), Heard(note: 50.0, seconds: 0.5)]
+    g := s.grade(held, good_check(), short, r, none)
+    assert(not g.passed())
+    assert(g.problems[0].starts_with("Hold one steady note longer: you held 1.0 s"))
+    long := [Heard(note: 59.0, seconds: 0.5) for _ in 0..6]
+    low := s.grade(held + 6, good_check(), long, r, none)
+    assert_eq(low.problems, ["You held B3. Aim lower, near C3."])
+    assert_eq(low.tone, Tone.Red)
+    ok := s.grade(held, good_check(), long, r, none)
+    assert(ok.passed())
+    assert_eq(ok.good, "Held B3 for 3.0 s.")
+
+@test fn slides_and_singing()
+    s := Script()
+    slide := s.grade(2 + 30 + 1, good_check(), [Heard(note: 50.0 + i.to_float() * 0.5, seconds: 0.1) for i in 0..10], none, none)
+    assert(slide.problems[0].starts_with("Slide wider: that covered 4 notes, aim for 7"))
+    n := s.prompts().len()
+    spoken := s.grade(n - 2, good_check(), [Heard(note: none, seconds: 1.0)], none, none)
+    assert_eq(spoken.problems, ["That sounded spoken. Sing it: stretch the words into notes (any tune)."])
+    sung := s.grade(n - 2, good_check(), [Heard(note: 70.0, seconds: 0.5) for _ in 0..4], Range(low: 48.0, high: 60.0), none)
+    assert_eq(sung.tone, Tone.Yellow)
+    assert_eq(sung.good, "Sung: 2.0 s of notes.")
+
+@test fn bad_audio_is_orange_and_drift_is_flagged()
+    s := Script()
+    loud := ClipCheck(seconds: 3.0, peak: 1.0, clipped: 100, voice_db: -10.0, noise_db: -70.0)
+    g := s.grade(0, loud, [], none, none)
+    assert(not g.audio_ok)
+    assert_eq(g.tone, Tone.Orange)
+    base := Baseline(voice_db: -10.0, noise_db: -70.0, day: "d")
+    drift := s.grade(2, good_check(), [], none, base)
+    assert(drift.problems[0].starts_with("Quieter than your first takes (-10 dB)."))
+
+@test fn progress_and_goal()
+    assert_eq(progress_text(185.4, 12), "3:05 recorded · 12 takes")
+    assert(goal_text(30.0).starts_with("Goal:"))
+    assert(goal_text(1000.0).starts_with("Plenty."))
