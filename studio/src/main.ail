@@ -3,6 +3,7 @@
 ##   studio --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
 ##   studio FILE.lyric                              a song's summary
 ##   studio --gallery [--light]                     the widget kit, for comparing with the Swift app
+##   studio --kit-b [--light] [sheet|alert]         lists, menus, sheets and alerts (widget kit B)
 ##   studio --demo editor [dark]                    the lyric editor and style chips
 ##   studio --beat-demo [empty|takes|job|queue]     the Beat step
 ##   studio demo lyrics NAME [dark]                 the lyric builder (lyrics.DEMOS)
@@ -10,10 +11,12 @@
 ##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
 ##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
 ##   studio fx song|vocal|limit|f0|sung-end|polish ...          vocal and song effects on WAV files
+##   studio engine CMD ...                          the engine's commands, as engine.py CMD ... (lane 15)
 use std.ui
 use std.app
 use song
 use gallery
+use kitb
 use textedit
 use beat
 use lyrics
@@ -28,8 +31,9 @@ use fxcli
 use blend
 use mixing
 use harmony
+use glue.cli
 
-USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | fx ..."
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | fx ..."
 
 fn main() !
     args := env.args()
@@ -41,6 +45,9 @@ fn main() !
             demo := if args.len() > 2 and args[1] == "--demo" then args[2] else ""
             window(demo)
         "--gallery" => gallery.run(not args.contains("--light"))?
+        "--kit-b" =>
+            show := if args.contains("sheet") then "sheet" elif args.contains("alert") then "alert" else ""
+            kitb.run(not args.contains("--light"), show)?
         "--demo" =>
             what := if args.len() > 1 then args[1] else ""
             match what
@@ -53,7 +60,7 @@ fn main() !
             app.run(mut b)?
         "demo" if args.len() >= 3 and args[1] == "lyrics" =>
             mut w := lyrics.window(lyrics.demo(args[2]) else return Fail(msg: "demos: {lyrics.DEMOS.join(", ")}"))
-            w.dark = args.len() > 3 and args[3] == "dark"
+            w.set_dark(args.len() > 3 and args[3] == "dark")
             app.run(mut w)?
         "voice" =>
             s := if args.len() > 1 and args[1].starts_with("demo:")
@@ -71,6 +78,7 @@ fn main() !
             else err
                 io.eprint("studio fx: {err}")
                 io.exit(1)
+        "engine" => io.exit(cli.main(args[1..]))
         _ =>
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")

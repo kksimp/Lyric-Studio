@@ -1,0 +1,119 @@
+# Drags: SwiftUI's DragGesture(minimumDistance:) on a canvas, the base value
+# it moves from, and reordering rows. Ported from the Swift app
+# (claude/project-thread-iqdd3z, 84610786, 2026-12-19): LineCard.swift (move
+# and stretch a word), TimelinePieces.swift (a span's edges), BeatView.swift
+# and EditView+Timeline.swift (scrubbing, minimumDistance 0).
+#
+# A screen feeds the canvas's `down`, `move` and `up` events (std.app.27,
+# with `hover` on for moves while no button is down):
+#     down: d.press(hit_id, ev.x, ev.y, 3.0, base)
+#     move: if d.moved(ev.x, ev.y) ... d.value(points_per_unit) ...
+#     up:   d.release()
+
+## One drag in progress: nothing pressed while `id` is "".
+pub struct Drag
+    pub id str = ""
+    pub x0 float = 0.0
+    pub y0 float = 0.0
+    pub x float = 0.0
+    pub y float = 0.0
+    ## The value under the drag when it started (a word's start time).
+    pub base float = 0.0
+    ## How far the pointer must go before the drag starts (points).
+    pub min float = 0.0
+    ## Whether it has gone that far: until then a release is a tap.
+    pub active bool = false
+
+pub fn Drag.new() Drag
+    Drag()
+
+## A button went down on hit `id`; `base` is the value being dragged.
+pub fn Drag.press(mut self, id str, x float, y float, min float, base float)
+    self.id = id
+    self.x0 = x
+    self.y0 = y
+    self.x = x
+    self.y = y
+    self.base = base
+    self.min = min
+    self.active = min <= 0.0
+
+## The pointer moved; true when the drag is (now) active and the screen should follow it.
+pub fn Drag.moved(mut self, x float, y float) bool
+    if self.id == ""
+        return false
+    self.x = x
+    self.y = y
+    if not self.active and (x - self.x0).hypot(y - self.y0) >= self.min
+        self.active = true
+    self.active
+
+## The button came up: the id of a drag that moved (`onEnded`) and whether it was a tap instead.
+pub fn Drag.release(mut self)(str, bool)
+    id := self.id
+    tap := id != "" and not self.active
+    self.id = ""
+    self.active = false
+    (id, tap)
+
+pub fn Drag.dx(self) float
+    self.x - self.x0
+
+pub fn Drag.dy(self) float
+    self.y - self.y0
+
+## `base + translation.width / per_point`: the dragged value, in units of which
+## `per_point` points make one (pixels per second on a timeline).
+pub fn Drag.value(self, per_point float) float
+    self.base + self.dx() / per_point
+
+## Where a row dragged to `y` would land in a stack: the gap index 0..n, by row middles.
+pub fn drop_index(st Stack, y float) int
+    for i in 0..st.tops.len()
+        if y < st.tops[i] + st.heights[i] / 2.0
+            return i
+    st.tops.len()
+
+## `xs` with the element at `from` moved to gap `to` (0..n): SwiftUI's
+## `move(fromOffsets:toOffset:)` for one row.
+pub fn moved[T](xs List[T], from int, to int) List[T]
+    mut out := xs
+    x := out.remove_at(from)
+    at := if to > from then to - 1 else to
+    out.insert(at, x)
+    out
+
+## The macOS drop line in a list: a 2-point accent line with a ring at its start.
+pub fn draw_drop_line(mut c Canvas, x float, y float, w float, color int)
+    c.outline_a(x, y - 3.5, 7.0, 7.0, 3.5, color, 1.0, 1.5)
+    c.round(x + 6.0, y - 1.0, w - 6.0, 2.0, 1.0, color)
+
+@test fn drag_waits_for_min_distance()
+    mut d := Drag.new()
+    d.press("word:3", 100.0, 10.0, 3.0, 1.5)
+    assert(not d.moved(101.0, 11.0), "under 3 points")
+    assert(d.moved(103.0, 10.0), "3 points")
+    assert_near(d.value(20.0), 1.65, 0.000001)
+    assert_eq(d.release(), ("word:3", false))
+    assert_eq(d.id, "")
+
+@test fn a_release_without_moving_is_a_tap()
+    mut d := Drag.new()
+    d.press("row:a", 5.0, 5.0, 3.0, 0.0)
+    assert_eq(d.release(), ("row:a", true))
+    assert_eq(d.release(), ("", false))
+
+@test fn zero_distance_starts_at_once()
+    mut d := Drag.new()
+    d.press("scrub", 5.0, 5.0, 0.0, 0.0)
+    assert(d.active, "minimumDistance 0")
+    assert(d.moved(5.0, 5.0), "follows")
+
+@test fn rows_reorder_like_swiftui()
+    assert_eq(moved(["a", "b", "c", "d"], 0, 2), ["b", "a", "c", "d"])
+    assert_eq(moved(["a", "b", "c", "d"], 3, 0), ["d", "a", "b", "c"])
+    assert_eq(moved(["a", "b", "c", "d"], 1, 4), ["a", "c", "d", "b"])
+    st := Stack.of([10.0, 10.0, 10.0], 0.0, 0.0)
+    assert_eq(drop_index(st, 4.0), 0)
+    assert_eq(drop_index(st, 6.0), 1)
+    assert_eq(drop_index(st, 29.0), 3)
