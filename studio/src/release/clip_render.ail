@@ -465,11 +465,12 @@ fn frame_plane(
     for p in parts
         mid.extend(p)
     black := if which == 0 then 16 * 64 else 128 * 64
+    zeros := [0.to_i32() for _ in 0..ow]
     yf := ty.first
     yw := ty.w
     mut rows := List[List[u8]]()
     par for y in 0..oh
-        rows.push(down_row(mid, ow, yf, yw, ty.n, lo, y, layers, which, k, black))
+        rows.push(down_row(mid, ow, yf, yw, ty.n, lo, y, layers, which, k, black, zeros))
     mut all := List[u8]()
     for r in rows
         all.extend(r)
@@ -489,13 +490,12 @@ fn down_row(
     which int,
     k int,
     black int,
+    zeros List[i32],
 ) List[u8]
     f := (first[y] - lo) * ow
     kt := y * n
-    mut v := List[i32]()
-    v.reserve(ow)
-    for _ in 0..ow
-        v.push(0.to_i32())
+    # `ow` zeros, copied in one go, to store the vectors into
+    mut v := zeros
     mut x0 := 0
     if n == 3
         w0 := lane.I32x8.splat(w[kt])
