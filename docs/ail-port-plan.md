@@ -9,6 +9,13 @@ touches `main`, the app's branches or the installed app.
 2. **Performs identical or better**: launch time, memory, how fast screens respond, and
    song render time and quality.
 
+**Deliberate differences from the Swift app (Kaleb):**
+
+- A new song starts with an **empty Style box and no preselected genre**. The Swift app's
+  default ("bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic",
+  `BeatView.defaultStyle`) is not carried over. Applies to lanes 1 (`.lyric` model) and 7
+  (Beat step). (2026-12-19)
+
 A piece of the port replaces its Swift or Python twin only once it meets both.
 
 ## Source of truth
