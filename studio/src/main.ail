@@ -12,6 +12,10 @@ use std.app
 use beat
 ##   studio demo lyrics NAME [dark]   the lyric builder in a demo state (lyrics.DEMOS)
 use lyrics
+## Lyric Studio, written in AIL. For now: prints a .lyric file's summary, or
+## opens one screen in a window while the port is in progress.
+##   studio voice [demo:NAME]     the voice copier (lane 10); NAME is in voice.DEMOS
+use voice
 
 fn main() !
     args := env.args()
@@ -38,6 +42,16 @@ fn main() !
         mut w := lyrics.window(lyrics.demo(args[2]) else return Fail(msg: "demos: {lyrics.DEMOS.join(", ")}"))
         w.dark = args.len() > 3 and args[3] == "dark"
         app.run(mut w)?
+        print("usage: studio FILE.lyric | studio voice [demo:NAME]")
+        return
+    if args[0] == "voice"
+        s := if args.len() > 1 and args[1].starts_with("demo:")
+            voice.demo(args[1].slice(5, args[1].len()))
+        else
+            home := env.get("HOME") else ""
+            voice.open(path.join(home, "Music/Lyric Studio/Voices"), none, "", "", true)
+        mut a := voice.new_app(s)
+        app.run(mut a)?
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")

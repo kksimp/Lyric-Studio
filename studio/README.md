@@ -10,6 +10,8 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh --gallery   every widget in a window (--light for light mode)
     ./run.sh demo editor a window with the lyric editor and style chips
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
+    ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
+                                 record, recording, voice, song)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -40,6 +42,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json` | `ExportView.swift` (logic) |
 | `src/beat/` | the Beat step: style chips, song settings, tempo control and the Double time switch, Draft and Final cards, takes, now-playing bar, the render queue (Queue.json in the Swift app's format) and its sheet; `studio --beat-demo empty\|takes\|job\|queue` opens a demo state. Drawn on stub widgets (`widgets.ail`) until lanes 2 to 4 land | `BeatView.swift`, `BeatPieces.swift`, `TempoControl.swift`, `RenderQueue.swift` |
 | `src/lyrics/` | step 1, the lyric builder: section suggestions with Accept and Undo, Flow & rhyme notes and syllables, the lyrics chat, the editor's numbered gutter; demo states (`studio demo lyrics NAME [dark]`) | `LyricBuilderView.swift`, `LyricPolish.swift`, `LyricChat.swift`, `LyricTextView.swift` |
+| `src/voice/` | the voice copier: YIN pitch, range, take checks and grading, the script, the four-step screen (state, flows, drawing on stub widgets, demo states) | `VoiceView.swift`, `PitchTools.swift` |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
