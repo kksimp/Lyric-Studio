@@ -243,10 +243,18 @@ def separate(take, out_dir):
         demucs = os.path.join(HERE, ".venv-llm", "bin", "demucs-mlx")
         os.makedirs(out_dir, exist_ok=True)
         work = tempfile.mkdtemp(dir=out_dir, prefix=".sep-")   # separate aside, then swap in whole:
+        made = os.path.join(work, os.path.splitext(os.path.basename(take))[0])
+        # AIL_LLM: ail-llm splits with the same model, reading demucs-mlx's own weight file as is (no conversion);
+        # until demucs-mlx has fetched that file once, the take goes through demucs-mlx
+        cache = os.environ.get("DEMUCS_MLX_CACHE_DIR", "").strip() or os.path.join("~", ".cache", "demucs-mlx")
+        weights = os.path.join(os.path.expanduser(cache), "htdemucs.safetensors")
+        ail = os.environ.get("AIL_LLM") if os.path.exists(weights) else None
         try:                                                    # a reader never sees half-written stems
-            subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take],  # fixed seed: same stems every run
-                           check=True, capture_output=True)
-            made = os.path.join(work, os.path.splitext(os.path.basename(take))[0])
+            if ail:
+                subprocess.run([ail, "demucs", weights, take, "-o", made], check=True, capture_output=True)
+            else:
+                subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take],  # fixed seed: same stems every run
+                               check=True, capture_output=True)
             if os.path.isdir(stem_dir):
                 shutil.rmtree(stem_dir)
             os.replace(made, stem_dir)
