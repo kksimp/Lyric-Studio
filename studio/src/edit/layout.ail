@@ -6,10 +6,10 @@
 # and EditView+Timeline.swift (claude/project-thread-iqdd3z @ 8461078,
 # 2026-12-19).
 #
-# A word's time span is a `(start, end)` pair in seconds, the same values as
-# lane 9's WordEdits spans, so this file needs nothing from it.
+# Word time spans are lane 9's `timing.Span` (WordEdits.spans).
 
 use song
+use timing
 
 ## One lyric line of the take.
 pub struct Line
@@ -126,14 +126,15 @@ pub fn last_started(t float, starts List[float]) int?
     if found < 0 then none else found
 
 ## First and last time of a line from the word spans (none if it has no words).
-pub fn range_of(line Line, spans List[(float, float)]) (float, float)?
+pub fn range_of(line Line, spans List[timing.Span]) (float, float)?
     mut have := false
     mut a := 0.0
     mut b := 0.0
     for w in line.words
         if w < 0 or w >= spans.len()
             continue
-        s, e := spans[w]
+        s := spans[w].start
+        e := spans[w].end
         if not have
             a = s
             b = e
@@ -146,7 +147,7 @@ pub fn range_of(line Line, spans List[(float, float)]) (float, float)?
     (a, a.max(b))
 
 ## Coloured bands on the ruler: one per named section, from its first word to its last.
-pub fn bands(gs List[Group], spans List[(float, float)]) List[Band]
+pub fn bands(gs List[Group], spans List[timing.Span]) List[Band]
     mut out := List[Band]()
     for g in gs
         name := g.name else continue
@@ -175,11 +176,11 @@ pub fn first_word(line Line, shown Set[int]) int?
 
 ## The word being sung at `t`: the last one started, while `t` is inside it (or
 ## within 0.25 s after it ends, up to the next word's start).
-pub fn current_word(t float, spans List[(float, float)]) int?
-    starts := [s.0 for s in spans]
+pub fn current_word(t float, spans List[timing.Span]) int?
+    starts := [s.start for s in spans]
     i := last_started(t, starts) else return none
-    next := if i + 1 < spans.len() then spans[i + 1].0 else float.INF
-    end := spans[i].1
+    next := if i + 1 < spans.len() then spans[i + 1].start else float.INF
+    end := spans[i].end
     if t < end.max(next.min(end + 0.25)) then i else none
 
 ## What the karaoke line shows: a line, and how far through the pause before it we
@@ -190,23 +191,23 @@ pub struct Focus
 
 ## The karaoke line's focus. In a pause it is the *next* line, with the pause's
 ## progress (0..1) for the three dots in front.
-pub fn focus(spans List[(float, float)], lines List[int], time float?, current int?, selected int?) Focus
+pub fn focus(spans List[timing.Span], lines List[int], time float?, current int?, selected int?) Focus
     if c := current
         return Focus(line: lines[c], pause: none)
     if t := time
         if not spans.is_empty()
             mut next := spans.len() - 1
             for k, sp in spans.enumerate()
-                if sp.0 > t
+                if sp.start > t
                     next = k
                     break
-            prev_end := if next > 0 then spans[next - 1].1 else 0.0
-            gap := spans[next].0 - prev_end
+            prev_end := if next > 0 then spans[next - 1].end else 0.0
+            gap := spans[next].start - prev_end
             # a short gap between words of the same line is not a pause: keep that line
-            if next > 0 and (lines[next] == lines[next - 1] or gap < 0.6) and t < spans[next].0
+            if next > 0 and (lines[next] == lines[next - 1] or gap < 0.6) and t < spans[next].start
                 return Focus(line: lines[next - 1], pause: none)
             p := if gap > 0.0 then ((t - prev_end) / gap).max(0.0).min(1.0) else 1.0
-            return Focus(line: lines[next], pause: if t < spans[next].0 then p else none)
+            return Focus(line: lines[next], pause: if t < spans[next].start then p else none)
     if s := selected
         return Focus(line: lines[s], pause: none)
     Focus(line: lines.first() else 0, pause: none)
@@ -238,12 +239,12 @@ pub struct LineMark
     pub line int
     pub x float
 
-pub fn line_starts(word_lines List[int], spans List[(float, float)], pps float) List[LineMark]
+pub fn line_starts(word_lines List[int], spans List[timing.Span], pps float) List[LineMark]
     mut out := List[LineMark]()
     mut last := -1
     for i, l in word_lines.enumerate()
         if l != last and i < spans.len()
-            out.push(LineMark(line: l, x: spans[i].0 * pps))
+            out.push(LineMark(line: l, x: spans[i].start * pps))
             last = l
     out
 
@@ -336,7 +337,7 @@ fn name_taken(n str, files List[str], stems List[str]) bool
     if stems.contains(n)
         return true
     for f in files
-        if f.starts_with(n + ".")
+        if f.starts_with("{n}.")
             return true
     false
 

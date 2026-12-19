@@ -1,10 +1,15 @@
 # Tests for layout.ail, ported from the Swift app's EditLayoutTests.swift
 # (claude/project-thread-iqdd3z @ 8461078), plus the focus, stepping and text forms.
 
+use timing
+
 LYRICS := "[Verse]\none two\nthree\n\n[Chorus]\nfour five\n[Verse]\nsix"
 
-fn spans_of(n int) List[(float, float)]
-    [(i.to_float(), i.to_float() + 0.5) for i in 0..n]
+fn spans_of(n int) List[timing.Span]
+    [timing.Span(start: i.to_float(), end: i.to_float() + 0.5) for i in 0..n]
+
+fn sp(pairs List[(float, float)]) List[timing.Span]
+    [timing.Span(start: p.0, end: p.1) for p in pairs]
 
 @test fn groups_lines_under_their_sections_and_numbers_repeats()
     g := groups(LYRICS, [], [0, 0, 1, 2, 2, 3])
@@ -47,25 +52,25 @@ fn spans_of(n int) List[(float, float)]
     assert_eq(first_word(l, Set[int]()), 4)
 
 @test fn current_word_holds_a_quarter_second_past_its_end()
-    sp := [(1.0, 1.5), (3.0, 3.5)]
-    assert(current_word(0.5, sp) == none)
-    assert_eq(current_word(1.2, sp), 0)
-    assert_eq(current_word(1.7, sp), 0)
-    assert(current_word(1.8, sp) == none)
-    assert_eq(current_word(9.0, sp) else -1, -1)
+    spans := sp([(1.0, 1.5), (3.0, 3.5)])
+    assert(current_word(0.5, spans) == none)
+    assert_eq(current_word(1.2, spans), 0)
+    assert_eq(current_word(1.7, spans), 0)
+    assert(current_word(1.8, spans) == none)
+    assert_eq(current_word(9.0, spans) else -1, -1)
 
 @test fn focus_shows_the_next_line_in_a_pause()
-    sp := [(1.0, 1.5), (1.6, 2.0), (6.0, 6.5)]
+    spans := sp([(1.0, 1.5), (1.6, 2.0), (6.0, 6.5)])
     lines := [0, 0, 1]
-    f := focus(sp, lines, 4.0, none, none)
+    f := focus(spans, lines, 4.0, none, none)
     assert_eq(f.line, 1)
     assert_eq(f.pause, 0.5)
     # a short gap inside a line is not a pause
-    g := focus(sp, lines, 1.55, none, none)
+    g := focus(spans, lines, 1.55, none, none)
     assert_eq(g.line, 0)
     assert(g.pause == none)
-    assert_eq(focus(sp, lines, none, none, 2).line, 1)
-    assert_eq(focus(sp, lines, 9.0, 0, none).line, 0)
+    assert_eq(focus(spans, lines, none, none, 2).line, 1)
+    assert_eq(focus(spans, lines, 9.0, 0, none).line, 0)
 
 @test fn pause_dots_light_one_by_one()
     assert_eq(pause_dot(0.0, 0), 0.0)
