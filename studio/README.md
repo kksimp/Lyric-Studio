@@ -98,7 +98,7 @@ at the top of each file.
 - Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
   sizes and placement as the engine's Pillow code to the pixel; glyph edges differ slightly
   because FreeType hints and std.font doesn't (`letter_test`, `tools/parity/gen_letter.py`).
-  `load_font`, `text_length`, `draw_text` and `fit` are shared with the TikTok frames.
+  `read_font`, `text_length`, `fit`, `text_layers` and `draw_text` can be shared with the TikTok frames.
 - Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
   the noise bursts sound the same but aren't sample-identical.
 - `src/listen/fft.ail` is a stand-in with `std.audio.fft`'s names (mixed radix 2/3/4/5 and

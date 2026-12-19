@@ -13,7 +13,7 @@ use std.image.jpeg
 use std.image.png
 
 ## A font file read once (Pillow's `ImageFont.truetype(path, size)` without the size).
-pub fn load_font(file str) font.Font ! Fail
+pub fn read_font(file str) font.Font ! Fail
     data := fs.read_bytes(file) else err
         return Fail(msg: "can't read the font {file}: {err}")
     font.parse(data) else err
@@ -28,7 +28,7 @@ fn ascent_px(f font.Font, size int) int
     (f.ascent.to_float() * size.to_float() / f.units.to_float()).ceil().to_int()
 
 ## One coverage mask to blend at a place, in a color (0xRRGGBBAA).
-pub struct Layer
+pub struct TextLayer
     m font.Mask
     x int
     y int
@@ -37,14 +37,14 @@ pub struct Layer
 ## `ImageDraw.text((x, y), text, fill=fill, stroke_width=stroke, stroke_fill=edge)` as
 ## layers, stroke first: (x, y) is the left of the text and the top of its ascent. A
 ## stroke of 0 draws none.
-pub fn text_layers(f font.Font, text str, x float, y float, size int, fill int, stroke int, edge int) List[Layer]
+pub fn text_layers(f font.Font, text str, x float, y float, size int, fill int, stroke int, edge int) List[TextLayer]
     xi := x.floor()
     m := f.mask_at(text, size.to_float(), x - xi)
     base := y.floor().to_int() + ascent_px(f, size)
-    mut out := List[Layer]()
+    mut out := List[TextLayer]()
     if stroke > 0
-        out.push(Layer(m: font.stroke(m, stroke.to_float()), x: xi.to_int(), y: base, color: edge))
-    out.push(Layer(m: m, x: xi.to_int(), y: base, color: fill))
+        out.push(TextLayer(m: font.stroke(m, stroke.to_float()), x: xi.to_int(), y: base, color: edge))
+    out.push(TextLayer(m: m, x: xi.to_int(), y: base, color: fill))
     out
 
 ## `ImageDraw.text` on `img` (see `text_layers`).
@@ -74,7 +74,7 @@ pub fn letter(img image.Image, f font.Font, artist str, title str) image.Image
     t := title.to_upper()
     a := artist.to_upper()
     y := (h.to_float() * 0.80).to_int()
-    mut layers := List[Layer]()
+    mut layers := List[TextLayer]()
     if artist != ""
         fa := fit(f, a, h, 0.045, w.to_float() * 0.7)
         aw := text_length(f, a, fa)
@@ -95,7 +95,7 @@ pub fn letter(img image.Image, f font.Font, artist str, title str) image.Image
         px.push_bytes(r)
     image.Image(width: w, height: h, pixels: bytes.from_list(px))
 
-fn letter_row(img image.Image, r int, top int, layers List[Layer]) bytes
+fn letter_row(img image.Image, r int, top int, layers List[TextLayer]) bytes
     at := r * img.width * 4
     line := img.pixels[at..at + img.width * 4]
     mut px := line.to_list()
@@ -108,11 +108,11 @@ fn letter_row(img image.Image, r int, top int, layers List[Layer]) bytes
                 px[i * 4 + c] = ((v * (255 - m) + 127) / 255).to_u8()
             px[i * 4 + 3] = 255
     for l in layers
-        blend_row(mut px, img.width, l, r)
+        blend_text_row(mut px, img.width, l, r)
     bytes.from_list(px)
 
 # Source-over onto an opaque picture, as font.paint blends (std.font.15).
-fn blend_row(mut px List[u8], width int, l Layer, r int)
+fn blend_text_row(mut px List[u8], width int, l TextLayer, r int)
     my := r - l.y - l.m.top
     if my < 0 or my >= l.m.height
         return
@@ -142,7 +142,7 @@ pub fn letter_file(file str, font_file str, artist str, title str) ! Fail
     else
         jpeg.decode_upright(data) else err
             return Fail(msg: "{file} isn't a picture: {err}")
-    f := load_font(font_file)?
+    f := read_font(font_file)?
     out := letter(img, f, artist, title)
     bytes_out := if file.to_lower().ends_with(".png")
         png.encode(out) else err
