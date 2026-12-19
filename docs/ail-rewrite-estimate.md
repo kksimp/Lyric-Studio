@@ -7,9 +7,9 @@ branch (`claude/project-thread-iqdd3z`), AIL `main` (fb62a4c7) and ail-llm `main
 
 | how far "in AIL" goes | lane-weeks | calendar with 20 lanes |
 |---|---|---|
-| A. App and glue in AIL; the AI models stay as they are (acestep.cpp, Python) and are called as programs | 28 to 38 | **4 to 6 weeks** |
-| B. A, plus the models ail-llm nearly runs already (lyric assistant, ACE-Step planner and text encoder) | 32 to 44 | **5 to 7 weeks** |
-| C. Everything in AIL: every model, codec and the voice training | 85 to 110 | **3 to 4 months**, with real risk on speed and voice training |
+| A. App and glue in AIL; the AI models stay as they are (acestep.cpp, Python) and are called as programs | 28 to 38 | **3 to 5 weeks** |
+| B. A, plus the models ail-llm nearly runs already (lyric assistant, ACE-Step planner and text encoder) | 32 to 44 | **4 to 6 weeks** |
+| C. Everything in AIL: every model, codec and the voice training | 85 to 110 | **2.5 to 3.5 months**, with real risk on speed and voice training |
 
 Twenty lanes do not divide the work by twenty. The limits are the one 8 GB Mac (the only
 place a GPU result or a "does it sound the same" check can run), the order things must be
@@ -66,10 +66,22 @@ Whisper large-v3-turbo, wav2vec2 word aligner, htdemucs vocal split, Seed-VC voi
 | CLAP, FLUX.2 klein, dereverb | 9 to 10 | C |
 | MP3, AAC and H.264/MP4 writers, FLAC writer | 6 to 8 | C (else keep ffmpeg) |
 
+## How the work runs (Kaleb, 2026-12-19)
+
+- Cloud containers write and test most of the code. GPU kernels are checked for
+  correctness there on lavapipe (Mesa's CPU Vulkan driver), as AIL's own `std.gpu` tests
+  are; screens are checked headless with `std.app`'s `script` (std.app.11).
+- The Mac runs only the final gates: Metal speed, memory within 8 GB, and the listening
+  checks.
+- Anything missing in AIL or ail-llm is fixed by a pull request to kksimp/ail or
+  kksimp/Ail-LLM, through their own gates.
+
+The calendar figures above assume this.
+
 ## Why 20 lanes don't make it 20 times faster
 
-1. **One Mac with 8 GB.** Cloud containers have no GPU, so every speed and memory check
-   runs on Kaleb's M2, one big model at a time.
+1. **One Mac with 8 GB.** Correctness checks run in the cloud, but speed and memory can only
+   be measured on Kaleb's M2, one big model at a time, so tuning queues there.
 2. **Order.** The float GPU kernels come before the fast models. The UI blocks come before
    most screens.
 3. **Sound must match by ear.** ail-llm checks itself token for token against a reference.
