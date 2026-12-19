@@ -200,6 +200,39 @@ with _tf.TemporaryDirectory() as _d:
           a.get("use_cot_caption") is False and a["caption"] == "dark" and a["lyrics"].startswith("[Verse - aggressive rap]")
           and "use_cot_caption" not in b and "use_cot_caption" not in c, json.dumps(a)[:300])
 
+# Double time switch: only wordy verses go double-time, the chorus drops to half-time, never above 135 BPM
+_v1 = ["I came up from nothing now I'm here", "every single night I shed a tear", "they don't know the pain", "walking in the rain"]
+_v2 = ["Running through the city with the devil on my back and he keep on telling me to go",
+       "never stopping for a second cause the money in the bag and I'm never gonna let it go",
+       "everybody wanna talk about it but they never gonna walk about it, never had a clue",
+       "double up the pressure on the measure when I'm feeling every letter that I'm putting into you"]
+_ch = ["Hold on to me", "I can't let go", "Hold on to me", "nobody knows"]
+_lyr = "\n".join(["[Verse 1]"] + _v1 + ["", "[Chorus]"] + _ch + ["", "[Verse 2]"] + _v2 + ["", "[Chorus]"] + _ch)
+PD = lyric2req.plan_double_time
+check("double time: the wordy verse goes, the plain one doesn't", PD(_lyr, 100)[0] == ["Verse 2"], str(PD(_lyr, 100)))
+check("double time: none above 135 BPM or with no wordy verse",
+      PD(_lyr, 150)[0] == [] and PD("[Verse 1]\n" + "\n".join(_v1) + "\n[Chorus]\n" + "\n".join(_ch), 90)[0] == [])
+check("double time: a verse with its own direction is left alone",
+      PD(_lyr.replace("[Verse 2]", "[Verse 2 - whispered]"), 100)[0] == [])
+_dt = lyric2req.apply_double_time(SS(_lyr, {"verse": "aggressive rap", "chorus": "melodic sung"}), ["Verse 2"])
+check("double time: tags keep one direction each",
+      [l for l in _dt.split("\n") if l.startswith("[")] == ["[Verse 1 - aggressive rap]", "[Chorus - half-time melodic sung]",
+                                                          "[Verse 2 - double-time aggressive rap]", "[Chorus - half-time melodic sung]"], _dt)
+check("double time: the description says the same as the tags",
+      lyric2req.with_note("Dark trap, heavy 808s.", lyric2req.double_time_note(_dt))
+      == "Dark trap, heavy 808s. Verse 2 switches to a fast double-time rap flow over the same beat; "
+         "the chorus drops into a slower half-time feel."
+      and lyric2req.double_time_note(SS(_lyr, {"verse": "rap"})) == "")
+check("double time: the song's own [Verse - double time] tag also slows the chorus",
+      "[Chorus - half-time]" in lyric2req.apply_double_time(_lyr.replace("[Verse 2]", "[Verse 2 - double time]"), []))
+with _tf.TemporaryDirectory() as _d:
+    open(os.path.join(_d, "s.lyric"), "w").write("#style: dark\n#bpm: 100\n#double_time: on\n" + _lyr + "\n")
+    _sp.run([sys.executable, os.path.join(os.path.dirname(lyric2req.__file__), "lyric2req.py"),
+             os.path.join(_d, "s.lyric"), os.path.join(_d, "r.json")], check=True, capture_output=True)
+    _r = json.load(open(os.path.join(_d, "r.json")))
+    check("double time: the switch reaches the request", "[Verse 2 - double-time rap]" in _r["lyrics"]
+          and "double-time rap flow" in _r["caption"] and _r["bpm"] == 100, json.dumps(_r)[:300])
+
 # JSON answer parsing + number spelling
 import polish  # noqa: E402
 check("_json_list takes the last array", polish._json_list('e.g. ["x","y"]\n["a", "b"]') == ["a", "b"]

@@ -269,7 +269,6 @@ struct SongSettingsCard: View {
     @Bindable var song: Song
     @State private var customLength = false
 
-    private var tempo: Int { Int(song.file.header("bpm") ?? "") ?? 0 }
     private var length: Int { Int(song.file.header("duration") ?? "") ?? 0 }
 
     var body: some View {
@@ -279,28 +278,7 @@ struct SongSettingsCard: View {
                 .onAppear { song.file.syncProfileTempo() }
                 .onChange(of: song.file.profileName) { _, _ in song.file.syncProfileTempo() }
             HStack(alignment: .top, spacing: 24) {
-                field("Tempo") {
-                    HStack(spacing: 6) {
-                        Text(tempo != 0 ? "\(tempo) BPM" : song.file.tempoRangeLabel.map { "\($0) BPM" } ?? "Auto")
-                            .monospacedDigit().frame(minWidth: 62, alignment: .leading)
-                            .help(tempo == 0 && song.file.tempoRangeLabel != nil
-                                  ? "From the song's sound profile: each take picks a tempo in this range. Use the arrows to fix one tempo."
-                                  : "Auto lets the AI pick")
-                        Stepper("Tempo", value: Binding(get: { tempo }, set: { v in
-                            let n = BeatLogic.normalizedTempo(v, from: tempo)
-                            song.file.setHeader("bpm", n == 0 ? nil : "\(n)")
-                        }), in: 0...BeatLogic.tempoRange.upperBound).labelsHidden()
-                        if tempo != 0 {
-                            // a fixed tempo wins over the profile's range: one click back to Auto (the arrows
-                            // would take dozens of clicks to get under 50)
-                            Button(song.file.tempoRangeLabel.map { "Use \($0)" } ?? "Auto") { song.file.setHeader("bpm", nil) }
-                                .controlSize(.small)
-                                .help(song.file.tempoRangeLabel != nil
-                                      ? "Go back to the sound profile's range: each take picks a tempo in it"
-                                      : "Let the AI pick the tempo")
-                        }
-                    }
-                }
+                field("Tempo") { TempoControl(song: song) }
                 field("Key") {
                     Picker("Key", selection: Binding(get: { song.file.header("key") ?? "" },
                                                      set: { song.file.setHeader("key", $0.isEmpty ? nil : $0) })) {
