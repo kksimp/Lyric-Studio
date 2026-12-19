@@ -15,6 +15,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
                                  record, recording, voice, song)
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+    ./run.sh goldens     rewrite the glue modules' goldens from the Python engine (lane 15)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -26,6 +27,7 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
 | `src/engine/` | engine.py calls: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit | `Engine.swift` |
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
+| `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`; commands not ported yet go to engine.py): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`; `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`) | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
 | `procx/` | its own package, the only `unsafe` code: SIGTERM and a process's memory footprint through C, until std.proc has them | (new) |
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |

@@ -10,6 +10,7 @@
 ##   studio voice [demo:NAME]                       the voice copier (voice.DEMOS)
 ##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
 ##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
+##   studio engine CMD ...                          the engine's commands, as engine.py CMD ... (lane 15)
 use std.ui
 use std.app
 use song
@@ -25,8 +26,9 @@ use engine
 use playback
 use library
 use shell
+use glue.cli
 
-USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD"
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ..."
 
 fn main() !
     args := env.args()
@@ -65,6 +67,7 @@ fn main() !
             app.run(mut a)?
         "lines-demo" => lines.run_demo(args[1..])?
         "guard" => io.exit(guard.cli(args[1..]))
+        "engine" => io.exit(cli.main(args[1..]))
         _ =>
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")
