@@ -1,0 +1,246 @@
+# The music engine's audio models, run by ail-llm (kksimp/Ail-LLM, the same AIL
+# pin as studio) as a program, so no Python is involved:
+#
+#   separate(take, out_dir)    the four-stem splitter (htdemucs; `ail-llm demucs`),
+#                              in place of demucs-mlx (align.separate)
+#   clap_tags(song)            instrument, sound and feel words (LAION CLAP;
+#                              `ail-llm clap`), in place of clap_tags.py
+#   neural_dereverb(x, sr)     the vocal polish's dereverb model (BS-RoFormer ONNX;
+#                              `ail-llm dereverb`), in place of vocalpolish.neural_dereverb
+#
+# Ported from engine/align.py, clap_tags.py and vocalpolish.py
+# (claude/project-thread-iqdd3z, 8461078, 2026-12-19). ail-llm checks each model
+# against its PyTorch or onnxruntime reference (docs/USAGE.md there).
+#
+# Where things are:
+#   ail-llm        $AIL_LLM, else `ail-llm` on the PATH, else Ail-LLM/build/ail-llm
+#                  beside the music folder or in ~/Documents/Projects
+#   htdemucs       $AIL_LLM_DEMUCS, else demucs-mlx's own file
+#                  ($DEMUCS_MLX_CACHE_DIR or ~/.cache/demucs-mlx/htdemucs.safetensors),
+#                  else <engine>/models/demucs/htdemucs.safetensors
+#   CLAP           $AIL_LLM_CLAP, else the Hugging Face snapshot of
+#                  laion/larger_clap_general under <engine>/models/hf, holding
+#                  model.safetensors (made once from pytorch_model.bin)
+#   dereverb       <engine>/models/dereverb-room.fp16.onnx
+
+use std.audio
+use std.audio.wav
+use glue.common
+
+## A model step that could not run, in words the app can show.
+pub error struct ModelFailed "{msg}"
+    pub msg str
+
+# ---------------------------------------------------------------- where things are
+
+fn exists(p str) bool
+    p != "" and fs.exists(p)
+
+fn env_file(name str) str?
+    p := env.get(name) else return none
+    t := path.expand_home(p.trim())
+    if exists(t) then t else none
+
+## The ail-llm program, or none when it isn't built.
+pub fn ail_llm() str?
+    if p := env_file("AIL_LLM")
+        return p
+    if p := proc.which("ail-llm")
+        return p
+    eng := common.engine_dir()
+    for p in [
+        path.join(eng, "ail-llm/build/ail-llm"),
+        path.join(path.dir(path.dir(eng)), "Ail-LLM/build/ail-llm"),
+        path.join(path.expand_home("~"), "Documents/Projects/Ail-LLM/build/ail-llm"),
+    ]
+        if exists(p)
+            return p
+    none
+
+## The splitter's weights (htdemucs), or none.
+pub fn demucs_weights() str?
+    if p := env_file("AIL_LLM_DEMUCS")
+        return p
+    cache := (env.get("DEMUCS_MLX_CACHE_DIR") else "").trim()
+    dir := if cache != "" then path.expand_home(cache) else path.expand_home("~/.cache/demucs-mlx")
+    for p in [path.join(dir, "htdemucs.safetensors"), path.join(common.engine_dir(), "models/demucs/htdemucs.safetensors")]
+        if exists(p)
+            return p
+    none
+
+## The CLAP model folder (config.json, tokenizer.json, model.safetensors), or none.
+pub fn clap_dir() str?
+    if p := env_file("AIL_LLM_CLAP")
+        return p
+    snaps := path.join(common.engine_dir(), "models/hf/hub/models--laion--larger_clap_general/snapshots")
+    for name in fs.list_dir(snaps) else []
+        d := path.join(snaps, name)
+        if exists(path.join(d, "model.safetensors"))
+            return d
+    none
+
+## The CLAP snapshot that still only has PyTorch's file (model.safetensors not made yet).
+pub fn clap_unconverted() str?
+    snaps := path.join(common.engine_dir(), "models/hf/hub/models--laion--larger_clap_general/snapshots")
+    for name in fs.list_dir(snaps) else []
+        d := path.join(snaps, name)
+        if exists(path.join(d, "pytorch_model.bin"))
+            return d
+    none
+
+## The dereverb model (ONNX), or none.
+pub fn dereverb_model() str?
+    if p := env_file("AIL_LLM_DEREVERB")
+        return p
+    p := path.join(common.engine_dir(), "models/dereverb-room.fp16.onnx")
+    if exists(p) then p else none
+
+# ---------------------------------------------------------------- running ail-llm
+
+fn tail(s str, n int) str
+    lines := [l for l in s.split("\n") if l.trim() != ""]
+    lines[(lines.len() - n).max(0)..].join(" | ")
+
+fn run(what str, args List[str]) str ! ModelFailed
+    exe := ail_llm() else return ModelFailed(msg: "{what} needs ail-llm. Build it (kksimp/Ail-LLM: ./run.sh build) or set AIL_LLM to it, then try again.")
+    r := proc.run(exe, args) else err
+        return ModelFailed(msg: "{what} couldn't start ail-llm ({err}).")
+    if r.status != 0
+        return ModelFailed(msg: "{what} failed (exit {r.status}): {tail(r.err, 3)}")
+    r.out
+
+## A fresh folder inside `parent` (made), for one job's files.
+pub fn work_dir(parent str, prefix str) str ! ModelFailed
+    d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
+    fs.make_dir(d) else err
+        return ModelFailed(msg: "couldn't make {d}: {err}")
+    d
+
+## The system's temporary folder.
+pub fn temp_root() str
+    fs.temp_dir()
+
+## Removes a folder and everything in it (best effort).
+pub fn remove_tree(p str)
+    meta := fs.metadata(p) else return
+    if meta.is_dir
+        for name in fs.list_dir(p) else []
+            remove_tree(path.join(p, name))
+    fs.remove(p) else return
+
+# ---------------------------------------------------------------- the splitter
+
+## The four stems of a WAV file into `dir` (drums, bass, other, vocals .wav,
+## 16-bit, 44.1 kHz), with the engine's settings: one shift, seed 0, overlap 0.25.
+pub fn demucs(wav_in str, dir str) ! ModelFailed
+    w := demucs_weights() else return ModelFailed(msg: "The track splitter's weights (htdemucs.safetensors) aren't here. Put them in ~/.cache/demucs-mlx or set AIL_LLM_DEMUCS to the file.")
+    run("The track splitter", ["demucs", w, wav_in, "-o", dir])?
+
+## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
+## again when the take is newer); written aside and swapped in whole, so a
+## reader never sees half-written stems. align.separate.
+pub fn separate(take str, out_dir str) Map[str, str] ! ModelFailed
+    stem_dir := path.join(out_dir, path.stem(take))
+    vocals := path.join(stem_dir, "vocals.wav")
+    take_ms := (fs.metadata(take) else return ModelFailed(msg: "A file it needed isn't there: {take}")).modified_ms
+    stale := not fs.exists(vocals) or modified(vocals) < take_ms
+    if stale
+        fs.make_dir(out_dir) else err
+            return ModelFailed(msg: "couldn't make {out_dir}: {err}")
+        work := work_dir(out_dir, ".sep-")?
+        defer remove_tree(work)
+        made := path.join(work, path.stem(take))
+        input := if is_wav(take) then take else to_wav(take, path.join(work, "in.wav"), 44100, 2)?
+        demucs(input, made)?
+        if fs.exists(stem_dir)
+            remove_tree(stem_dir)
+        fs.rename(made, stem_dir) else err
+            return ModelFailed(msg: "couldn't move the tracks into {stem_dir}: {err}")
+    mut m := Map[str, str]()
+    for s in ["vocals", "drums", "bass", "other"]
+        m[s] = path.join(stem_dir, "{s}.wav")
+    m
+
+## A file's modification time in ms, 0 when it can't be read.
+fn modified(p str) int
+    m := fs.metadata(p) else return 0
+    m.modified_ms
+
+fn is_wav(p str) bool
+    p.to_lower().ends_with(".wav")
+
+## A copy of any audio file as a WAV at `sr` Hz with `channels` channels (ffmpeg).
+## soxr: resample with the SoX resampler (librosa's soxr_hq) instead of ffmpeg's own.
+pub fn to_wav(src str, dst str, sr int, channels int, float32 bool = false, soxr bool = false) str ! ModelFailed
+    codec := if float32 then "pcm_f32le" else "pcm_s16le"
+    mut args := ["-i", src, "-ac", "{channels}"]
+    if soxr
+        args.extend(["-af", "aresample=resampler=soxr"])
+    args.extend(["-ar", "{sr}", "-c:a", codec, dst])
+    common.ff(args) else err
+        return ModelFailed(msg: "Couldn't read that audio file: {err}")
+    dst
+
+# ---------------------------------------------------------------- sound tags
+
+## Instrument, sound and feel words for a song file (clap_tags.py): the parsed
+## `{"tags": [...], "effects": [...], "scores": {...}}` line.
+pub fn clap_tags(song str) Json ! ModelFailed
+    dir := clap_dir() else
+        if d := clap_unconverted()
+            return ModelFailed(msg: "The sound tagger's model needs its one-time conversion: in Ail-LLM, python3 tools/pt_to_safetensors.py {d}/pytorch_model.bin {d}/model.safetensors")
+        return ModelFailed(msg: "The sound tagger's model (laion/larger_clap_general) isn't downloaded. Set AIL_LLM_CLAP to its folder.")
+    work := work_dir(temp_root(), "clap-")?
+    defer remove_tree(work)
+    # the model's rate, the channels averaged as librosa.load(sr=48000, mono=True) does
+    # (ffmpeg's own -ac 1 mixes differently)
+    st2 := path.join(work, "song2.wav")
+    # an ffmpeg built without the SoX resampler uses its own
+    st := to_wav(song, st2, 48000, 2, float32: true, soxr: true) else to_wav(song, st2, 48000, 2, float32: true)?
+    c := audio.decode_wav(fs.read_bytes(st) else return ModelFailed(msg: "Couldn't read that audio file.")) else
+        return ModelFailed(msg: "Couldn't read that audio file.")
+    clip := path.join(work, "song.wav")
+    mono := audio.Clip(rate: c.rate, channels: 1, samples: mean_channels(c))
+    fs.write_bytes(clip, wav.encode(mono, wav.Kind.Float32)) else err
+        return ModelFailed(msg: "couldn't write {clip}: {err}")
+    out := run("The sound tagger", ["clap", dir, clip])?
+    lines := [l for l in out.split("\n") if l.trim().starts_with("\{")]
+    last := lines.last() else return ModelFailed(msg: "The sound tagger said nothing useful.")
+    parse_json(last) else return ModelFailed(msg: "The sound tagger said nothing useful.")
+
+## The plain mean of a clip's channels, one value a frame.
+fn mean_channels(c audio.Clip) List[float]
+    if c.channels <= 1
+        return c.samples
+    n := c.samples.len() / c.channels
+    mut out := List[float]()
+    out.reserve(n)
+    for i in 0..n
+        mut sum := 0.0
+        for k in 0..c.channels
+            sum += c.samples[i * c.channels + k]
+        out.push(sum / c.channels.to_float())
+    out
+
+# ---------------------------------------------------------------- dereverb
+
+## The dereverb model over a 44.1 kHz mono voice (8.7 s pieces every 4.35 s,
+## 0.87 s fades, ends reflected). none when the model or ail-llm isn't there
+## or the rate is not 44.1 kHz, as vocalpolish.neural_dereverb returns None;
+## callers then use vocalpolish.dereverb.
+pub fn neural_dereverb(x List[float], sr int) List[float]?
+    if sr != 44100 or x.is_empty()
+        return none
+    model := dereverb_model() else return none
+    if ail_llm() == none
+        return none
+    work := work_dir(temp_root(), "dereverb-") else return none
+    defer remove_tree(work)
+    inp := path.join(work, "in.wav")
+    outp := path.join(work, "out.wav")
+    fs.write_bytes(inp, wav.encode(audio.Clip(rate: sr, channels: 1, samples: x), wav.Kind.Float32)) else return none
+    _ := run("The dereverb model", ["dereverb", model, inp, outp]) else return none
+    b := fs.read_bytes(outp) else return none
+    c := audio.decode_wav(b) else return none
+    y := if c.channels == 1 then c.samples else audio.to_mono(c).samples
+    if y.len() >= x.len() then y[..x.len()] else y
