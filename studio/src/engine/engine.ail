@@ -1,8 +1,8 @@
 # Talks to the music engine. Every engine command runs in a separate process,
 # under its memory guard, so the app itself stays small. The commands ported to
 # AIL run as `studio engine CMD ...` (src/glue/cli: the same arguments and JSON
-# lines as `engine.py CMD ...`); the rest (track split, the deep listen,
-# clicktest) still start `engine/engine.py`. Ported from the Swift app's Engine.swift
+# lines as `engine.py CMD ...`); the rest (the click test) still start
+# `engine/engine.py`. Ported from the Swift app's Engine.swift
 # (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
 #
 # The Swift app's async calls are plain blocking calls here: the window runs
@@ -60,18 +60,16 @@ pub fn Config.studio_bin(self) str
     env.get("LYRIC_STUDIO_BIN") else ""
 
 ## The commands `studio engine` runs natively (src/glue/cli). Everything else
-## (tracks split, reference --deep, and any unknown command) is still
-## engine.py's.
+## (clicktest, and any unknown command) is still engine.py's.
 pub fn is_native(args List[str]) bool
     if args.is_empty()
         return false
     match args[0]
-        "reference" => not args.contains("--deep")
-        "tracks" => args.len() > 1 and args[1] == "rows"
+        "tracks" => args.len() > 1 and (args[1] == "rows" or args[1] == "split")
         _ => NATIVE.contains(args[0])
 
 NATIVE := ["render", "suggest", "polish", "chat", "check", "compose", "bake", "lyric2req", "layer", "blend", "harmonize",
-    "release", "safety", "tiktok", "sound", "beatgrid", "bassnote", "master", "words", "words-lock", "wordedit", "voice", "resing"]
+    "release", "safety", "tiktok", "sound", "beatgrid", "bassnote", "master", "words", "words-lock", "wordedit", "voice", "resing", "reference"]
 
 ## Runs in AIL (`studio engine ARGS`) rather than engine.py.
 pub fn Config.runs_native(self, args List[str]) bool
