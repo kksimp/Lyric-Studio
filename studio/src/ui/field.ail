@@ -1,0 +1,672 @@
+# A text field a screen embeds in its canvas: one line (SwiftUI's
+# `TextField`) or a short box that grows to `max_lines` rows and then scrolls
+# (`TextField(axis: .vertical)`, the chat boxes). The caret goes anywhere:
+# clicks, double and triple clicks, drags, Shift-arrows, Option and Command
+# moves, the Emacs Control keys, undo and redo, and Cut, Copy and Select All
+# on a right click. Built on the lyric editor's text model and wrapping
+# (src/textedit). Ported for the look of the Swift app at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19).
+#
+# A screen keeps a `Field` in its state, draws it with `draw` (or
+# `text_field` for the rounded-border look) and passes every event to
+# `handle` with the rectangle it was drawn in (`Canvas.rect_of(id)` finds it in
+# the frame). It adds `wants()` to its `measures()`, `measured()` to its
+# `measured()` and `popup()` to its `popup()`; `take_lines()` holds clipboard
+# copies for its `lines()`.
+use std.app
+use std.unicode
+use theme
+use textedit
+
+## What an event did to a field.
+pub enum FieldAct
+    ## Nothing the screen needs (the caret or the selection moved).
+    Idle
+    ## The text changed: read `text()`.
+    Changed
+    ## Return (in a box of several lines, Return without Shift or Option).
+    Submit
+    ## Escape.
+    Cancel
+    ## The field took (a click in it) or lost (a click elsewhere) the focus.
+    Focus(on bool)
+    ## Tab or Shift-Tab: the screen moves the focus.
+    Next(back bool)
+
+pub struct Field
+    pub id str
+    pub doc textedit.Doc
+    ## Grey text while the field is empty (the prompt).
+    pub placeholder str = ""
+    pub focused bool = false
+    ## Rows shown before it scrolls; 1 is a one-line field.
+    pub max_lines int = 1
+    pub font str
+    pub size float = 13.0
+    pub weight int = 400
+    widths textedit.Widths
+    ## The width of the text area it was last handled at.
+    w float = 0.0
+    ## Points scrolled: across for one line, down for several.
+    scroll float = 0.0
+    caret_on bool = true
+    dragging bool = false
+    ## What a press selects while dragging: 1 characters, 2 words, 3 lines.
+    unit int = 1
+    origin_a textedit.Pos
+    origin_b textedit.Pos
+    ## The x the caret keeps going up and down; below 0 when unset.
+    goal_x float = -1.0
+    out List[str] = []
+    menu app.Popup? = none
+
+## A field for hit id `id` holding `text`, `max_lines` rows high at most, in
+## the system font at 13 points.
+pub fn new_field(id str, text str, max_lines int) Field
+    start := textedit.Pos(line: 0, col: 0)
+    mut f := Field(
+        id: id,
+        doc: textedit.from_text(""),
+        max_lines: max_lines.max(1),
+        font: theme.SANS,
+        widths: textedit.new_widths(),
+        origin_a: start,
+        origin_b: start,
+    )
+    f.doc = textedit.from_text(f.clean(text))
+    f.doc.move_to(f.doc.end(), false)
+    f
+
+pub fn Field.text(self) str
+    self.doc.text()
+
+## Puts in text from outside (a sent message cleared, a suggestion): only the
+## part that differs changes, so Command-Z takes it back.
+pub fn Field.set_text(mut self, text str)
+    t := self.clean(text)
+    if t != self.doc.text()
+        self.doc.set_text(t)
+        self.goal_x = -1.0
+        self.reveal()
+
+pub fn Field.set_focused(mut self, on bool)
+    self.focused = on
+    self.caret_on = true
+    if not on
+        self.dragging = false
+
+## The caret's blink: call it every 0.5 s while the field has the focus.
+pub fn Field.blink(mut self)
+    self.caret_on = not self.caret_on
+
+pub fn Field.take_lines(mut self) List[str]
+    out := self.out
+    self.out = []
+    out
+
+pub fn Field.popup(self) app.Popup?
+    self.menu
+
+fn Field.multi(self) bool
+    self.max_lines > 1
+
+## A one-line field keeps one line: pasted line breaks become spaces.
+fn Field.clean(self, text str) str
+    if self.multi() then text else text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
+# ---- Widths and rows ----
+
+fn Field.measure(self, text str) app.Measure
+    app.Measure(
+        text: text,
+        font: self.font,
+        size: self.size,
+        bold: false,
+        italic: false,
+        weight: self.weight,
+    )
+
+fn Field.advance(self, g str) float
+    if g == "\t"
+        return self.size * 2.0
+    if w := self.widths.peek(self.measure(g))
+        return w
+    c := g.char_at(0) else ' '
+    self.size * (if g == " " then 0.27 else 0.55) * unicode.char_width(c).max(1).to_float()
+
+## The rows of the text in a width `w`: one per line in a one-line field,
+## wrapped as the editor wraps otherwise. Each row's edges come from the
+## graphemes' widths, stretched to the row's measured width when the host
+## has given it (so kerning moves the caret with the drawn text).
+fn Field.rows(self, w float) List[textedit.Row]
+    mut rows := List[textedit.Row]()
+    for i in 0..self.doc.lines.len()
+        gs := self.doc.lines[i]
+        adv := gs.map(|g| self.advance(g))
+        spans := if self.multi() then textedit.wrap_line(gs, adv, w.max(self.size)) else [(0, gs.len())]
+        for a, b in spans
+            mut xs := textedit.edges(adv, a, b)
+            run := gs[a..b].join("")
+            total := xs.last() else 0.0
+            if total > 0.0
+                if rw := self.widths.peek(self.measure(run))
+                    k := rw / total
+                    xs = xs.map(|x| x * k)
+            rows.push(textedit.Row(line: i, start: a, end: b, xs: xs))
+    rows
+
+## What the host should measure for the text at the last width (std.app.13).
+pub fn Field.wants(self) List[app.Measure]
+    mut seen := Set[str]()
+    mut out := List[app.Measure]()
+    for gs in self.doc.lines
+        for g in gs
+            if g != "\t" and seen.add(g) and self.widths.peek(self.measure(g)) == none
+                out.push(self.measure(g))
+    for r in self.rows(self.w)
+        run := self.doc.lines[r.line][r.start..r.end].join("")
+        if r.end - r.start > 1 and seen.add(run) and self.widths.peek(self.measure(run)) == none
+            out.push(self.measure(run))
+    out
+
+pub fn Field.measured(mut self, runs List[app.Measure], widths List[float])
+    self.widths.store(runs, widths)
+    self.reveal()
+
+fn row_h(ui Ui, size float) float
+    ui.line(size)
+
+## The height of the text area `w` wide: its rows, from one to `max_lines`.
+pub fn Field.height(self, ui Ui, w float) float
+    n := self.rows(w).len().max(1).min(self.max_lines)
+    n.to_float() * row_h(ui, self.size)
+
+## The row the caret at `p` is on (at a wrapped row's end, the next row).
+fn row_of(rows List[textedit.Row], p textedit.Pos) int
+    mut r := 0
+    while r + 1 < rows.len()
+        and (rows[r + 1].line < p.line or (rows[r + 1].line == p.line and rows[r + 1].start <= p.col))
+        r += 1
+    r
+
+## The scroll that shows the caret, from `self.scroll`, for rows `rows` in a
+## text area `w` by `h`.
+fn Field.scroll_for(self, rows List[textedit.Row], w float, h float, lh float) float
+    if rows.is_empty()
+        return 0.0
+    r := row_of(rows, self.doc.caret)
+    mut s := self.scroll
+    if self.multi()
+        y := r.to_float() * lh
+        if y < s
+            s = y
+        elif y + lh > s + h
+            s = y + lh - h
+        return s.min((rows.len().to_float() * lh - h).max(0.0)).max(0.0)
+    x := rows[r].x_of(self.doc.caret.col)
+    end := rows[r].xs.last() else 0.0
+    if x < s
+        s = (x - w / 3.0).max(0.0)
+    elif x + 1.0 > s + w
+        s = x + 1.0 - w
+    s.min((end + 1.0 - w).max(0.0)).max(0.0)
+
+fn Field.reveal(mut self)
+    lh := self.size * 16.0 / 13.0
+    rows := self.rows(self.w)
+    h := rows.len().max(1).min(self.max_lines).to_float() * lh
+    self.scroll = self.scroll_for(rows, self.w, h, lh)
+
+## The text position at a point of the text area.
+fn Field.pos_at(self, rows List[textedit.Row], x float, y float, lh float) textedit.Pos
+    if rows.is_empty()
+        return textedit.Pos(line: 0, col: 0)
+    mut r := 0
+    mut px := x
+    if self.multi()
+        r = ((y + self.scroll) / lh).floor().to_int()
+        if r < 0
+            return textedit.Pos(line: 0, col: 0)
+        if r >= rows.len()
+            return self.doc.end()
+    else
+        px = x + self.scroll
+    row := rows[r]
+    mut col := row.col_at(px)
+    last_of_line := r + 1 >= rows.len() or rows[r + 1].line != row.line
+    if col == row.end and not last_of_line and col > row.start
+        col -= 1
+    textedit.Pos(line: row.line, col: col)
+
+# ---- Drawing ----
+
+## Draws the text, the selection and the caret in `r` (the text area), and
+## the field's hit.
+pub fn Field.draw(self, mut c Canvas, ui Ui, r Rect)
+    colors := textedit.colors_for(ui.p)
+    lh := row_h(ui, self.size)
+    rows := self.rows(r.w)
+    s := self.scroll_for(rows, r.w, r.h, lh)
+    dx := if self.multi() then 0.0 else s
+    dy := if self.multi() then s else 0.0
+    c.clip(r.x, r.y, r.w, r.h)
+    if self.doc.text() == ""
+        if self.placeholder != ""
+            c.label(r.x, r.y, self.placeholder, self.font, self.size, colors.placeholder, self.weight)
+    else
+        a, b := self.doc.range()
+        sel := self.focused and self.doc.has_selection()
+        for k in 0..rows.len()
+            row := rows[k]
+            y := r.y + k.to_float() * lh - dy
+            if y + lh < r.y or y > r.bottom()
+                continue
+            if sel
+                lo := textedit.Pos(line: row.line, col: row.start)
+                hi := textedit.Pos(line: row.line, col: row.end)
+                if a <= hi and b >= lo and not (a == b)
+                    x0 := row.x_of(if a > lo then a.col else row.start)
+                    x1 := row.x_of(if b < hi then b.col else row.end)
+                    # A selection running on past a line's end covers a space's width there.
+                    more := if b > hi and (k + 1 >= rows.len() or rows[k + 1].line != row.line) then self.size * 0.27 else 0.0
+                    c.fill(r.x + x0 - dx, y, x1 - x0 + more, lh, colors.selection)
+            run := self.doc.lines[row.line][row.start..row.end].join("")
+            if run != ""
+                c.label(r.x - dx, y, run, self.font, self.size, colors.text, self.weight)
+    if self.focused and self.caret_on and not self.doc.has_selection()
+        k := row_of(rows, self.doc.caret)
+        x := if rows.is_empty() then 0.0 else rows[k].x_of(self.doc.caret.col)
+        c.fill(r.x + x - dx, r.y + k.to_float() * lh - dy, 1.0, lh, colors.caret)
+    c.unclip()
+    c.hit(self.id, r.x, r.y, r.w, r.h)
+
+## The space around the text in `text_field`'s rounded border.
+pub FIELD_PAD_X := 6.0
+pub FIELD_PAD_Y := 3.0
+
+## The rounded-border field (`.textFieldStyle(.roundedBorder)`) `w` wide at
+## (x, y), with its focus ring: gives its outer rectangle. The text area is
+## inset by FIELD_PAD_X and FIELD_PAD_Y.
+pub fn text_field(mut c Canvas, ui Ui, f Field, x float, y float, w float) Rect
+    tw := w - 2.0 * FIELD_PAD_X
+    h := f.height(ui, tw) + 2.0 * FIELD_PAD_Y
+    radius := if f.multi() then 6.0 else 5.0
+    c.round(x, y, w, h, radius, textedit.colors_for(ui.p).background)
+    if f.focused
+        c.outline_a(x - 2.0, y - 2.0, w + 4.0, h + 4.0, radius + 2.0, ui.accent, 0.6, 3.0)
+    else
+        c.outline_a(x, y, w, h, radius, ui.p.text, 0.12, 1.0)
+    f.draw(mut c, ui, Rect(x: x + FIELD_PAD_X, y: y + FIELD_PAD_Y, w: tw, h: h - 2.0 * FIELD_PAD_Y))
+    Rect(x: x, y: y, w: w, h: h)
+
+## The rectangle of the region `id` in a frame, to pass to `Field.handle`.
+pub fn Canvas.rect_of(self, id str) Rect?
+    for h in self.hits
+        if h.id == id
+            return Rect(x: h.x, y: h.y, w: h.w, h: h.h)
+    none
+
+# ---- Events ----
+
+## Handles a host event; `r` is the text area it was drawn in (the canvas's
+## coordinates). Pointer events outside `r` only end a drag or take the focus
+## away; keys count only while it has the focus.
+@allow("expr.match.3")
+pub fn Field.handle(mut self, ev app.Event, r Rect, ui Ui) FieldAct
+    self.w = r.w
+    lh := row_h(ui, self.size)
+    before := self.doc.version
+    inside := ev.x >= r.x and ev.x < r.right() and ev.y >= r.y and ev.y < r.bottom()
+    mut act := FieldAct.Idle
+    match ev.kind
+        Down =>
+            if not inside
+                self.menu = none
+                if self.focused
+                    self.set_focused(false)
+                    return FieldAct.Focus(on: false)
+                return FieldAct.Idle
+            if not self.focused
+                act = FieldAct.Focus(on: true)
+            self.focused = true
+            self.menu = none
+            if ev.text == "right" or (ev.ctrl and ev.text == "left")
+                self.menu = app.Popup(id: self.id, x: ev.x, y: ev.y, items: self.menu_items())
+            else
+                self.press(self.pos_at(self.rows(r.w), ev.x - r.x, ev.y - r.y, lh), ev)
+        Move =>
+            if self.dragging
+                self.drag_to(self.pos_at(self.rows(r.w), ev.x - r.x, ev.y - r.y, lh))
+        Up => self.dragging = false
+        Scroll =>
+            if inside and self.multi()
+                self.scroll += ev.dy
+                rows := self.rows(r.w)
+                self.scroll = self.scroll.min((rows.len().to_float() * lh - r.h).max(0.0)).max(0.0)
+            return FieldAct.Idle
+        Key =>
+            if not self.focused
+                return FieldAct.Idle
+            act = self.key(ev)
+        Paste =>
+            if not self.focused or ev.text == ""
+                return FieldAct.Idle
+            self.doc.break_group()
+            self.doc.insert(self.clean(ev.text))
+            self.doc.break_group()
+            self.goal_x = -1.0
+        Popup =>
+            if ev.id != self.id
+                return FieldAct.Idle
+            self.menu = none
+            self.menu_pick(ev.text)
+        _ => return FieldAct.Idle
+    self.caret_on = true
+    if ev.kind != Up and ev.kind != Move
+        self.reveal()
+    elif self.dragging
+        self.reveal()
+    if self.doc.version != before and act == FieldAct.Idle
+        return FieldAct.Changed
+    act
+
+fn Field.press(mut self, p textedit.Pos, ev app.Event)
+    self.dragging = true
+    self.goal_x = -1.0
+    n := if ev.clicks > 0 then ev.clicks else 1
+    if n >= 3
+        a, b := self.doc.line_range(p.line)
+        self.unit = 3
+        self.origin_a = a
+        self.origin_b = b
+        self.doc.select(a, b)
+    elif n == 2
+        a, b := self.doc.word_at(p)
+        self.unit = 2
+        self.origin_a = a
+        self.origin_b = b
+        self.doc.select(a, b)
+    else
+        self.unit = 1
+        self.doc.move_to(p, ev.shift)
+
+fn Field.drag_to(mut self, p textedit.Pos)
+    if self.unit == 1
+        self.doc.move_to(p, true)
+        return
+    a, b := if self.unit == 3 then self.doc.line_range(p.line) else self.doc.word_at(p)
+    if a < self.origin_a
+        self.doc.select(self.origin_b, a)
+    else
+        self.doc.select(self.origin_a, if b > self.origin_b then b else self.origin_b)
+
+fn Field.menu_items(self) List[str]
+    mut items := List[str]()
+    if self.doc.has_selection()
+        items.extend(["Cut", "Copy"])
+    items.push("Select All")
+    items
+
+fn Field.menu_pick(mut self, item str)
+    if item == "Cut"
+        self.cut()
+    elif item == "Copy"
+        self.copy()
+    elif item == "Select All"
+        self.doc.select_all()
+
+fn Field.copy(mut self)
+    if self.doc.has_selection()
+        self.out.push(app.clipboard(self.doc.selected_text()))
+
+fn Field.cut(mut self)
+    if self.doc.has_selection()
+        self.copy()
+        self.doc.backspace(false, false)
+
+## One grapheme that is not a named key (std.ui.7).
+fn typed(name str) bool
+    name != ""
+        and unicode.graphemes(name).len() == 1
+        and not (name.len() > 1 and name.chars().all(|c| c.is_alpha() or c.is_digit()))
+
+fn Field.key(mut self, ev app.Event) FieldAct
+    k := ev.text
+    if ev.meta
+        self.command_key(k.to_lower(), ev.shift)
+        return FieldAct.Idle
+    if ev.ctrl
+        self.control_key(k.to_lower(), ev.shift)
+        return FieldAct.Idle
+    if k == "enter" or k == "return"
+        if self.multi() and (ev.shift or ev.alt)
+            self.doc.insert("\n")
+            self.goal_x = -1.0
+            return FieldAct.Idle
+        return FieldAct.Submit
+    elif k == "escape"
+        return FieldAct.Cancel
+    elif k == "tab"
+        return FieldAct.Next(back: ev.shift)
+    elif k == "backspace"
+        self.doc.backspace(ev.alt, false)
+    elif k == "delete"
+        self.doc.delete_forward(ev.alt, false)
+    elif k == "left"
+        self.horizontal(-1, ev.alt, ev.shift)
+    elif k == "right"
+        self.horizontal(1, ev.alt, ev.shift)
+    elif k == "up"
+        self.vertical(-1, ev.shift)
+    elif k == "down"
+        self.vertical(1, ev.shift)
+    elif k == "home"
+        self.go(textedit.Pos(line: 0, col: 0), ev.shift)
+    elif k == "end"
+        self.go(self.doc.end(), ev.shift)
+    elif typed(k)
+        self.doc.insert(k)
+    self.goal_x = if k == "up" or k == "down" then self.goal_x else -1.0
+    FieldAct.Idle
+
+fn Field.command_key(mut self, k str, shift bool)
+    line := self.doc.caret.line
+    if k == "a"
+        self.doc.select_all()
+    elif k == "c"
+        self.copy()
+    elif k == "x"
+        self.cut()
+    elif k == "z"
+        if shift then self.doc.redo() else self.doc.undo()
+    elif k == "left"
+        self.go(textedit.Pos(line: line, col: 0), shift)
+    elif k == "right"
+        self.go(textedit.Pos(line: line, col: self.doc.lines[line].len()), shift)
+    elif k == "up"
+        self.go(textedit.Pos(line: 0, col: 0), shift)
+    elif k == "down"
+        self.go(self.doc.end(), shift)
+    elif k == "backspace"
+        self.doc.backspace(false, true)
+    elif k == "delete"
+        self.doc.delete_forward(false, true)
+
+## The Emacs keys every Cocoa text field has.
+fn Field.control_key(mut self, k str, shift bool)
+    line := self.doc.caret.line
+    if k == "a"
+        self.go(textedit.Pos(line: line, col: 0), shift)
+    elif k == "e"
+        self.go(textedit.Pos(line: line, col: self.doc.lines[line].len()), shift)
+    elif k == "b"
+        self.horizontal(-1, false, shift)
+    elif k == "f"
+        self.horizontal(1, false, shift)
+    elif k == "p"
+        self.vertical(-1, shift)
+    elif k == "n"
+        self.vertical(1, shift)
+    elif k == "d"
+        self.doc.delete_forward(false, false)
+    elif k == "h"
+        self.doc.backspace(false, false)
+    elif k == "k"
+        self.doc.delete_forward(false, true)
+
+fn Field.go(mut self, p textedit.Pos, extend bool)
+    self.doc.move_to(p, extend)
+    self.goal_x = -1.0
+
+fn Field.horizontal(mut self, dir int, word bool, extend bool)
+    d := self.doc
+    if d.has_selection() and not extend and not word
+        # An arrow without Shift collapses the selection to that side.
+        a, b := d.range()
+        self.go(if dir < 0 then a else b, false)
+        return
+    p := if word
+        if dir < 0 then d.word_left(d.caret) else d.word_right(d.caret)
+    elif dir < 0
+        d.left(d.caret)
+    else
+        d.right(d.caret)
+    self.go(p, extend)
+
+## Up and down: between rows in a box of several lines; to the start or the
+## end in a one-line field, as NSTextField does.
+fn Field.vertical(mut self, dir int, extend bool)
+    rows := self.rows(self.w)
+    r := row_of(rows, self.doc.caret)
+    to := r + dir
+    if not self.multi() or to < 0 or to >= rows.len()
+        self.go(if dir < 0 then textedit.Pos(line: 0, col: 0) else self.doc.end(), extend)
+        return
+    if self.goal_x < 0.0
+        self.goal_x = rows[r].x_of(self.doc.caret.col)
+    row := rows[to]
+    mut col := row.col_at(self.goal_x)
+    last_of_line := to + 1 >= rows.len() or rows[to + 1].line != row.line
+    if col == row.end and not last_of_line and col > row.start
+        col -= 1
+    goal := self.goal_x
+    self.doc.move_to(textedit.Pos(line: row.line, col: col), extend)
+    self.goal_x = goal
+
+# ---- Tests ----
+
+fn key_ev(name str) app.Event
+    mut e := app.event(Key)
+    e.text = name
+    e
+
+fn down_at(x float, y float, clicks int) app.Event
+    mut e := app.event(Down)
+    e.text = "left"
+    e.x = x
+    e.y = y
+    e.clicks = clicks
+    e
+
+fn typing(mut f Field, ui Ui, r Rect, text str)
+    for g in unicode.graphemes(text)
+        _ := f.handle(key_ev(g), r, ui)
+
+fn area() Rect
+    Rect(x: 10.0, y: 20.0, w: 200.0, h: 16.0)
+
+@test fn the_caret_goes_anywhere()
+    ui := Ui.new(false)
+    mut f := new_field("f", "hello world", 1)
+    f.focused = true
+    assert_eq(f.doc.caret.col, 11)
+    _ := f.handle(key_ev("left"), area(), ui)
+    _ := f.handle(key_ev("left"), area(), ui)
+    assert_eq(f.handle(key_ev("X"), area(), ui), FieldAct.Changed)
+    assert_eq(f.text(), "hello worXld")
+    mut home := key_ev("a")
+    home.ctrl = true
+    _ := f.handle(home, area(), ui)
+    typing(mut f, ui, area(), ">")
+    assert_eq(f.text(), ">hello worXld")
+    mut undo := key_ev("z")
+    undo.meta = true
+    _ := f.handle(undo, area(), ui)
+    assert_eq(f.text(), "hello worXld")
+
+@test fn clicks_place_the_caret_and_pick_words()
+    ui := Ui.new(false)
+    mut f := new_field("f", "abc def", 1)
+    # Every grapheme is 13 * 0.55 wide until the host measures; a space 13 * 0.27.
+    assert_eq(f.handle(down_at(10.0 + 7.15 * 2.0 + 1.0, 24.0, 1), area(), ui), FieldAct.Focus(on: true))
+    assert_eq(f.doc.caret.col, 2)
+    _ := f.handle(down_at(10.0 + 7.15 * 4.0 + 4.0, 24.0, 2), area(), ui)
+    assert_eq(f.doc.selected_text(), "def")
+    assert_eq(f.handle(down_at(300.0, 24.0, 1), area(), ui), FieldAct.Focus(on: false))
+    assert(not f.focused)
+    # Keys go nowhere without the focus.
+    assert_eq(f.handle(key_ev("q"), area(), ui), FieldAct.Idle)
+    assert_eq(f.text(), "abc def")
+
+@test fn one_line_scrolls_and_keeps_one_line()
+    ui := Ui.new(false)
+    mut f := new_field("f", "", 1)
+    f.focused = true
+    mut p := app.event(Paste)
+    p.text = "one\ntwo"
+    assert_eq(f.handle(p, area(), ui), FieldAct.Changed)
+    assert_eq(f.text(), "one two")
+    typing(mut f, ui, area(), " three four five six seven eight nine ten")
+    assert_eq(f.doc.lines.len(), 1)
+    assert(f.scroll > 0.0)
+    assert_eq(f.height(ui, 200.0), 16.0)
+    assert_eq(f.handle(key_ev("enter"), area(), ui), FieldAct.Submit)
+    assert_eq(f.handle(key_ev("escape"), area(), ui), FieldAct.Cancel)
+    mut back := key_ev("tab")
+    back.shift = true
+    assert_eq(f.handle(back, area(), ui), FieldAct.Next(back: true))
+
+@test fn a_box_grows_to_its_rows_then_scrolls()
+    ui := Ui.new(false)
+    mut f := new_field("f", "", 3)
+    f.focused = true
+    assert_eq(f.height(ui, 60.0), 16.0)
+    r := Rect(x: 0.0, y: 0.0, w: 60.0, h: 48.0)
+    typing(mut f, ui, r, "one two three")
+    assert_eq(f.height(ui, 60.0), 32.0)
+    mut nl := key_ev("enter")
+    nl.shift = true
+    assert_eq(f.handle(nl, r, ui), FieldAct.Changed)
+    typing(mut f, ui, r, "four five six seven")
+    assert_eq(f.height(ui, 60.0), 48.0)
+    assert(f.scroll > 0.0)
+    assert_eq(f.text(), "one two three\nfour five six seven")
+    # Up from the last row lands on the row above, not at the start.
+    _ := f.handle(key_ev("up"), r, ui)
+    assert_eq(f.doc.caret.line, 1)
+    assert_eq(f.handle(key_ev("enter"), r, ui), FieldAct.Submit)
+
+@test fn kerning_from_the_host_moves_the_caret()
+    ui := Ui.new(false)
+    mut f := new_field("f", "AV", 1)
+    f.focused = true
+    _ := f.handle(key_ev("end"), area(), ui)
+    ws := f.wants()
+    assert_eq(ws.map(|m| m.text), ["A", "V", "AV"])
+    f.measured(ws, [8.0, 8.0, 14.0])
+    rows := f.rows(200.0)
+    assert_eq(rows[0].x_of(1), 7.0)
+    assert_eq(rows[0].x_of(2), 14.0)
+    assert(f.wants().is_empty())
+
+@test fn the_field_draws_its_caret_and_hit()
+    ui := Ui.new(false)
+    mut c := Canvas.new()
+    mut f := new_field("chat", "", 1)
+    f.placeholder = "Ask for changes…"
+    f.focused = true
+    out := text_field(mut c, ui, f, 0.0, 0.0, 200.0)
+    assert_eq(out.h, 22.0)
+    r := c.rect_of("chat") else Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    assert_eq([r.x, r.y, r.w, r.h], [6.0, 3.0, 188.0, 16.0])
+    assert(c.ops.len() >= 5)

@@ -10,6 +10,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh --gallery   every widget in a window (--light for light mode)
     ./run.sh --kit-b [--light] [sheet|alert]   lists, menus, sheets and alerts in a window
     ./run.sh demo editor a window with the lyric editor and style chips
+    ./run.sh demo fields the kit's text fields (one line, a growing box, a chat box)
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
     ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
                                  record, recording, voice, song)
@@ -44,6 +45,7 @@ pinned commit ([kksimp/ail#2758](https://github.com/kksimp/ail/issues/2758)). A 
 one `wk.Ui`, passes every event to `Ui.handle` with its frame's hits, acts on the `Act`s it
 returns, and answers `measures`, `measured` and `popup` from it (see `src/gallery/`).
 | `src/textedit/` | the lyrics editor (text, caret, selection, undo, wrapping, numbered gutter with section bars, macOS keys and mouse), text widths from the host, style and word chips with their flow layout | `LyricTextView.swift`, `BeatPieces.swift` (FlowLayout, StyleChip, style helpers), `Profiles.swift` (chips) |
+| `src/ui/field.ail`, `src/fields/` | the kit's text field: one line (`TextField`) or a short box that grows to `max_lines` rows then scrolls (`TextField(axis: .vertical)`); caret anywhere, selection, word and line clicks, drags, macOS and Emacs keys, undo, Cut/Copy/Select All; `text_field` draws the rounded-border look; demo `./run.sh demo fields [dark]` | SwiftUI `TextField` as the chat boxes, the Beat step and the edit screen use it |
 | `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
 | `src/layers/` | a take's layers (sounds, vocal and song effects, word edits; `<take>.layers.json`, engine spec) and effect presets | `Layers.swift`, `Presets.swift` (data) |
 | `src/profiles/` | sound profiles: model, store (`Profiles/*.json`), merged style, tempo range and keys synced into the song | `Profiles.swift` (model, store) |
