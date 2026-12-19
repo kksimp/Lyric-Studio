@@ -111,29 +111,6 @@ pub fn geomspace(a float, b float, n int) List[float]
     out[n - 1] = b
     out
 
-## NumPy's interp(x, xp, fp): xp increasing; ends held flat.
-pub fn interp(x List[float], xp List[float], fp List[float]) List[float]
-    mut out := zeros(x.len())
-    mut j := 0
-    last := xp.len() - 1
-    for i in 0..x.len()
-        v := x[i]
-        if v <= xp[0]
-            out[i] = fp[0]
-            continue
-        if v >= xp[last]
-            out[i] = fp[last]
-            continue
-        # x is usually sorted: walk on from the last place, else search
-        if j > 0 and xp[j] > v
-            j = 0
-        while xp[j + 1] < v
-            j += 1
-        x0 := xp[j]
-        x1 := xp[j + 1]
-        out[i] = if x1 == x0 then fp[j] else fp[j] + (fp[j + 1] - fp[j]) * (v - x0) / (x1 - x0)
-    out
-
 ## Linear interpolation of x at a fractional sample position (clamped to the ends).
 pub fn at(x List[float], pos float) float
     n := x.len()

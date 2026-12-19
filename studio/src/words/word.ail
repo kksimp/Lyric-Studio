@@ -50,6 +50,13 @@ pub fn Word.main(self) bool
 pub fn sort_words(mut ws List[Word])
     ws.sort(by: |w| (w.start, if w.side() then 1 else 0))
 
+## Python's round() to a whole number: halves go to the even side (220.5 -> 220).
+pub fn round_half_even(x float) int
+    f := x.floor()
+    d := x - f
+    n := f.to_int()
+    if d > 0.5 or (d == 0.5 and n % 2 != 0) then n + 1 else n
+
 ## Python's round(x, 3): the exact binary value rounded, ties to even.
 pub fn r3(x float) float
     round_exact(x, 1000.0)
@@ -63,7 +70,7 @@ pub fn r1(x float) float
 # x * scale rounded to a whole number as Python's round() does, then divided back:
 # the product's rounding error is recovered exactly (Dekker's two-product), so a
 # value like 2.8085 (really 2.80849999...) rounds down as it does in Python.
-fn round_exact(x float, scale float) float
+pub fn round_exact(x float, scale float) float
     if x.is_nan() or x.is_infinite()
         return x
     p := x * scale

@@ -1,0 +1,359 @@
+# WORLD's pitch tracker: DIO (F0 candidates from zero crossings in nine filtered bands) and
+# StoneMask (each frame's F0 refined from the instantaneous frequency of its harmonics), as
+# pyworld.dio and pyworld.stonemask run them for the engine's autotune (_pitch_track).
+# Ported from WORLD (github.com/mmorise/World, src/dio.cpp, stonemask.cpp, common.cpp,
+# matlabfunctions.cpp), Copyright (c) 2010 M. Morise, modified BSD licence:
+#
+#   Redistribution and use in source and binary forms, with or without modification, are
+#   permitted provided that the following conditions are met: Redistributions of source code
+#   must retain the above copyright notice, this list of conditions and the following
+#   disclaimer. Redistributions in binary form must reproduce the above copyright notice, this
+#   list of conditions and the following disclaimer in the documentation and/or other
+#   materials provided with the distribution. Neither the name of the M. Morise nor the names
+#   of its contributors may be used to endorse or promote products derived from this software
+#   without specific prior written permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+#   HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+#   LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY
+#   DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+#   NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+#   OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+#   OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# DIO runs with pyworld's defaults: two bands per octave, no downsampling (speed 1), allowed
+# range 0.1. The bands run on all cores.
+use dsp
+
+CUTOFF := 50.0
+SAFE := 0.000000000001
+MAX_SCORE := 100000.0
+STONEMASK_FLOOR := 40.0
+
+fn mround(x float) int
+    if x > 0.0 then (x + 0.5).to_int() else (x - 0.5).to_int()
+
+fn suitable_fft(n int) int
+    (2.0).pow(((n.to_float()).ln() / (2.0).ln()).to_int().to_float() + 1.0).to_int()
+
+## F0 in Hz per frame (0 where unvoiced) and the frames' times in seconds, by DIO.
+pub fn dio(x List[float], fs int, f0_floor float, f0_ceil float, frame_period float) (List[float], List[float])
+    bands := 1 + ((f0_ceil / f0_floor).ln() / (2.0).ln() * 2.0).to_int()
+    boundary := [f0_floor * (2.0).pow((i + 1).to_float() / 2.0) for i in 0..bands]
+    y_length := 1 + x.len()
+    afs := fs.to_float()
+    fft_size := suitable_fft(y_length + mround(afs / CUTOFF) * 2 + 1 + 4 * (1.0 + afs / boundary[0] / 2.0).to_int())
+    p := dsp.plan(fft_size)
+    ys := spectrum_for_estimation(x, y_length, afs, fft_size, p)
+    f0_length := (1000.0 * x.len().to_float() / afs / frame_period).to_int() + 1
+    times := [i.to_float() * frame_period / 1000.0 for i in 0..f0_length]
+    mut cands := [List[float]() for _ in 0..bands]
+    mut scores := [List[float]() for _ in 0..bands]
+    par for b in 0..bands
+        cand, score := band_candidates(boundary[b], afs, ys, y_length, fft_size, p, f0_floor, f0_ceil, times)
+        cands[b] = cand
+        scores[b] = score
+    # the candidate with the lowest score per frame
+    mut best := [0.0 for _ in 0..f0_length]
+    for i in 0..f0_length
+        mut s := scores[0][i]
+        best[i] = cands[0][i]
+        for j in 1..bands
+            if s > scores[j][i]
+                s = scores[j][i]
+                best[i] = cands[j][i]
+    (fix_contour(frame_period, cands, best, f0_floor, 0.1), times)
+
+fn spectrum_for_estimation(x List[float], y_length int, afs float, fft_size int, p dsp.Plan) dsp.Spec
+    mut y := [0.0 for _ in 0..fft_size]
+    for i in 0..x.len()
+        y[i] = x[i]
+    mut mean := 0.0
+    for i in 0..y_length
+        mean += y[i]
+    mean = mean / y_length.to_float()
+    for i in 0..y_length
+        y[i] -= mean
+    ys := dsp.rfft_with(p, y)
+    # low cut at 50 Hz
+    n := mround(afs / CUTOFF) * 2 + 1
+    mut f := [0.0 for _ in 0..fft_size]
+    for i in 1..(n + 1)
+        f[i - 1] = 0.5 - 0.5 * (i.to_float() * 2.0 * float.PI / (n + 1).to_float()).cos()
+    mut total := 0.0
+    for i in 0..n
+        total += f[i]
+    for i in 0..n
+        f[i] = -f[i] / total
+    h := (n - 1) / 2
+    for i in 0..h
+        f[fft_size - h + i] = f[i]
+    for i in 0..n
+        f[i] = f[i + h]
+    f[0] += 1.0
+    fs := dsp.rfft_with(p, f)
+    mut re := ys.re
+    mut im := ys.im
+    for i in 0..re.len()
+        r := ys.re[i] * fs.re[i] - ys.im[i] * fs.im[i]
+        im[i] = ys.re[i] * fs.im[i] + ys.im[i] * fs.re[i]
+        re[i] = r
+    dsp.Spec(re: re, im: im)
+
+## One band's F0 candidate per frame and its score (lower is better).
+fn band_candidates(boundary float, afs float, ys dsp.Spec, y_length int, fft_size int, p dsp.Plan,
+    f0_floor float, f0_ceil float, times List[float]) (List[float], List[float])
+    half := mround(afs / boundary / 2.0)
+    mut sig := band_filtered(half, fft_size, ys, y_length, p)
+    neg_at, neg := zero_crossings(sig, y_length, afs)
+    for i in 0..y_length
+        sig[i] = -sig[i]
+    pos_at, pos := zero_crossings(sig, y_length, afs)
+    for i in 0..(y_length - 1)
+        sig[i] = sig[i] - sig[i + 1]
+    peak_at, peak := zero_crossings(sig, y_length - 1, afs)
+    for i in 0..(y_length - 1)
+        sig[i] = -sig[i]
+    dip_at, dip := zero_crossings(sig, y_length - 1, afs)
+    n := times.len()
+    if neg.len() < 3 or pos.len() < 3 or peak.len() < 3 or dip.len() < 3
+        return ([0.0 for _ in 0..n], [MAX_SCORE / SAFE for _ in 0..n])
+    a := interp1(neg_at, neg, times)
+    b := interp1(pos_at, pos, times)
+    c := interp1(peak_at, peak, times)
+    d := interp1(dip_at, dip, times)
+    mut cand := [0.0 for _ in 0..n]
+    mut score := [0.0 for _ in 0..n]
+    for i in 0..n
+        m := (a[i] + b[i] + c[i] + d[i]) / 4.0
+        s := (((a[i] - m) * (a[i] - m) + (b[i] - m) * (b[i] - m) + (c[i] - m) * (c[i] - m) + (d[i] - m) * (d[i] - m)) / 3.0).sqrt()
+        if m > boundary or m < boundary / 2.0 or m > f0_ceil or m < f0_floor
+            cand[i] = 0.0
+            score[i] = MAX_SCORE / SAFE
+        else
+            cand[i] = m
+            score[i] = s / (m + SAFE)
+    (cand, score)
+
+## The estimation signal low-passed by a Nuttall window 4*half long, delay removed.
+fn band_filtered(half int, fft_size int, ys dsp.Spec, y_length int, p dsp.Plan) List[float]
+    w := 4 * half
+    mut lp := [0.0 for _ in 0..fft_size]
+    for i in 0..w
+        t := i.to_float() / (w.to_float() - 1.0)
+        lp[i] = 0.355768 - 0.487396 * (2.0 * float.PI * t).cos() + 0.144232 * (4.0 * float.PI * t).cos() - 0.012604 * (6.0 * float.PI * t).cos()
+    ls := dsp.rfft_with(p, lp)
+    mut re := ls.re
+    mut im := ls.im
+    for i in 0..re.len()
+        r := ys.re[i] * ls.re[i] - ys.im[i] * ls.im[i]
+        im[i] = ys.re[i] * ls.im[i] + ys.im[i] * ls.re[i]
+        re[i] = r
+    out := dsp.irfft_with(p, dsp.Spec(re: re, im: im))
+    bias := 2 * half
+    mut sig := [0.0 for _ in 0..y_length]
+    for i in 0..y_length
+        sig[i] = out[i + bias]
+    sig
+
+## Locations (s) and rates (Hz) of the intervals between positive-to-negative crossings of
+## sig[0..len].
+fn zero_crossings(sig List[float], len int, fs float) (List[float], List[float])
+    mut edges := List[int]()
+    for i in 0..(len - 1)
+        if 0.0 < sig[i] and sig[i + 1] <= 0.0
+            edges.push(i + 1)
+    mut at := List[float]()
+    mut rate := List[float]()
+    if edges.len() < 2
+        return (at, rate)
+    fine := [e.to_float() - sig[e - 1] / (sig[e] - sig[e - 1]) for e in edges]
+    for i in 0..(fine.len() - 1)
+        rate.push(fs / (fine[i + 1] - fine[i]))
+        at.push((fine[i] + fine[i + 1]) / 2.0 / fs)
+    (at, rate)
+
+## MATLAB's interp1 through histc, as WORLD has it: linear, and outside x it extends the
+## first or last segment.
+fn interp1(x List[float], y List[float], xi List[float]) List[float]
+    k := histc(x, xi)
+    mut out := [0.0 for _ in 0..xi.len()]
+    for i in 0..xi.len()
+        j := k[i]
+        s := (xi[i] - x[j - 1]) / (x[j] - x[j - 1])
+        out[i] = y[j - 1] + s * (y[j] - y[j - 1])
+    out
+
+fn histc(x List[float], edges List[float]) List[int]
+    n := x.len()
+    m := edges.len()
+    mut index := [0 for _ in 0..m]
+    mut count := 1
+    mut i := 0
+    while i < m
+        index[i] = 1
+        if edges[i] >= x[0]
+            break
+        i += 1
+    while i < m
+        if edges[i] < x[count]
+            index[i] = count
+        else
+            index[i] = count
+            count += 1
+            i -= 1
+        if count == n
+            break
+        i += 1
+    count -= 1
+    i += 1
+    while i < m
+        index[i] = count
+        i += 1
+    index
+
+# ---------------------------------------------------------------- post-processing
+
+fn fix_contour(frame_period float, cands List[List[float]], best List[float], f0_floor float, allowed float) List[float]
+    n := best.len()
+    vrm := (0.5 + 1000.0 / frame_period / f0_floor).to_int() * 2 + 1
+    if n <= vrm
+        return [0.0 for _ in 0..n]
+    # step 1: no jumps
+    mut base := [0.0 for _ in 0..n]
+    for i in vrm..(n - vrm)
+        base[i] = best[i]
+    mut s1 := [0.0 for _ in 0..n]
+    for i in vrm..n
+        s1[i] = if ((base[i] - base[i - 1]) / (SAFE + base[i])).abs() < allowed then base[i] else 0.0
+    # step 2: nothing voiced near an unvoiced frame at a section's edges
+    mut s2 := s1
+    c := (vrm - 1) / 2
+    for i in c..(n - c)
+        for j in -c..(c + 1)
+            if s1[i + j] == 0.0
+                s2[i] = 0.0
+                break
+    mut pos := List[int]()
+    mut neg := List[int]()
+    for i in 1..n
+        if s2[i] == 0.0 and s2[i - 1] != 0.0
+            neg.push(i - 1)
+        elif s2[i - 1] == 0.0 and s2[i] != 0.0
+            pos.push(i)
+    # step 3: extend each voiced section forward
+    mut s3 := s2
+    for i in 0..neg.len()
+        limit := if i == neg.len() - 1 then n - 1 else neg[i + 1]
+        mut j := neg[i]
+        while j < limit
+            s3[j + 1] = best_near(s3[j], s3[j - 1], cands, j + 1, allowed)
+            if s3[j + 1] == 0.0
+                break
+            j += 1
+    # step 4: and backward
+    mut s4 := s3
+    mut i := pos.len() - 1
+    while i >= 0
+        limit := if i == 0 then 1 else pos[i - 1]
+        mut j := pos[i]
+        while j > limit
+            s4[j - 1] = best_near(s4[j], s4[j + 1], cands, j - 1, allowed)
+            if s4[j - 1] == 0.0
+                break
+            j -= 1
+        i -= 1
+    s4
+
+fn best_near(current float, past float, cands List[List[float]], at int, allowed float) float
+    reference := (current * 3.0 - past) / 2.0
+    mut err := (reference - cands[0][at]).abs()
+    mut best := cands[0][at]
+    for i in 1..cands.len()
+        e := (reference - cands[i][at]).abs()
+        if e < err
+            err = e
+            best = cands[i][at]
+    if (1.0 - best / reference).abs() > allowed then 0.0 else best
+
+# ---------------------------------------------------------------- StoneMask
+
+## Each frame's F0 refined from the instantaneous frequency of its first harmonics.
+pub fn stonemask(x List[float], fs int, times List[float], f0 List[float]) List[float]
+    # one FFT plan per size, made before the frames run on all cores
+    mut sizes := List[int]()
+    mut which := [-1 for _ in 0..f0.len()]
+    for i in 0..f0.len()
+        n := frame_fft(fs.to_float(), f0[i])
+        if n > 0
+            if not sizes.contains(n)
+                sizes.push(n)
+            which[i] = sizes.index_of(n) else 0
+    plans := [dsp.plan(n) for n in sizes]
+    mut out := [0.0 for _ in 0..f0.len()]
+    par for i in 0..f0.len()
+        if which[i] >= 0
+            out[i] = refined(x, fs, times[i], f0[i], plans[which[i]])
+    out
+
+# the frame's FFT size, 0 when StoneMask leaves the frame unvoiced
+fn frame_fft(ffs float, f0 float) int
+    if f0 <= STONEMASK_FLOOR or f0 > ffs / 12.0
+        return 0
+    len := 2 * (1.5 * ffs / f0 + 1.0).to_int() + 1
+    (2.0).pow(2.0 + ((len.to_float()).ln() / (2.0).ln()).to_int().to_float()).to_int()
+
+fn refined(x List[float], fs int, at float, f0 float, p dsp.Plan) float
+    ffs := fs.to_float()
+    half := (1.5 * ffs / f0 + 1.0).to_int()
+    len := 2 * half + 1
+    win_t := (2.0 * half.to_float() + 1.0) / ffs
+    fft_size := p.n
+    mut raw := [0 for _ in 0..len]
+    for i in 0..len
+        raw[i] = mround((at + (i - half).to_float() / ffs) * ffs)
+    mut main := [0.0 for _ in 0..len]
+    for i in 0..len
+        t := (raw[i].to_float() - 1.0) / ffs - at
+        main[i] = 0.42 + 0.5 * (2.0 * float.PI * t / win_t).cos() + 0.08 * (4.0 * float.PI * t / win_t).cos()
+    mut diff := [0.0 for _ in 0..len]
+    diff[0] = -main[1] / 2.0
+    for i in 1..(len - 1)
+        diff[i] = -(main[i + 1] - main[i - 1]) / 2.0
+    diff[len - 1] = main[len - 2] / 2.0
+    mut a := [0.0 for _ in 0..fft_size]
+    mut b := [0.0 for _ in 0..fft_size]
+    last := x.len() - 1
+    for i in 0..len
+        v := x[0.max(last.min(raw[i] - 1))]
+        a[i] = v * main[i]
+        b[i] = v * diff[i]
+    ms := dsp.rfft_with(p, a)
+    ds := dsp.rfft_with(p, b)
+    nb := fft_size / 2 + 1
+    mut power := [0.0 for _ in 0..nb]
+    mut num := [0.0 for _ in 0..nb]
+    for j in 0..nb
+        num[j] = ms.re[j] * ds.im[j] - ms.im[j] * ds.re[j]
+        power[j] = ms.re[j] * ms.re[j] + ms.im[j] * ms.im[j]
+    mut mean := tentative(power, num, fft_size, ffs, f0)
+    if (mean - f0).abs() > f0 * 0.2
+        mean = f0
+    mean
+
+fn tentative(power List[float], num List[float], fft_size int, fs float, f0 float) float
+    t := fix_f0(power, num, fft_size, fs, f0, 2)
+    if t <= 0.0 or t > f0 * 2.0
+        return 0.0
+    fix_f0(power, num, fft_size, fs, t, 6)
+
+fn fix_f0(power List[float], num List[float], fft_size int, fs float, f0 float, harmonics int) float
+    mut numer := 0.0
+    mut denom := 0.0
+    for i in 0..harmonics
+        index := mround(f0 * fft_size.to_float() / fs * (i + 1).to_float()).min(fft_size / 2)
+        inst := if power[index] == 0.0 then 0.0 else index.to_float() * fs / fft_size.to_float() + num[index] / power[index] * fs / 2.0 / float.PI
+        amp := power[index].sqrt()
+        numer += amp * inst
+        denom += amp * (i + 1).to_float()
+    numer / (denom + SAFE)

@@ -8,9 +8,9 @@
 # and bottom caption area.
 #
 # Finding the hooks, cutting them on the beat, the clip audio and the caption
-# timing are AIL. Drawing the frames (text on a picture) and encoding H.264
-# still run the engine's Python and ffmpeg: AIL has no glyph outlines to draw
-# text with yet, and lane 19 is adding the H.264/MP4 writer.
+# timing are AIL, and so are drawing the frames and encoding the video
+# (clip_render.ail: std.font, std.video.h264, std.audio.aac, std.media.mp4).
+# Reading, mastering and cutting the audio still run ffmpeg.
 
 use listen
 use safety
@@ -309,23 +309,9 @@ fn clip_json(c Clip) Json
     j.set("fade_out", Json.Num(c.fade_out))
     j
 
-RENDER_PY := """
-    import json, sys
-    sys.path.insert(0, sys.argv[1])
-    import tiktok
-    clip = json.loads(sys.argv[2])
-    timing = json.load(open(sys.argv[3]))
-    tiktok.render(clip, timing, *sys.argv[4:])
-    """
-
-## Draws one clip's frames over the background and encodes it (the engine's
-## Python drawing, for now).
+## Draws one clip's frames over the background and encodes it (clip_render.ail).
 pub fn render(e Engine, c Clip, timing_file str, audio str, bg str, out str, artist str, title str, hook_text str) ! Fail
-    r := proc.run(e.python, ["-c", RENDER_PY, e.dir, clip_json(c).to_text(), timing_file, audio, bg, out, artist, title, hook_text], none, none) else err
-        return Fail(msg: "couldn't draw the video: {err}")
-    if r.status != 0
-        lines := r.err.trim().split("\n")
-        return Fail(msg: "couldn't draw the video: {lines.last() else ""}")
+    render_file(c, timing_file, audio, bg, out, artist, title, hook_text)?
 
 ## The hook candidates of a take, as `tiktok.py --list` gives them.
 pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len float, starts List[float]) List[Clip] ! str
@@ -367,16 +353,35 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
     fs.make_dir(work) else err
         return Fail(msg: "can't make {work}: {err}")
     master := path.join(work, "master.wav")
-    _ := export(take, master, 16, -14.0, -1.0, none)?
+    # the mastering (ffmpeg, mostly one core) runs while the first video is drawn and coded:
+    # only the clips' audio needs it
+    mastering := spawn export(take, master, 16, -14.0, -1.0, none)
     base := path.stem(src.audio)
     mut made := List[str]()
+    mut first := List[ClipVideo]()
+    mut first_err := ""
+    if clips.len() > 0
+        progress(0.35, "Making video 1 of {clips.len()} ({clips[0].name})")
+        v := video_file(clips[0], tf, picture, artist, title, hook_text) else err
+            first_err = err.msg
+            empty_video()
+        first.push(v)
+    _ := mastering.wait() else err
+        return Fail(msg: "mastering the song failed: {err}")
+    if first_err != ""
+        return Fail(msg: first_err)
     for k, c in clips.enumerate()
-        progress(listen.round_to(0.35 + 0.6 * k.to_float() / clips.len().to_float(), 3), "Making video {k + 1} of {clips.len()} ({c.name})")
+        mut v := empty_video()
+        if k == 0
+            v = first[0]
+        else
+            progress(listen.round_to(0.35 + 0.6 * k.to_float() / clips.len().to_float(), 3), "Making video {k + 1} of {clips.len()} ({c.name})")
+            v = video_file(c, tf, picture, artist, title, hook_text)?
         wav := path.join(work, "clip{k}.wav")
         clip_audio(master, c.start, c.end, wav, c.fade_out)?
         at := c.start.to_int()
         out := path.join(out_dir, "{base} - Hook {k + 1} ({c.name} {at / 60}.{at % 60:02}).mp4")
-        render(e, c, tf, wav, picture, out, artist, title, hook_text)?
+        finish_clip(v, wav, out)?
         made.push(out)
     fs.write_text(path.join(out_dir, "Post captions.txt"), post_captions(clips, artist, title)) else err
         return Fail(msg: "can't write Post captions.txt: {err}")

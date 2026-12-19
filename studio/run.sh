@@ -49,8 +49,7 @@ case "${1:-}" in
     test)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
-        "$ail" test src
-        "$ail" test procx ;;
+        "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" build/studio --demo "$@" ;;
     goldens)

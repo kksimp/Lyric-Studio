@@ -1,0 +1,40 @@
+# Cover lettering against the engine's Pillow code (testdata/letter_pillow.png, written
+# by tools/parity/gen_letter.py with the Lora test font).
+
+use std.image
+use std.image.png
+
+fn picture(name str) image.Image ! str
+    data := fs.read_bytes("{DATA}/{name}") else return "no {name}"
+    png.decode(data) else return "bad {name}"
+
+fn lora() font.Font ! str
+    read_font("{DATA}/lora-ascii.ttf") else return "no font"
+
+## Mean absolute difference per channel, and how many pixels are off by more than 96 in
+## any channel (a glyph edge a whole pixel away).
+fn compare(a image.Image, b image.Image) (float, int)
+    mut sum := 0
+    mut far := 0
+    for p in 0..a.width * a.height
+        mut worst := 0
+        for c in 0..3
+            d := (a.pixels[p * 4 + c].to_int() - b.pixels[p * 4 + c].to_int()).abs()
+            sum += d
+            worst = worst.max(d)
+        if worst > 96
+            far += 1
+    (sum.to_float() / (a.width * a.height * 3).to_float(), far)
+
+@test @needs(fs) fn cover_lettering_matches_pillow() !
+    f := lora()?
+    want := picture("letter_pillow.png")?
+    got := letter(picture("letter_in.png")?, f, "Night Owl", "Night Drive")
+    assert_eq(fit(f, "NIGHT DRIVE", 640, 0.085, 640.0 * 0.86), 54)
+    assert_eq(fit(f, "NIGHT OWL", 640, 0.045, 640.0 * 0.7), 28)
+    assert_eq((got.width, got.height), (want.width, want.height))
+    mean, far := compare(got, want)
+    # Measured: mean 0.97, 1,849 of 409,600 pixels far off, all on glyph edges (Pillow's
+    # FreeType hints the outline; the placement is the same to the pixel).
+    assert(mean < 1.2)
+    assert(far < 2400)

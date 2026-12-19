@@ -2,7 +2,6 @@
 # JSON lines (see engine.py). Ported from RenderMode and RenderJob in the Swift
 # app's Engine.swift (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
 use std.app
-use procx
 
 pub enum Mode
     Draft
@@ -136,7 +135,7 @@ pub fn Engine.cancel(self, job Mutex[Job])
         j.message = "Cancelling…"
         pid = j.pid
     if pid > 0
-        _ := procx.terminate(pid)
+        _ := proc.terminate(pid)
 
 ## Runs any streaming engine command (render, blend) for `job`, waiting its turn
 ## when the job is heavy: one model job at a time. Blocks until the command
@@ -183,7 +182,7 @@ fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)
         j.pid = pid
         stop_now = j.cancelled
     if stop_now
-        _ := procx.terminate(pid)
+        _ := proc.terminate(pid)
     mut tail := Tail()
     while true
         select

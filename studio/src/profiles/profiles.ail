@@ -6,7 +6,6 @@
 # Profiles live as one JSON file each in "<Lyric Studio>/Profiles", with the Swift app's
 # keys (camelCase, missing optionals left out), so both apps share them.
 
-use jsonx
 use song
 
 ## What one measured song suggested (its file name is for your memory only).
@@ -204,46 +203,46 @@ pub fn tempo_note(p Profile) str
 # ---- JSON ---------------------------------------------------------------------
 
 fn measured_json(m Measured) Json
-    mut o := jsonx.obj()
-    o.str("file", m.file)
-    o.strs("words", m.words)
-    o.opt_int("bpm", m.bpm)
-    o.opt_str("key", m.key)
-    o.opt_str("delivery", m.delivery)
+    mut o := Json.Obj([])
+    o.set("file", Json.Str(m.file))
+    o.set("words", m.words.to_json())
+    o = o.with_opt("bpm", m.bpm)
+    o = o.with_opt("key", m.key)
+    o = o.with_opt("delivery", m.delivery)
     if e := m.effects
-        o.strs("effects", e)
-    o.done()
+        o.set("effects", e.to_json())
+    o
 
 fn measured_from(j Json) Measured
     Measured(
         file: j.text("file", ""),
-        words: jsonx.opt_strs(j, "words") else [],
+        words: j.strs("words") else [],
         bpm: j.int("bpm"),
         key: j.str("key"),
         delivery: j.str("delivery"),
-        effects: jsonx.opt_strs(j, "effects"),
+        effects: j.strs("effects"),
     )
 
 ## The profile file's JSON, keys sorted as the Swift app writes them.
 pub fn Profile.to_json(self) Json
-    mut o := jsonx.obj()
-    o.str("avoid", self.avoid)
-    o.opt_int("bpm", self.bpm)
-    o.opt_int("bpmHigh", self.bpm_high)
-    o.opt_int("bpmLow", self.bpm_low)
-    o.strs("effects", self.effects)
+    mut o := Json.Obj([])
+    o.set("avoid", Json.Str(self.avoid))
+    o = o.with_opt("bpm", self.bpm)
+    o = o.with_opt("bpmHigh", self.bpm_high)
+    o = o.with_opt("bpmLow", self.bpm_low)
+    o.set("effects", self.effects.to_json())
     if ks := self.keys
-        o.strs("keys", ks)
-    o.put("measured", Json.Arr([measured_json(m) for m in self.measured]))
-    o.str("name", self.name)
-    o.str("notes", self.notes)
-    o.str("portrait", self.portrait)
-    mut secs := jsonx.obj()
+        o.set("keys", ks.to_json())
+    o.set("measured", Json.Arr([measured_json(m) for m in self.measured]))
+    o.set("name", Json.Str(self.name))
+    o.set("notes", Json.Str(self.notes))
+    o.set("portrait", Json.Str(self.portrait))
+    mut secs := Json.Obj([])
     for k in self.sections.keys().sorted()
-        secs.str(k, self.sections[k])
-    o.put("sections", secs.done())
-    o.str("style", self.style)
-    o.done()
+        secs.set(k, Json.Str(self.sections[k]))
+    o.set("sections", secs)
+    o.set("style", Json.Str(self.style))
+    o
 
 ## Reads a profile file; older files lack some keys, which get their defaults.
 pub fn profile_from_json(j Json) Profile ! str
@@ -260,10 +259,10 @@ pub fn profile_from_json(j Json) Profile ! str
         bpm: j.int("bpm"),
         bpm_low: j.int("bpmLow"),
         bpm_high: j.int("bpmHigh"),
-        keys: jsonx.opt_strs(j, "keys"),
+        keys: j.strs("keys"),
         notes: j.text("notes", ""),
         measured: [measured_from(m) for m in (j.arr("measured") else [])],
-        effects: jsonx.opt_strs(j, "effects") else [],
+        effects: j.strs("effects") else [],
         portrait: j.text("portrait", ""),
         sections: secs,
     )
@@ -305,7 +304,8 @@ pub fn Store.load(self, name str?) Profile?
     p
 
 pub fn Store.save(self, p Profile) ! fs.IoError
-    jsonx.write_atomic(path.join(self.folder, file_name(p.name)), p.to_json().pretty(2))?
+    fs.make_dir(self.folder)?
+    fs.write_atomic(path.join(self.folder, file_name(p.name)), p.to_json().pretty(2))?
 
 ## Moves the profile's file to the Trash (recoverable).
 pub fn Store.delete(self, name str)
