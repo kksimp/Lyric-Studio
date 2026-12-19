@@ -10,8 +10,9 @@
 # Finding the hooks, cutting them on the beat, the clip audio and the caption
 # timing are AIL, and so are drawing the frames and encoding the video
 # (clip_render.ail: std.font, std.video.h264, std.audio.aac, std.media.mp4).
-# Reading, mastering and cutting the audio still run ffmpeg.
+# Reading, mastering and cutting the audio are AIL (afile, std.audio).
 
+use afile
 use listen
 use safety
 use synth
@@ -111,10 +112,7 @@ pub fn grid(take str, audio str) (float, float)?
     bpm := j.num("bpm") else 0.0
     if bpm <= 0.0
         return none
-    exe := listen.find_ffmpeg() else return none
-    r := proc.run_bytes(exe, ["-v", "error", "-i", audio, "-ac", "1", "-ar", "24000", "-f", "s16le", "-"], none, none) else return none
-    n := r.out.len() / 2
-    mono := [r.out.i16_le(2 * i).to_float() / 32768.0 for i in 0..n]
+    mono := afile.mono(audio, 24000, 0.0, 0.0) else return none
     (60.0 / bpm, synth.beat_phase(mono, 24000, bpm))
 
 ## The beat a section starts on: the first word's own beat if it's sung on it,
@@ -287,7 +285,8 @@ pub fn caption_state(c Captions, t0 float) CaptionState
 pub fn clip_audio(master str, start float, end float, out str, fade_out float) ! Fail
     dur := end - start
     st := (dur - fade_out).max(0.0)
-    listen.ff(["-ss", "{start:.3}", "-t", "{dur:.3}", "-i", master, "-af", "afade=t=in:d=0.01,afade=t=out:st={st:.3}:d={fade_out:.3}:curve=qsin", "-ar", "44100", "-c:a", "pcm_s16le", out])?
+    c := afile.cut(afile.read(master)?, start, dur)
+    afile.write16(out, afile.convert(afile.fade_out_qsin(afile.fade_in(c, 0.01), st, fade_out), 44100, c.channels))?
 
 ## Post captions.txt: a caption and tags to paste with each video.
 pub fn post_captions(clips List[Clip], artist str, title str) str
@@ -353,7 +352,7 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
     fs.make_dir(work) else err
         return Fail(msg: "can't make {work}: {err}")
     master := path.join(work, "master.wav")
-    # the mastering (ffmpeg, mostly one core) runs while the first video is drawn and coded:
+    # the mastering runs while the first video is drawn and coded:
     # only the clips' audio needs it
     mastering := spawn export(take, master, 16, -14.0, -1.0, none)
     base := path.stem(src.audio)
