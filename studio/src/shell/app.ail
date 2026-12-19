@@ -16,13 +16,15 @@ use theme
 use song
 use library
 use disk
+use ui as wk
 
 ## How long typing must pause before the song is saved (the Swift app's 800 ms).
 pub SAVE_DELAY_MS := 800
 
 pub struct Shell
     pub lib library.Library
-    pub pal theme.Palette
+    ## The widget kit: palette, measured text widths, hover and press.
+    pub ui wk.Ui
     pub w float = 1280.0
     pub h float = 820.0
     pub sidebar_w float = 260.0
@@ -67,11 +69,11 @@ pub struct Shell
     sent Set[str] = Set[str]()
     live bool = false
     out List[str] = []
-    pub cv Canvas
+    pub cv wk.Canvas
     pub now_ms int = 0
 
 pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
-    mut s := Shell(lib: lib, pal: theme.dark(), engine: engine, home: home, jobs: jobs, worker: worker, cv: Canvas())
+    mut s := Shell(lib: lib, ui: wk.Ui.new(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: wk.Canvas.new())
     s.render()
     s
 
@@ -165,20 +167,20 @@ fn Shell.remove_pending(mut self)
 
 # ---- Events ----------------------------------------------------------------
 
-pub fn Shell.click(mut self, x float, y float, right bool)
+## A right-click: a song row's menu.
+pub fn Shell.context(mut self, x float, y float)
     id := self.cv.at(x, y)
-    if right and id.starts_with("song:")
-        p := id.slice(5, id.len())
-        e := self.lib.song_at(p) else return
-        self.menu_song = p
-        self.menu = app.Popup(id: "song", x: x, y: y, items: [m.1 for m in context_menu(self.lib, e) if m.0 != "-"])
+    if not id.starts_with("song:")
         return
-    self.search_focus = id == "search"
+    p := id.slice(5, id.len())
+    e := self.lib.song_at(p) else return
+    self.menu_song = p
+    self.menu = app.Popup(id: "song", x: x, y: y, items: [m.1 for m in context_menu(self.lib, e) if m.0 != "-"])
+
+## A press on a widget or region, by its hit id, at (x, y).
+pub fn Shell.press(mut self, id str, x float, y float)
     if id.starts_with("song:")
         self.select(id.slice(5, id.len()))
-    elif id.starts_with("area:")
-        i := id.slice(5, id.len()).to_int() else 0
-        self.area = AREAS[i]
     elif id == "search:clear"
         self.query = ""
         self.list_scroll = 0.0
@@ -215,6 +217,8 @@ pub fn Shell.click(mut self, x float, y float, right bool)
         self.remove_pending()
     elif id == "disk:ok"
         self.failure = none
+    elif id == "error:ok"
+        self.lib.last_error = none
 
 fn Shell.popup_picked(mut self, id str, label str)
     self.menu = none
@@ -305,9 +309,8 @@ fn Shell.on_external(mut self, source str, text str)
 ## Draws the frame into `cv`.
 pub fn Shell.render(mut self)
     self.now_ms = time.now_ms()
-    mut c := Canvas()
-    p := self.pal
-    c.fill(0.0, 0.0, self.w, self.h, p.window)
+    mut c := wk.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
     # covers: looked at again only when the library's file facts change, decoded
     # once per file change, kept small
     if self.covers_rev != self.lib.info_revision or self.covers_n != self.lib.songs.len()
@@ -315,21 +318,21 @@ pub fn Shell.render(mut self)
     st := SidebarState(area: self.area, query: self.query, search_focus: self.search_focus, scroll: self.list_scroll,
         width: self.sidebar_w, height: self.h)
     mut sent := if self.live then self.sent else Set[str]()
-    draw_sidebar(mut c, p, mut self.lib, st, self.covers, mut sent)
-    self.overflow = draw_toolbar(mut c, p, toolbar(self.rendering), self.sidebar_w, self.w)
+    draw_sidebar(mut c, self.ui, mut self.lib, st, self.covers, mut sent)
+    self.overflow = draw_toolbar(mut c, self.ui, toolbar(self.rendering), self.sidebar_w, self.w)
     x := self.sidebar_w + 1.0
     if self.area == Area.Songs
         if e := self.lib.selected()
             inf := self.lib.info(e.path)
-            draw_header(mut c, p, x, self.w, e, inf, self.step, self.now_ms)
+            draw_header(mut c, self.ui, x, self.w, e, inf, self.step, self.now_ms)
         else
-            draw_hero(mut c, p, x, self.w, self.h, hero(self.lib), mut sent)
+            draw_hero(mut c, self.ui, x, self.w, self.h, hero(self.lib))
     if self.show_disk
         ds := DiskState(items: self.disk_items, scanning: self.scanning, free: self.free, scroll: self.disk_scroll,
-            pending: self.pending, failure: self.failure)
-        draw_disk(mut c, p, self.w, self.h, ds)
+            pending: self.pending, failure: self.failure, phase: (self.now_ms / 80) % 8)
+        draw_disk(mut c, self.ui, self.w, self.h, ds)
     if err := self.lib.last_error
-        draw_error(mut c, p, self.w, self.h, err)
+        draw_error(mut c, self.ui, self.w, self.h, err)
     if self.live
         self.sent = sent
     self.cv = c
@@ -342,41 +345,36 @@ fn Shell.load_covers(mut self)
         if f := inf.cover
             mt := library.mtime(f)
             have := self.covers.get(e.path)
-            if have == none or not (have else gradient_thumb("")).id.ends_with(":{mt}")
+            have_id := if t := have then t.id else ""
+            if not have_id.ends_with(":{mt}")
                 if t := cover_thumb(f, mt)
                     self.covers[e.path] = t
         else
             self.covers.remove(e.path)
 
-fn draw_error(mut c Canvas, p theme.Palette, w float, h float, msg str)
-    # SwiftUI's alert "Something went wrong" with OK
-    c.ops.push(app.Op.Shade(x: 0.0, y: 0.0, w: w, h: h, color: 0x000000, alpha: 0.15))
-    aw := 260.0
-    x := (w - aw) / 2.0
-    y := h / 2.0 - 70.0
-    bg := if p.dark then theme.blend(p.text, p.window, 0.12) else 0xf6f6f6
-    c.round(x, y, aw, 140.0, 12.0, bg, 1.0)
-    c.centered(x + aw / 2.0, y + 20.0, "Something went wrong", theme.HEADLINE, p.text, 600)
-    c.centered(x + aw / 2.0, y + 48.0, fit(msg, theme.CAPTION + 1.0, 400, aw - 24.0), theme.CAPTION + 1.0, p.text, 400)
-    c.round(x + 16.0, y + 100.0, aw - 32.0, 26.0, 6.0, theme.ACCENT, 1.0)
-    c.centered(x + aw / 2.0, y + 106.0, "OK", theme.BODY, 0x000000, 600)
-    c.hit("error:ok", 0.0, 0.0, w, h, "")
-
 impl app.App for Shell
     fn update(mut self, ev app.Event)
         self.live = true
+        if ev.kind == Click and ev.text == "right"
+            self.context(ev.x, ev.y)
+            self.render()
+            return
+        # a click anywhere but the search field takes its focus away
+        if ev.kind == Down or (ev.kind == Click and not self.ui.downs)
+            if ev.text == "left"
+                self.search_focus = self.cv.at(ev.x, ev.y) == "search"
+        for act in self.ui.handle(ev, self.cv.hits)
+            match act
+                Press(id) => self.press(id, ev.x, ev.y)
+                Pick(id, i) =>
+                    if id == "area"
+                        self.area = AREAS[i]
+                Toggle | Value | Step => continue
         match ev.kind
             Resize =>
                 if ev.id == "main"
                     self.w = ev.dx
                     self.h = ev.dy
-            Appearance =>
-                self.pal = theme.for_appearance(ev.text)
-            Click =>
-                if self.lib.last_error != none
-                    self.lib.last_error = none
-                else
-                    self.click(ev.x, ev.y, ev.text == "right")
             Down =>
                 if ev.y < TOP_H and self.cv.at(ev.x, ev.y) == ""
                     self.out_drag(ev.clicks)
@@ -385,15 +383,27 @@ impl app.App for Shell
             Key =>
                 self.key(ev.text, ev.meta)
             Popup =>
-                self.popup_picked(ev.id, ev.text)
+                if ev.id == "song" or ev.id == "more"
+                    self.popup_picked(ev.id, ev.text)
             External =>
                 self.on_external(ev.id, ev.text)
             Close =>
                 self.flush_save()
                 self.lib.save_all()
-            Start | Press | Edit | Submit | Toggle | Up | Move | Leave | KeyUp | Paste | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Other =>
+            Start | Appearance | Click | Up | Move | Leave | Press | Edit | Submit | Toggle | KeyUp | Paste | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Other =>
+                self.render()
                 return
         self.render()
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.render()
+
+    fn hover(self) bool
+        true
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.cv.ops)
@@ -409,7 +419,9 @@ impl app.App for Shell
         app.WindowSize(w: 1280, h: 820)
 
     fn popup(self) app.Popup?
-        self.menu
+        if m := self.menu
+            return m
+        self.ui.popup
 
     fn lines(mut self) List[str]
         out := self.out
@@ -528,7 +540,7 @@ fn temp_shell() Shell
     press(mut s, "tool:new")
     press(mut s, "tool:voice")
     assert_eq(s.area, Area.Voice)
-    press(mut s, "area:0")
+    press(mut s, "area")
     assert_eq(s.area, Area.Songs)
     s.sidebar_w = 300.0
     s.render()
