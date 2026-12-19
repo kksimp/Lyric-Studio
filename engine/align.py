@@ -455,6 +455,9 @@ VOCABLES = {"yeah", "yea", "ya", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "
             "yo", "ha", "haha", "damn", "lets", "come", "on", "no", "woah", "ooo", "oo", "eh", "ugh", "bah", "pow"}
 
 
+SMALL_WORDS = {"the", "a", "an", "i", "im", "and", "to", "so", "she", "shes", "he", "hes", "you", "now", "it", "its",
+               "in", "on", "of", "my", "me", "is", "that", "this", "but", "we", "they", "at", "for", "by", "there"}
+
 # off-centre, only sounds that are never ordinary lyric words
 WIDE_VOCABLES = {"yeah", "yea", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "woah",
                  "skrrt", "skrt", "brr", "grr", "ha", "haha", "mm", "mmm", "ooo"}
@@ -521,6 +524,7 @@ def label_backing(heard, stretches, words, lines, wide=False):
     # a written ad-lib only counts as part of a run: two heard words in a row that are two words in
     # a row of a nearby line (or of its ad-lib).
     lyric_run, adlib_run = set(), set()
+    lyric_pair, adlib_pair = set(), set()
     if wide:
         for n in range(len(H) - 1):
             x, y = H[n], H[n + 1]
@@ -532,14 +536,26 @@ def label_backing(heard, stretches, words, lines, wide=False):
             for l in near:
                 lw = lyric.get(l, [])
                 if any(_similar(lw[i], x[0]) and _similar(lw[i + 1], y[0]) for i in range(len(lw) - 1)):
-                    lyric_run.update((n, n + 1))
+                    lyric_pair.add(n)
             for gl, ws in groups:
                 if gl in near and any(_similar(norm(ws[i]), x[0]) and _similar(norm(ws[i + 1]), y[0])
                                       for i in range(len(ws) - 1)):
-                    adlib_run.update((n, n + 1))
+                    adlib_pair.add(n)
+        # a run only counts when it holds a real word: "and I" or "to the" alone is heard anywhere
+        for pairs, run in ((lyric_pair, lyric_run), (adlib_pair, adlib_run)):
+            n = 0
+            while n < len(H):
+                m = n
+                while m in pairs:
+                    m += 1
+                if m > n and any(H[q][0] not in SMALL_WORDS for q in range(n, m + 1)):
+                    run.update(range(n, m + 1))
+                n = m + 1
     out, run_line, run_k = [], None, 0
     for n, h in enumerate(H):
         tok, a, b = h[0], h[1], h[2]
+        if wide and b - a > 0.75:                     # a "word" that long off-centre is smeared guessing
+            continue
         b = min(b, a + 0.8)                           # a backup word never spans a whole phrase
         raw = h[3] if len(h) > 3 else h[0]
         mid = (a + b) / 2
@@ -548,7 +564,8 @@ def label_backing(heard, stretches, words, lines, wide=False):
         if wide:
             # heard off-centre over the whole song: the lead voice leaks in a little, so a heard
             # word that is just a found word at the same moment is not a backup vocal
-            if any(abs(w["start"] - a) < 0.3 and _similar(norm(w["word"]), tok) for w in words if not w.get("skipped")):
+            if any(abs(w["start"] - a) < (0.6 if w.get("backing") else 0.3) and _similar(norm(w["word"]), tok)
+                   for w in words if not w.get("skipped")):
                 continue
         elif not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
             continue
@@ -604,7 +621,7 @@ def drop_faint(found, env, words, hop=0.01, below=15.0):
     level of the song's main words (those are the listener guessing at bleed, not a voice)."""
     def level(w):
         seg = env[int(w["start"] / hop):max(int(w["start"] / hop) + 1, int(w["end"] / hop))]
-        return float(np.max(seg)) if len(seg) else -120.0
+        return float(np.percentile(seg, 75)) if len(seg) else -120.0
     main = [level(w) for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
     if not main:
         return found
