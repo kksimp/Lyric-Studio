@@ -4,7 +4,6 @@
 # Ported from the Swift app's Taste.swift at claude/project-thread-iqdd3z 8461078 (2026-12-19).
 # Kept in "<Lyric Studio>/Taste.json" in the Swift app's format, so both apps share it.
 
-use jsonx
 
 pub enum Signal
     ## Thumbs up, thumbs down, or taken back (the latest one counts).
@@ -201,15 +200,15 @@ pub fn event_for(signal Signal, take str, song_title str, song_style str) Event
     )
 
 pub fn event_json(e Event) Json
-    mut o := jsonx.obj()
-    o.num("date", e.date)
-    o.str("take", e.take)
-    o.str("song", e.song)
-    o.str("style", e.style)
-    o.opt_int("bpm", e.bpm)
-    o.opt_str("key", e.key)
-    o.str("signal", signal_name(e.signal))
-    o.done()
+    mut o := Json.Obj([])
+    o.set("date", Json.Num(e.date))
+    o.set("take", Json.Str(e.take))
+    o.set("song", Json.Str(e.song))
+    o.set("style", Json.Str(e.style))
+    o = o.with_opt("bpm", e.bpm)
+    o = o.with_opt("key", e.key)
+    o.set("signal", Json.Str(signal_name(e.signal)))
+    o
 
 pub fn event_from(j Json) Event?
     signal := signal_from(j.text("signal", "")) else return none
@@ -252,7 +251,8 @@ pub fn Store.record(mut self, e Event)
         self.events = self.events[self.events.len() - MAX_EVENTS..]
     if self.file == ""
         return
-    jsonx.write_atomic(
+    fs.make_dir(path.dir(self.file)) else return
+    fs.write_atomic(
         self.file,
         Json.Arr([event_json(x) for x in self.events]).to_text(),
     ) else return

@@ -2,7 +2,6 @@
 # "Spacey ad-lib"...). Built-ins plus your own, saved in "<Lyric Studio>/FX Presets.json".
 # Ported from the Swift app's Presets.swift at claude/project-thread-iqdd3z 8461078.
 
-use jsonx
 
 pub struct Preset
     pub id str
@@ -93,12 +92,12 @@ pub fn built_ins() List[Preset]
     ]
 
 pub fn Preset.to_json(self) Json
-    mut o := jsonx.obj()
-    o.str("id", self.id)
-    o.str("name", self.name)
-    o.put("layers", Json.Arr([l.to_json() for l in self.layers]))
-    o.bool("builtIn", self.built_in)
-    o.done()
+    mut o := Json.Obj([])
+    o.set("id", Json.Str(self.id))
+    o.set("name", Json.Str(self.name))
+    o.set("layers", Json.Arr([l.to_json() for l in self.layers]))
+    o.set("builtIn", Json.Bool(self.built_in))
+    o
 
 pub fn preset_from_json(j Json) Preset ! str
     name := j.str("name") else return "a preset with no name"
@@ -134,7 +133,8 @@ pub fn PresetStore.all(self) List[Preset]
     out
 
 fn write(file str, list List[Preset]) ! fs.IoError
-    jsonx.write_atomic(file, Json.Arr([p.to_json() for p in list]).to_text())?
+    fs.make_dir(path.dir(file))?
+    fs.write_atomic(file, Json.Arr([p.to_json() for p in list]).to_text())?
 
 ## If the file exists but can't be read, set it aside before it is overwritten with a short list.
 fn keep_copy_if_unreadable(file str, root str)
