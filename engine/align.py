@@ -266,7 +266,8 @@ def separate(take, out_dir):
 def _whisper_words(path, offset=0.0):
     import ail_whisper
     if ail_whisper.enabled():
-        res = ail_whisper.transcribe(path, words=True)
+        res = ail_whisper.transcribe(path, words=True, no_speech_threshold=None,
+                                     hallucination_silence_threshold=2.0)
     else:
         import mlx_whisper
         # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and

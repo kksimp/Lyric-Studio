@@ -2,7 +2,8 @@
 
 transcribe(path, words) runs `$AIL_LLM whisper MODEL_DIR path --json` on the same MLX model
 mlx-whisper loads (its Hugging Face cache directory) with mlx-whisper's defaults as the engine
-calls it (language en, condition_on_previous_text False, no_speech_threshold 0.6), and returns
+calls it (language en, condition_on_previous_text False; no_speech_threshold and
+hallucination_silence_threshold as the caller passes them), and returns
 mlx_whisper.transcribe's shape: {"text", "segments": [{"start", "end", "text", "words":
 [{"word", "start", "end", "probability"}]}]}.
 """
@@ -29,9 +30,14 @@ def _vocab():
     return os.path.join(os.path.dirname(spec.origin), "assets", "multilingual.tiktoken")
 
 
-def transcribe(path, words=False):
+def transcribe(path, words=False, no_speech_threshold=0.6, hallucination_silence_threshold=None):
+    """The same options as mlx_whisper.transcribe's (None: off)."""
     cmd = [os.environ["AIL_LLM"], "whisper", _model_dir(), path, "--json", "--vocab", _vocab(),
-           "--language", "en", "--no-condition", "--no-speech-threshold", "0.6"]
+           "--language", "en", "--no-condition"]
+    if no_speech_threshold is not None:
+        cmd += ["--no-speech-threshold", str(no_speech_threshold)]
+    if hallucination_silence_threshold is not None:
+        cmd += ["--hallucination-silence", str(hallucination_silence_threshold)]
     if words:
         cmd.append("--words")
     p = subprocess.run(cmd, capture_output=True, text=True)
