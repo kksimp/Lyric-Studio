@@ -14,6 +14,7 @@ use limiter
 use songfx
 use vocalfx
 use vocalpolish
+use std.audio.pitch as wpitch
 
 fn read(p str) (dsp.Audio, int) ! str
     b := fs.read_bytes(p) else return "can't read {p}"
@@ -53,8 +54,8 @@ pub fn run(args List[str]) int ! str
         "dio" =>
             # WORLD DIO + StoneMask, 5 ms frames, 60 to 1000 Hz (the autotune's tracker)
             x, sr := read(args[1])?
-            f0, t := vocalfx.dio(x.mono(), sr, 60.0, 1000.0, 5.0)
-            print(vocalfx.stonemask(x.mono(), sr, t, f0))
+            track := wpitch.dio(x.mono(), 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: 5.0)
+            print(wpitch.stonemask(x.mono(), 1, sr, track))
         "sung-end" =>
             x, sr := read(args[1])?
             lim := if args.len() > 4 then args[4].to_float() else 0.0 else 0.0
