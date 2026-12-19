@@ -54,16 +54,18 @@ pub fn read_wav(b bytes) (Audio, int) ! str
             if not ((fmt == 1 and (bits == 16 or bits == 32)) or (fmt == 3 and bits == 32))
                 return "unsupported WAV format {fmt}/{bits} bit"
             n := (end - body) / (width * chans)
-            mut out := silence(chans, n)
-            for i in 0..n
-                for c in 0..chans
-                    at := body + (i * chans + c) * width
-                    out.ch[c][i] = if fmt == 3
-                        b.f32_le(at)
-                    elif bits == 16
-                        b.i16_le(at).to_float() / 32768.0
-                    else
-                        b.i32_le(at).to_float() / 2147483648.0
+            # one channel at a time, the format chosen once (a branch per sample was the cost)
+            mut chs := List[List[float]]()
+            stride := chans * width
+            for c in 0..chans
+                at := body + c * width
+                if fmt == 3
+                    chs.push([b.f32_le(at + i * stride) for i in 0..n])
+                elif bits == 16
+                    chs.push([b.i16_le(at + i * stride).to_float() / 32768.0 for i in 0..n])
+                else
+                    chs.push([b.i32_le(at + i * stride).to_float() / 2147483648.0 for i in 0..n])
+            out := Audio(ch: chs)
             return (out, rate)
         pos = body + size + size % 2
     return "no data in the WAV file"

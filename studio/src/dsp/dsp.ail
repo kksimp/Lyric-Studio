@@ -290,25 +290,34 @@ pub fn Audio.scale(self, g float) Audio
 
 ## self + o, frame by frame (o may be shorter).
 pub fn Audio.plus(self, o Audio) Audio
-    mut out := ch
-    for k in 0..out.len()
-        m := o.ch[k].len().min(out[k].len())
-        for i in 0..m
-            out[k][i] += o.ch[k][i]
-    Audio(ch: out)
+    combine(o, 1.0)
 
 pub fn Audio.minus(self, o Audio) Audio
-    plus(o.scale(-1.0))
+    combine(o, -1.0)
+
+# self + g * o, one channel list at a time (indexing ch[k][i] per sample cost twice as much)
+fn Audio.combine(self, o Audio, g float) Audio
+    mut out := List[List[float]]()
+    for k in 0..ch.len()
+        mut r := ch[k]
+        b := o.ch[k]
+        m := b.len().min(r.len())
+        for i in 0..m
+            r[i] += g * b[i]
+        out.push(r)
+    Audio(ch: out)
 
 ## Adds `src` into self starting at frame `at` (cut at self's end).
 pub fn Audio.add_at(mut self, src Audio, at int)
     for k in 0..ch.len()
-        n := ch[k].len()
+        mut r := ch[k]
+        n := r.len()
         s := src.ch[k]
-        for i in 0..s.len()
-            j := at + i
-            if j >= 0 and j < n
-                ch[k][j] += s[i]
+        lo := 0.max(-at)
+        hi := s.len().min(n - at)
+        for i in lo..hi
+            r[at + i] += s[i]
+        ch[k] = r
 
 ## A stereo copy (mono is copied to both sides).
 pub fn Audio.stereo(self) Audio
