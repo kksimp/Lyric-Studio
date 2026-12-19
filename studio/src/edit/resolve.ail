@@ -110,6 +110,8 @@ pub struct SongView
     pub take_name str?
     ## Effect preset names (lane 11's PresetStore).
     pub presets List[str] = []
+    ## The presets themselves, built-ins first (`PresetStore.all()`), for "apply_preset".
+    pub preset_list List[layers.Preset] = []
     ## The song's profile's liked effects.
     pub liked_effects List[str] = []
 
@@ -488,7 +490,7 @@ pub fn resolve(m EditModel, v SongView, a Json) Step?
     match a.text("type", "")
         "add_sound" => resolve_add_sound(m, v, a, bpm)
         "add_vocal_effect" | "add_song_effect" => resolve_effect(m, v, a, bpm)
-        "apply_preset" => none # needs lane 11's PresetStore: `resolve_preset` below takes its result
+        "apply_preset" => resolve_preset(m, v, a)
         "stretch_word" =>
             word := a.str("word") else return none
             t := m.word_timing else return none
@@ -709,19 +711,21 @@ fn resolve_effect(m EditModel, v SongView, a Json, bpm float) Step?
         return Step(text: "Have the AI sing backing vocals on {rdesc}{times} (about {mins} min)", op: Op.Harmonize(fx: fx))
     Step(text: "Add {fx.title().to_lower()}{washed} on {rdesc}{times}", op: Op.AddEffects(fx: [fx], focus: s))
 
-## "apply_preset": `make` is lane 11's preset (name, then the layers for a range).
-pub fn resolve_preset(m EditModel, v SongView, a Json, find fn(str) str?,
-    make fn(str, float, float, List[List[float]]?, str?, float) List[layers.VocalFX]) Step?
+## "apply_preset": the best-matching preset (`layers.find`) placed on the range, or on each
+## word spot when the range names a word.
+pub fn resolve_preset(m EditModel, v SongView, a Json) Step?
     want := a.str("preset") else return none
-    name := find(want) else return none
+    preset := layers.find(v.preset_list, want) else return none
     s, t, rdesc := range_times(m, v, a.get("range")) else return none
     w := word_spots(m, v, a.get("range"))
     ranges := if x := w then x.spots else none
     target := if x := w then x.label else none
-    fx := make(name, s, t, ranges, target, v.bpm else 90.0)
+    fx := preset.apply(s, t, ranges, target, v.bpm else 90.0)
+    if fx.is_empty()
+        return none
     times := if x := w then " ({x.spots.len()}×)" else ""
     titles := [f.title().to_lower() for f in fx].join(" + ")
-    Step(text: "Use the “{name}” preset on {rdesc}{times}: {titles}", op: Op.AddEffects(fx: fx, focus: s))
+    Step(text: "Use the “{preset.name}” preset on {rdesc}{times}: {titles}", op: Op.AddEffects(fx: fx, focus: s))
 
 fn resolve_adjust(m EditModel, a Json) Step?
     name := a.str("layer") else return none

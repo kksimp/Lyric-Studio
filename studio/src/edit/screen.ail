@@ -100,9 +100,12 @@ pub struct Screen
     pub effects List[Effect] = []
     ## The clock, for undo merging (the shell sets it before each event).
     pub now_ms int = 0
+    ## Effect presets for the chat, built-ins first; the shell sets `PresetStore.all()`.
+    pub presets List[layers.Preset] = []
 
 pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?) Screen
-    mut sc := Screen(model: new_model(), chat: ChatModel(), song: s, song_path: song_path, folder: folder, renders: renders)
+    mut sc := Screen(model: new_model(), chat: ChatModel(), song: s, song_path: song_path, folder: folder, renders: renders,
+        presets: layers.built_ins())
     sc.pick(take else (renders.first() else ""))
     sc
 
@@ -587,7 +590,8 @@ fn Screen.resing_done(mut self, line int, result Json, file str, error_kind str)
 
 fn Screen.view(self) SongView
     SongView(lyrics: self.song.lyrics, playhead: self.time, duration: self.duration, bpm: self.bpm,
-        take_name: if self.model.take != none then self.take_name() else none)
+        take_name: if self.model.take != none then self.take_name() else none, presets: [p.name for p in self.presets],
+        preset_list: self.presets)
 
 ## Send what was typed in the chat bar.
 pub fn Screen.send_chat(mut self, text str)
