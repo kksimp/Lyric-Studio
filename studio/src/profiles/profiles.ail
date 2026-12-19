@@ -43,19 +43,37 @@ pub struct Profile
 ## The kinds of song part a profile can direct, in song order.
 pub SECTION_KINDS := ["verse", "pre-chorus", "chorus", "bridge"]
 
-pub SECTION_HINTS := {"verse": "e.g. aggressive rap", "pre-chorus": "e.g. building", "chorus": "e.g. melodic sung",
-    "bridge": "e.g. stripped back"}
+pub SECTION_HINTS := {
+    "verse": "e.g. aggressive rap",
+    "pre-chorus": "e.g. building",
+    "chorus": "e.g. melodic sung",
+    "bridge": "e.g. stripped back",
+}
 
 ## The effects a profile can like (the app's names).
-pub ALL_EFFECTS := ["reverb", "echo", "autotune", "double", "ai_harmonies", "stutter", "swell", "radio", "pan",
-    "beat_pump", "beat_dropout", "filter_build", "tape_stop", "riser"]
+pub ALL_EFFECTS := [
+    "reverb",
+    "echo",
+    "autotune",
+    "double",
+    "ai_harmonies",
+    "stutter",
+    "swell",
+    "radio",
+    "pan",
+    "beat_pump",
+    "beat_dropout",
+    "filter_build",
+    "tape_stop",
+    "riser",
+]
 
 ## Comma-separated text to its trimmed, non-empty words.
 pub fn words(s str) List[str]
     [w.trim() for w in s.split(",") if w.trim() != ""]
 
 ## 25th to 75th percentile, so one unusually fast or slow song doesn't stretch the range.
-pub fn middle_range(bpms List[int]) (int, int)?
+pub fn middle_range(bpms List[int])(int, int)?
     b := bpms.filter(|x| x > 0).sorted()
     if b.is_empty()
         return none
@@ -73,7 +91,7 @@ fn quantile(b List[int], q float) int
 
 ## The tempo range for songs: set by hand, else the middle half of the measured songs, else
 ## the usual tempo ±8.
-pub fn Profile.tempo_range(self) (int, int)?
+pub fn Profile.tempo_range(self)(int, int)?
     if lo := self.bpm_low
         if hi := self.bpm_high
             if lo > 0 and hi > 0
@@ -197,8 +215,14 @@ fn measured_json(m Measured) Json
     o.done()
 
 fn measured_from(j Json) Measured
-    Measured(file: j.text("file", ""), words: jsonx.opt_strs(j, "words") else [], bpm: j.int("bpm"), key: j.str("key"),
-        delivery: j.str("delivery"), effects: jsonx.opt_strs(j, "effects"))
+    Measured(
+        file: j.text("file", ""),
+        words: jsonx.opt_strs(j, "words") else [],
+        bpm: j.int("bpm"),
+        key: j.str("key"),
+        delivery: j.str("delivery"),
+        effects: jsonx.opt_strs(j, "effects"),
+    )
 
 ## The profile file's JSON, keys sorted as the Swift app writes them.
 pub fn Profile.to_json(self) Json
@@ -353,7 +377,18 @@ pub fn render_style(s song.Song, store Store) str
 
 @test fn tempo_range_is_middle_of_measured_songs()
     mut p := Profile(name: "Mix")
-    p.measured = [Measured(file: "s{b}", bpm: b) for b in [149, 120, 115, 125, 106, 108, 125, 130, 107, 95]]
+    p.measured = [Measured(file: "s{b}", bpm: b) for b in [
+        149,
+        120,
+        115,
+        125,
+        106,
+        108,
+        125,
+        130,
+        107,
+        95,
+    ]]
     assert_eq(p.tempo_range(), (107, 125))
     p.bpm_low = 100
     p.bpm_high = 110
@@ -361,8 +396,18 @@ pub fn render_style(s song.Song, store Store) str
 
 @test fn key_choices_from_measured_songs()
     mut p := Profile(name: "Mix")
-    keys := ["C minor", "A# minor", "A# major", "A# minor", "A major", "A minor", "A# minor", "E minor", "D# major",
-        "A# minor"]
+    keys := [
+        "C minor",
+        "A# minor",
+        "A# major",
+        "A# minor",
+        "A major",
+        "A minor",
+        "A# minor",
+        "E minor",
+        "D# major",
+        "A# minor",
+    ]
     p.measured = [Measured(file: "s{i}", key: k) for i, k in keys.enumerate()]
     assert_eq(p.key_choices(), ["A# minor", "C minor", "A minor"])
     p.keys = ["F minor"]
@@ -393,8 +438,14 @@ pub fn render_style(s song.Song, store Store) str
 
 @test fn json_round_trip()
     mut p := Profile(name: "Kaleb's pop mix", style: "bright synths", bpm: 120)
-    p.measured = [Measured(file: "demo", words: ["sung vocals"], bpm: 120, key: "C major", delivery: "sung vocals",
-        effects: ["echo"])]
+    p.measured = [Measured(
+        file: "demo",
+        words: ["sung vocals"],
+        bpm: 120,
+        key: "C major",
+        delivery: "sung vocals",
+        effects: ["echo"],
+    )]
     p.effects = ["echo", "stutter"]
     p.portrait = "Dark."
     p.sections = {"verse": "aggressive rap"}
@@ -445,7 +496,10 @@ pub fn render_style(s song.Song, store Store) str
     mut p := Profile(name: "Hard", style: "trap, gritty", avoid: "piano")
     p.portrait = "Dark aggressive trap with hard 808 bass"
     assert_eq(merged(p, ""), "Dark aggressive trap with hard 808 bass")
-    assert_eq(merged(p, "808 bass, christmas bells, piano"), "Dark aggressive trap with hard 808 bass. Also: christmas bells.")
+    assert_eq(
+        merged(p, "808 bass, christmas bells, piano"),
+        "Dark aggressive trap with hard 808 bass. Also: christmas bells.",
+    )
 
 @test fn section_directions_go_into_the_song()
     mut p := Profile(name: "Blend")
@@ -453,7 +507,7 @@ pub fn render_style(s song.Song, store Store) str
     p.sections = {"chorus": "melodic sung", "verse": "aggressive rap", "bridge": " "}
     assert_eq(p.section_style_header(), "verse=aggressive rap|chorus=melodic sung")
 
-@test @needs(fs) fn store_and_sync()
+@needs(fs) @test fn store_and_sync()
     root := test.temp_dir()
     st := store_for(path.join(root, "Songs"))
     assert_eq(st.folder, path.join(root, "Profiles"))

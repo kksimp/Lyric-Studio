@@ -11,7 +11,13 @@ use jsonx
 ## A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
 ## (which would hide it in Finder), never empty.
 pub fn safe(s str) str
-    mut t := s.replace("/", "-").replace(":", "-").replace("\r\n", " ").replace("\r", " ").replace("\n", " ").trim()
+    mut t := s
+        .replace("/", "-")
+        .replace(":", "-")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .trim()
     while t.starts_with(".")
         t = t.slice(1, t.len())
     t = t.trim()
@@ -45,10 +51,16 @@ pub fn Prefs.to_json(self) Json
 
 pub fn prefs_from_json(j Json) Prefs
     d := Prefs()
-    Prefs(streaming: j.flag("export.streaming", d.streaming), bits: j.int("export.bits") else d.bits,
-        mp3: j.flag("export.mp3", d.mp3), artist: j.text("release.artist", d.artist),
-        writers: j.text("release.writers", d.writers), producer: j.text("release.producer", d.producer),
-        genre: j.text("release.genre", d.genre), hook_count: j.int("tiktok.count") else d.hook_count)
+    Prefs(
+        streaming: j.flag("export.streaming", d.streaming),
+        bits: j.int("export.bits") else d.bits,
+        mp3: j.flag("export.mp3", d.mp3),
+        artist: j.text("release.artist", d.artist),
+        writers: j.text("release.writers", d.writers),
+        producer: j.text("release.producer", d.producer),
+        genre: j.text("release.genre", d.genre),
+        hook_count: j.int("tiktok.count") else d.hook_count,
+    )
 
 ## One line of the Amuse checklist from `release.py`.
 pub struct Check
@@ -71,8 +83,13 @@ pub fn Check.mark(self) CheckMark
 pub fn checks_from(r Json) List[Check]
     mut out := List[Check]()
     for c in r.arr("checks") else []
-        out.push(Check(name: c.text("name", ""), detail: c.text("detail", ""), ok: c.flag("ok", false),
-            todo: c.flag("todo", false), names: jsonx.opt_strs(c, "names") else []))
+        out.push(Check(
+            name: c.text("name", ""),
+            detail: c.text("detail", ""),
+            ok: c.flag("ok", false),
+            todo: c.flag("todo", false),
+            names: jsonx.opt_strs(c, "names") else [],
+        ))
     out
 
 ## A note under the sheet: what just happened.
@@ -114,8 +131,15 @@ pub fn open(take str, song_title str, lyric str, style str, folder str, prefs Pr
     if p.bits != 16 and p.bits != 24
         p.bits = 16
     p.hook_count = p.hook_count.max(1).min(6)
-    mut s := Sheet(take: take, song_title: song_title, lyric: lyric, style: style, folder: folder, prefs: p,
-        title: song_title)
+    mut s := Sheet(
+        take: take,
+        song_title: song_title,
+        lyric: lyric,
+        style: style,
+        folder: folder,
+        prefs: p,
+        title: song_title,
+    )
     s.load_meta()
     s
 
@@ -169,7 +193,8 @@ pub fn Sheet.folder_name(self) str
     safe(if a == "" then self.clean_title() else "{a} - {self.clean_title()}")
 
 pub fn Sheet.make_folder_help(self) str
-    if self.clean_title() == "" then "Type a song title first." else "Pick where the “Artist - Title” folder should go"
+    if self.clean_title()
+        == "" then "Type a song title first." else "Pick where the “Artist - Title” folder should go"
 
 CARRIED := ["Cover.jpg", "Cover (no text).jpg", "TikTok", "Old covers"]
 
@@ -231,7 +256,17 @@ pub fn Sheet.copy_take(mut self, dest str)
 
 ## `engine.py release export ...`: masters the take into `dest`.
 pub fn Sheet.quick_args(self, dest str) List[str]
-    ["release", "export", self.take, "--out", dest, "--bits", "{self.prefs.bits}", "--version", self.version]
+    [
+        "release",
+        "export",
+        self.take,
+        "--out",
+        dest,
+        "--bits",
+        "{self.prefs.bits}",
+        "--version",
+        self.version,
+    ]
 
 ## "Saved Song.wav: -14.0 LUFS, true peak -1.0 dB".
 pub fn quick_done_title(dest str, r Json) str
@@ -259,14 +294,21 @@ pub fn Sheet.art_help(self) str
 pub fn Sheet.art_args(self, tmp str) List[str]
     mut a := ["release", "art", "--prompt", self.prompt, "--out", tmp]
     if self.letter
-        a.extend(["--letter", self.prefs.artist, if self.clean_title() == "" then self.song_title else self.clean_title()])
+        a.extend([
+            "--letter",
+            self.prefs.artist,
+            if self.clean_title() == "" then self.song_title else self.clean_title(),
+        ])
     a
 
 ## Puts a finished painting in place: the old cover to "Old covers", the new one as Cover.jpg,
 ## and the text-free copy beside it. `false` when the engine wrote nothing.
 pub fn Sheet.art_done(mut self, tmp str, r Json) bool
     if not fs.exists(tmp)
-        self.show("The album art didn't come out. Your current cover is unchanged. Try again.", true)
+        self.show(
+            "The album art didn't come out. Your current cover is unchanged. Try again.",
+            true,
+        )
         return false
     self.archive_cover()
     quiet_remove(self.plain_cover())
@@ -316,8 +358,19 @@ pub fn Sheet.meta(self) Json
 ## `engine.py release release ...`: masters the song and writes the Amuse files.
 pub fn Sheet.release_args(self, meta_file str) List[str]
     dest := self.release else ""
-    mut a := ["release", "release", self.take, "--meta", meta_file, "--out-dir", dest, "--bits", "{self.prefs.bits}",
-        "--lyric", self.lyric]
+    mut a := [
+        "release",
+        "release",
+        self.take,
+        "--meta",
+        meta_file,
+        "--out-dir",
+        dest,
+        "--bits",
+        "{self.prefs.bits}",
+        "--lyric",
+        self.lyric,
+    ]
     if self.has_cover()
         a.extend(["--cover", self.cover()])
     if self.with_instrumental
@@ -360,15 +413,30 @@ pub fn Sheet.tiktok_dir(self) str
 
 ## `engine.py tiktok ...`.
 pub fn Sheet.tiktok_args(self) List[str]
-    mut a := ["tiktok", self.take, "--out-dir", self.tiktok_dir(), "--count", "{self.prefs.hook_count}", "--lyric",
-        self.lyric, "--artist", self.prefs.artist, "--title", self.clean_title()]
+    mut a := [
+        "tiktok",
+        self.take,
+        "--out-dir",
+        self.tiktok_dir(),
+        "--count",
+        "{self.prefs.hook_count}",
+        "--lyric",
+        self.lyric,
+        "--artist",
+        self.prefs.artist,
+        "--title",
+        self.clean_title(),
+    ]
     if self.hook_text != ""
         a.extend(["--hook-text", self.hook_text])
     if self.tiktok_paints()
         if self.prompt != ""
             a.extend(["--prompt", self.prompt])
     else
-        a.extend(["--bg", if fs.exists(self.plain_cover()) then self.plain_cover() else self.cover()])
+        a.extend([
+            "--bg",
+            if fs.exists(self.plain_cover()) then self.plain_cover() else self.cover(),
+        ])
     a
 
 pub fn tiktok_done_title(r Json) str
@@ -415,10 +483,16 @@ pub fn Sheet.save_meta(self)
     assert_eq(safe("Fuck This Shit"), "Fuck This Shit")
 
 fn sheet() Sheet
-    open("/m/Songs/O/Renders/Final 1.wav", "Took Her to the O", "/m/Songs/O.lyric", "dark trap", "/m/Songs/O/Renders",
-        Prefs(artist: "Fearful Avoidant", writers: "Kaleb S, , Pat Q", bits: 20, hook_count: 9))
+    open(
+        "/m/Songs/O/Renders/Final 1.wav",
+        "Took Her to the O",
+        "/m/Songs/O.lyric",
+        "dark trap",
+        "/m/Songs/O/Renders",
+        Prefs(artist: "Fearful Avoidant", writers: "Kaleb S, , Pat Q", bits: 20, hook_count: 9),
+    )
 
-@test @needs(fs) fn opening_tidies_prefs()
+@needs(fs) @test fn opening_tidies_prefs()
     s := sheet()
     assert_eq(s.prefs.bits, 16)
     assert_eq(s.prefs.hook_count, 6)
@@ -430,7 +504,7 @@ fn sheet() Sheet
     assert_eq(s.releases_dir(), "/m/Songs/Releases")
     assert_eq(s.meta().arr("songwriters"), [Json.Str("Kaleb S"), Json.Str("Pat Q")])
 
-@test @needs(fs) fn engine_arguments()
+@needs(fs) @test fn engine_arguments()
     mut s := sheet()
     s.release = "/r/FA - O"
     assert_eq(s.quick_dest(), "/r/FA - O/Took Her to the O.wav")
@@ -440,11 +514,29 @@ fn sheet() Sheet
     s.prefs.streaming = false
     assert_eq(s.quick_dest(), "/r/FA - O/Took Her to the O (Instrumental).wav")
     assert(not s.quick_is_copy())
-    assert_eq(s.quick_args("/x.wav"), ["release", "export", "/m/Songs/O/Renders/Final 1.wav", "--out", "/x.wav", "--bits",
-        "16", "--version", "instrumental"])
+    assert_eq(s.quick_args("/x.wav"), [
+        "release",
+        "export",
+        "/m/Songs/O/Renders/Final 1.wav",
+        "--out",
+        "/x.wav",
+        "--bits",
+        "16",
+        "--version",
+        "instrumental",
+    ])
     s.prompt = "a car at night"
-    assert_eq(s.art_args("/t.jpg"), ["release", "art", "--prompt", "a car at night", "--out", "/t.jpg", "--letter",
-        "Fearful Avoidant", "Took Her to the O"])
+    assert_eq(s.art_args("/t.jpg"), [
+        "release",
+        "art",
+        "--prompt",
+        "a car at night",
+        "--out",
+        "/t.jpg",
+        "--letter",
+        "Fearful Avoidant",
+        "Took Her to the O",
+    ])
     rel := s.release_args("/meta.json")
     assert_eq(rel[rel.len() - 1], "--instrumental")
     assert(not rel.contains("--cover"))
@@ -462,12 +554,19 @@ fn sheet() Sheet
     assert_eq(tiktok_done_title(r), "1 TikTok video ready")
     assert_eq(allow_args(["A", "B"]), [["safety", "allow", "A"], ["safety", "allow", "B"]])
 
-@test @needs(fs) fn release_folder_carries_the_cover_and_remembers()
+@needs(fs) @test fn release_folder_carries_the_cover_and_remembers()
     root := test.temp_dir()
     renders := path.join(root, "Songs/O/Renders")
     fs.make_dir(renders)?
     fs.write_text(path.join(renders, "Cover.jpg"), "jpg")?
-    mut s := open(path.join(renders, "Final 1.wav"), "O", "/x.lyric", "", renders, Prefs(artist: "FA"))
+    mut s := open(
+        path.join(renders, "Final 1.wav"),
+        "O",
+        "/x.lyric",
+        "",
+        renders,
+        Prefs(artist: "FA"),
+    )
     s.make_release_folder(root)
     dest := path.join(root, "FA - O")
     assert_eq(s.release, dest)
@@ -478,6 +577,13 @@ fn sheet() Sheet
     s.archive_cover()
     s.archive_cover()
     assert(fs.exists(path.join(dest, "Old covers/Cover 1.jpg")))
-    again := open(path.join(renders, "Final 1.wav"), "O", "/x.lyric", "", renders, Prefs(artist: "FA"))
+    again := open(
+        path.join(renders, "Final 1.wav"),
+        "O",
+        "/x.lyric",
+        "",
+        renders,
+        Prefs(artist: "FA"),
+    )
     assert_eq(again.release, dest)
     assert(not again.should_ask_for_folder())

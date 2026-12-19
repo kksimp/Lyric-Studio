@@ -20,10 +20,23 @@ pub struct Editor
 
 ## Opens the editor on `layer`, or on a new reverb over the lyric line around `start_at`
 ## (`line`), else the 8 seconds from `start_at`.
-pub fn open(duration float, bpm float, start_at float, line (float, float)?, layer layers.VocalFX?,
-    can_harmonize bool) Editor
+pub fn open(
+    duration float,
+    bpm float,
+    start_at float,
+    line (float, float)?,
+    layer layers.VocalFX?,
+    can_harmonize bool,
+) Editor
     if l := layer
-        return Editor(fx: l, duration: duration, bpm: bpm, start_at: start_at, editing: true, can_harmonize: can_harmonize)
+        return Editor(
+            fx: l,
+            duration: duration,
+            bpm: bpm,
+            start_at: start_at,
+            editing: true,
+            can_harmonize: can_harmonize,
+        )
     mut fx := layers.new_fx(layers.FxKind.Reverb, 0.0, 10.0)
     fx.bpm = bpm
     if r := line
@@ -146,8 +159,14 @@ pub fn beat_level_label(v float) str
     if v <= -59.0 then "gone" else db_label(v)
 
 ## The Echo "Repeat every" choices: (tag, title).
-pub ECHO_CHOICES := [("16th", "1/16 (fast)"), ("8th-triplet", "1/8 triplet"), ("8th", "1/8"),
-    ("dotted-8th", "Dotted 1/8"), ("quarter", "1/4 (slow)"), ("free", "Free (ms)")]
+pub ECHO_CHOICES := [
+    ("16th", "1/16 (fast)"),
+    ("8th-triplet", "1/8 triplet"),
+    ("8th", "1/8"),
+    ("dotted-8th", "Dotted 1/8"),
+    ("quarter", "1/4 (slow)"),
+    ("free", "Free (ms)"),
+]
 
 pub STUTTER_CHOICES := [("32nd", "1/32 (buzz)"), ("16th", "1/16"), ("8th", "1/8")]
 
@@ -195,7 +214,7 @@ pub fn Editor.set_filter_opens(mut self, up bool)
     self.fx.to_hz = if up then 18000.0 else 300.0
 
 ## The amount knob under the effect's own controls: (title, low, high, label), or `none`.
-pub fn Editor.amount_knob(self) (str, float, float, str)?
+pub fn Editor.amount_knob(self)(str, float, float, str)?
     a := self.fx.amount
     match self.fx.kind
         VocalGain => ("Change", -12.0, 12.0, signed_db_label(a))
@@ -209,7 +228,8 @@ pub fn Editor.amount_knob(self) (str, float, float, str)?
 
 ## The AI-harmonies button: "Generate harmonies (about 1 min)" and friends.
 pub fn Editor.generate_title(self) str
-    if self.fx.ranges == none then "Generate harmonies (about 1 min)" else "Generate backing vocals (a few min)"
+    if self.fx.ranges
+        == none then "Generate harmonies (about 1 min)" else "Generate backing vocals (a few min)"
 
 ## "Range changed: make them again" when there are harmonies for another range.
 pub fn Editor.stem_stale(self) bool
@@ -310,7 +330,7 @@ pub fn Editor.preview_from(self) float
     e.set_filter_opens(false)
     assert(not e.filter_opens())
 
-@test @needs(fs) fn ai_backup_needs_its_harmonies()
+@needs(fs) @test fn ai_backup_needs_its_harmonies()
     mut e := open(20.0, 120.0, 0.0, (2.0, 6.0), none, true)
     e.set_kind(layers.FxKind.AiBackup)
     assert(not e.can_save())

@@ -140,14 +140,53 @@ pub enum FxKind
     Volume
 
 ## Effects on the vocal, in the picker's order.
-pub VOCAL_KINDS := [FxKind.Reverb, FxKind.Echo, FxKind.Double, FxKind.AiBackup, FxKind.Backup, FxKind.Autotune,
-    FxKind.Stutter, FxKind.Swell, FxKind.Pan, FxKind.Tone, FxKind.Radio, FxKind.VocalGain]
+pub VOCAL_KINDS := [
+    FxKind.Reverb,
+    FxKind.Echo,
+    FxKind.Double,
+    FxKind.AiBackup,
+    FxKind.Backup,
+    FxKind.Autotune,
+    FxKind.Stutter,
+    FxKind.Swell,
+    FxKind.Pan,
+    FxKind.Tone,
+    FxKind.Radio,
+    FxKind.VocalGain,
+]
+
 ## Effects on the beat or the whole song, in the picker's order.
-pub SONG_KINDS := [FxKind.BeatMute, FxKind.FilterSweep, FxKind.BeatPump, FxKind.Volume, FxKind.TapeStop,
-    FxKind.FadeIn, FxKind.FadeOut]
-pub ALL_KINDS := [FxKind.Reverb, FxKind.Echo, FxKind.Double, FxKind.Backup, FxKind.AiBackup, FxKind.Radio,
-    FxKind.VocalGain, FxKind.Autotune, FxKind.Stutter, FxKind.Swell, FxKind.Pan, FxKind.Tone, FxKind.BeatMute,
-    FxKind.FilterSweep, FxKind.TapeStop, FxKind.FadeIn, FxKind.FadeOut, FxKind.BeatPump, FxKind.Volume]
+pub SONG_KINDS := [
+    FxKind.BeatMute,
+    FxKind.FilterSweep,
+    FxKind.BeatPump,
+    FxKind.Volume,
+    FxKind.TapeStop,
+    FxKind.FadeIn,
+    FxKind.FadeOut,
+]
+
+pub ALL_KINDS := [
+    FxKind.Reverb,
+    FxKind.Echo,
+    FxKind.Double,
+    FxKind.Backup,
+    FxKind.AiBackup,
+    FxKind.Radio,
+    FxKind.VocalGain,
+    FxKind.Autotune,
+    FxKind.Stutter,
+    FxKind.Swell,
+    FxKind.Pan,
+    FxKind.Tone,
+    FxKind.BeatMute,
+    FxKind.FilterSweep,
+    FxKind.TapeStop,
+    FxKind.FadeIn,
+    FxKind.FadeOut,
+    FxKind.BeatPump,
+    FxKind.Volume,
+]
 
 ## The name in the layers file (Swift's raw value).
 pub fn kind_raw(k FxKind) str
@@ -204,8 +243,7 @@ pub fn kind_title(k FxKind) str
         Volume => "Song volume"
 
 ## The engine's name for it.
-@allow("expr.match.3")
-pub fn kind_engine_name(k FxKind) str
+@allow("expr.match.3") pub fn kind_engine_name(k FxKind) str
     match k
         VocalGain => "vocal_gain"
         BeatMute => "beat_mute"
@@ -239,8 +277,7 @@ pub fn kind_help(k FxKind) str
         Volume => "Turns the whole song, or just the beat, up or down here."
 
 ## Words for the AI so it knows what was added ("" for most).
-@allow("expr.match.3")
-pub fn kind_describe(k FxKind) str
+@allow("expr.match.3") pub fn kind_describe(k FxKind) str
     match k
         Reverb => "vocal reverb"
         Echo => "vocal delay echoes"
@@ -250,8 +287,13 @@ pub fn kind_describe(k FxKind) str
         _ => ""
 
 ## Backup harmony intervals: (engine name, picker title).
-pub INTERVALS := [("third-up", "3rd above"), ("fifth-up", "5th above"), ("octave-up", "Octave above"),
-    ("third-down", "3rd below"), ("octave-down", "Octave below")]
+pub INTERVALS := [
+    ("third-up", "3rd above"),
+    ("fifth-up", "5th above"),
+    ("octave-up", "Octave above"),
+    ("third-down", "3rd below"),
+    ("octave-down", "Octave below"),
+]
 
 ## A vocal or song effect on a time range (or on word spots).
 pub struct VocalFX
@@ -344,8 +386,7 @@ fn ranges_from(j Json, key str) List[List[float]]?
     out
 
 ## What `engine.py compose` gets for this effect.
-@allow("expr.match.3")
-pub fn VocalFX.engine_spec(self) Json
+@allow("expr.match.3") pub fn VocalFX.engine_spec(self) Json
     mut o := jsonx.obj()
     if self.kind == AiBackup
         o.str("kind", "stem")
@@ -493,11 +534,15 @@ pub struct LayerStack
     pub vocal_fx List[VocalFX] = []
 
 pub fn LayerStack.is_empty(self) bool
-    self.words.is_empty() and self.hidden_words.is_empty() and self.sounds.is_empty() and self.vocal_fx.is_empty()
+    self.words.is_empty()
+        and self.hidden_words.is_empty()
+        and self.sounds.is_empty()
+        and self.vocal_fx.is_empty()
 
 ## Something audible would change if we composed now.
 pub fn LayerStack.has_active_changes(self) bool
-    (self.words_enabled and not self.words.is_empty()) or self.sounds.any(|s| s.enabled)
+    (self.words_enabled and not self.words.is_empty())
+        or self.sounds.any(|s| s.enabled)
         or self.vocal_fx.any(|f| f.enabled)
 
 fn groups(list List[WordChange], visible bool) List[WordLayer]
@@ -531,8 +576,12 @@ fn change_json(c WordChange) Json
 fn changes_from(j Json, key str) List[WordChange]
     mut out := List[WordChange]()
     for c in j.arr(key) else []
-        out.push(WordChange(i: c.int("i") else 0, start: c.num("start") else 0.0, end: c.num("end") else 0.0,
-            group: c.int("group")))
+        out.push(WordChange(
+            i: c.int("i") else 0,
+            start: c.num("start") else 0.0,
+            end: c.num("end") else 0.0,
+            group: c.int("group"),
+        ))
     out
 
 pub fn LayerStack.to_json(self) Json
@@ -580,8 +629,15 @@ pub fn LayerStack.engine_spec(self, take str, timing str?, plan str?) Json
     if self.words_enabled and not self.words.is_empty()
         if t := timing
             o.str("timing", t)
-            o.put("words", Json.Arr([jsonx.obj().with_int("i", c.i).with_num("start", c.start)
-                .with_num("end", c.end).done() for c in self.words]))
+            o.put("words", Json.Arr([
+                jsonx
+                    .obj()
+                    .with_int("i", c.i)
+                    .with_num("start", c.start)
+                    .with_num("end", c.end)
+                    .done()
+                for c in self.words
+            ]))
     sounds := self.sounds.filter(|s| s.enabled)
     o.put("sounds", Json.Arr([s.engine_spec() for s in sounds]))
     on := self.vocal_fx.filter(|f| f.enabled and (f.kind != AiBackup or f.stem_is_current()))
@@ -600,8 +656,22 @@ pub fn LayerStack.engine_spec(self, take str, timing str?, plan str?) Json
 # ---- Tests ----------------------------------------------------------------------
 
 fn hat() SoundLayer
-    SoundLayer(id: "A", kind: "hihat", rhythm: "8ths", bars: 4, bpm: 90.0, swing: 0.0, at: 12.0, pitch: 8000.0,
-        length: 0.06, drop: 2.0, punch: 0.5, drive: 0.0, gain: -6.0, describe: "crisp trap hi-hats playing 8ths")
+    SoundLayer(
+        id: "A",
+        kind: "hihat",
+        rhythm: "8ths",
+        bars: 4,
+        bpm: 90.0,
+        swing: 0.0,
+        at: 12.0,
+        pitch: 8000.0,
+        length: 0.06,
+        drop: 2.0,
+        punch: 0.5,
+        drive: 0.0,
+        gain: -6.0,
+        describe: "crisp trap hi-hats playing 8ths",
+    )
 
 @test fn sound_layer_round_trips_and_specs()
     mut s := hat()
@@ -668,8 +738,11 @@ fn hat() SoundLayer
 
 @test fn word_layers_group_and_sort()
     st := LayerStack(
-        words: [WordChange(i: 7, start: 1.0, end: 2.0, group: 5), WordChange(i: 5, start: 0.0, end: 1.0, group: 5),
-            WordChange(i: 9, start: 3.0, end: 4.0)],
+        words: [
+            WordChange(i: 7, start: 1.0, end: 2.0, group: 5),
+            WordChange(i: 5, start: 0.0, end: 1.0, group: 5),
+            WordChange(i: 9, start: 3.0, end: 4.0),
+        ],
         hidden_words: [WordChange(i: 2, start: 0.0, end: 0.5)],
     )
     ls := st.word_layers()
@@ -681,19 +754,25 @@ fn hat() SoundLayer
 @test fn engine_spec_has_only_enabled_layers()
     mut off := hat()
     off.enabled = false
-    mut st := LayerStack(sounds: [hat(), off], vocal_fx: [new_fx(FxKind.Reverb, 0.0, 4.0), new_fx(FxKind.BeatMute, 4.0, 5.0),
-        new_fx(FxKind.AiBackup, 0.0, 4.0)])
+    mut st := LayerStack(sounds: [hat(), off], vocal_fx: [
+        new_fx(FxKind.Reverb, 0.0, 4.0),
+        new_fx(FxKind.BeatMute, 4.0, 5.0),
+        new_fx(FxKind.AiBackup, 0.0, 4.0),
+    ])
     spec := st.engine_spec("/s/Renders/Take 1.wav", none, "/s/Renders/Take 1.plan.json")
     assert_eq((spec.arr("sounds") else []).len(), 1)
     assert_eq((spec.arr("vocal_fx") else []).len(), 1)
     assert_eq((spec.arr("song_fx") else []).len(), 1)
     assert_eq(spec.str("stems_dir"), "/s/Renders/.stems")
-    assert_eq(spec.str("describe"), "crisp trap hi-hats playing 8ths, vocal reverb, , backing vocal harmonies")
+    assert_eq(
+        spec.str("describe"),
+        "crisp trap hi-hats playing 8ths, vocal reverb, , backing vocal harmonies",
+    )
     assert_eq(file_for("/s/Renders/Take 1.wav"), "/s/Renders/Take 1.layers.json")
     st.words_enabled = false
     assert(st.has_active_changes())
 
-@test @needs(fs) fn save_and_load()
+@needs(fs) @test fn save_and_load()
     dir := test.temp_dir()
     take := path.join(dir, "Take.wav")
     st := LayerStack(sounds: [hat()])

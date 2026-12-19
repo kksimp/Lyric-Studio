@@ -28,7 +28,14 @@ pub fn signal_name(s Signal) str
         Trashed => "trashed"
 
 pub fn signal_from(name str) Signal?
-    for s in [Signal.Liked, Signal.Disliked, Signal.Cleared, Signal.Edited, Signal.Released, Signal.Trashed]
+    for s in [
+        Signal.Liked,
+        Signal.Disliked,
+        Signal.Cleared,
+        Signal.Edited,
+        Signal.Released,
+        Signal.Trashed,
+    ]
         if signal_name(s) == name
             return s
     none
@@ -183,8 +190,15 @@ pub fn event_for(signal Signal, take str, song_title str, song_style str) Event
                 style = v
     bpm := (plan.num("bpm") else 0.0).to_int()
     key := plan.str("keyscale") else ""
-    Event(date: now_date(), take: path.stem(take), song: song_title, style: style,
-        bpm: if bpm > 0 then bpm else none, key: if key == "" then none else key, signal: signal)
+    Event(
+        date: now_date(),
+        take: path.stem(take),
+        song: song_title,
+        style: style,
+        bpm: if bpm > 0 then bpm else none,
+        key: if key == "" then none else key,
+        signal: signal,
+    )
 
 pub fn event_json(e Event) Json
     mut o := jsonx.obj()
@@ -200,8 +214,15 @@ pub fn event_json(e Event) Json
 pub fn event_from(j Json) Event?
     signal := signal_from(j.text("signal", "")) else return none
     take := j.str("take") else return none
-    Event(date: j.num("date") else 0.0, take: take, song: j.text("song", ""), style: j.text("style", ""),
-        bpm: j.int("bpm"), key: j.str("key"), signal: signal)
+    Event(
+        date: j.num("date") else 0.0,
+        take: take,
+        song: j.text("song", ""),
+        style: j.text("style", ""),
+        bpm: j.int("bpm"),
+        key: j.str("key"),
+        signal: signal,
+    )
 
 pub MAX_EVENTS := 5000
 
@@ -231,7 +252,10 @@ pub fn Store.record(mut self, e Event)
         self.events = self.events[self.events.len() - MAX_EVENTS..]
     if self.file == ""
         return
-    jsonx.write_atomic(self.file, Json.Arr([event_json(x) for x in self.events]).to_text()) else return
+    jsonx.write_atomic(
+        self.file,
+        Json.Arr([event_json(x) for x in self.events]).to_text(),
+    ) else return
 
 pub fn Store.rating_of(self, take str) Signal?
     rating(path.stem(take), self.events)
@@ -245,7 +269,13 @@ fn ev(take str, style str, signal Signal, bpm int? = none) Event
     Event(date: 0.0, take: take, song: "S", style: style, bpm: bpm, signal: signal)
 
 @test fn ratings_take_the_latest()
-    es := [ev("a", "x", Liked), ev("a", "x", Edited), ev("a", "x", Disliked), ev("b", "x", Liked), ev("b", "x", Cleared)]
+    es := [
+        ev("a", "x", Liked),
+        ev("a", "x", Edited),
+        ev("a", "x", Disliked),
+        ev("b", "x", Liked),
+        ev("b", "x", Cleared),
+    ]
     assert_eq(rating("a", es), Disliked)
     assert_eq(rating("b", es), none)
     assert_eq(weight("a", es), -2.0)
@@ -267,13 +297,23 @@ fn ev(take str, style str, signal Signal, bpm int? = none) Event
     assert_eq(suggestions(p, "", limit: 1), ["punchy 808s"])
 
 @test fn names_are_never_phrases()
-    assert_eq(phrases("dark trap; in the style of Someone\nmelodic Drake vibes, ft. X, 130 bpm,  hard   drums"),
-        ["dark trap", "hard  drums"])
+    assert_eq(
+        phrases("dark trap; in the style of Someone\nmelodic Drake vibes, ft. X, 130 bpm,  hard   drums"),
+        ["dark trap", "hard  drums"],
+    )
 
-@test @needs(fs) fn plan_of_a_take_made_from_a_take()
+@needs(fs) @test fn plan_of_a_take_made_from_a_take()
     dir := test.temp_dir()
-    fs.write_text(path.join(dir, "Final 1.plan.json"), r"""{"caption": "dark trap", "bpm": 120.0, "keyscale": "C minor"}""")?
-    e := event_for(Liked, path.join(dir, "Final 1 + hi-hat at 0.12.0 + layers (AI blend).wav"), "Song", "pop")
+    fs.write_text(
+        path.join(dir, "Final 1.plan.json"),
+        r"""{"caption": "dark trap", "bpm": 120.0, "keyscale": "C minor"}""",
+    )?
+    e := event_for(
+        Liked,
+        path.join(dir, "Final 1 + hi-hat at 0.12.0 + layers (AI blend).wav"),
+        "Song",
+        "pop",
+    )
     assert_eq(e.style, "dark trap")
     assert_eq(e.bpm, 120)
     assert_eq(e.key, "C minor")
@@ -282,7 +322,7 @@ fn ev(take str, style str, signal Signal, bpm int? = none) Event
     assert_eq(plain.style, "pop")
     assert_eq(plain.bpm, none)
 
-@test @needs(fs) fn store_keeps_the_log()
+@needs(fs) @test fn store_keeps_the_log()
     root := test.temp_dir()
     mut st := open(root)
     st.record(ev("a", "dark", Liked))

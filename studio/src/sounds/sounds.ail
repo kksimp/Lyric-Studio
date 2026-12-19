@@ -91,7 +91,7 @@ pub fn kind_describe(k Kind) str
         Riser => "white noise riser build-up"
 
 ## The Tone knob's range, Hz.
-pub fn pitch_range(k Kind) (float, float)
+pub fn pitch_range(k Kind)(float, float)
     match k
         Kick | Eight08 | Bassdrop | Impact => (30.0, 110.0)
         Snare => (120.0, 320.0)
@@ -114,7 +114,7 @@ pub fn default_pitch(k Kind) float
         Riser => 400.0
 
 ## The Length knob's range, seconds.
-pub fn length_range(k Kind) (float, float)
+pub fn length_range(k Kind)(float, float)
     match k
         Hihat => (0.02, 0.25)
         Openhat | Snare | Clap => (0.1, 1.0)
@@ -173,8 +173,17 @@ pub enum Rhythm
     Backbeat
     Offbeat
 
-pub RHYTHMS := [Rhythm.EveryBeat, Rhythm.Half, Rhythm.Whole, Rhythm.Eighths, Rhythm.Sixteenths, Rhythm.Triplets,
-    Rhythm.TrapRolls, Rhythm.Backbeat, Rhythm.Offbeat]
+pub RHYTHMS := [
+    Rhythm.EveryBeat,
+    Rhythm.Half,
+    Rhythm.Whole,
+    Rhythm.Eighths,
+    Rhythm.Sixteenths,
+    Rhythm.Triplets,
+    Rhythm.TrapRolls,
+    Rhythm.Backbeat,
+    Rhythm.Offbeat,
+]
 
 ## The engine's pattern name.
 pub fn rhythm_raw(r Rhythm) str
@@ -370,8 +379,15 @@ pub fn Editor.make_layer(self) layers.SoundLayer
         rhythm: if pat then rhythm_raw(self.rhythm) else "one",
         bars: self.bars,
         bpm: if self.bpm > 0.0 then self.bpm else 90.0,
-        swing: self.swing, at: self.at, pitch: self.pitch, length: self.length, drop: self.drop,
-        punch: self.punch, drive: self.drive, gain: self.gain, describe: self.describe(),
+        swing: self.swing,
+        at: self.at,
+        pitch: self.pitch,
+        length: self.length,
+        drop: self.drop,
+        punch: self.punch,
+        drive: self.drive,
+        gain: self.gain,
+        describe: self.describe(),
     )
     l.fade_out = if self.fade_out > 0.05 then self.fade_out else none
     if pat
@@ -435,20 +451,53 @@ pub fn Editor.out_name(self, take str) str
 
 ## `engine.py sound ...`: renders the sound (or pattern) alone to `out`.
 pub fn Editor.sound_args(self, out str) List[str]
-    mut a := ["sound", "--kind", kind_raw(self.kind), "--pitch", "{self.pitch}", "--length", "{self.length}",
-        "--punch", "{self.punch}", "--drive", "{self.drive}", "--out", out]
+    mut a := [
+        "sound",
+        "--kind",
+        kind_raw(self.kind),
+        "--pitch",
+        "{self.pitch}",
+        "--length",
+        "{self.length}",
+        "--punch",
+        "{self.punch}",
+        "--drive",
+        "{self.drive}",
+        "--out",
+        out,
+    ]
     if has_slide(self.kind)
         a.extend(["--drop", "{self.drop}"])
     if self.is_pattern()
         bpm := if self.bpm > 0.0 then self.bpm else 90.0
-        a.extend(["--rhythm", rhythm_raw(self.rhythm), "--bpm", "{bpm}", "--bars", "{self.bars}", "--swing", "{self.swing}"])
+        a.extend([
+            "--rhythm",
+            rhythm_raw(self.rhythm),
+            "--bpm",
+            "{bpm}",
+            "--bars",
+            "{self.bars}",
+            "--swing",
+            "{self.swing}",
+        ])
         if p := self.phase_beats()
             a.extend(["--phase-beats", "{p}"])
     a
 
 ## `engine.py layer ...`: mixes the sound into the take (and a preview clip when asked).
 pub fn Editor.layer_args(self, take str, sound str, out str, preview str?) List[str]
-    mut a := ["layer", take, "--sound", sound, "--at", "{self.at}", "--gain", "{self.gain}", "--out", out]
+    mut a := [
+        "layer",
+        take,
+        "--sound",
+        sound,
+        "--at",
+        "{self.at}",
+        "--gain",
+        "{self.gain}",
+        "--out",
+        out,
+    ]
     if self.kind == Riser
         a.push("--ends-at-point")
     if p := preview
@@ -456,10 +505,34 @@ pub fn Editor.layer_args(self, take str, sound str, out str, preview str?) List[
     a
 
 ## `engine.py blend ...`: lets the AI blend the placed sound into the mix.
-pub fn Editor.blend_args(self, layered str, start float, end float, style str, out_folder str, take str,
-    plan str?) List[str]
-    mut a := ["blend", layered, "--start", "{start}", "--end", "{end}", "--strength", strength_raw(self.strength),
-        "--describe", self.describe(), "--style", style, "--name", "{self.out_name(take)} (AI blend)", "--out", out_folder]
+pub fn Editor.blend_args(
+    self,
+    layered str,
+    start float,
+    end float,
+    style str,
+    out_folder str,
+    take str,
+    plan str?,
+) List[str]
+    mut a := [
+        "blend",
+        layered,
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--strength",
+        strength_raw(self.strength),
+        "--describe",
+        self.describe(),
+        "--style",
+        style,
+        "--name",
+        "{self.out_name(take)} (AI blend)",
+        "--out",
+        out_folder,
+    ]
     if p := plan
         a.extend(["--plan", p])
     a
@@ -573,11 +646,43 @@ pub fn plan_bpm(take str) float?
 
 @test fn engine_args()
     mut e := open(120.0, 12.0, 90.0, none)
-    assert_eq(e.sound_args("/t/s.wav"), ["sound", "--kind", "hihat", "--pitch", "8000.0", "--length", "0.06", "--punch",
-        "0.5", "--drive", "0.0", "--out", "/t/s.wav", "--rhythm", "8ths", "--bpm", "90.0", "--bars", "4", "--swing", "0.0"])
+    assert_eq(e.sound_args("/t/s.wav"), [
+        "sound",
+        "--kind",
+        "hihat",
+        "--pitch",
+        "8000.0",
+        "--length",
+        "0.06",
+        "--punch",
+        "0.5",
+        "--drive",
+        "0.0",
+        "--out",
+        "/t/s.wav",
+        "--rhythm",
+        "8ths",
+        "--bpm",
+        "90.0",
+        "--bars",
+        "4",
+        "--swing",
+        "0.0",
+    ])
     e.set_kind(Riser)
-    assert_eq(e.layer_args("/t/a.wav", "/t/s.wav", "/t/o.wav", none),
-        ["layer", "/t/a.wav", "--sound", "/t/s.wav", "--at", "12.0", "--gain", "-4.0", "--out", "/t/o.wav", "--ends-at-point"])
+    assert_eq(e.layer_args("/t/a.wav", "/t/s.wav", "/t/o.wav", none), [
+        "layer",
+        "/t/a.wav",
+        "--sound",
+        "/t/s.wav",
+        "--at",
+        "12.0",
+        "--gain",
+        "-4.0",
+        "--out",
+        "/t/o.wav",
+        "--ends-at-point",
+    ])
     b := e.blend_args("/t/o.wav", 8.0, 12.0, "dark", "/r", "/r/Take.wav", "/r/Take.plan.json")
     assert_eq(b[b.len() - 2], "--plan")
     assert(b.contains("Take + riser at 0.12.0 (AI blend)"))
