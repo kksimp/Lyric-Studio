@@ -1,0 +1,292 @@
+# Lists: SwiftUI's List in its sidebar and inset styles, with sections,
+# selection, keyboard moves and the overlay scroller, and DisclosureGroup.
+# Ported from the Swift app (claude/project-thread-iqdd3z, 84610786,
+# 2026-12-19): ContentView.swift (the song sidebar), DiskView.swift and
+# HistoryView.swift (lists in sheets), LyricPolish.swift (DisclosureGroup).
+#
+# The list draws its chrome (background, section headers, selection) and
+# says where each row in view goes; the screen draws the rows' content there:
+#     fr := lst.layout(rows, x, y, w, h, now)
+#     lst.draw_back(mut c, fr, pal)
+#     for r in fr.rows ... draw r's content at r.x, r.y ...
+#     lst.draw_front(mut c, fr, pal, now)
+use theme
+
+pub enum ListStyle
+    ## A sidebar: no background of its own, selection inset 10 points with round corners.
+    Sidebar
+    ## `.inset`, the default List in a sheet: the content background, the same selection.
+    Inset
+
+## One row: its id (a section header's id names the section) and height.
+pub struct Row
+    pub id str
+    pub height float
+    ## A section header ("In progress · 3"); its rows follow it.
+    pub header str = ""
+
+pub fn row(id str, height float) Row
+    Row(id: id, height: height)
+
+pub fn header(id str, title str) Row
+    Row(id: id, height: HEADER_H, header: title)
+
+## Sizes of macOS's lists, in points.
+pub HEADER_H := 28.0
+pub SEL_INSET := 10.0
+pub SEL_RADIUS := 5.0
+pub LIST_PAD := 6.0
+pub ROW_PAD_X := 8.0
+
+## The state a screen keeps for one list.
+pub struct ListState
+    pub style ListStyle
+    pub selected str = ""
+    pub scroll Scroll
+    ## Sections folded shut by their header's chevron.
+    pub folded Set[str]
+    ## Whether the list has the keyboard focus: the selection is the accent when it does, gray when not.
+    pub focused bool = true
+    ## The row or header under the pointer ("" for none), for the header's chevron.
+    pub hover str = ""
+
+pub fn list_state(style ListStyle) ListState
+    ListState(style: style, scroll: Scroll.new(), folded: Set[str]())
+
+## Where a row in view goes this frame.
+pub struct Placed
+    pub id str
+    pub index int
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+    pub selected bool
+    pub header str
+
+## A laid-out frame of the list.
+pub struct ListFrame
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+    pub rows List[Placed]
+
+## The rows that show: those not under a folded header.
+pub fn ListState.shown(self, rows List[Row]) List[Row]
+    mut out := List[Row]()
+    mut skip := false
+    for r in rows
+        if r.header != ""
+            skip = self.folded.contains(r.id)
+            out.push(r)
+        elif not skip
+            out.push(r)
+    out
+
+## Lays the list out in (x, y, w, h) at time `now`; only rows in view are placed.
+pub fn ListState.layout(
+    mut self,
+    rows List[Row],
+    x float,
+    y float,
+    w float,
+    h float,
+    now float,
+) ListFrame
+    shown := self.shown(rows)
+    st := Stack.of([r.height for r in shown], 0.0, LIST_PAD)
+    self.scroll.resize(h, st.total)
+    off := self.scroll.at(now)
+    a, b := st.visible(off, h)
+    mut placed := List[Placed]()
+    for i in a..b
+        r := shown[i]
+        placed.push(Placed(
+            id: r.id,
+            index: i,
+            x: x,
+            y: y + st.tops[i] - off,
+            w: w,
+            h: r.height,
+            selected: r.header == "" and r.id == self.selected,
+            header: r.header,
+        ))
+    ListFrame(x: x, y: y, w: w, h: h, rows: placed)
+
+## The selection's fill: the accent while focused, else gray.
+pub fn selection_color(p theme.Palette, focused bool) int
+    if focused
+        theme.ACCENT
+    elif p.dark
+        0x464646
+    else
+        0xdcdcdc
+
+## The text color on a selected row.
+pub fn selected_text(p theme.Palette, focused bool) int
+    if focused then 0xffffff else p.text
+
+## Draws the background, the selection and the section headers, clips to the
+## list and adds the rows' hits (`row:ID`, `head:ID`).
+pub fn ListState.draw_back(self, mut c Canvas, fr ListFrame, p theme.Palette)
+    if self.style == Inset
+        c.fill(fr.x, fr.y, fr.w, fr.h, if p.dark then 0x1e1e1e else 0xffffff)
+    begin_view(mut c, fr.x, fr.y, fr.w, fr.h)
+    for r in fr.rows
+        if r.header != ""
+            c.label(
+                r.x + SEL_INSET + ROW_PAD_X,
+                r.y + 8.0,
+                r.header,
+                theme.SANS,
+                11.0,
+                p.tertiary,
+                700,
+            )
+            if self.hover == "head:{r.id}"
+                chevron(
+                    mut c,
+                    r.x + r.w - SEL_INSET - 18.0,
+                    r.y + 9.0,
+                    not self.folded.contains(r.id),
+                    p.secondary,
+                )
+            c.hit_in("head:{r.id}", r.x, r.y, r.w, r.h, fr.x, fr.y, fr.w, fr.h)
+        else
+            if r.selected
+                c.round(
+                    r.x + SEL_INSET,
+                    r.y,
+                    r.w - 2.0 * SEL_INSET,
+                    r.h,
+                    SEL_RADIUS,
+                    selection_color(p, self.focused),
+                )
+            c.hit_in("row:{r.id}", r.x, r.y, r.w, r.h, fr.x, fr.y, fr.w, fr.h)
+
+## Ends the list: the clip, then the overlay scroller.
+pub fn ListState.draw_front(self, mut c Canvas, fr ListFrame, p theme.Palette, now float)
+    end_view(mut c)
+    self.scroll.draw_scroller(mut c, fr.x, fr.y, fr.w, fr.h, p.dark, now)
+
+## The x where a row's content starts and the width it has.
+pub fn content_x(r Placed)(float, float)
+    (r.x + SEL_INSET + ROW_PAD_X, r.w - 2.0 * (SEL_INSET + ROW_PAD_X))
+
+## A click on hit `id`: selects a row or folds a section; true when it was the list's.
+pub fn ListState.click(mut self, id str) bool
+    if s := id.strip_prefix("row:")
+        self.selected = s
+        self.focused = true
+        return true
+    if s := id.strip_prefix("head:")
+        if self.folded.contains(s)
+            self.folded.remove(s)
+        else
+            self.folded.add(s)
+        return true
+    false
+
+## The arrow keys move the selection (`up`, `down`, `home`, `end`), scrolling
+## it into view; true when the key was the list's.
+pub fn ListState.key(mut self, rows List[Row], key str, now float) bool
+    shown := self.shown(rows)
+    ids := [r.id for r in shown if r.header == ""]
+    if ids.is_empty()
+        return false
+    cur := ids.index_of(self.selected)
+    next := match key
+        "up" => if c := cur then (c - 1).max(0) else ids.len() - 1
+        "down" => if c := cur then (c + 1).min(ids.len() - 1) else 0
+        "home" => 0
+        "end" => ids.len() - 1
+        _ => -1
+    if next < 0
+        return false
+    self.selected = ids[next]
+    self.reveal(shown, now)
+    true
+
+## Scrolls the selected row into view (no animation, as the arrow keys do).
+pub fn ListState.reveal(mut self, shown List[Row], now float)
+    st := Stack.of([r.height for r in shown], 0.0, LIST_PAD)
+    for i, r in shown.enumerate()
+        if r.id == self.selected and r.header == ""
+            self.scroll.reveal(st.tops[i], st.heights[i], now, 0.0)
+            return
+
+## A disclosure chevron at (x, y) in a 10-point box: right when shut, down when open.
+pub fn chevron(mut c Canvas, x float, y float, open bool, color int)
+    if open
+        c.line([x + 1.5, y + 3.0, x + 5.0, y + 6.5, x + 8.5, y + 3.0], color, 1.5)
+    else
+        c.line([x + 3.0, y + 1.5, x + 6.5, y + 5.0, x + 3.0, y + 8.5], color, 1.5)
+
+## DisclosureGroup's header line: the chevron, then the label; the hit is `id`.
+## Returns the height it took (the content follows when `open`).
+pub fn disclosure(
+    mut c Canvas,
+    id str,
+    x float,
+    y float,
+    w float,
+    label str,
+    open bool,
+    p theme.Palette,
+) float
+    chevron(mut c, x, y + 4.0, open, p.secondary)
+    c.label(x + 16.0, y + 1.0, label, theme.SANS, theme.BODY, p.text, 400)
+    c.hit(id, x, y, w, 18.0)
+    18.0
+
+fn songs() List[Row]
+    [
+        header("wip", "In progress · 2"),
+        row("a", 44.0),
+        row("b", 44.0),
+        header("done", "Released · 1"),
+        row("c", 44.0),
+    ]
+
+@test fn layout_places_rows_in_view()
+    mut l := list_state(Sidebar)
+    l.selected = "b"
+    fr := l.layout(songs(), 0.0, 0.0, 260.0, 100.0, 0.0)
+    assert_eq([r.id for r in fr.rows], ["wip", "a", "b"])
+    assert_eq(fr.rows[1].y, LIST_PAD + HEADER_H)
+    assert(fr.rows[2].selected, "b is selected")
+    assert(not fr.rows[1].selected, "a is not")
+
+@test fn folding_hides_a_section()
+    mut l := list_state(Sidebar)
+    assert(l.click("head:wip"), "header click is the list's")
+    assert_eq([r.id for r in l.shown(songs())], ["wip", "done", "c"])
+    _ := l.click("head:wip")
+    assert_eq(l.shown(songs()).len(), 5)
+
+@test fn arrows_move_and_reveal()
+    mut l := list_state(Sidebar)
+    _ := l.layout(songs(), 0.0, 0.0, 260.0, 60.0, 0.0)
+    assert(l.key(songs(), "down", 0.0), "down")
+    assert_eq(l.selected, "a")
+    _ := l.key(songs(), "end", 0.0)
+    assert_eq(l.selected, "c")
+    # c's bottom: 6 + 28 + 44 + 44 + 28 + 44 = 194, in a 60-point view.
+    assert_eq(l.scroll.y, 134.0)
+    _ := l.key(songs(), "up", 0.0)
+    assert_eq(l.selected, "b")
+    assert(not l.key(songs(), "x", 0.0), "other keys pass")
+
+@test fn draw_adds_hits_and_selection()
+    mut l := list_state(Inset)
+    l.selected = "a"
+    p := theme.light()
+    mut c := Canvas.new()
+    fr := l.layout(songs(), 0.0, 0.0, 260.0, 400.0, 0.0)
+    l.draw_back(mut c, fr, p)
+    l.draw_front(mut c, fr, p, 0.0)
+    assert_eq(c.at(100.0, LIST_PAD + HEADER_H + 10.0), "row:a")
+    assert_eq(c.at(100.0, LIST_PAD + 5.0), "head:wip")
+    assert(l.click(c.at(100.0, LIST_PAD + HEADER_H + 50.0)), "a row")
+    assert_eq(l.selected, "b")
