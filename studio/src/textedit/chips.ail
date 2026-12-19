@@ -42,7 +42,11 @@ pub fn toggle_style(style str, phrase str) str
 ## Places boxes of `sizes` (w, h) left to right, starting a new row when the
 ## next would pass `width` (a box wider than the row gets a row of its own).
 ## Gives each box's top-left and the whole size (FlowLayout.arrange).
-pub fn flow(sizes List[(float, float)], width float, spacing float) (List[(float, float)], float, float)
+pub fn flow(
+    sizes List[(float, float)],
+    width float,
+    spacing float,
+)(List[(float, float)], float, float)
     mut pts := List[(float, float)]()
     mut x := 0.0
     mut y := 0.0
@@ -74,8 +78,20 @@ pub struct Chip
 ## The chip's text run, as the host measures and draws it.
 fn run_of(c Chip) app.Measure
     match c.look
-        Toggle => app.Measure(text: c.text, font: theme.SANS, size: theme.CAPTION, bold: false, italic: false)
-        Plain => app.Measure(text: c.text, font: theme.SANS, size: theme.BODY, bold: false, italic: false)
+        Toggle => app.Measure(
+            text: c.text,
+            font: theme.SANS,
+            size: theme.CAPTION,
+            bold: false,
+            italic: false,
+        )
+        Plain => app.Measure(
+            text: c.text,
+            font: theme.SANS,
+            size: theme.BODY,
+            bold: false,
+            italic: false,
+        )
 
 fn size_of(c Chip) float
     match c.look
@@ -87,7 +103,7 @@ ICON_W := 9.0
 ICON_GAP := 3.0
 
 ## Padding around the text: StyleChip 9 by 4, a plain chip 8 by 3.
-fn padding(c Chip) (float, float)
+fn padding(c Chip)(float, float)
     match c.look
         Toggle => (9.0, 4.0)
         Plain => (8.0, 3.0)
@@ -97,7 +113,7 @@ pub fn line_height(size float, sans_line float) float
     if sans_line > 0.0 then sans_line * size / 13.0 else (size * 1.193).ceil()
 
 ## The chip's size; its text width comes from `widths` (a guess until measured).
-pub fn chip_size(c Chip, mut widths Widths, sans_line float) (float, float)
+pub fn chip_size(c Chip, mut widths Widths, sans_line float)(float, float)
     px, py := padding(c)
     tw := widths.or(run_of(c), c.text.len().to_float() * size_of(c) * 0.55)
     icon := match c.look
@@ -106,7 +122,15 @@ pub fn chip_size(c Chip, mut widths Widths, sans_line float) (float, float)
     (px * 2.0 + icon + tw, py * 2.0 + line_height(size_of(c), sans_line))
 
 ## The chip drawn with its top-left at (x, y), `w` by `h`.
-pub fn chip_ops(c Chip, x float, y float, w float, h float, p theme.Palette, sans_line float) List[app.Op]
+pub fn chip_ops(
+    c Chip,
+    x float,
+    y float,
+    w float,
+    h float,
+    p theme.Palette,
+    sans_line float,
+) List[app.Op]
     px, _ := padding(c)
     lh := line_height(size_of(c), sans_line)
     ty := y + (h - lh) / 2.0
@@ -114,21 +138,80 @@ pub fn chip_ops(c Chip, x float, y float, w float, h float, p theme.Palette, san
     match c.look
         Toggle(on) =>
             fill, alpha := if on then (theme.ACCENT, 0.22) else (p.text, 0.06)
-            ops.push(app.Op.Round(x: x, y: y, w: w, h: h, r: h / 2.0, color: fill, alpha: alpha, stroke: 0.0))
+            ops.push(app.Op.Round(
+                x: x,
+                y: y,
+                w: w,
+                h: h,
+                r: h / 2.0,
+                color: fill,
+                alpha: alpha,
+                stroke: 0.0,
+            ))
             if on
-                ops.push(app.Op.Round(x: x + 0.5, y: y + 0.5, w: w - 1.0, h: h - 1.0, r: (h - 1.0) / 2.0, color: theme.ACCENT, alpha: 0.6, stroke: 1.0))
+                ops.push(app.Op.Round(
+                    x: x + 0.5,
+                    y: y + 0.5,
+                    w: w - 1.0,
+                    h: h - 1.0,
+                    r: (h - 1.0) / 2.0,
+                    color: theme.ACCENT,
+                    alpha: 0.6,
+                    stroke: 1.0,
+                ))
             fg := if on then p.text else p.secondary
             ops.extend(icon_ops(on, x + px, y + h / 2.0, fg))
-            ops.push(app.Op.Str(x: x + px + ICON_W + ICON_GAP, y: ty, text: c.text, font: theme.SANS, size: theme.CAPTION, fg: fg, bold: false, italic: false, underline: false))
+            ops.push(app.Op.Str(
+                x: x + px + ICON_W + ICON_GAP,
+                y: ty,
+                text: c.text,
+                font: theme.SANS,
+                size: theme.CAPTION,
+                fg: fg,
+                bold: false,
+                italic: false,
+                underline: false,
+            ))
+            # StyleChip's `.help`.
+            ops.push(app.Op.Tip(
+                x: x,
+                y: y,
+                w: w,
+                h: h,
+                text: if on then "Tap to take “{c.text}” out of the style" else "Tap to add “{c.text}” to the style",
+            ))
         Plain =>
-            ops.push(app.Op.Round(x: x, y: y, w: w, h: h, r: h / 2.0, color: p.text, alpha: 0.1, stroke: 0.0))
-            ops.push(app.Op.Str(x: x + px, y: ty, text: c.text, font: theme.SANS, size: theme.BODY, fg: p.text, bold: false, italic: false, underline: false))
+            ops.push(app.Op.Round(
+                x: x,
+                y: y,
+                w: w,
+                h: h,
+                r: h / 2.0,
+                color: p.text,
+                alpha: 0.1,
+                stroke: 0.0,
+            ))
+            ops.push(app.Op.Str(
+                x: x + px,
+                y: ty,
+                text: c.text,
+                font: theme.SANS,
+                size: theme.BODY,
+                fg: p.text,
+                bold: false,
+                italic: false,
+                underline: false,
+            ))
     ops
 
 ## The checkmark or plus at 9 points bold, left edge `x`, centred on `cy`.
 fn icon_ops(on bool, x float, cy float, fg int) List[app.Op]
     if on
-        return [app.Op.Line(points: [x + 1.0, cy + 0.2, x + 3.6, cy + 3.0, x + 8.2, cy - 3.4], color: fg, width: 1.7)]
+        return [app.Op.Line(
+            points: [x + 1.0, cy + 0.2, x + 3.6, cy + 3.0, x + 8.2, cy - 3.4],
+            color: fg,
+            width: 1.7,
+        )]
     [
         app.Op.Line(points: [x + 4.5, cy - 3.6, x + 4.5, cy + 3.6], color: fg, width: 1.7),
         app.Op.Line(points: [x + 0.9, cy, x + 8.1, cy], color: fg, width: 1.7),
@@ -143,7 +226,15 @@ pub struct ChipFlow
 
 ## Lays `chips` out in a row `width` wide from (x, y), `spacing` apart
 ## (StyleChipsRow uses 5; the Profiles page 6).
-pub fn lay_out(chips List[Chip], x float, y float, width float, spacing float, mut widths Widths, sans_line float) ChipFlow
+pub fn lay_out(
+    chips List[Chip],
+    x float,
+    y float,
+    width float,
+    spacing float,
+    mut widths Widths,
+    sans_line float,
+) ChipFlow
     sizes := [chip_size(c, mut widths, sans_line) for c in chips]
     pts, w, h := flow(sizes, width, spacing)
     boxes := [(x + pts[i].0, y + pts[i].1, sizes[i].0, sizes[i].1) for i in 0..chips.len()]
@@ -203,5 +294,13 @@ pub fn word_chips(words List[str]) List[Chip]
     assert_eq(f.hit(bx + 1.0, by + 1.0), 1)
     assert_eq(f.hit(0.0, 0.0), none)
     assert_eq(bh, 4.0 * 2.0 + line_height(theme.CAPTION, 0.0))
-    # On: fill, outline, check, text; off: fill, plus (two strokes), text.
-    assert_eq(f.ops(theme.light(), 0.0).len(), 4 + 4)
+    # On: fill, outline, check, text, tip; off: fill, plus (two strokes), text, tip.
+    ops := f.ops(theme.light(), 0.0)
+    assert_eq(ops.len(), 5 + 5)
+    assert_eq(ops[4], app.Op.Tip(
+        x: f.boxes[0].0,
+        y: f.boxes[0].1,
+        w: f.boxes[0].2,
+        h: f.boxes[0].3,
+        text: "Tap to add “trap” to the style",
+    ))
