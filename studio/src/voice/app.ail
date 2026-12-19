@@ -2,11 +2,12 @@
 # the "My voice" tab): the screen on one canvas of widget kit A, every event
 # through the kit's `Ui`, Space to start and stop a take. It runs the screen's
 # effects: files, the live mic (mic.ail's tap: takes, the level meter, the
-# pitch tracker, the mic's name) and playback (lane 12's player). Engine jobs
-# wait for lane 12's engine bridge and say so in the message line.
+# pitch tracker, the mic's name), playback (lane 12's player) and the voice
+# engine jobs (lane 12's engine bridge: `engine.py voice prepare|train|convert`).
 use std.app
 use ui as wk
 use playback
+use engine
 
 pub struct VoiceApp
     pub screen Screen
@@ -20,6 +21,17 @@ pub struct VoiceApp
     pub has_audio bool = false
     ## Seconds the range finder has listened.
     pub listened float = 0.0
+    ## The engine, its one voice job at a time, and the task that runs it
+    ## (`has_engine`).
+    pub eng engine.Engine
+    pub job Mutex[engine.Job]
+    pub runs Channel[Run]
+    pub has_engine bool = false
+
+## An engine command for the job task.
+pub struct Run
+    pub args List[str]
+    pub heavy bool
 
 pub fn new_app(s Screen, dark bool = false) VoiceApp
     kit := wk.Ui.new(dark)
@@ -30,6 +42,9 @@ pub fn new_app(s Screen, dark bool = false) VoiceApp
         live: Live(),
         tap: MicTap.new(),
         player: playback.Player.new(fs.temp_dir()),
+        eng: engine.Engine.new(engine.Config(folder: env.get("LYRIC_STUDIO_ENGINE") else "")),
+        job: Mutex(engine.Job.new("voice", engine.Mode.Draft)),
+        runs: Channel[Run](4),
     )
     a.render()
     a
@@ -39,20 +54,35 @@ pub fn run_window(s Screen) ! app.AppError
     inbox := app.new_inbox()
     mut a := new_app(s)
     a.has_audio = true
+    a.has_engine = true
     host := app.host_path()?
     g := TaskGroup()
     g.add(spawn serve_tap(a.tap, Source.Input, inbox))
     g.add(spawn playback.serve(a.player, playback.Output.Device, inbox))
+    g.add(spawn serve_runs(a.eng, a.runs, a.job, engine.Watcher(inbox: inbox)))
     a.screen.effects.push(Effect.CheckMic)
     a.run_effects()
     app.run_with(mut a, host, [], inbox) else err
-        a.tap.quit()
-        a.player.quit()
+        a.stop_tasks()
         g.wait_all() else return err
         return err
-    a.tap.quit()
-    a.player.quit()
+    a.stop_tasks()
     g.wait_all() else return
+
+## Quitting: the mic, the player and any engine job stop (a model left running
+## would hold gigabytes with nobody watching it).
+fn VoiceApp.stop_tasks(mut self)
+    self.tap.quit()
+    self.player.quit()
+    self.runs.close()
+    self.eng.cancel(self.job)
+    self.eng.stop_all()
+
+## The job task: runs each engine command to its end, one at a time.
+pub fn serve_runs(e engine.Engine, runs Channel[Run], job Mutex[engine.Job], w engine.Watcher)
+    while true
+        r := runs.recv() else return
+        e.run_job(job, r.args, w)
 
 fn VoiceApp.render(mut self)
     self.frame = draw(self.screen, self.kit)
@@ -97,7 +127,34 @@ fn VoiceApp.run_effect(mut self, e Effect)
         OpenUrl(url) =>
             _ := proc.run("open", [url], none, none) else return
         Close => return
-        RunEngine | CancelJob => self.screen.message = "Making and trying the voice come with the app's engine bridge (port lane 12)."
+        RunEngine(_, args, heavy) => self.start_job(args, heavy)
+        CancelJob => self.eng.cancel(self.job)
+
+## Starts an engine job (the screen allows one at a time).
+fn VoiceApp.start_job(mut self, args List[str], heavy bool)
+    if not self.has_engine
+        self.screen.job_done(Json.Null, "", "The engine isn't running in this window.", "missing")
+        return
+    mut j := engine.Job.new("voice", if heavy then engine.Mode.Final else engine.Mode.Draft)
+    j.heavy = heavy
+    self.job.set(j)
+    self.runs.send(Run(args: args, heavy: heavy))
+
+## The engine job moved on or ended.
+fn VoiceApp.job_changed(mut self)
+    sj := self.screen.job else return
+    if not sj.running
+        return
+    j := self.job.get()
+    if j.is_running
+        self.screen.job_progress(j.overall, j.message)
+    else
+        self.screen.job_done(
+            j.result,
+            j.finished_file else "",
+            j.error_text else "",
+            j.error_kind else "",
+        )
 
 fn VoiceApp.open_mic(mut self)
     if self.has_audio
@@ -175,6 +232,8 @@ impl app.App for VoiceApp
                 self.heard()
             elif ev.id == "player"
                 self.played()
+            elif ev.id == "engine-job"
+                self.job_changed()
             self.run_effects()
             self.render()
             return
@@ -288,3 +347,70 @@ fn gathered(t MicTap, x List[float])
         a.update(app.external("mic", ""))
     assert(not a.screen.checking)
     assert(not a.live.recording)
+
+## A fake engine.py for the job tests: `voice prepare` and `voice convert`
+## answer as engine.py does; `voice train` fails.
+FAKE_ENGINE := """
+case "$2" in
+  prepare) echo '\{"event": "progress", "overall": 0.5, "message": "Picking your best takes"}'; echo '\{"event": "done", "file": "/v/ref.wav", "ref_seconds": 21.0, "talking_seconds": 40.0}' ;;
+  convert) echo '\{"event": "done", "wav": "/out/preview.wav", "shift": -12, "breaths": 2}' ;;
+  train) echo "Traceback (most recent call last):" >&2; echo "ModuleNotFoundError: No module named 'torch'" >&2; exit 1 ;;
+esac
+"""
+
+fn fake_engine(dir str) engine.Config ! fs.IoError | proc.ProcError
+    fs.make_dir(path.join(dir, ".venv-llm"))?
+    fs.make_dir(path.join(dir, ".venv-llm/bin"))?
+    py := path.join(dir, ".venv-llm/bin/python")
+    fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
+    _ := proc.run("chmod", ["+x", py])?
+    fs.write_text(path.join(dir, "engine.py"), FAKE_ENGINE)?
+    engine.Config(folder: dir, home: dir)
+
+## Runs the job the screen just asked for to its end, as the window would.
+fn run_queued(mut a VoiceApp)
+    r := a.runs.try_recv() else return
+    a.eng.run_job(a.job, r.args, engine.Watcher())
+    a.update(app.external("engine-job", "voice"))
+
+@needs(fs) @needs(proc) @test fn make_the_voice_runs_the_engine_and_reports_back()
+    dir := test.temp_dir()
+    mut a := new_app(demo("voice"))
+    a.eng = engine.Engine.new(fake_engine(dir)?)
+    a.has_engine = true
+    a.screen.ready = false
+    a.screen.job = none
+    a.screen.total_seconds = 120.0
+    a.screen.press("prepare")
+    a.run_effects()
+    assert(a.screen.busy())
+    run_queued(mut a)
+    assert(not a.screen.busy())
+    assert_eq(a.screen.info.num("ref_seconds"), 21.0)
+    assert(a.screen.message.starts_with("Voice ready."))
+    a.screen.press("train")
+    a.run_effects()
+    run_queued(mut a)
+    assert_eq(a.screen.job?.error_kind, "missing")
+    assert(a.screen.job?.error.contains("torch"))
+
+@needs(fs) @needs(proc) @test fn a_quick_test_plays_what_the_engine_made()
+    dir := test.temp_dir()
+    mut a := new_app(demo("song"))
+    a.eng = engine.Engine.new(fake_engine(dir)?)
+    a.has_engine = true
+    a.screen.job = none
+    a.screen.press("quick_test")
+    a.run_effects()
+    run_queued(mut a)
+    assert_eq(a.screen.preview, "/out/preview.wav")
+    assert_eq(a.screen.playing, "/out/preview.wav")
+    assert(a.screen.message.contains("octave down"))
+    assert(a.screen.message.contains("2 of your breaths added"))
+
+@test fn without_the_engine_a_job_says_so()
+    mut a := new_app(demo("song"))
+    a.screen.job = none
+    a.screen.press("quick_test")
+    a.run_effects()
+    assert_eq(a.screen.job?.error_kind, "missing")
