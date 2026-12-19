@@ -188,27 +188,6 @@ fn taps(src int, out int, x0 float, span float) Taps
         first.push(f)
     Taps(first: first, w: ws, n: n)
 
-## One source row resampled across (32-bit, for the vector pass down).
-fn across(p List[int], pw int, row int, first List[int], w List[int], n int) List[i32]
-    base := row * pw
-    out := first.len()
-    mut o := List[i32]()
-    o.reserve(out + 8)
-    if n == 3
-        for i in 0..out
-            f := base + first[i]
-            k := 3 * i
-            o.push(((p[f] * w[k] + p[f + 1] * w[k + 1] + p[f + 2] * w[k + 2] + 8192) >> 14).to_i32())
-    else
-        for i in 0..out
-            f := base + first[i]
-            k := n * i
-            mut s := 0
-            for j in 0..n
-                s += p[f + j] * w[k + j]
-            o.push(((s + 8192) >> 14).to_i32())
-    o
-
 # ---------------------------------------------------------------- text layers
 
 ## Text drawn into a box of the frame: straight RGBA, 0-255.
@@ -410,9 +389,22 @@ fn state_key(s CaptionState) str
 
 # ---------------------------------------------------------------- one frame
 
-## Layer `l` over a row of values (64ths) starting at frame column 0, row `y`
-## of a plane `scale` times smaller than the frame (1 for Y, 2 for Cb/Cr).
-fn blend_row(mut v List[i32], l Layer, y int, chroma bool, which int)
+## Where column `x` of a row lives in the 16-bit row layout: per run of 32 columns, the
+## 16 even columns then the 16 odd ones, two bytes each (so a vector pass can put the
+## even and odd results back together into 32 bytes in order).
+fn col_at(x int) int
+    (x / 32) * 64 + (x % 2) * 32 + ((x % 32) / 2) * 2
+
+fn get16(v List[u8], at int) int
+    v[at].to_int() | (v[at + 1].to_int() << 8)
+
+fn set16(mut v List[u8], at int, q int)
+    v[at] = (q & 255).to_u8()
+    v[at + 1] = ((q >> 8) & 255).to_u8()
+
+## Layer `l` over a row of values (64ths, the 16-bit row layout) starting at frame
+## column 0, row `y` of a plane `scale` times smaller than the frame (1 for Y, 2 for Cb/Cr).
+fn blend_row(mut v List[u8], l Layer, y int, chroma bool, which int)
     if l.w == 0
         return
     if chroma
@@ -426,7 +418,8 @@ fn blend_row(mut v List[i32], l Layer, y int, chroma bool, which int)
             if a == 0
                 continue
             p := if which == 1 then l.acb[ly * cw + i] else l.acr[ly * cw + i]
-            v[x0 + i] = ((p + v[x0 + i].to_int() * (1020 - a) + 510) / 1020).to_i32()
+            at := col_at(x0 + i)
+            set16(mut v, at, (p + get16(v, at) * (1020 - a) + 510) / 1020)
     else
         ly := y - l.y
         if ly < 0 or ly >= l.h
@@ -435,7 +428,8 @@ fn blend_row(mut v List[i32], l Layer, y int, chroma bool, which int)
             a := l.a[ly * l.w + i]
             if a == 0
                 continue
-            v[l.x + i] = ((l.ay[ly * l.w + i] + v[l.x + i].to_int() * (255 - a) + 127) / 255).to_i32()
+            at := col_at(l.x + i)
+            set16(mut v, at, (l.ay[ly * l.w + i] + get16(v, at) * (255 - a) + 127) / 255)
 
 ## One plane of a frame: the zoomed crop of `src`, the layers, the fade (`k` in
 ## 256ths) and the rounding to 8 bits.
@@ -455,32 +449,57 @@ fn frame_plane(
     # the source rows the output needs, resampled across
     lo := ty.first[0]
     hi := ty.first[oh - 1] + ty.n
+    runs := (ow + 31) / 32
+    pos := [col_at(x) for x in 0..(runs * 32)]
     xf := tx.first
     xw := tx.w
-    mut parts := List[List[i32]]()
+    mut parts := List[List[u8]]()
     par for r in lo..hi
-        parts.push(across(src, sw, r, xf, xw, tx.n))
-    mut mid := List[i32]()
-    mid.reserve((hi - lo) * ow + 8)
+        parts.push(across(src, sw, r, xf, xw, tx.n, pos))
+    mut mid := List[u8]()
+    mid.reserve((hi - lo) * runs * 64)
     for p in parts
         mid.extend(p)
     black := if which == 0 then 16 * 64 else 128 * 64
-    zeros := [0.to_i32() for _ in 0..ow]
+    zeros := [0.to_u8() for _ in 0..(runs * 64)]
     yf := ty.first
     yw := ty.w
     mut rows := List[List[u8]]()
     par for y in 0..oh
-        rows.push(down_row(mid, ow, yf, yw, ty.n, lo, y, layers, which, k, black, zeros))
+        rows.push(down_row(mid, runs, yf, yw, ty.n, lo, y, layers, which, k, black, zeros))
     mut all := List[u8]()
+    all.reserve(ow * oh)
     for r in rows
-        all.extend(r)
+        all.extend(r[0..ow])
     bytes.from_list(all)
 
-## One output row: the rows above and below resampled down (eight at a time in
-## vectors, std.lane), the layers, the fade and the rounding.
+## One source row resampled across into the 16-bit row layout (`pos`: each
+## column's place; columns past the edge repeat the last one).
+fn across(p List[int], pw int, row int, first List[int], w List[int], n int, pos List[int]) List[u8]
+    base := row * pw
+    out := first.len()
+    mut o := [0.to_u8() for _ in 0..(pos.len() * 2)]
+    for x in 0..pos.len()
+        i := x.min(out - 1)
+        f := base + first[i]
+        k := n * i
+        mut s := 0
+        if n == 3
+            s = p[f] * w[k] + p[f + 1] * w[k + 1] + p[f + 2] * w[k + 2]
+        else
+            for j in 0..n
+                s += p[f + j] * w[k + j]
+        q := (s + 8192) >> 14
+        at := pos[x]
+        o[at] = (q & 255).to_u8()
+        o[at + 1] = (q >> 8).to_u8()
+    o
+
+## One output row: the rows above and below resampled down (16 columns at a time in
+## vectors, std.lane), the layers, the fade and the rounding; 32 bytes a run.
 fn down_row(
-    mid List[i32],
-    ow int,
+    mid List[u8],
+    runs int,
     first List[int],
     w List[int],
     n int,
@@ -490,43 +509,69 @@ fn down_row(
     which int,
     k int,
     black int,
-    zeros List[i32],
+    zeros List[u8],
 ) List[u8]
-    f := (first[y] - lo) * ow
+    rb := runs * 64
+    f := (first[y] - lo) * rb
     kt := y * n
-    # `ow` zeros, copied in one go, to store the vectors into
+    # a zero row, copied in one go, to store the vectors into
     mut v := zeros
-    mut x0 := 0
     if n == 3
-        w0 := lane.I32x8.splat(w[kt])
-        w1 := lane.I32x8.splat(w[kt + 1])
-        w2 := lane.I32x8.splat(w[kt + 2])
-        half := lane.I32x8.splat(8192)
-        o1 := f + ow
-        o2 := f + 2 * ow
-        while x0 + 8 <= ow
-            a := lane.I32x8.load_i32(mid, f + x0).wrapping_mul(w0)
-            b := lane.I32x8.load_i32(mid, o1 + x0).wrapping_mul(w1)
-            c := lane.I32x8.load_i32(mid, o2 + x0).wrapping_mul(w2)
-            a.wrapping_add(b).wrapping_add(c).wrapping_add(half).shr(14).store_i32(mut v, x0)
-            x0 += 8
-    for x in x0..ow
-        mut s := 0
-        for j in 0..n
-            s += mid[f + j * ow + x].to_int() * w[kt + j]
-        v[x] = ((s + 8192) >> 14).to_i32()
+        # (2a * 2w) >> 16 is a * w >> 14; a weight of a whole 1 << 14 stops one short of 2 << 15
+        w0 := lane.I16x16.splat((2 * w[kt]).min(32767))
+        w1 := lane.I16x16.splat((2 * w[kt + 1]).min(32767))
+        w2 := lane.I16x16.splat((2 * w[kt + 2]).min(32767))
+        one := lane.I16x16.splat(1)
+        for c in 0..(runs * 2)
+            at := c * 32
+            a := lane.I16x16.load_u8(mid, f + at).shl(1).mulhi(w0)
+            b := lane.I16x16.load_u8(mid, f + rb + at).shl(1).mulhi(w1)
+            d := lane.I16x16.load_u8(mid, f + 2 * rb + at).shl(1).mulhi(w2)
+            a.wrapping_add(b).wrapping_add(d).wrapping_add(one).store_u8(mut v, at)
+    else
+        for x in 0..(runs * 32)
+            at := col_at(x)
+            mut s := 0
+            for j in 0..n
+                s += get16(mid, f + j * rb + at) * w[kt + j]
+            set16(mut v, at, (s + 8192) >> 14)
     for l in layers
         blend_row(mut v, l, y, which > 0, which)
-    mut out := List[u8]()
-    out.reserve(ow)
+    mut out := [0.to_u8() for _ in 0..(runs * 32)]
+    lo8 := lane.I16x16.splat(0)
+    hi8 := lane.I16x16.splat(255)
+    r32 := lane.I16x16.splat(32)
     if k >= 256
-        for x in 0..ow
-            q := (v[x].to_int() + 32) >> 6
-            out.push((if q < 0 then 0 else if q > 255 then 255 else q).to_u8())
+        for c in 0..runs
+            e := lane.I16x16.load_u8(v, c * 64).wrapping_add(r32).shr(6).max(lo8).min(hi8)
+            o := lane.I16x16.load_u8(v, c * 64 + 32).wrapping_add(r32).shr(6).max(lo8).min(hi8)
+            e.wrapping_add(o.shl(8)).store_u8(mut out, c * 32)
     else
-        for x in 0..ow
-            q := (black + (((v[x].to_int() - black) * k) >> 8) + 32) >> 6
-            out.push((if q < 0 then 0 else if q > 255 then 255 else q).to_u8())
+        # black + (v - black) * k / 256, as (2d * 128k) >> 16
+        bl := lane.I16x16.splat(black)
+        kk := lane.I16x16.splat(k * 128)
+        for c in 0..runs
+            e := lane.I16x16
+                .load_u8(v, c * 64)
+                .wrapping_sub(bl)
+                .shl(1)
+                .mulhi(kk)
+                .wrapping_add(bl)
+                .wrapping_add(r32)
+                .shr(6)
+                .max(lo8)
+                .min(hi8)
+            o := lane.I16x16
+                .load_u8(v, c * 64 + 32)
+                .wrapping_sub(bl)
+                .shl(1)
+                .mulhi(kk)
+                .wrapping_add(bl)
+                .wrapping_add(r32)
+                .shr(6)
+                .max(lo8)
+                .min(hi8)
+            e.wrapping_add(o.shl(8)).store_u8(mut out, c * 32)
     out
 
 # ---------------------------------------------------------------- the clip
