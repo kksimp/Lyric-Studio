@@ -101,9 +101,9 @@ at the top of each file.
   `read_font`, `text_length`, `fit`, `text_layers` and `draw_text` can be shared with the TikTok frames.
 - Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
   the noise bursts sound the same but aren't sample-identical.
-- `src/listen/fft.ail` is a stand-in with `std.audio.fft`'s names (mixed radix 2/3/4/5 and
-  small primes, Bluestein for the rest, real FFTs packed as half-length complex ones, plans
-  reused across frames); it goes when that lands, if that one is as fast.
+- FFTs, windows and short-time transforms are `std.audio.fft` (the stand-in `listen/fft.ail`
+  is gone): the same JSON out, `reference` 0.80 s and `beatgrid` 0.42 s on a 3-minute song
+  (stand-in 0.90 and 0.45, Python 1.35 and 1.03; 4 cores).
 - The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
   blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 

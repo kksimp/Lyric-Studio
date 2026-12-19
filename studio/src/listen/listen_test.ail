@@ -1,6 +1,8 @@
 # The listening pieces against the app's Python engine and numpy
 # (testdata/listen.json, written by tools/parity/gen_listen.py).
 
+use std.audio.fft
+
 ## Beat clicks plus a held triad: the formula of gen_listen.py's `song`.
 fn song(bpm float, seconds float, root float, minor bool) List[float]
     n := (seconds * SR.to_float()).to_int()
@@ -37,14 +39,14 @@ fn doc() Json ! str
     for c in d.arr("fft")?
         n := c.int("n")?
         x := ramp(n)
-        s := rfft(x, n)
+        s := fft.rfft(x, n)
         re := floats(c.get("re")?)
         im := floats(c.get("im")?)
         assert_eq(s.re.len(), re.len())
         for k in 0..re.len()
             assert(close(s.re[k], re[k], 1e-9))
             assert(close(s.im[k], im[k], 1e-9))
-        back := irfft(s, n)
+        back := fft.irfft(s, n)
         want := floats(c.get("back")?)
         for k in 0..n
             assert(close(back[k], want[k], 1e-9))
@@ -58,7 +60,7 @@ fn doc() Json ! str
     g := floats(d.get("gradient")?)
     assert_eq(gradient([1.0, 4.0, 9.0, 16.0, 30.0]), g)
     h := floats(d.get("hanning")?)
-    for i, v in hanning(7).enumerate()
+    for i, v in fft.hanning(7).enumerate()
         assert(close(v, h[i], 1e-12))
 
 @test @needs(fs) fn tempo_key_tone_words_match_the_engine() !
