@@ -5,6 +5,7 @@
 #   ./run.sh build           build/studio
 #   ./run.sh FILE.lyric      the song's summary (for now)
 #   ./run.sh demo NAME       a window with one lane's widgets (editor, fields)
+#   ./run.sh app [--install]  macOS: build/Lyric Studio AIL.app (--install: into ~/Applications)
 #   ./run.sh goldens         rewrite src/glue/testdata/golden from the Python engine at .engine-version
 # Set AIL=/path/to/ail to use an AIL you already have.
 set -euo pipefail
@@ -52,6 +53,32 @@ case "${1:-}" in
         "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio --demo "$@" ;;
+    app)
+        # macOS: a double-clickable "Lyric Studio AIL.app" with the app and audio hosts inside.
+        # It sits beside the Swift "Lyric Studio.app" and never replaces it.
+        [ "$(uname -s)" = Darwin ] || { echo "run.sh app: macOS only" >&2; exit 2; }
+        ail="$(ail_bin)"; root="$(dirname "$ail")"
+        "$root/tools/app-host/macos/run.sh" >&2
+        "$root/tools/audio-host/macos/run.sh" >&2
+        mkdir -p build && "$ail" build src -o build/studio >&2
+        app="build/Lyric Studio AIL.app"
+        rm -rf "$app"
+        mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+        cp macos/Info.plist "$app/Contents/Info.plist"
+        cp macos/launcher.sh "$app/Contents/MacOS/LyricStudioAIL"
+        cp build/studio "$app/Contents/MacOS/studio"
+        cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"
+        cp "$root/tools/audio-host/macos/build/ail-audio-host" "$app/Contents/Helpers/"
+        [ -f macos/icon.png ] && cp macos/icon.png "$app/Contents/Resources/icon.png"
+        codesign --force --deep --sign - "$app" >/dev/null
+        dest="$app"
+        if [ "${2:-}" = "--install" ]; then
+            mkdir -p "$HOME/Applications"
+            rm -rf "$HOME/Applications/Lyric Studio AIL.app"
+            cp -R "$app" "$HOME/Applications/"
+            dest="$HOME/Applications/Lyric Studio AIL.app"
+        fi
+        echo "Built: $dest" ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
         tmp="$(mktemp -d)"
