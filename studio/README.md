@@ -19,6 +19,7 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |
 | `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
 | `src/layers/` | a take's layers: sounds, vocal and song effects, word edits; `<take>.layers.json` and the engine spec | `Layers.swift` (data types) |
+| `src/edit/` | the Edit step: sections and sung position, karaoke focus, word stepping, timeline geometry (`layout.ail`); the take's state, undo and redo, word layers, Layers panel rows, mix, bake and re-sing notes (`state.ail`); the chat: song map for the model, actions to steps, do it, undo, explain (`chat.ail`, `resolve.ail`) | `EditView.swift` and its extensions, `EditPieces.swift`, `TimelinePieces.swift`, `EditShortcuts.swift`, `LayersPanel.swift`, `Chat.swift` |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
