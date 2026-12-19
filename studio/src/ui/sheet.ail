@@ -1,0 +1,345 @@
+# Sheets and alerts: SwiftUI's .sheet, .alert and .confirmationDialog,
+# drawn on the window's canvas. Ported from the Swift app
+# (claude/project-thread-iqdd3z, 84610786, 2026-12-19): ContentView.swift
+# (queue, disk, history sheets; the error alert), BeatView.swift (voice,
+# export, sound sheets; "Move this take to the Trash?"), EditView.swift,
+# DiskView.swift, HistoryView.swift.
+#
+# A sheet slides down from under the toolbar, centred, over the window; while
+# one is open, it takes every click (a full-window hit under it). Escape is
+# Cancel and Return the default button, as on the Mac.
+use std.app
+use theme
+
+## How long a sheet slides in and out (ms).
+pub SHEET_IN := 250.0
+pub SHEET_OUT := 200.0
+pub SHEET_RADIUS := 10.0
+
+## A sheet's state: shut when `id` is "".
+pub struct Sheet
+    pub id str = ""
+    pub w float = 0.0
+    pub h float = 0.0
+    opened_at float = -1.0
+    closed_at float = -1.0
+    ## The sheet that is sliding out (its id stays readable until it is gone).
+    pub leaving str = ""
+
+pub fn Sheet.new() Sheet
+    Sheet()
+
+## Opens sheet `id` of w by h points (DiskView: 600 by 560).
+pub fn Sheet.open(mut self, id str, w float, h float, now float)
+    self.id = id
+    self.leaving = ""
+    self.w = w
+    self.h = h
+    self.opened_at = now
+    self.closed_at = -1.0
+
+## Starts sliding the sheet out (`dismiss()`).
+pub fn Sheet.close(mut self, now float)
+    if self.id == ""
+        return
+    self.leaving = self.id
+    self.id = ""
+    self.closed_at = now
+
+pub fn Sheet.is_open(self) bool
+    self.id != ""
+
+## How far the sheet is down, 0 (hidden) to 1 (in place).
+pub fn Sheet.shown(self, now float) float
+    if self.id != ""
+        return ease_out(((now - self.opened_at) / SHEET_IN).min(1.0).max(0.0))
+    if self.leaving != ""
+        return 1.0 - ease_in_out(((now - self.closed_at) / SHEET_OUT).min(1.0).max(0.0))
+    0.0
+
+## Whether frames are still needed for the slide.
+pub fn Sheet.moving(self, now float) bool
+    if self.id != ""
+        return now - self.opened_at < SHEET_IN
+    self.leaving != "" and now - self.closed_at < SHEET_OUT
+
+## Forgets a sheet that has slid out; call once per frame.
+pub fn Sheet.tick(mut self, now float)
+    if self.id == "" and self.leaving != "" and now - self.closed_at >= SHEET_OUT
+        self.leaving = ""
+
+## The sheet's rectangle in a window `win_w` wide whose content starts at `top`.
+pub fn Sheet.rect(self, win_w float, top float, now float)(float, float, float, float)
+    x := ((win_w - self.w) / 2.0).round()
+    y := top - self.h * (1.0 - self.shown(now))
+    (x, y, self.w, self.h)
+
+## Draws the sheet's frame (shadow, background, border), blocks the window
+## under it, and clips to it; the screen draws the content inside `rect`,
+## then calls `end_sheet`. Draws nothing when no sheet shows.
+pub fn Sheet.begin(
+    self,
+    mut c Canvas,
+    win_w float,
+    win_h float,
+    top float,
+    p theme.Palette,
+    now float,
+) bool
+    if self.id == "" and self.leaving == ""
+        return false
+    c.hit("sheet:block", 0.0, 0.0, win_w, win_h)
+    x, y, w, h := self.rect(win_w, top, now)
+    c.clip(0.0, top, win_w, win_h - top)
+    sheet_shadow(mut c, x, y, w, h, SHEET_RADIUS, p.dark)
+    c.round(x, y, w, h, SHEET_RADIUS, p.window)
+    c.outline_a(
+        x,
+        y,
+        w,
+        h,
+        SHEET_RADIUS,
+        if p.dark then 0xffffff else 0x000000,
+        if p.dark then 0.16 else 0.1,
+        1.0,
+    )
+    c.clip_round(x, y, w, h, SHEET_RADIUS)
+    true
+
+pub fn end_sheet(mut c Canvas)
+    c.unclip()
+    c.unclip()
+
+## A soft drop shadow under a rounded rectangle: rings of falling opacity.
+pub fn sheet_shadow(mut c Canvas, x float, y float, w float, h float, r float, dark bool)
+    base := if dark then 0.10 else 0.05
+    for i in 1..=8
+        g := i.to_float() * 2.0
+        c.round_a(
+            x - g,
+            y - g / 2.0,
+            w + 2.0 * g,
+            h + 2.0 * g,
+            r + g,
+            0x000000,
+            base / i.to_float(),
+        )
+
+pub enum Role
+    Plain
+    ## Return presses it: the accent fill.
+    Default
+    ## Escape presses it.
+    Cancel
+    ## Red text: Move to Trash, Delete.
+    Destructive
+
+pub struct AlertButton
+    pub id str
+    pub label str
+    pub role Role
+
+pub fn alert_button(id str, label str, role Role) AlertButton
+    AlertButton(id: id, label: label, role: role)
+
+## An alert or confirmation dialog: a title, a message and its buttons in order.
+pub struct Alert
+    pub title str
+    pub message str
+    pub buttons List[AlertButton]
+    ## The app icon's image path, drawn at the top ("" for none).
+    pub icon str = ""
+
+## macOS alert sizes, in points.
+pub ALERT_W := 260.0
+pub ALERT_PAD := 20.0
+pub ICON := 64.0
+pub BUTTON_H := 28.0
+pub BUTTON_GAP := 8.0
+pub MESSAGE_LINE := 14.0
+pub MESSAGE_SIZE := 11.0
+
+## The id of the button a key presses (`return`, `escape`), if any.
+pub fn Alert.key(self, key str) str?
+    want := match key
+        "return" | "enter" => Role.Default
+        "escape" => Role.Cancel
+        _ => return none
+    for b in self.buttons
+        if b.role == want
+            return b.id
+    none
+
+## Whether the buttons sit side by side: two, each label narrow enough.
+fn Alert.side_by_side(self, u Ui, mut c Canvas) bool
+    half := (ALERT_W - 2.0 * ALERT_PAD - BUTTON_GAP) / 2.0
+    for b in self.buttons
+        if u.text_w(mut c, b.label, theme.BODY, 400) + 24.0 > half
+            return false
+    self.buttons.len() == 2
+
+## The message's lines, wrapped to the alert's width in 11-point text.
+pub fn Alert.lines(self, u Ui, mut c Canvas) List[str]
+    wrap(u, mut c, self.message, ALERT_W - 2.0 * ALERT_PAD, MESSAGE_SIZE)
+
+## The alert's height for its title, message and buttons.
+pub fn Alert.height(self, u Ui, mut c Canvas) float
+    mut h := ALERT_PAD
+    if self.icon != ""
+        h += ICON + 12.0
+    h += 17.0
+    n := self.lines(u, mut c).len()
+    if n > 0
+        h += 6.0 + n.to_float() * MESSAGE_LINE
+    h += 18.0
+    rows := if self.side_by_side(u, mut c) then 1 else self.buttons.len()
+    h += rows.to_float() * BUTTON_H + (rows - 1).max(0).to_float() * BUTTON_GAP
+    h + ALERT_PAD
+
+## Draws the alert's content in the sheet at (x, y); hits are `alert:ID`.
+pub fn Alert.draw(self, u Ui, mut c Canvas, x float, y float)
+    p := u.p
+    inner := ALERT_W - 2.0 * ALERT_PAD
+    mut cy := y + ALERT_PAD
+    if self.icon != ""
+        c.ops.push(app.Op.Pic(
+            x: x + (ALERT_W - ICON) / 2.0,
+            y: cy,
+            w: ICON,
+            h: ICON,
+            src: self.icon,
+        ))
+        cy += ICON + 12.0
+    tw := u.text_w(mut c, self.title, theme.HEADLINE, 700)
+    u.text(mut c, x + (ALERT_W - tw) / 2.0, cy, self.title, theme.HEADLINE, p.text, 700)
+    cy += 17.0
+    ls := self.lines(u, mut c)
+    if ls.len() > 0
+        cy += 6.0
+        for l in ls
+            lw := u.text_w(mut c, l, MESSAGE_SIZE, 400)
+            u.text(mut c, x + (ALERT_W - lw) / 2.0, cy, l, MESSAGE_SIZE, p.text, 400)
+            cy += MESSAGE_LINE
+    cy += 18.0
+    side := self.side_by_side(u, mut c)
+    bw := if side then (inner - BUTTON_GAP) / 2.0 else inner
+    for i, b in self.buttons.enumerate()
+        bx := if side then x + ALERT_PAD + i.to_float() * (bw + BUTTON_GAP) else x + ALERT_PAD
+        by := if side then cy else cy + i.to_float() * (BUTTON_H + BUTTON_GAP)
+        draw_alert_button(u, mut c, b, bx, by, bw, u.hover.starts_with("alert:{b.id}/"))
+
+fn draw_alert_button(u Ui, mut c Canvas, b AlertButton, x float, y float, w float, hover bool)
+    p := u.p
+    if b.role == Role.Default
+        c.round(x, y, w, BUTTON_H, 6.0, p.blue)
+    else
+        c.round_a(x, y, w, BUTTON_H, 6.0, p.text, if hover then 0.16 else 0.1)
+    fg := match b.role
+        Role.Default => 0xffffff
+        Role.Destructive => p.red
+        _ => p.text
+    weight := if b.role == Role.Default then 600 else 400
+    lw := u.text_w(mut c, b.label, theme.BODY, weight)
+    u.text(
+        mut c,
+        x + (w - lw) / 2.0,
+        u.text_top(y, BUTTON_H, theme.BODY),
+        b.label,
+        theme.BODY,
+        fg,
+        weight,
+    )
+    c.hit("alert:{b.id}", x, y, w, BUTTON_H)
+
+## Words wrapped greedily to `width` points of `size`-point text; a word wider
+## than a line has a line of its own.
+pub fn wrap(u Ui, mut c Canvas, text str, width float, size float) List[str]
+    mut out := List[str]()
+    for para in text.split("\n")
+        mut cur := List[str]()
+        for w in para.words()
+            if cur.is_empty()
+                cur.push(w)
+                continue
+            trial := "{cur.join(" ")} {w}"
+            if u.text_w(mut c, trial, size, 400) <= width
+                cur.push(w)
+            else
+                out.push(cur.join(" "))
+                cur = [w]
+        if not cur.is_empty()
+            out.push(cur.join(" "))
+    out
+
+fn trash_alert() Alert
+    Alert(
+        title: "Move this take to the Trash?",
+        message: "“Take 3” and its plan, words and layers go to the Trash. You can put them back from there.",
+        buttons: [
+            alert_button("trash", "Move to Trash", Role.Destructive),
+            alert_button("cancel", "Cancel", Role.Cancel),
+        ],
+    )
+
+@test fn sheet_slides_in_and_out()
+    mut s := Sheet.new()
+    s.open("disk", 600.0, 560.0, 1000.0)
+    _, y0, _, _ := s.rect(900.0, 52.0, 1000.0)
+    assert_eq(y0, 52.0 - 560.0)
+    x, y1, _, _ := s.rect(900.0, 52.0, 1000.0 + SHEET_IN)
+    assert_eq((x, y1), (150.0, 52.0))
+    assert(s.moving(1100.0), "sliding")
+    assert(not s.moving(1300.0), "in place")
+    s.close(2000.0)
+    assert(not s.is_open(), "shut")
+    assert(s.moving(2100.0), "sliding out")
+    s.tick(2000.0 + SHEET_OUT)
+    assert_eq(s.leaving, "")
+
+@test fn sheet_blocks_the_window()
+    mut s := Sheet.new()
+    s.open("history", 460.0, 400.0, 0.0)
+    mut c := Canvas.new()
+    c.hit("under", 0.0, 0.0, 900.0, 600.0)
+    assert(s.begin(mut c, 900.0, 600.0, 52.0, theme.dark(), 1000.0), "drawn")
+    end_sheet(mut c)
+    assert_eq(c.at(10.0, 10.0), "sheet:block")
+
+@test fn wrap_fills_lines()
+    u := Ui.new(false)
+    mut c := Canvas.new()
+    # Estimated 11-point text: 6.05 points a character.
+    assert_eq(wrap(u, mut c, "aa bb cc dd", 31.0, 11.0), ["aa bb", "cc dd"])
+    assert_eq(wrap(u, mut c, "averyveryverylongword b", 31.0, 11.0), ["averyveryverylongword", "b"])
+    assert_eq(wrap(u, mut c, "", 31.0, 11.0), List[str]())
+    assert(c.miss.len() > 0, "asks the host for the widths")
+
+@test fn alert_keys_and_layout()
+    a := trash_alert()
+    u := Ui.new(false)
+    assert_eq(a.key("escape"), "cancel")
+    assert_eq(a.key("return"), none)
+    mut c := Canvas.new()
+    assert(not a.side_by_side(u, mut c), "Move to Trash is too wide to share a row")
+    a.draw(u, mut c, 0.0, 0.0)
+    h := a.height(u, mut c)
+    assert_eq(c.at(130.0, h - ALERT_PAD - 5.0), "alert:cancel")
+    assert_eq(c.at(130.0, h - ALERT_PAD - BUTTON_H - BUTTON_GAP - 5.0), "alert:trash")
+
+@test fn measured_widths_decide_the_layout()
+    a := trash_alert()
+    mut u := Ui.new(false)
+    u.widths["13.0|400|Move to Trash"] = 70.0
+    mut c := Canvas.new()
+    assert(a.side_by_side(u, mut c), "measured narrow enough")
+
+@test fn two_short_buttons_share_a_row()
+    a := Alert(title: "Restore this version?", message: "", buttons: [
+        alert_button("cancel", "Cancel", Role.Cancel),
+        alert_button("ok", "Restore", Role.Default),
+    ])
+    u := Ui.new(true)
+    mut c := Canvas.new()
+    assert(a.side_by_side(u, mut c), "side by side")
+    assert_eq(a.key("return"), "ok")
+    assert_eq(a.height(u, mut c), ALERT_PAD + 17.0 + 18.0 + BUTTON_H + ALERT_PAD)

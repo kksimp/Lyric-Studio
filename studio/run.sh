@@ -5,6 +5,7 @@
 #   ./run.sh build           build/studio
 #   ./run.sh FILE.lyric      the song's summary (for now)
 #   ./run.sh demo NAME       a window with one lane's widgets (editor)
+#   ./run.sh goldens         rewrite src/glue/testdata/golden from the Python engine at .engine-version
 # Set AIL=/path/to/ail to use an AIL you already have.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -52,6 +53,13 @@ case "${1:-}" in
         "$ail" test procx ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" build/studio --demo "$@" ;;
+    goldens)
+        # The Python engine the glue modules were ported from, checked out from git.
+        tmp="$(mktemp -d)"
+        git -C .. archive "$(cat .engine-version)" engine | tar -x -C "$tmp"
+        python3 tools/engine_goldens.py "$tmp/engine"
+        python3 tools/gen_chat_text.py "$tmp/engine"
+        rm -rf "$tmp" ;;
     "") echo "usage: ./run.sh test | build | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *)
         ail="$(ail_bin)"

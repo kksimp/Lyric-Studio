@@ -1,0 +1,575 @@
+# A `.lyric` file as an acestep.cpp request: header, repeat markers, sections
+# (found from the repeated hook when the file has no tags), the profile's
+# per-section directions and the Double time switch. Ported from
+# engine/lyric2req.py at app commit 84610786 (claude/project-thread-iqdd3z,
+# 2026-12-19); `request` gives the same JSON, byte for byte.
+#
+# Header lines the engine reads (see the Python file's docstring): #style,
+# #bpm, #duration, #key, #key_choices, #bpm_range, #profile, #planner_rewrite,
+# #section_style, #double_time, #timesig, #language.
+use std.regex
+use glue.py
+use glue.syllables
+
+## The engine's style for a song whose file has no `#style:` line at all. A new
+## song in this app always writes the line, empty (Kaleb, 2026-12-19), so this
+## only reaches old files and hand-written ones, as in the Python engine.
+pub DEFAULT_STYLE := "chicago drill rap, storytelling male rapper, dark menacing piano, sliding 808 bass, hard hi-hats, ad-libs, gritty energetic delivery"
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+fn blank(s str) bool
+    s.trim() == ""
+
+pub struct Meta
+    pub key str
+    pub value str
+
+## A header value, "" when the key is missing (Python's `meta.get(k, "")`).
+pub fn meta_get(meta List[Meta], key str) str
+    for m in meta
+        if m.key == key
+            return m.value
+    ""
+
+pub fn meta_has(meta List[Meta], key str) bool
+    meta.any(|m| m.key == key)
+
+## Header lines (`#key: value`) before the first other line, then the body with
+## repeat markers written out. A key seen twice keeps its last value, in its
+## first place (a dict).
+pub fn parse_header(lines List[str]) (List[Meta], List[str])
+    head := rx(r"^#\s*([\pL\pN_]+)\s*:\s*(.*)$")
+    mut meta := List[Meta]()
+    mut body := List[str]()
+    for ln in lines
+        if body.is_empty()
+            if c := head.captures(ln)
+                key := (c.groups[1] else "").to_lower()
+                value := (c.groups[2] else "").trim()
+                mut found := false
+                for mut m in meta
+                    if m.key == key
+                        m.value = value
+                        found = true
+                if not found
+                    meta.push(Meta(key: key, value: value))
+                continue
+        body.push(ln)
+    (meta, expand_repeats(body))
+
+# ---- Repeat markers (the app's LyricFile.expandRepeats writes them the same way)
+
+END := r"(?i)\s*(?:[\[(]\s*[x×]\s*(\d+)\s*[\])]|\s[x×](\d+))\s*$"
+ALONE := r"(?i)^\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?\s*$"
+HEAD := r"(?i)^\s*\[([^\]]*?)\s*(?:[x×]\s*(\d+))?\s*\](?:\s*[\[(]?\s*[x×]\s*(\d+)\s*[\])]?)?\s*$"
+
+fn group(c regex.Captures, i int) str?
+    if i >= c.groups.len()
+        return none
+    c.groups[i]
+
+fn group_int(c regex.Captures, i int) int
+    t := group(c, i) else return 0
+    t.to_int() else 0
+
+fn close_section(mut out List[str], sec_start int, head str, n int)
+    if n == 0
+        return
+    mut trail := 0
+    while out.len() > sec_start + 1 and blank(out[out.len() - 1])
+        out.pop()
+        trail += 1
+    body := out[sec_start + 1..]
+    for _ in 0..n - 1
+        out.push("")
+        out.push(head)
+        out.extend(body)
+    for _ in 0..trail
+        out.push("")
+
+## Writes out repeat markers so the AI and the word finder know exactly what is sung:
+##   "Lets get drunk [x5]"   that line 5 times
+##   "[Chorus x2]" header    the whole section twice (header repeated)
+##   "[x2]" on its own line  the section (or block) above it twice
+## Counts are capped at 8.
+pub fn expand_repeats(lines List[str]) List[str]
+    head_rx := rx(HEAD)
+    alone_rx := rx(ALONE)
+    end_rx := rx(END)
+    mut out := List[str]()
+    mut sec_start := 0
+    mut pending_head := ""
+    mut pending_n := 0
+    for ln in lines
+        if m := head_rx.captures(ln)
+            name := (group(m, 1) else "").trim()
+            if name != "" and not alone_rx.is_match(ln)
+                close_section(mut out, sec_start, pending_head, pending_n)
+                pending_n = 0
+                n2 := group_int(m, 2)
+                n := if n2 != 0 then n2 elif group_int(m, 3) != 0 then group_int(m, 3) else 1
+                head := "[{name}]"
+                sec_start = out.len()
+                out.push(head)
+                if n > 1
+                    pending_head = head
+                    pending_n = n.min(8)
+                continue
+        if m := alone_rx.captures(ln)
+            n := group_int(m, 1).min(8)
+            mut block := out[sec_start..]
+            if not (block.len() > 0 and block[0].starts_with("["))
+                mut k := out.len()
+                while k > sec_start and not blank(out[k - 1])
+                    k -= 1
+                block = out[k..]
+            while block.len() > 0 and blank(block[block.len() - 1])
+                block.pop()
+            for _ in 0..(n - 1).max(0)
+                out.push("")
+                out.extend(block)
+            continue
+        if blank(ln)
+            out.push(ln)
+            continue
+        if m := end_rx.captures(ln)
+            a := group_int(m, 1)
+            n := (if a != 0 then a else group_int(m, 2)).min(8)
+            text := ln.slice(0, m.start).trim_end()
+            if text != ""
+                for _ in 0..n
+                    out.push(text)
+                continue
+        out.push(ln)
+    close_section(mut out, sec_start, pending_head, pending_n)
+    out
+
+# ---- Sections -------------------------------------------------------------
+
+## The longest block (at least `min_len` lines) that occurs at least twice: its
+## size and start indices (`find_chorus`). Parenthetical ad-libs, case and
+## punctuation are ignored, since they vary between repeats of a hook.
+pub fn find_chorus(lines List[str], min_len int = 4) (int, List[int])
+    adlib := rx(r"\(.*?\)")
+    nonword := rx(r"[^\pL\pN_]+")
+    norm := [nonword.replace(adlib.replace(l, "").to_lower(), " ").trim() for l in lines]
+    mut best_size := 0
+    mut best := List[int]()
+    n := norm.len()
+    for size in min_len..n / 2 + 1
+        mut seen := Map[str, List[int]]()
+        for i in 0..n - size + 1
+            seen.push(norm[i..i + size].join("\u{1}"), i)
+        for _, starts in seen
+            mut occ := List[int]()
+            for s in starts
+                if occ.is_empty() or s >= occ[occ.len() - 1] + size
+                    occ.push(s)
+            # prefer the block covering the most lines overall, then the longer block
+            if occ.len() >= 2 and (size * occ.len(), size) > (best_size * best.len(), best_size)
+                best_size = size
+                best = occ
+    (best_size, best)
+
+pub fn is_tag_line(l str) bool
+    rx(r"^\s*\[.+\]\s*$").is_match(l)
+
+## Tagged lyrics as one text. Lines already tagged keep their tags (with a blank
+## line before each tag, as ACE-Step lyrics have); untagged lyrics get sections
+## from the repeated hook.
+pub fn tag_sections(lines List[str]) str
+    if lines.any(is_tag_line)
+        mut out := List[str]()
+        mut seen_tag := false
+        for l in lines
+            if is_tag_line(l)
+                if seen_tag and out.len() > 0 and out[out.len() - 1] != ""
+                    out.push("")
+                seen_tag = true
+            out.push(l)
+        return out.join("\n")
+    size, starts := find_chorus(lines)
+    if size == 0
+        return "[Verse]\n{lines.join("\n")}"
+    mut out := List[str]()
+    mut i := 0
+    mut verse := 1
+    for s in starts
+        if s > i
+            label := if i == 0 and s - i <= 4 then "[Intro]" else "[Verse {verse}]"
+            if label != "[Intro]"
+                verse += 1
+            out.push(label)
+            out.extend(lines[i..s])
+            out.push("")
+        out.push("[Chorus]")
+        out.extend(lines[s..s + size])
+        out.push("")
+        i = s + size
+    if i < lines.len()
+        out.push("[Outro]")
+        out.extend(lines[i..])
+    out.join("\n").trim()
+
+## "107-125" gives a whole BPM in that range, the same for the same seed (0 when there's no range).
+pub fn tempo_from_range(text str, seed int) int
+    c := rx(r"^\s*(\d+)\s*[-–]\s*(\d+)\s*$").captures(text) else return 0
+    a := group_int(c, 1)
+    b := group_int(c, 2)
+    lo := a.min(b).max(50)
+    hi := a.max(b).min(200)
+    if lo > hi
+        return 0
+    mut r := py.seeded(seed)
+    r.randint(lo, hi)
+
+## "A# minor|C minor" gives one of them, the same for the same seed ("" when there are none).
+pub fn key_from_choices(text str, seed int) str
+    keys := [k.trim() for k in text.split("|") if k.trim() != ""]
+    if keys.is_empty()
+        return ""
+    mut r := py.seeded(seed * 7 + 1)
+    r.choice(keys)
+
+## Tempo and key go to the model as numbers, never as words in the description
+## (they can fight each other there): drops "117 BPM", "minor key", "A# minor"
+## items from a comma list. Sentences are left alone.
+pub fn tidy_caption(text str) str
+    tempo_key := rx(r"(?i)^(?:\d{2,3}\s*bpm|(?:[a-g][#b]?\s+)?(?:minor|major)(?:\s+key)?)$")
+    parts := [w.trim() for w in text.split(",")]
+    kept := [w for w in parts if w != "" and not tempo_key.is_match(w)]
+    if kept.is_empty() then text.trim() else kept.join(", ")
+
+KINDS := {
+    "verse": "verse", "chorus": "chorus", "hook": "chorus", "refrain": "chorus", "pre-chorus": "pre-chorus",
+    "prechorus": "pre-chorus", "pre": "pre-chorus", "bridge": "bridge", "intro": "intro", "outro": "outro",
+}
+
+pub struct SectionStyle
+    pub kind str
+    pub direction str
+
+## "verse=aggressive rap|chorus=melodic sung": each kind of part's direction, in
+## first-seen order (a later one for the same kind replaces it).
+pub fn parse_section_style(text str) List[SectionStyle]
+    brackets := rx(r"[\[\]\n]")
+    mut out := List[SectionStyle]()
+    for part in text.split("|")
+        eq := part.find("=")
+        k := if i := eq then part.slice(0, i) else part
+        v := if i := eq then part.slice(i + 1, part.len()) else ""
+        kind := KINDS.get(k.trim().to_lower()) else continue
+        dir := brackets.replace(v, " ").trim()
+        if dir == ""
+            continue
+        mut found := false
+        for mut s in out
+            if s.kind == kind
+                s.direction = dir
+                found = true
+        if not found
+            out.push(SectionStyle(kind: kind, direction: dir))
+    out
+
+fn style_for(styles List[SectionStyle], kind str) str?
+    for s in styles
+        if s.kind == kind
+            return s.direction
+    none
+
+fn tag_inner(ln str) str?
+    c := rx(r"^\s*\[([^\]]+)\]\s*$").captures(ln) else return none
+    group(c, 1)
+
+## Adds the profile's one short direction to each section tag: [Verse 1] becomes
+## [Verse 1 - aggressive rap]. A tag with its own direction ([Verse 2 - whispered])
+## is left alone: the song wins.
+pub fn apply_section_styles(lyrics str, styles List[SectionStyle]) str
+    if styles.is_empty()
+        return lyrics
+    mut out := List[str]()
+    for ln in lyrics.split("\n")
+        if inner := tag_inner(ln)
+            if not inner.contains(" - ")
+                name := inner.trim()
+                if kind := section_kind(name)
+                    if d := style_for(styles, kind)
+                        out.push("[{name} - {d}]")
+                        continue
+        out.push(ln)
+    out.join("\n")
+
+# Double time: the beat keeps its tempo; a double-time verse raps on the 16ths
+# (about twice the syllables per bar) and the chorus drops to a half-time feel.
+# Words make the speed, so only verses written wordy get it.
+pub DT_MAX_BPM := 135    # above this a double-time verse is faster than the model can sing clearly
+pub DT_DENSE := 13       # syllables a line that reads as a double-time verse (a 16th-note bar is 16)
+pub DT_FALLBACK := 10    # with nothing that wordy, the wordiest verse still goes if it has at least this
+
+pub struct Section
+    pub row int
+    pub name str
+    pub own str
+    pub kind str?
+    pub lines List[str]
+
+fn split_direction(inner str) (str, str)
+    if i := inner.find(" - ")
+        return (inner.slice(0, i), inner.slice(i + 3, inner.len()))
+    (inner, "")
+
+## The sections of tagged lyrics: tag row, name, own direction or "", kind, lyric lines.
+pub fn sections(lyrics str) List[Section]
+    mut out := List[Section]()
+    rows := lyrics.split("\n")
+    for i in 0..rows.len()
+        ln := rows[i]
+        if inner := tag_inner(ln)
+            name, own := split_direction(inner)
+            out.push(Section(row: i, name: name.trim(), own: own.trim(), kind: section_kind(name), lines: []))
+        elif not blank(ln) and out.len() > 0
+            out[out.len() - 1].lines.push(ln)
+    out
+
+## "Verse 2" is "verse", "Pre-Chorus" "pre-chorus", "Final Chorus" "chorus", unknown none.
+pub fn section_kind(name str) str?
+    words := rx(r"\d+").replace(name.to_lower(), " ").words()
+    if words.is_empty()
+        return none
+    if words[0] == "pre" and words.len() > 1
+        if k := KINDS.get("{words[0]}-{words[1]}")
+            return k
+    if k := KINDS.get(words[0])
+        return k
+    if words[0] == "final" or words[0] == "last"
+        return KINDS.get(words[words.len() - 1])
+    none
+
+fn median_syllables(lines List[str]) float
+    counts := [syllables.line_syllables(l) for l in lines].filter(|c| c != 0)
+    py.median(counts)
+
+pub struct DoublePlan
+    pub verses List[str]
+    pub why str
+
+fn kind_is(s Section, k str) bool
+    (s.kind else "") == k
+
+## Which verses the Double time switch makes double-time, and why. Tasteful,
+## not every verse: a verse goes when its lines are wordy (DT_DENSE syllables a
+## line or more and clearly wordier than the chorus). With none that wordy, the
+## single wordiest verse goes if it has at least DT_FALLBACK. Never above
+## DT_MAX_BPM. A verse with its own direction ([Verse 2 - whispered]) is left alone.
+pub fn plan_double_time(lyrics str, bpm float) DoublePlan
+    if bpm > 0.0 and bpm > DT_MAX_BPM.to_float()
+        return DoublePlan(verses: [], why: "{bpm.to_int()} BPM is too fast for double time (it works up to {DT_MAX_BPM})")
+    secs := sections(lyrics)
+    mut chorus := List[str]()
+    for s in secs
+        if kind_is(s, "chorus")
+            chorus.extend(s.lines)
+    chorus_d := if chorus.is_empty() then 0.0 else median_syllables(chorus)
+    mut names := List[str]()
+    mut dens := List[float]()
+    for s in secs
+        if kind_is(s, "verse") and s.own == "" and s.lines.len() > 0
+            names.push(s.name)
+            dens.push(median_syllables(s.lines))
+    if names.is_empty()
+        return DoublePlan(verses: [], why: "no verses to speed up")
+    mut picked := List[str]()
+    for i in 0..names.len()
+        d := dens[i]
+        if d >= DT_DENSE.to_float() and (chorus_d == 0.0 or d >= chorus_d * 1.25)
+            picked.push(names[i])
+    if picked.len() > 0
+        return DoublePlan(verses: picked, why: "wordy verses")
+    mut best := 0
+    for i in 1..names.len()
+        if dens[i] >= dens[best]            # ties: the later verse
+            best = i
+    d := dens[best]
+    if d >= DT_FALLBACK.to_float() and (chorus_d == 0.0 or d > chorus_d)
+        return DoublePlan(verses: [names[best]], why: "the wordiest verse")
+    DoublePlan(verses: [], why: "no verse is wordy enough (write about {DT_DENSE}-16 syllables a line for a double-time verse)")
+
+pub fn is_double(direction str) bool
+    rx(r"(?i)double[- ]?time").is_match(direction)
+
+## [Verse 2 - aggressive rap] becomes [Verse 2 - double-time aggressive rap] for
+## the picked verses, and when any verse is double-time, [Chorus - melodic sung]
+## becomes [Chorus - half-time melodic sung]. Tags the song wrote itself are not
+## in `verses`, so they stay as written.
+pub fn apply_double_time(lyrics str, verses List[str]) str
+    if verses.is_empty() and double_time_note(lyrics) == ""    # the song's own [Verse - double time] also slows the chorus
+        return lyrics
+    mut out := List[str]()
+    for ln in lyrics.split("\n")
+        if inner := tag_inner(ln)
+            n0, d0 := split_direction(inner)
+            name := n0.trim()
+            mut d := d0.trim()
+            kind := section_kind(name) else ""
+            if kind == "verse" and verses.contains(name)
+                d = "double-time {if d.to_lower().contains("rap") then d else "rap"}"
+            elif kind == "chorus" and not d.to_lower().contains("half")
+                d = "half-time {d}".trim()
+            out.push(if d != "" then "[{name} - {d}]" else "[{name}]")
+        else
+            out.push(ln)
+    out.join("\n")
+
+## One sentence for the description that matches the double-time tags (caption
+## and tags must agree), "" with none.
+pub fn double_time_note(lyrics str) str
+    secs := sections(lyrics)
+    fast := [s.name for s in secs if kind_is(s, "verse") and is_double(s.own)]
+    if fast.is_empty()
+        return ""
+    who := if fast.len() == 1 then fast[0] else "{fast[..fast.len() - 1].join(", ")} and {fast[fast.len() - 1]}"
+    slow := secs.any(|s| kind_is(s, "chorus") and s.own.to_lower().contains("half"))
+    verb := if fast.len() == 1 then "switches" else "switch"
+    end := if slow then "; the chorus drops into a slower half-time feel." else "."
+    "{who} {verb} to a fast double-time rap flow over the same beat{end}"
+
+fn strip_end(s str, chars str) str
+    mut cs := s.chars()
+    while cs.len() > 0 and chars.contains(cs[cs.len() - 1])
+        cs.pop()
+    cs.join("")
+
+pub fn with_note(caption str, note str) str
+    c := caption.trim()
+    if note == "" or c.contains(note)
+        return c
+    if c != "" then "{strip_end(c, ".,; ")}. {note}" else note
+
+fn yes(v str, auto bool) bool
+    t := v.trim().to_lower()
+    t == "on" or t == "yes" or t == "true" or t == "1" or (auto and t == "auto")
+
+pub struct Options
+    pub seed int = 42
+    pub lm str = "acestep-5Hz-lm-0.6B-Q8_0.gguf"
+    pub synth str = "acestep-v15-xl-turbo-Q6_K.gguf"
+
+pub struct Request
+    ## The request JSON, as `lyric2req.py` writes it (`json.dump(req, f, indent=1)`).
+    pub json py.Val
+    ## The line the script prints.
+    pub summary str
+
+error enum LyricError
+    BadNumber(key str, text str) "#{key}: “{text}” isn't a number"
+
+fn to_float(key str, text str) float ! LyricError
+    if text == ""
+        return 0.0
+    text.trim().to_float() else return BadNumber(key: key, text: text)
+
+## A .lyric file's text as an acestep.cpp request (`lyric2req.main`).
+pub fn request(text str, opts Options) Request ! LyricError
+    raw := [l.trim_end() for l in py.splitlines(text)]
+    meta, body0 := parse_header(raw)
+    body := body0.filter(|l| not blank(l))
+    seed := opts.seed
+    bpm_text := meta_get(meta, "bpm")
+    mut bpm := 0
+    if bpm_text != ""
+        bpm = bpm_text.trim().to_int() else return BadNumber(key: "bpm", text: bpm_text)
+    if bpm == 0
+        bpm = tempo_from_range(meta_get(meta, "bpm_range"), seed)
+    tagged := tag_sections(body)
+    mut lyrics := apply_section_styles(tagged, parse_section_style(meta_get(meta, "section_style")))
+    mut dt_note := ""
+    if yes(meta_get(meta, "double_time"), true)
+        plan := plan_double_time(tagged, bpm.to_float())   # before the profile's directions: those aren't the song's own
+        lyrics = apply_double_time(lyrics, plan.verses)
+        dt_note = if plan.verses.len() > 0 then "double time: {plan.verses.join(", ")} ({plan.why})" else "double time: none ({plan.why})"
+    dur_meta := to_float("duration", meta_get(meta, "duration"))?
+    # no duration: rough rap pacing, ~3 s per line, plus intro/outro room
+    dur_guess := py.round_even(body.len().to_float() * 3.0 + 10.0).max(30).min(600)
+    dur := if dur_meta != 0.0 then py.num(dur_meta) else py.int_(dur_guess)
+    style := if meta_has(meta, "style") then meta_get(meta, "style") else DEFAULT_STYLE
+    mut keyscale := meta_get(meta, "key")
+    if keyscale == ""
+        keyscale = key_from_choices(meta_get(meta, "key_choices"), seed)
+    lang := if meta_has(meta, "language") then meta_get(meta, "language") else "en"
+    mut members := [
+        py.kv("caption", py.str_(with_note(tidy_caption(style), double_time_note(lyrics)))),
+        py.kv("lyrics", py.str_(lyrics)),
+        py.kv("bpm", py.int_(bpm)),
+        py.kv("duration", dur),
+        py.kv("keyscale", py.str_(keyscale)),
+        py.kv("timesignature", py.str_(meta_get(meta, "timesig"))),
+        py.kv("vocal_language", py.str_(lang)),
+        py.kv("seed", py.int_(seed)),
+        py.kv("inference_steps", py.int_(8)),
+        py.kv("guidance_scale", py.num(1.0)),
+        py.kv("shift", py.num(3.0)),
+        py.kv("lm_model", py.str_(opts.lm)),
+        py.kv("synth_model", py.str_(opts.synth)),
+        py.kv("output_format", py.str_("wav16")),
+    ]
+    # a song with a sound profile keeps its description word for word: left alone,
+    # the planner swaps it for its own paragraph and the profile never reaches the music model
+    if meta_get(meta, "profile").trim() != "" and not yes(meta_get(meta, "planner_rewrite"), false)
+        members.push(py.kv("use_cot_caption", py.bool_(false)))
+    secs := rx(r"(?m)^\[(.+)\]$").find_all(lyrics).map(|m| m.text.slice(1, m.text.len() - 1))
+    dur_text := if dur_meta != 0.0 then "{dur_meta}" else "{dur_guess}"
+    bpm_word := if bpm != 0 then "{bpm}" else "planner"
+    extra := if dt_note != "" then "; {dt_note}" else ""
+    Request(
+        json: py.obj(members),
+        summary: "{body.len()} lines -> sections {py.repr_list(secs)}; duration {dur_text}s; bpm {bpm_word}{extra}",
+    )
+
+@test fn tags_an_untagged_song()
+    lines := ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "e", "f", "g", "h", "z"]
+    assert_eq(tag_sections(lines), "[Intro]\na\nb\nc\nd\n\n[Chorus]\ne\nf\ng\nh\n\n[Verse 1]\ni\nj\nk\nl\n\n[Chorus]\ne\nf\ng\nh\n\n[Outro]\nz")
+
+@test fn repeats_and_sections()
+    assert_eq(expand_repeats(["[Hook x2]", "yeah", "", "[Verse]", "line [x2]", "[x1]"]), ["[Hook]", "yeah", "", "[Hook]", "yeah", "", "[Verse]", "line", "line"])
+    assert_eq(section_kind("Pre-Chorus"), "pre-chorus")
+    assert_eq(section_kind("Final Chorus"), "chorus")
+    assert_eq(section_kind("Interlude"), none)
+    assert_eq(tidy_caption("dark trap, 117 BPM, A# minor, heavy 808s"), "dark trap, heavy 808s")
+    assert_eq(with_note("dark trap,", "Verse 2 switches."), "dark trap. Verse 2 switches.")
+
+# The Python engine's own output (tools/engine_goldens.py) for the same songs.
+@test fn requests_match_python()
+    for name in py.GOLDEN_SONGS
+        g := py.golden(name)
+        text := py.song_text(name)
+        for r in g.arr("requests") else []
+            seed := (r.num("seed") else 0.0).to_int()
+            mut o := Options(seed: seed)
+            if lm := r.str("lm")
+                o.lm = lm
+            if synth := r.str("synth")
+                o.synth = synth
+            req := request(text, o) else unreachable("{name}: request failed")
+            assert_eq(py.dumps_indent(req.json, 1), r.str("json") else "")
+            assert_eq(req.summary, r.str("printed") else "")
+
+@test fn sections_match_python()
+    for name in py.GOLDEN_SONGS
+        g := py.golden(name)
+        meta, body := parse_header(py.splitlines(py.song_text(name)))
+        assert_eq([[m.key, m.value] for m in meta], [[(x.at(0)?.as_str() else ""), (x.at(1)?.as_str() else "")] for x in (g.arr("meta") else [])])
+        assert_eq(body, [(x.as_str() else "") for x in (g.arr("body") else [])])
+        lines := body.filter(|l| not blank(l) and not is_tag_line(l))
+        size, starts := find_chorus(lines)
+        fc := g.arr("find_chorus") else []
+        assert_eq(size, (fc[0].as_num() else -1.0).to_int())
+        assert_eq(starts, [(x.as_num() else -1.0).to_int() for x in (fc[1].as_arr() else [])])
+        tagged := tag_sections(body.filter(|l| not blank(l)))
+        assert_eq(tagged, g.str("tagged") else "")
+        bpm := (meta_get(meta, "bpm").to_float() else 0.0)
+        plan := plan_double_time(tagged, bpm)
+        dp := g.arr("double_plan") else []
+        assert_eq(plan.verses, [(x.as_str() else "") for x in (dp[0].as_arr() else [])])
+        assert_eq(plan.why, dp[1].as_str() else "")

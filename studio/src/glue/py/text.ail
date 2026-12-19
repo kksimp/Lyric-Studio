@@ -1,0 +1,92 @@
+# Python's text and number rules where the engine's output depends on them:
+# `str.splitlines`, `repr` of strings and lists, `round` (half to even) and
+# `statistics.median`.
+
+## `str.splitlines()`: breaks at \n, \r\n, \r, \v, \f, \x1c-\x1e, \x85,
+## U+2028 and U+2029; a final line end adds no empty line.
+pub fn splitlines(s str) List[str]
+    mut out := List[str]()
+    mut cur := List[char]()
+    cs := s.chars()
+    mut i := 0
+    while i < cs.len()
+        c := cs[i]
+        n := c.code()
+        if n == 10 or n == 13 or n == 11 or n == 12 or (n >= 28 and n <= 30) or n == 133 or n == 8232 or n == 8233
+            out.push(cur.join(""))
+            cur.clear()
+            if n == 13 and i + 1 < cs.len() and cs[i + 1] == '\n'
+                i += 1
+        else
+            cur.push(c)
+        i += 1
+    if not cur.is_empty()
+        out.push(cur.join(""))
+    out
+
+## `repr(s)` for a string: single quotes unless it has a ' and no ".
+pub fn repr_str(s str) str
+    q := if s.contains("'") and not s.contains("\"") then "\"" else "'"
+    mut out := List[str]()
+    out.push(q)
+    for c in s.chars()
+        n := c.code()
+        if c == '\\'
+            out.push("\\\\")
+        elif c.to_str() == q
+            out.push("\\{q}")
+        elif c == '\n'
+            out.push("\\n")
+        elif c == '\r'
+            out.push("\\r")
+        elif c == '\t'
+            out.push("\\t")
+        elif n < 32 or n == 127
+            out.push("\\x{n:02x}")
+        else
+            out.push(c.to_str())
+    out.push(q)
+    out.join("")
+
+## `repr(xs)` for a list of strings: `['a', 'b']`.
+pub fn repr_list(xs List[str]) str
+    "[{[repr_str(x) for x in xs].join(", ")}]"
+
+## Python's `round(x)`: to the nearest whole number, halves to the even one.
+pub fn round_even(x float) int
+    f := x.floor()
+    d := x - f
+    if d > 0.5
+        return f.to_int() + 1
+    if d < 0.5
+        return f.to_int()
+    fi := f.to_int()
+    if fi % 2 == 0 then fi else fi + 1
+
+## `statistics.median` of whole numbers (the mean of the middle two for an even count).
+pub fn median(xs List[int]) float
+    s := xs.sorted()
+    n := s.len()
+    if n == 0
+        return 0.0
+    if n % 2 == 1
+        return s[n / 2].to_float()
+    (s[n / 2 - 1] + s[n / 2]).to_float() / 2.0
+
+## Python's `str(x)` of a number that may be whole: `7` for an int-valued
+## median that Python keeps as an int, else the float's repr.
+pub fn num_text(x float, is_int bool) str
+    if is_int
+        return "{x.to_int()}"
+    "{x}"
+
+@test fn python_text_rules()
+    assert_eq(splitlines("a\r\nb\rc\n\nd\n"), ["a", "b", "c", "", "d"])
+    assert_eq(splitlines(""), List[str]())
+    assert_eq(repr_list(["Verse 1", "it's", "a\"b'"]), "['Verse 1', \"it's\", 'a\"b\\'']")
+    assert_eq(round_even(2.5), 2)
+    assert_eq(round_even(3.5), 4)
+    assert_eq(round_even(-0.5), 0)
+    assert_eq(round_even(7.4), 7)
+    assert_eq(median([3, 1, 2]), 2.0)
+    assert_eq(median([4, 1, 2, 3]), 2.5)
