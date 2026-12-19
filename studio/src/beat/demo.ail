@@ -2,9 +2,11 @@
 # screenshots of the same states (`studio --beat-demo NAME`, AIL_APP_SHOT) and
 # for tests. New in the port, 2026-12-19.
 use song
+use std.app
 
 ## "empty" (a new song), "takes" (three takes, one playing), "job" (a Final
-## rendering, a queue waiting) or "queue" (the queue sheet open).
+## rendering, a queue waiting), "queue" (the queue sheet open) or "typing"
+## (the takes, with the caret and a selection in the Style box).
 pub fn demo_state(name str, now int) Beat
     mut s := song.parse("#title: Took Her to the O\n#style: chicago drill, dark piano, sliding 808s\n#bpm: 92\n#bpm_range: 107-125\n#key_choices: A# minor|C minor|E minor\n\n[Intro]\nyeah\n\n[Verse 1]\nline one\n\n[Chorus]\nhook line\n")
     if name == "empty"
@@ -65,6 +67,13 @@ pub fn demo_state(name str, now int) Beat
         b.queue.add("/s/Von.lyric", song.new_song(), "", Draft, 1, now)
     if name == "queue"
         b.open_queue()
+    if name == "typing"
+        b.focus_on("style")
+        b.cv = b.render()
+        mut ev := app.key("left")
+        ev.shift = true
+        ev.alt = true
+        b.update(ev)
     b.cv = b.render()
     b
 

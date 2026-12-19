@@ -123,9 +123,8 @@ pub fn chip(mut c wk.Canvas, ui wk.Ui, id str, x float, y float, t str, on bool)
 pub fn chip_h(ui wk.Ui) float
     line_h(ui, theme.CAPTION) + 8.0
 
-## A text box (`TextField` roundedBorder, or `TextEditor` in a rounded
-## panel): its value or the placeholder, and a caret at the end when it has
-## the focus. Typing is the screen's (lane 4's editor replaces this).
+## A text box that only shows a value (the queue's start time beside its
+## stepper): its value or the placeholder in the look of `box`.
 pub fn field(
     mut c wk.Canvas,
     ui wk.Ui,
@@ -163,6 +162,26 @@ pub fn field(
         cy := ty + (lines.len() - 1).max(0).to_float() * line_h(ui, fs)
         c.fill(cx + 1.0, cy + 1.0, 1.0, line_h(ui, fs) - 2.0, p.text)
     c.hit(id, x, y, w, h)
+
+## A text box on the kit's field (src/ui/field.ail), in the look of `field`:
+## a one-line box when `h` is a control's height, a TextEditor box (padding 8)
+## when it is taller. The whole box takes clicks ("box:ID"); the text area
+## carries the field's own hit.
+pub fn box(mut c wk.Canvas, ui wk.Ui, f wk.Field, x float, y float, w float, h float)
+    p := ui.p
+    multi := h > 30.0
+    r := if multi then 8.0 else 5.0
+    c.round(x, y, w, h, r, if p.dark then 0x1e1e1e else 0xffffff)
+    if f.focused
+        c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, ui.accent, 0.55, 3.0)
+    else
+        c.outline_a(x, y, w, h, r, p.text, 0.12, 1.0)
+    c.hit("box:{f.id}", x, y, w, h)
+    fs := theme.BODY
+    if multi
+        f.draw(mut c, ui, wk.Rect(x: x + 8.0, y: y + 8.0, w: w - 16.0, h: h - 16.0))
+    else
+        f.draw(mut c, ui, wk.Rect(x: x + 6.0, y: ui.text_top(y, h, fs), w: w - 12.0, h: line_h(ui, fs)))
 
 ## `WaveformView`: peaks as rounded bars, the part played (`progress` 0 to 1)
 ## in the accent, a flat line when there are none.

@@ -29,14 +29,17 @@ fn pick(id str, item str) app.Event
 fn has_hit(b Beat, id str) bool
     b.cv.hits.any(|h| h.id == id)
 
+## A click as the host sends it: press, release, click.
 fn tap(mut b Beat, id str)
     x, y := at(b, id)
-    mut ev := app.event(Click)
-    ev.id = "beat"
-    ev.text = "left"
-    ev.x = x
-    ev.y = y
-    b.update(ev)
+    for k in [app.EventKind.Down, app.EventKind.Up, app.EventKind.Click]
+        mut ev := app.event(k)
+        ev.id = "beat"
+        ev.text = "left"
+        ev.x = x
+        ev.y = y
+        ev.clicks = 1
+        b.update(ev)
 
 fn texts(b Beat) List[str]
     mut out := List[str]()
@@ -70,6 +73,14 @@ fn texts(b Beat) List[str]
     for k in ["l", "o", "-", "f", "i", "x", "backspace"]
         b.update(app.key(k))
     assert_eq(b.file.style, "lo-fi")
+    # the caret goes anywhere: two left, then type in the middle
+    for k in ["left", "left", "w"]
+        b.update(app.key(k))
+    assert_eq(b.file.style, "lo-wfi")
+    b.update(app.key("escape"))
+    assert_eq(b.focus, "")
+    tap(mut b, "chip:0:0")
+    assert_eq(b.style_f.text(), "lo-wfi, trap")
 
 @test fn tempo_box_stepper_tap_slider_and_double_time()
     mut b := demo()
