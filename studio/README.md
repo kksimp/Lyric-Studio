@@ -12,6 +12,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
     ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
                                  record, recording, voice, song)
+    ./run.sh lines-demo  the line page with a demo take (lane 9)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -43,6 +44,9 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/beat/` | the Beat step: style chips, song settings, tempo control and the Double time switch, Draft and Final cards, takes, now-playing bar, the render queue (Queue.json in the Swift app's format) and its sheet; `studio --beat-demo empty\|takes\|job\|queue` opens a demo state. Drawn on stub widgets (`widgets.ail`) until lanes 2 to 4 land | `BeatView.swift`, `BeatPieces.swift`, `TempoControl.swift`, `RenderQueue.swift` |
 | `src/lyrics/` | step 1, the lyric builder: section suggestions with Accept and Undo, Flow & rhyme notes and syllables, the lyrics chat, the editor's numbered gutter; demo states (`studio demo lyrics NAME [dark]`) | `LyricBuilderView.swift`, `LyricPolish.swift`, `LyricChat.swift`, `LyricTextView.swift` |
 | `src/voice/` | the voice copier: YIN pitch, range, take checks and grading, the script, the four-step screen (state, flows, drawing on stub widgets, demo states) | `VoiceView.swift`, `PitchTools.swift` |
+| `src/timing/` | a take's word timing (`.words.json`): read, write, the word under the clock; word edits with ripple | `WordTiming.swift`, the WordEdits helpers in `Layers.swift` |
+| `src/tracks/` | the beat grid, `tracks.json`, `rows.json`, `lines/lines.json` and where a take's track folder is | `Tracks.swift` (data; the split job is lane 12's) |
+| `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags), demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
