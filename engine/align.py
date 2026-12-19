@@ -264,9 +264,13 @@ def separate(take, out_dir):
 
 
 def _whisper_words(path, offset=0.0):
-    import mlx_whisper
-    res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
-                                 word_timestamps=True, condition_on_previous_text=False)
+    import ail_whisper
+    if ail_whisper.enabled():
+        res = ail_whisper.transcribe(path, words=True)
+    else:
+        import mlx_whisper
+        res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
+                                     word_timestamps=True, condition_on_previous_text=False)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
