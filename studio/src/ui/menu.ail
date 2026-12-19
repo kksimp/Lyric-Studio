@@ -8,10 +8,8 @@
 # A screen keeps a `Menu?`, returns `m.popup()` from `App.popup` while it is
 # open and gives the host's `popup` answer to `m.chosen(ev.text)`.
 #
-# std.app.18 menus carry labels only. Dividers, section headings, check marks
-# and disabled items need the structured menu proposed to AIL; until then
-# `popup` leaves out dividers, headings and disabled items, and marks a
-# checked item with "✓ ".
+# The host shows dividers, section headings, check marks and disabled items
+# natively (std.app.18 entries, kksimp/ail#2760).
 use std.app
 use theme
 
@@ -62,23 +60,46 @@ pub struct Menu
 pub fn menu_at(canvas str, x float, y float, items List[MenuItem]) Menu
     Menu(canvas: canvas, x: x, y: y, items: items)
 
-## The label the host shows for an item.
-fn shown_label(it MenuItem) str
-    if it.checked then "✓ {it.label}" else it.label
-
-## The std.app request for the host's native menu.
+## The std.app request for the host's native menu: every line as an entry,
+## so dividers, headings, check marks and disabled items show as on the Mac.
 pub fn Menu.popup(self) app.Popup
-    labels := [shown_label(it) for it in self.items if it.kind == Action and it.enabled]
-    app.Popup(id: self.canvas, x: self.x, y: self.y, items: labels)
+    mut entries := List[app.MenuEntry]()
+    for it in self.items
+        match it.kind
+            Divider => entries.push(app.menu_separator())
+            Heading => entries.push(app.menu_heading(it.label))
+            Action =>
+                mut e := app.menu_item(it.id, it.label)
+                e.checked = it.checked
+                e.enabled = it.enabled
+                entries.push(e)
+    app.Popup(id: self.canvas, x: self.x, y: self.y, items: [], entries: entries)
 
 ## The id of the item the host's answer `text` names; `none` when dismissed.
 pub fn Menu.chosen(self, text str) str?
     if text == ""
         return none
     for it in self.items
-        if it.kind == Action and it.enabled and shown_label(it) == text
+        if it.kind == Action and it.enabled and it.id == text
             return it.id
     none
+
+## A menu of plain caption strings, as the kit's pickers and older screens
+## build them: "-" is a divider, "✓ " before a caption checks it and leading
+## spaces are dropped. Each item's id is its caption string as given, so the
+## host answers with the same text `items` holds.
+pub fn popup_of(canvas str, x float, y float, captions List[str]) app.Popup
+    mut entries := List[app.MenuEntry]()
+    for s in captions
+        if s == "-"
+            entries.push(app.menu_separator())
+            continue
+        mut e := app.menu_item(s, s.trim())
+        if rest := s.strip_prefix("✓ ")
+            e.label = rest.trim()
+            e.checked = true
+        entries.push(e)
+    app.Popup(id: canvas, x: x, y: y, items: captions, entries: entries)
 
 ## Whether a mouse event opens a context menu: a right click, or a
 ## Control-click as on the Mac.
@@ -122,17 +143,30 @@ fn take_menu() Menu
         menu_destructive("trash", "Move Take to Trash…"),
     ])
 
-@test fn popup_lists_what_can_be_chosen()
+@test fn popup_sends_every_line()
     p := take_menu().popup()
     assert_eq(p.id, "beat")
-    assert_eq(p.items, ["Edit mix…", "Add sound…", "✓ 1×", "1.5×", "Move Take to Trash…"])
+    assert_eq(p.entries.len(), 9)
+    assert_eq(p.entries[2].kind, app.MenuKind.Separator)
+    assert_eq(p.entries[3], app.menu_heading("Speed"))
+    assert(p.entries[4].checked, "1x is checked")
+    assert(not p.entries[6].enabled, "My voice is disabled")
 
 @test fn answers_map_back_to_ids()
     m := take_menu()
-    assert_eq(m.chosen("✓ 1×"), "1x")
-    assert_eq(m.chosen("Move Take to Trash…"), "trash")
+    assert_eq(m.chosen("1x"), "1x")
+    assert_eq(m.chosen("trash"), "trash")
     assert_eq(m.chosen(""), none)
-    assert_eq(m.chosen("My voice…"), none)
+    assert_eq(m.chosen("voice"), none)
+
+@test fn caption_menus_keep_their_answers()
+    p := popup_of("tracks_menu", 0.0, 0.0, ["✓ Words", "    Bass", "-", "Show in Finder"])
+    assert_eq(p.items, ["✓ Words", "    Bass", "-", "Show in Finder"])
+    assert_eq(p.entries[0].label, "Words")
+    assert(p.entries[0].checked, "checked")
+    assert_eq(p.entries[0].id, "✓ Words")
+    assert_eq(p.entries[1].label, "Bass")
+    assert_eq(p.entries[2].kind, app.MenuKind.Separator)
 
 @test fn context_clicks()
     mut ev := app.event(app.EventKind.Click)

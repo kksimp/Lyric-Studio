@@ -175,7 +175,7 @@ pub fn Shell.context(mut self, x float, y float)
     p := id.slice(5, id.len())
     e := self.lib.song_at(p) else return
     self.menu_song = p
-    self.menu = app.Popup(id: "song", x: x, y: y, items: [m.1 for m in context_menu(self.lib, e) if m.0 != "-"])
+    self.menu = wk.popup_of("song", x, y, [m.1 for m in context_menu(self.lib, e)])
 
 ## A press on a widget or region, by its hit id, at (x, y).
 pub fn Shell.press(mut self, id str, x float, y float)
@@ -577,7 +577,8 @@ fn temp_shell() Shell
     ev.text = "right"
     s.update(ev)
     menu := s.popup() else unreachable("menu")
-    assert_eq(menu.items, ["Mark as Released", "Show in Finder", "Move to Trash"])
+    assert_eq(menu.items, ["Mark as Released", "Show in Finder", "-", "Move to Trash"])
+    assert_eq(menu.entries[2].kind, app.MenuKind.Separator)
     mut pick := app.event(app.EventKind.Popup)
     pick.id = "song"
     pick.text = "Mark as Released"

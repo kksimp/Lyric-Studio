@@ -31,15 +31,15 @@ ail_bin() {
 # exported as AIL_AUDIO_HOST. A machine where it can't be built still runs: the
 # player tests that need it say "skipped".
 audio_host() {
-    local root host
+    local root host script src
     root="$(dirname "$1")"
     case "$(uname -s)" in
-        Darwin) host="$root/tools/audio-host/macos/build/ail-audio-host"; script="$root/tools/audio-host/macos/run.sh" ;;
-        Linux) host="$root/tools/audio-host/linux/build/ail-audio-host"; script="$root/tools/audio-host/linux/run.sh" ;;
+        Darwin) host="$root/tools/audio-host/macos/build/ail-audio-host"; script="$root/tools/audio-host/macos/run.sh"; src="$root/tools/audio-host/macos/Sources" ;;
+        Linux) host="$root/tools/audio-host/linux/build/ail-audio-host"; script="$root/tools/audio-host/linux/run.sh"; src="$root/tools/audio-host/linux/host.c" ;;
         *) return 0 ;;
     esac
-    # Rebuilt when the pin moves: checking out a new AIL leaves its sources newer.
-    if [ ! -x "$host" ] || [ -n "$(find "$(dirname "$script")" -type f -newer "$host" -not -path '*/build/*' | head -1)" ]; then
+    # rebuilt when the pin brings a newer host (the voice screen needs its input)
+    if [ ! -x "$host" ] || [ -n "$(find "$src" -newer "$host" -print -quit 2>/dev/null)" ]; then
         "$script" >&2 || { echo "run.sh: the audio host didn't build; playback is off" >&2; return 0; }
     fi
     [ -x "$host" ] && export AIL_AUDIO_HOST="$host"
