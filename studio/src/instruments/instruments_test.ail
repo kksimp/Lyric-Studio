@@ -260,3 +260,18 @@ fn pitch_hz(x List[float], a int, b int) float
     assert(a.ch[0] == b.ch[0] and a.ch[1] == b.ch[1])
     d := render(score.sampler("synth:default"), [score.hit(0.0, 0.0, "kick", 0.9)], RATE, RATE)?
     assert(peak_of(d) > 0.3)
+
+@test fn a_note_cut_by_the_end_of_the_take_fades_to_zero() !
+    frames := RATE / 2
+    k := (0.005 * RATE.to_float()).to_int()
+    for o in [
+        Opts(kind: "808", nums: {"drive": 0.0, "punch": 0.0}),
+        Opts(kind: "synth", texts: {"patch": "pad"}),
+    ]
+        a := play(o, [Note(t: 0.0, d: 2.0, pitch: 45.0, v: 1.0)], RATE, frames)?
+        for c in a.ch
+            assert_eq(c[frames - 1], 0.0)
+            # smooth: no step over the fade bigger than the tone's own
+            assert(max_step(c, frames - k - 50, frames) < 0.03, o.kind)
+            # and the fade really works: the sample before it is loud
+            assert(c[frames - k - 1].abs() + c[frames - k - 20].abs() > 0.01, o.kind)
