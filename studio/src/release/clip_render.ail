@@ -65,9 +65,15 @@ fn load_font(paths List[str]) font.Font ! Fail
 struct Planes
     w int
     h int
-    y List[int]
-    cb List[int]
-    cr List[int]
+    y List[i32]
+    cb List[i32]
+    cr List[i32]
+    ## the same as 16-bit rows of even then odd columns (split16), `half` and `chalf` numbers each
+    half int
+    chalf int
+    y2 List[u8]
+    cb2 List[u8]
+    cr2 List[u8]
 
 ## BT.709, limited range, in 64ths.
 fn to_ycc(r int, g int, b int)(int, int, int)
@@ -116,7 +122,23 @@ fn background(file str, fw int, fh int) Planes ! Fail
         for i in 0..cw
             cb.push((a.cb[2 * i] + a.cb[2 * i + 1] + b.cb[2 * i] + b.cb[2 * i + 1] + 2) / 4)
             cr.push((a.cr[2 * i] + a.cr[2 * i + 1] + b.cr[2 * i] + b.cr[2 * i + 1] + 2) / 4)
-    Planes(w: bw, h: bh, y: y, cb: cb, cr: cr)
+    y32 := [v.to_i32() for v in y]
+    cb32 := [v.to_i32() for v in cb]
+    cr32 := [v.to_i32() for v in cr]
+    half := (bw + 1) / 2 + 24
+    chalf := (cw + 1) / 2 + 24
+    Planes(
+        w: bw,
+        h: bh,
+        y: y32,
+        cb: cb32,
+        cr: cr32,
+        half: half,
+        chalf: chalf,
+        y2: split16(y32, bw, bh, half),
+        cb2: split16(cb32, cw, ch, chalf),
+        cr2: split16(cr32, cw, ch, chalf),
+    )
 
 struct Row3
     y List[int]
@@ -434,7 +456,9 @@ fn blend_row(mut v List[u8], l Layer, y int, chroma bool, which int)
 ## One plane of a frame: the zoomed crop of `src`, the layers, the fade (`k` in
 ## 256ths) and the rounding to 8 bits.
 fn frame_plane(
-    src List[int],
+    src List[i32],
+    src2 List[u8],
+    half int,
     sw int,
     sh int,
     ow int,
@@ -446,36 +470,73 @@ fn frame_plane(
 ) bytes
     tx := taps(sw, ow, box.0, box.2)
     ty := taps(sh, oh, box.1, box.3)
-    # the source rows the output needs, resampled across
-    lo := ty.first[0]
-    hi := ty.first[oh - 1] + ty.n
     runs := (ow + 31) / 32
-    pos := [col_at(x) for x in 0..(runs * 32)]
-    xf := tx.first
-    xw := tx.w
-    mut parts := List[List[u8]]()
-    par for r in lo..hi
-        parts.push(across(src, sw, r, xf, xw, tx.n, pos))
-    mut mid := List[u8]()
-    mid.reserve((hi - lo) * runs * 64)
-    for p in parts
-        mid.extend(p)
-    black := if which == 0 then 16 * 64 else 128 * 64
     zeros := [0.to_u8() for _ in 0..(runs * 64)]
+    black := if which == 0 then 16 * 64 else 128 * 64
     yf := ty.first
     yw := ty.w
-    mut rows := List[List[u8]]()
-    par for y in 0..oh
-        rows.push(down_row(mid, runs, yf, yw, ty.n, lo, y, layers, which, k, black, zeros))
+    nb := (oh + 31) / 32
+    mut bands := List[List[u8]]()
+    xt := xtaps(tx, ow, runs, sw, half)
+    if xt.runs > 0
+        # a band of 32 rows resamples its own source rows across, so they stay in cache for the pass down
+        par for b in 0..nb
+            bands.push(band_v(
+                src2,
+                half,
+                xt,
+                yf,
+                yw,
+                ty.n,
+                b * 32,
+                (b * 32 + 32).min(oh),
+                ow,
+                layers,
+                which,
+                k,
+                black,
+                zeros,
+            ))
+    else
+        # the source rows the output needs, resampled across
+        lo := ty.first[0]
+        hi := ty.first[oh - 1] + ty.n
+        pos := [col_at(x) for x in 0..(runs * 32)]
+        xf := tx.first
+        xw := tx.w
+        mut parts := List[List[u8]]()
+        par for r in lo..hi
+            parts.push(across(src, sw, r, xf, xw, tx.n, pos))
+        mut mid := List[u8]()
+        mid.reserve((hi - lo) * runs * 64)
+        for p in parts
+            mid.extend(p)
+        par for b in 0..nb
+            bands.push(down_band(
+                mid,
+                runs,
+                yf,
+                yw,
+                ty.n,
+                lo,
+                b * 32,
+                (b * 32 + 32).min(oh),
+                ow,
+                layers,
+                which,
+                k,
+                black,
+                zeros,
+            ))
     mut all := List[u8]()
     all.reserve(ow * oh)
-    for r in rows
-        all.extend(r[0..ow])
+    for r in bands
+        all.extend(r)
     bytes.from_list(all)
 
 ## One source row resampled across into the 16-bit row layout (`pos`: each
 ## column's place; columns past the edge repeat the last one).
-fn across(p List[int], pw int, row int, first List[int], w List[int], n int, pos List[int]) List[u8]
+fn across(p List[i32], pw int, row int, first List[int], w List[int], n int, pos List[int]) List[u8]
     base := row * pw
     out := first.len()
     mut o := [0.to_u8() for _ in 0..(pos.len() * 2)]
@@ -485,14 +546,181 @@ fn across(p List[int], pw int, row int, first List[int], w List[int], n int, pos
         k := n * i
         mut s := 0
         if n == 3
-            s = p[f] * w[k] + p[f + 1] * w[k + 1] + p[f + 2] * w[k + 2]
+            s = p[f].to_int() * w[k] + p[f + 1].to_int() * w[k + 1] + p[f + 2].to_int() * w[k + 2]
         else
             for j in 0..n
-                s += p[f + j] * w[k + j]
+                s += p[f + j].to_int() * w[k + j]
         q := (s + 8192) >> 14
         at := pos[x]
         o[at] = (q & 255).to_u8()
         o[at + 1] = (q >> 8).to_u8()
+    o
+
+## The across taps of one plane and frame for `across_v`: per run and parity, the first source
+## column b and, for each of the 7 offsets e, the 16 lanes' weights as 16-bit numbers (twice the
+## weight, so `(2a * w) >> 16` is `a * w >> 14`). Empty when a run needs a column before 0 or
+## more than 7 offsets; the plane then takes the scalar path.
+struct XTaps
+    runs int
+    ## per run and parity, the byte in a row of the loads for even e, then for odd e
+    at List[int]
+    w List[u8]
+
+fn xtaps(t Taps, ow int, runs int, sw int, half int) XTaps
+    off := XTaps(runs: 0, at: [], w: [])
+    if t.n > 3
+        return off
+    mut bs := List[int]()
+    mut ws := List[u8]()
+    for c in 0..runs
+        for pt in 0..2
+            mut b := 1 << 40
+            # columns past the frame's edge get no weights (they are cut off)
+            for i in 0..16
+                x := c * 32 + pt + 2 * i
+                if x < ow
+                    b = b.min(t.first[x] - 2 * i)
+            if b < 0
+                return off
+            for e in 0..7
+                for i in 0..16
+                    x := c * 32 + pt + 2 * i
+                    mut q := 0
+                    if x < ow
+                        d := t.first[x] - 2 * i - b
+                        if d + t.n > 7 or t.first[x] + t.n > sw
+                            return off
+                        k := e - d
+                        if k >= 0 and k < t.n
+                            q = (2 * t.w[x * t.n + k]).min(32767)
+                    ws.push((q & 255).to_u8())
+                    ws.push((q >> 8).to_u8())
+            bs.push((b % 2) * half * 2 + (b / 2) * 2)
+            bs.push(((b + 1) % 2) * half * 2 + ((b + 1) / 2) * 2)
+    XTaps(runs: runs, at: bs, w: ws)
+
+## A plane as 16-bit rows for `across_v`, doubled: each row's even columns, then its odd ones, `half`
+## numbers each (`half` leaves room for a 32-byte load past the last column).
+fn split16(p List[i32], w int, h int, half int) List[u8]
+    mut o := [0.to_u8() for _ in 0..((h + 1) * half * 4)]
+    for y in 0..h
+        for x in 0..w
+            q := 2 * p[y * w + x].to_int()
+            at := y * half * 4 + (x % 2) * half * 2 + (x / 2) * 2
+            o[at] = (q & 255).to_u8()
+            o[at + 1] = (q >> 8).to_u8()
+    o
+
+## Source rows `r0`..`r1` resampled across on vectors into the 16-bit row layout, one after another. `s2` holds the
+## source rows as 16-bit numbers (doubled), the even columns then the odd ones (`half` numbers
+## each), so the 16 even (or odd) outputs of a run read source columns b + 2i + e as one load
+## for each e; `xt` gives where those loads start in a row and the weights of each e per lane.
+fn across_v(s2 List[u8], half int, r0 int, r1 int, xt XTaps, zeros List[u8]) List[u8]
+    mut o := List[u8]()
+    o.reserve((r1 - r0) * zeros.len())
+    for row in r0..r1
+        rb := row * half * 4
+        ob := (row - r0) * zeros.len()
+        o.extend(zeros)
+        for c in 0..xt.runs
+            e0 := rb + xt.at[c * 4 + 0]
+            d0 := rb + xt.at[c * 4 + 1]
+            t0 := (c * 2 + 0) * 224
+            lane.I16x16
+                .load_u8(s2, e0 + 0)
+                .mulhi(lane.I16x16.load_u8(xt.w, t0 + 0))
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d0 + 0).mulhi(lane.I16x16.load_u8(xt.w, t0 + 32)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e0 + 2).mulhi(lane.I16x16.load_u8(xt.w, t0 + 64)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d0 + 2).mulhi(lane.I16x16.load_u8(xt.w, t0 + 96)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e0 + 4).mulhi(lane.I16x16.load_u8(xt.w, t0 + 128)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d0 + 4).mulhi(lane.I16x16.load_u8(xt.w, t0 + 160)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e0 + 6).mulhi(lane.I16x16.load_u8(xt.w, t0 + 192)),
+                )
+                .wrapping_add(lane.I16x16.splat(1))
+                .store_u8(mut o, ob + c * 64 + 0)
+            e1 := rb + xt.at[c * 4 + 2]
+            d1 := rb + xt.at[c * 4 + 3]
+            t1 := (c * 2 + 1) * 224
+            lane.I16x16
+                .load_u8(s2, e1 + 0)
+                .mulhi(lane.I16x16.load_u8(xt.w, t1 + 0))
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d1 + 0).mulhi(lane.I16x16.load_u8(xt.w, t1 + 32)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e1 + 2).mulhi(lane.I16x16.load_u8(xt.w, t1 + 64)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d1 + 2).mulhi(lane.I16x16.load_u8(xt.w, t1 + 96)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e1 + 4).mulhi(lane.I16x16.load_u8(xt.w, t1 + 128)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, d1 + 4).mulhi(lane.I16x16.load_u8(xt.w, t1 + 160)),
+                )
+                .wrapping_add(
+                    lane.I16x16.load_u8(s2, e1 + 6).mulhi(lane.I16x16.load_u8(xt.w, t1 + 192)),
+                )
+                .wrapping_add(lane.I16x16.splat(1))
+                .store_u8(mut o, ob + c * 64 + 32)
+    o
+
+## Output rows `y0`..`y1` of a plane on vectors (`across_v`, then `down_band`).
+fn band_v(
+    src2 List[u8],
+    half int,
+    xt XTaps,
+    first List[int],
+    w List[int],
+    n int,
+    y0 int,
+    y1 int,
+    ow int,
+    layers List[Layer],
+    which int,
+    k int,
+    black int,
+    zeros List[u8],
+) List[u8]
+    r0 := first[y0]
+    mid := across_v(src2, half, r0, first[y1 - 1] + n, xt, zeros)
+    down_band(mid, xt.runs, first, w, n, r0, y0, y1, ow, layers, which, k, black, zeros)
+
+## Output rows `y0`..`y1`, `ow` bytes each, one after another (a list a band: a list a row
+## is slower on all cores than on one).
+fn down_band(
+    mid List[u8],
+    runs int,
+    first List[int],
+    w List[int],
+    n int,
+    lo int,
+    y0 int,
+    y1 int,
+    ow int,
+    layers List[Layer],
+    which int,
+    k int,
+    black int,
+    zeros List[u8],
+) List[u8]
+    mut o := List[u8]()
+    o.reserve((y1 - y0) * ow)
+    for y in y0..y1
+        r := down_row(mid, runs, first, w, n, lo, y, layers, which, k, black, zeros)
+        o.extend(r[0..ow])
     o
 
 ## One output row: the rows above and below resampled down (16 columns at a time in
@@ -625,10 +853,46 @@ fn draw_frames(d Drawer, out Channel[Frame])
             .min(1.0)
             .max(0.0)
         k := (kf * 256.0).to_int()
-        y := frame_plane(d.base.y, d.base.w, d.base.h, fw, fh, (x0, y0, cw, ch), layers, 0, k)
+        y := frame_plane(
+            d.base.y,
+            d.base.y2,
+            d.base.half,
+            d.base.w,
+            d.base.h,
+            fw,
+            fh,
+            (x0, y0, cw, ch),
+            layers,
+            0,
+            k,
+        )
         hbox := (x0 / 2.0, y0 / 2.0, cw / 2.0, ch / 2.0)
-        u := frame_plane(d.base.cb, d.base.w / 2, d.base.h / 2, fw / 2, fh / 2, hbox, layers, 1, k)
-        v := frame_plane(d.base.cr, d.base.w / 2, d.base.h / 2, fw / 2, fh / 2, hbox, layers, 2, k)
+        u := frame_plane(
+            d.base.cb,
+            d.base.cb2,
+            d.base.chalf,
+            d.base.w / 2,
+            d.base.h / 2,
+            fw / 2,
+            fh / 2,
+            hbox,
+            layers,
+            1,
+            k,
+        )
+        v := frame_plane(
+            d.base.cr,
+            d.base.cr2,
+            d.base.chalf,
+            d.base.w / 2,
+            d.base.h / 2,
+            fw / 2,
+            fh / 2,
+            hbox,
+            layers,
+            2,
+            k,
+        )
         out.send(Frame(y: y, u: u, v: v))
     out.close()
 
