@@ -1,0 +1,282 @@
+# "Make it sound like this song": a song's tempo, key, loudness and tone in
+# style words. Ported from the app's engine/reference.py
+# (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
+#
+# Plain signal analysis: no model, no upload, nothing about the song is kept.
+# The words describe the sound only; they never name the artist or the song.
+# The slow "deep" listen (Demucs for the vocal delivery, CLAP for instruments)
+# still runs the engine's Python models as programs, as the port plan says.
+
+pub SR := 22050
+HOP := 512
+NFFT := 2048
+
+# Krumhansl-Kessler key profiles (C first).
+MAJOR := [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+MINOR := [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+pub NOTES := ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+## A tempo and how sure the reading is.
+pub struct Tempo
+    pub bpm int
+    pub confidence float
+
+## A key name ("A minor") and a 0-1 confidence.
+pub struct Key
+    pub name str
+    pub confidence float
+
+## Loudness (LUFS-ish dBFS), dynamics (dB between loud and quiet parts), bass
+## share and brightness.
+pub struct Tone
+    pub loudness_db float
+    pub dynamics_db float
+    pub bass_share float
+    pub centroid_hz float
+
+## Mono float audio at SR. Skips into the song a little (intros are often sparse).
+pub fn load(file str, seconds float) List[float] ! str
+    dur := duration(file)
+    start := if dur > seconds then (30.0).min(dur * 0.15) else 0.0
+    decode_mono(file, SR, start, seconds)?
+
+## The onset strength per 128-sample frame (spectral flux on log magnitudes, with
+## the slow swell removed).
+pub fn onset_flux(x List[float]) List[float]
+    mag := stft_mag(x, 1024, 128, false)
+    logs := [[(100.0 * v).log1p() for v in row] par for row in mag]
+    n := logs.len()
+    mut flux := List[float]()
+    for t in 0..(n - 1)
+        a := logs[t]
+        b := logs[t + 1]
+        mut s := 0.0
+        for k in 0..a.len()
+            d := b[k] - a[k]
+            if d > 0.0
+                s += d
+        flux.push(s)
+    # minus numpy.convolve(flux, ones(64) / 64, mode="same")
+    m := flux.len()
+    mut pre := [0.0 for _ in 0..(m + 1)]
+    for i in 0..m
+        pre[i + 1] = pre[i] + flux[i]
+    mut out := List[float]()
+    for i in 0..m
+        lo := (i - 32).max(0)
+        hi := (i + 32).min(m)
+        slow := (pre[hi] - pre[lo]) / 64.0
+        out.push((flux[i] - slow).max(0.0))
+    out
+
+## Autocorrelation of `x` for lags 0..`lags`, divided by lag 0 (+1e-9), as
+## reference.tempo does with numpy.correlate.
+pub fn autocorr(x List[float], lags int) List[float]
+    n := x.len()
+    count := lags.min(n)
+    raw := [lag_sum(x, lag) par for lag in 0..count]
+    d := raw[0] + 1e-9
+    [v / d for v in raw]
+
+fn lag_sum(x List[float], lag int) float
+    mut s := 0.0
+    for t in 0..(x.len() - lag)
+        s += x[t] * x[t + lag]
+    s
+
+fn strength(ac List[float], fps float, bpm float, ks List[int]) float
+    lag := fps * 60.0 / bpm
+    mut s := 0.0
+    for k in ks
+        s += interp_index(k.to_float() * lag, ac) / k.to_float()
+    s
+
+## BPM from the autocorrelation of the onset envelope (a fine hop, then a
+## refinement over the beat's multiples), kept in 80-160 BPM when a double or
+## half tempo fits as well. None when there are no onsets.
+pub fn tempo(x List[float]) Tempo?
+    flux := onset_flux(x)
+    if flux.is_empty() or (flux.max() else 0.0) <= 0.0
+        return none
+    fps := SR.to_float() / 128.0
+    # the longest lag read is 8 beats at 58 BPM (~1426 frames): 1500 is enough
+    ac := autocorr(flux, if flux.len() <= 1500 then flux.len() else 1500)
+    bpms := [60.0 + 0.5 * i.to_float() for i in 0..280]
+    score := [strength(ac, fps, b, [1, 2]) for b in bpms]
+    weighted := [score[i] * (-0.5 * ((bpms[i] / 115.0).log2() / 0.9).pow(2.0)).exp() for i in 0..bpms.len()]
+    mut best := bpms[argmax(weighted)]
+    single := |b float| interp_index(fps * 60.0 / b, ac)
+    if best < 80.0 and single(2.0 * best) > 0.5 * single(best)
+        best = best * 2.0
+    elif best > 160.0 and single(best / 2.0) > 0.5 * single(best)
+        best = best / 2.0
+    fine := [best - 2.0 + 0.05 * i.to_float() for i in 0..80]
+    fs8 := [strength(ac, fps, b, [1, 2, 3, 4, 5, 6, 7, 8]) for b in fine]
+    best = fine[argmax(fs8)]
+    conf := (score.max() else 0.0) / (mean(score) + 1e-9)
+    Tempo(bpm: round_even(best), confidence: conf)
+
+## Pitch class (0 = C) of each frequency, by the nearest semitone.
+fn pitch_class(f float) int
+    k := round_even(12.0 * (f / 440.0).log2()) + 9
+    ((k % 12) + 12) % 12
+
+## Key name and a 0-1 confidence, from chroma correlated with the major and
+## minor profiles. None for silence.
+pub fn key(x List[float]) Key?
+    pow := stft_mag(x, 8192, 2048, true)
+    freqs := rfftfreq(8192, 1.0 / SR.to_float())
+    mut chroma := [0.0 for _ in 0..12]
+    for k in 0..freqs.len()
+        f := freqs[k]
+        if f > 55.0 and f < 4000.0
+            mut e := 0.0
+            for row in pow
+                e += row[k]
+            chroma[pitch_class(f)] += e
+    total := chroma.sum()
+    if total <= 0.0
+        return none
+    c := [v / total for v in chroma]
+    mut best_r := -2.0
+    mut best := ""
+    mut scores := List[float]()
+    for tonic in 0..12
+        for name, prof in [("major", MAJOR), ("minor", MINOR)]
+            rolled := [prof[((i - tonic) % 12 + 12) % 12] for i in 0..12]
+            r := corr(c, rolled)
+            scores.push(r)
+            if r > best_r
+                best_r = r
+                best = "{NOTES[tonic]} {name}"
+    s := scores.sorted().reversed()
+    margin := (s[0] - s[1]).max(0.0)
+    Key(name: best, confidence: round_to(margin * 5.0, 2))
+
+## Loudness, dynamics, bass share and brightness. None for less than 0.4 s.
+pub fn tone(x List[float]) Tone?
+    frame := (0.4 * SR.to_float()).to_int()
+    n := x.len() / frame
+    if n == 0
+        return none
+    mut rms_db := List[float]()
+    for b in 0..n
+        mut s := 0.0
+        for i in (b * frame)..((b + 1) * frame)
+            s += x[i] * x[i]
+        rms_db.push(20.0 * ((s / frame.to_float()).sqrt() + 1e-9).log10())
+    top := rms_db.max() else 0.0
+    loud := [v for v in rms_db if v > top - 40.0]
+    pow := stft_mag(x, NFFT, HOP, true)
+    freqs := rfftfreq(NFFT, 1.0 / SR.to_float())
+    mut spec := [0.0 for _ in 0..freqs.len()]
+    for row in pow
+        for k in 0..row.len()
+            spec[k] += row[k]
+    total := spec.sum() + 1e-12
+    mut bass := 0.0
+    mut weighted := 0.0
+    for k in 0..spec.len()
+        if freqs[k] < 150.0
+            bass += spec[k]
+        weighted += spec[k] * freqs[k]
+    Tone(
+        loudness_db: round_to(mean(loud), 1),
+        dynamics_db: round_to(percentile(loud, 95.0) - percentile(loud, 10.0), 1),
+        bass_share: round_to(bass / total, 3),
+        centroid_hz: round_to(weighted / total, 0),
+    )
+
+## Style-box words for the measurements (sound only: no names).
+pub fn words_for(bpm int?, key_name str?, t Tone?) List[str]
+    mut w := List[str]()
+    if b := bpm
+        if b != 0
+            w.push("{b} BPM")
+            w.push(if b < 80 then "slow" elif b < 95 then "laid-back" elif b < 115 then "mid-tempo" elif b < 140 then "upbeat" else "fast")
+    minor := if k := key_name then k.ends_with("minor") else false
+    if key_name != none
+        w.push(if minor then "minor key" else "major key")
+    tn := t else return w
+    c := tn.centroid_hz
+    if c != 0.0
+        if c < 1300.0
+            w.push(if minor then "dark" else "warm")
+        elif c > 2600.0
+            w.push("bright")
+        elif minor
+            w.push("moody")
+    if tn.bass_share > 0.45
+        w.push("bass-heavy")
+    elif tn.bass_share < 0.12
+        w.push("light low end")
+    loud := tn.loudness_db
+    if loud > -12.0
+        w.push("loud punchy mix")
+    elif loud < -22.0
+        w.push("quiet, intimate")
+    # Python's `(loud or -99) > -16`: a loudness of exactly 0 counts as -99
+    if tn.dynamics_db > 12.0
+        w.push("big dynamic build-ups")
+    elif tn.dynamics_db < 4.0 and (if loud == 0.0 then -99.0 else loud) > -16.0
+        w.push("high energy all the way through")
+    w
+
+## Rapped, sung or both, from a vocal's pitch track (Hz per frame, 0 = unvoiced,
+## frames `hop_s` apart) and its level: how much of the singing sits on held
+## notes (pitch steady for 150 ms or more) versus syllables that slide around.
+## Gives the word and the held share, or none for too little voice.
+pub fn delivery(level_db float, f0 List[float], hop_s float) (str, float)?
+    if level_db < -45.0
+        return none
+    voiced := [v > 0.0 for v in f0]
+    nv := voiced.count(|v| v)
+    if nv < 100
+        return none
+    m := [12.0 * (v.max(1.0) / 440.0).log2() for v in f0]
+    g := gradient(m)
+    need := (0.15 / hop_s).to_int()
+    mut held := 0
+    mut run := 0
+    for i in 0..f0.len()
+        steady := voiced[i] and g[i].abs() < 0.08
+        run = if steady then run + 1 else 0
+        if run == need
+            held += need
+        elif run > need
+            held += 1
+    ratio := held.to_float() / nv.to_float()
+    word := if ratio < 0.2 then "rapped vocals" elif ratio > 0.45 then "sung vocals" else "rapped verses with sung melodic parts"
+    (word, round_to(ratio, 2))
+
+## What `analyze` found.
+pub struct Reading
+    pub bpm int?
+    pub bpm_confidence float
+    pub key str?
+    pub key_confidence float
+    pub tone Tone?
+    pub words List[str]
+    pub file str
+
+## Tempo, key and tone of a song file in style words.
+pub fn analyze(file str) Reading ! str
+    if not fs.exists(file)
+        return "That file isn't there any more."
+    x := load(file, 120.0)?
+    if x.len() < SR * 5
+        return "I couldn't hear at least 5 seconds of audio in that file."
+    tp := tempo(x)
+    k := key(x)
+    t := tone(x)
+    key_name := if kk := k then (if kk.confidence >= 0.1 then kk.name else none) else none
+    bpm := if tt := tp then tt.bpm else none
+    Reading(
+        bpm: bpm,
+        bpm_confidence: if tt := tp then round_to(tt.confidence, 2) else 0.0,
+        key: if kk := k then kk.name else none,
+        key_confidence: if kk := k then kk.confidence else 0.0,
+        tone: t,
+        words: words_for(bpm, key_name, t),
+        file: path.base(file),
+    )

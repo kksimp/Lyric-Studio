@@ -1,0 +1,168 @@
+# FFTs with numpy's meaning (rfft, irfft, rfftfreq, hanning), for the release
+# and safety glue (lane 18).
+#
+# TEMPORARY: lane 13 is adding FFT and STFT to AIL's std.audio (a pull request
+# to kksimp/ail). When it lands this file goes and its callers use std.audio;
+# the names here follow numpy so that switch is one file.
+
+## A complex spectrum: real and imaginary parts.
+pub struct Spectrum
+    pub re List[float]
+    pub im List[float]
+
+fn bit_reverse(mut re List[float], mut im List[float])
+    n := re.len()
+    mut j := 0
+    for i in 1..n
+        mut bit := n >> 1
+        while (j & bit) != 0
+            j = j ^ bit
+            bit = bit >> 1
+        j = j | bit
+        if i < j
+            re.swap(i, j)
+            im.swap(i, j)
+
+## In-place complex FFT of a power-of-two length (`sign` -1 forward, +1 inverse,
+## unscaled).
+pub fn fft_pow2(mut re List[float], mut im List[float], sign float)
+    n := re.len()
+    if n <= 1
+        return
+    bit_reverse(mut re, mut im)
+    mut len := 2
+    while len <= n
+        ang := sign * 2.0 * float.PI / len.to_float()
+        half := len / 2
+        # twiddles for this stage
+        tw_re := [(ang * k.to_float()).cos() for k in 0..half]
+        tw_im := [(ang * k.to_float()).sin() for k in 0..half]
+        mut i := 0
+        while i < n
+            for k in 0..half
+                a := i + k
+                b := a + half
+                xr := re[b] * tw_re[k] - im[b] * tw_im[k]
+                xi := re[b] * tw_im[k] + im[b] * tw_re[k]
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] = re[a] + xr
+                im[a] = im[a] + xi
+            i += len
+        len = len * 2
+
+## The smallest power of two at least `n`.
+pub fn next_pow2(n int) int
+    mut p := 1
+    while p < n
+        p = p * 2
+    p
+
+## Complex FFT of any length (Bluestein's chirp for lengths that aren't a power
+## of two), unscaled.
+pub fn fft(re List[float], im List[float], sign float) Spectrum
+    n := re.len()
+    if n == 0 or n.is_pow2()
+        mut r := re
+        mut i := im
+        fft_pow2(mut r, mut i, sign)
+        return Spectrum(re: r, im: i)
+    m := next_pow2(2 * n - 1)
+    # chirp w[k] = exp(sign * i * pi * k^2 / n); k^2 taken mod 2n keeps it exact
+    mut wr := List[float]()
+    mut wi := List[float]()
+    for k in 0..n
+        kk := (k * k) % (2 * n)
+        a := sign * float.PI * kk.to_float() / n.to_float()
+        wr.push(a.cos())
+        wi.push(a.sin())
+    mut ar := [0.0 for _ in 0..m]
+    mut ai := [0.0 for _ in 0..m]
+    for k in 0..n
+        # x[k] * w[k]
+        ar[k] = re[k] * wr[k] - im[k] * wi[k]
+        ai[k] = re[k] * wi[k] + im[k] * wr[k]
+    mut br := [0.0 for _ in 0..m]
+    mut bi := [0.0 for _ in 0..m]
+    br[0] = wr[0]
+    bi[0] = -wi[0]
+    for k in 1..n
+        br[k] = wr[k]
+        bi[k] = -wi[k]
+        br[m - k] = wr[k]
+        bi[m - k] = -wi[k]
+    fft_pow2(mut ar, mut ai, -1.0)
+    fft_pow2(mut br, mut bi, -1.0)
+    for k in 0..m
+        r := ar[k] * br[k] - ai[k] * bi[k]
+        i := ar[k] * bi[k] + ai[k] * br[k]
+        ar[k] = r
+        ai[k] = i
+    fft_pow2(mut ar, mut ai, 1.0)
+    scale := 1.0 / m.to_float()
+    mut outr := List[float]()
+    mut outi := List[float]()
+    for k in 0..n
+        r := ar[k] * scale
+        i := ai[k] * scale
+        outr.push(r * wr[k] - i * wi[k])
+        outi.push(r * wi[k] + i * wr[k])
+    Spectrum(re: outr, im: outi)
+
+## numpy.fft.rfft(x, n): `x` cut or zero-padded to `n`, bins 0..n/2.
+pub fn rfft(x List[float], n int) Spectrum
+    re := [if k < x.len() then x[k] else 0.0 for k in 0..n]
+    s := fft(re, [0.0 for _ in 0..n], -1.0)
+    Spectrum(re: s.re.slice(0, n / 2 + 1), im: s.im.slice(0, n / 2 + 1))
+
+## numpy.fft.irfft(X, n): the real signal of length `n` with the half spectrum
+## `s` (bins past n/2 are ignored; missing bins are zero).
+pub fn irfft(s Spectrum, n int) List[float]
+    mut re := [0.0 for _ in 0..n]
+    mut im := [0.0 for _ in 0..n]
+    half := n / 2
+    for k in 0..(half + 1)
+        if k < s.re.len()
+            re[k] = s.re[k]
+            im[k] = s.im[k]
+    # numpy drops the imaginary part of bin 0 and, for even n, of bin n/2
+    im[0] = 0.0
+    if n % 2 == 0 and half < n
+        im[half] = 0.0
+    for k in 1..(n - half)
+        re[n - k] = re[k]
+        im[n - k] = -im[k]
+    out := fft(re, im, 1.0)
+    inv := 1.0 / n.to_float()
+    [v * inv for v in out.re]
+
+## |X| of a spectrum.
+pub fn magnitude(s Spectrum) List[float]
+    [s.re[k].hypot(s.im[k]) for k in 0..s.re.len()]
+
+## numpy.fft.rfftfreq(n, d).
+pub fn rfftfreq(n int, d float) List[float]
+    [k.to_float() / (n.to_float() * d) for k in 0..(n / 2 + 1)]
+
+## numpy.hanning(n): the symmetric Hann window.
+pub fn hanning(n int) List[float]
+    if n == 1
+        return [1.0]
+    [0.5 - 0.5 * (2.0 * float.PI * k.to_float() / (n - 1).to_float()).cos() for k in 0..n]
+
+## Magnitudes of a short-time FFT, frames x bins: frame f is x[f*hop .. f*hop+nfft]
+## times the Hann window (numpy's `_stft_mag` of reference.py; `x` is padded to
+## one frame when shorter). `power` squares them.
+pub fn stft_mag(x List[float], nfft int, hop int, power bool) List[List[float]]
+    mut xs := x
+    while xs.len() < nfft
+        xs.push(0.0)
+    n := 1 + (xs.len() - nfft) / hop
+    win := hanning(nfft)
+    [frame_mag(xs, f * hop, nfft, win, power) par for f in 0..n]
+
+fn frame_mag(xs List[float], at int, nfft int, win List[float], power bool) List[float]
+    mut re := [xs[at + k] * win[k] for k in 0..nfft]
+    mut im := [0.0 for _ in 0..nfft]
+    fft_pow2(mut re, mut im, -1.0)
+    [if power then re[k] * re[k] + im[k] * im[k] else re[k].hypot(im[k]) for k in 0..(nfft / 2 + 1)]
