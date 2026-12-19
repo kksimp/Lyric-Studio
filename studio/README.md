@@ -15,6 +15,8 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
                                  record, recording, voice, song)
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+    ./run.sh fx ...      vocal and song effects on WAV files (lane 17); python3 tools/fx_parity.py
+                         compares them with the Python engine, tools/fx_speed.py times both
     ./run.sh goldens     rewrite the glue modules' goldens from the Python engine (lane 15)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
@@ -59,6 +61,14 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on the widget kit (`use ui as wk`), sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
+| `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
+| `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
+| `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
+| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (Rubber Band), YIN pitch, sung word ends | `engine/vocalfx.py` |
+| `src/vocalpolish/` | voice-copy polish: dereverb, dynamics, protect, breaths, de-ess, compress, tape, watchdog (not the ONNX dereverb model, lane 20) | `engine/vocalpolish.py` |
+| `src/mixing/` | takes as the engine reads and writes them (16-bit stereo), mixing a layer in under the limiter | `_wav_read`, `_wav_write`, `_mix_add` in `engine/common.py` |
+| `src/blend/`, `src/harmony/` | AI blends and backing vocals: windows, ace-synth requests, the splice filter graph, word groups and kept slices (the commands are wired once lanes 15, 16 and 18 land) | `engine/blend.py`, `engine/harmony.py` |
+| `src/fxcli/` | `studio fx ...`: the effects on WAV files; `python3 tools/fx_parity.py` checks them against the Python engine | (new) |
 | `src/shell/` | the window frame on the widget kit: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
 | `src/words/` | word timing: align a take's words to its vocal (Whisper matching, ad-libs, backing words, the fine forced-alignment pass, onset snap, locks, confidence), word edits (warp and mix), re-sing line regions and the vocal swap, track analysis (notes, drum hits, envelopes), lyric score; `studio words align\|lock\|wordedit\|score`. Whisper, wav2vec2, onsets and notes run through `bridge/words_models.py` until lanes 13, 17 and 20 land. Golden tests: `tools/words_golden.py`; end to end: `tools/words-e2e/run.sh` | `engine/align.py`, `fa.py`, `wordedit.py`, `resing.py` (logic), `tracks.py` (analysis), `lyric_score.py` at 8461078 |
 

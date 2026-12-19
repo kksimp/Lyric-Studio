@@ -1,0 +1,185 @@
+# Sound layers and AI blends: where a sound goes, which window around it the AI re-renders,
+# what ace-synth is asked, and how the result is spliced back sample-exact.
+# Ported from engine/blend.py at app commit 84610786 (claude/project-thread-iqdd3z).
+#
+# This module is the logic; the commands (`sound`, `beatgrid`, `layer`, `blend`) also run
+# ffmpeg and ace-synth under the memory guard, which come from the engine glue (lane 15) and
+# the engine bridge (lane 12), and use safety.clean_caption and sounds (lane 18). They are
+# wired here once those modules land.
+
+## How much the AI may change the window: cover_noise_strength (1.0 = no change).
+pub fn strength_noise(strength str) float?
+    match strength
+        "light" => 0.7
+        "medium" => 0.4
+        "strong" => 0.0
+        _ => none
+
+## Seconds of context on each side of the sound.
+pub BLEND_PAD := 6.0
+pub CROSSFADE := 0.75
+
+## The ace-synth model and sampler settings for a blend.
+pub struct Quality
+    pub synth str
+    pub steps int
+    pub guidance float
+    pub shift float
+
+## fast = 2B turbo (8 steps, ~45 s per spot); best = 2B SFT, the Final-render model (50 steps,
+## ~55 s per spot at medium strength; measured on the Von take). CFG off for best: CFG 7
+## pulled the vocal down ~3 dB.
+pub fn quality(name str) Quality?
+    match name
+        "fast" => Quality(synth: "acestep-v15-turbo-Q8_0.gguf", steps: 8, guidance: 1.0, shift: 3.0)
+        "best" => Quality(synth: "acestep-v15-sft-Q8_0.gguf", steps: 50, guidance: 1.0, shift: 1.0)
+        _ => none
+
+## Where a layered sound starts: at --at, or ending at --at for sounds that build up to a point.
+pub fn layer_start(at float, sound_len float, ends_at_point bool) float
+    if ends_at_point then 0.0.max(at - sound_len) else at
+
+## Where the preview clip around a layered sound starts.
+pub fn preview_start(sound_start float) float
+    0.0.max(sound_start - 4.0)
+
+## The window to re-render, in samples at `sr` (48 kHz in the engine).
+pub struct Window
+    pub w0 int
+    pub w1 int
+
+pub fn Window.secs(self, sr int) (float, float)
+    (w0.to_float() / sr.to_float(), w1.to_float() / sr.to_float())
+
+## [start - pad, end + pad] clamped to the song, or a message when it is too close to an edge
+## to blend. Too close to an edge to crossfade there, the window runs to the edge (else the
+## splice would drop the song's head or tail and shift everything after it).
+pub fn window(start float, end float, total_n int, sr int) Window ! str
+    srf := sr.to_float()
+    total := total_n.to_float() / srf
+    w0 := 0.0.max(start - BLEND_PAD)
+    w1 := total.min(end + BLEND_PAD)
+    if w1 - w0 < 4.0
+        return "The change is too close to the edge of the song to blend."
+    mut W0 := (w0 * srf).round().to_int()
+    mut W1 := (w1 * srf).round().to_int()
+    cf := (CROSSFADE * srf).round().to_int()
+    if W0 <= cf
+        W0 = 0
+    if W1 >= total_n - cf
+        W1 = total_n
+    Window(w0: W0, w1: W1)
+
+fn round3(x float) float
+    (x * 1000.0).round() / 1000.0
+
+fn obj() Json
+    parse_json("\{}") else Json.Null
+
+## The ace-synth request for re-rendering `seconds` of audio around a change (task cover-nofsq:
+## stays close to the source). style and describe are already cleaned of artist names.
+pub fn request(q Quality, strength str, seconds float, style str, describe str, plan Json, seed int) Json ! str
+    noise := strength_noise(strength) else return "unknown blend strength {strength}"
+    base := if style != "" then style else plan.text("caption", "")
+    parts := [p for p in [base, describe] if p != ""]
+    mut req := obj()
+    req.set("synth_model", Json.Str(q.synth))
+    req.set("task_type", Json.Str("cover-nofsq"))
+    # ace-synth refuses an empty caption
+    req.set("caption", Json.Str(if parts.is_empty() then "same song, same style and mix" else parts.join(", ")))
+    req.set("lyrics", Json.Str(""))
+    req.set("duration", Json.Num(round3(seconds)))
+    req.set("audio_cover_strength", Json.Num(1.0))
+    req.set("cover_noise_strength", Json.Num(noise))
+    req.set("inference_steps", Json.Num(q.steps.to_float()))
+    req.set("guidance_scale", Json.Num(q.guidance))
+    req.set("shift", Json.Num(q.shift))
+    req.set("seed", Json.Num(seed.to_float()))
+    req.set("output_format", Json.Str("wav16"))
+    copy_plan_keys(mut req, plan)
+    req
+
+## Copies the plan's bpm, key, time signature and language into a request (when set).
+pub fn copy_plan_keys(mut req Json, plan Json)
+    for k in ["bpm", "keyscale", "timesignature", "vocal_language"]
+        if v := plan.get(k)
+            if truthy(v)
+                req.set(k, v)
+
+# Python truthiness of a JSON value
+fn truthy(v Json) bool
+    match v
+        Json.Null => false
+        Json.Bool(b) => b
+        Json.Num(n) => n != 0.0
+        Json.Str(s) => s != ""
+        Json.Arr(xs) => not xs.is_empty()
+        Json.Obj(_) => v.to_text() != "\{}"
+
+## The ffmpeg filter graph that splices the blended window back into the song at exact
+## samples: song[0 : w0+cf] x blended x song[w1-cf : end], crossfaded, so everything outside
+## the window stays bit-identical. Input 0 is the song, input 1 the blended window. Returns
+## the filters and the label to map.
+pub fn splice_filter(w Window, total_n int, sr int) (List[str], str)
+    cf := (CROSSFADE * sr.to_float()).round().to_int()
+    fmt := "aformat=sample_rates=48000:channel_layouts=stereo"
+    # the model returns whole 40 ms latent frames; pad/trim to the exact window so nothing shifts
+    mut filt := ["[1:a]{fmt},apad,atrim=end_sample={w.w1 - w.w0}[b]"]
+    mut mid := "[b]"
+    if w.w0 > cf
+        filt.push("[0:a]atrim=end_sample={w.w0 + cf},asetpts=N/SR/TB,{fmt}[h]")
+        filt.push("[h][b]acrossfade=ns={cf}:c1=tri:c2=tri[hb]")
+        mid = "[hb]"
+    if w.w1 < total_n - cf
+        filt.push("[0:a]atrim=start_sample={w.w1 - cf},asetpts=N/SR/TB,{fmt}[t]")
+        filt.push("{mid}[t]acrossfade=ns={cf}:c1=tri:c2=tri[out]")
+        mid = "[out]"
+    (filt, mid)
+
+## Progress for an ace-synth log line during a blend: (fraction, message), or none.
+pub fn progress_for(line str) (float, str)?
+    if line.contains("[Store] Load DiT")
+        return (0.3, "Blending with the AI")
+    if line.contains("[VAE] Tiled decode:")
+        return (0.6, "Turning it into audio")
+    none
+
+@test fn window_pads_and_snaps_to_the_edges()
+    sr := 48000
+    w := window(10.0, 11.0, 60 * sr, sr)?
+    assert_eq(w, Window(w0: 4 * sr, w1: 17 * sr))
+    # within a crossfade of the start: the window runs from 0
+    w2 := window(6.5, 7.0, 60 * sr, sr)?
+    assert_eq(w2.w0, 0)
+    # within a crossfade of the end: the window runs to the end
+    w3 := window(50.0, 53.5, 60 * sr, sr)?
+    assert_eq(w3.w1, 60 * sr)
+    # a 3 s song gives a 3 s window: too short
+    if _ := window(0.0, 0.0, 3 * sr, sr)
+        assert(false)
+    else err
+        assert_eq(err, "The change is too close to the edge of the song to blend.")
+
+@test fn the_splice_keeps_head_and_tail()
+    sr := 48000
+    filt, out := splice_filter(Window(w0: 4 * sr, w1: 17 * sr), 60 * sr, sr)
+    assert_eq(out, "[out]")
+    assert_eq(filt.len(), 5)
+    assert_eq(filt[0], "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=end_sample=624000[b]")
+    assert_eq(filt[1], "[0:a]atrim=end_sample=228000,asetpts=N/SR/TB,aformat=sample_rates=48000:channel_layouts=stereo[h]")
+    assert_eq(filt[4], "[hb][t]acrossfade=ns=36000:c1=tri:c2=tri[out]")
+    filt2, out2 := splice_filter(Window(w0: 0, w1: 60 * sr), 60 * sr, sr)
+    assert_eq(out2, "[b]")
+    assert_eq(filt2.len(), 1)
+
+@test fn the_request_matches_the_python()
+    plan := parse_json("""\{"caption": "dark trap", "bpm": 140, "keyscale": "", "vocal_language": "en"}""")?
+    q := quality("fast") else unreachable("fast")
+    r := request(q, "medium", 13.0, "", "bigger drums", plan, 5)?
+    assert_eq(r.str("caption"), "dark trap, bigger drums")
+    assert_eq(r.num("cover_noise_strength"), 0.4)
+    assert_eq(r.num("bpm"), 140.0)
+    assert_eq(r.get("keyscale"), none)
+    assert_eq(r.str("vocal_language"), "en")
+    empty := request(q, "light", 13.0, "", "", parse_json("\{}")?, 5)?
+    assert_eq(empty.str("caption"), "same song, same style and mix")
