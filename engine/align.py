@@ -520,6 +520,12 @@ def label_backing(heard, stretches, words, lines, wide=False):
         return cur
 
     H = sorted(heard, key=lambda h: h[1])
+    if wide:
+        # heard off-centre over the whole song: the lead voice leaks in a little, so a heard word
+        # that is just a found word at the same moment is not a backup vocal. Taken out first, so
+        # a leaked word can't make its neighbour look like part of a run.
+        H = [h for h in H if not any(abs(w["start"] - h[1]) < (0.6 if w.get("backing") else 0.3)
+                                     and _similar(norm(w["word"]), h[0]) for w in words if not w.get("skipped"))]
     # Off-centre, single small words ("the", "a", "I") are heard everywhere, so there a lyric echo or
     # a written ad-lib only counts as part of a run: two heard words in a row that are two words in
     # a row of a nearby line (or of its ad-lib).
@@ -562,11 +568,7 @@ def label_backing(heard, stretches, words, lines, wide=False):
         if not tok or b - a < 0.04:
             continue
         if wide:
-            # heard off-centre over the whole song: the lead voice leaks in a little, so a heard
-            # word that is just a found word at the same moment is not a backup vocal
-            if any(abs(w["start"] - a) < (0.6 if w.get("backing") else 0.3) and _similar(norm(w["word"]), tok)
-                   for w in words if not w.get("skipped")):
-                continue
+            pass
         elif not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
             continue
         li = line_at(a)
@@ -616,12 +618,14 @@ def _hear(y, sr):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def drop_faint(found, env, words, hop=0.01, below=15.0):
+def drop_faint(found, env, words, hop=0.01, below=15.0, peak=True):
     """Leave out found backup words that are barely there: more than `below` dB under the usual
     level of the song's main words (those are the listener guessing at bleed, not a voice)."""
     def level(w):
         seg = env[int(w["start"] / hop):max(int(w["start"] / hop) + 1, int(w["end"] / hop))]
-        return float(np.percentile(seg, 75)) if len(seg) else -120.0
+        if not len(seg):
+            return -120.0
+        return float(np.max(seg)) if peak else float(np.percentile(seg, 75))
     main = [level(w) for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
     if not main:
         return found
@@ -682,7 +686,7 @@ def second_listen(path, vocals):
         top = float(np.percentile(senv, 95))
         wide = [w for w in wide if float(np.max(senv[int(w["start"] / 0.01):int(w["end"] / 0.01) + 1])) >= top - 18]
         info["side_heard"], info["side_found"] = len(heard2), len(wide)
-        wide = drop_faint(wide, env, words)            # and it must be audible in the voice itself
+        wide = drop_faint(wide, env, words, peak=False)   # and it must be audible in the voice itself
         found += wide
     info["found"] = len(found)
     t["words"] = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
