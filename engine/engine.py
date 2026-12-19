@@ -31,6 +31,12 @@ MODELS = os.path.join(HERE, "models", "gguf")
 LLM_DIR = os.path.join(HERE, "models", "llm", "Qwen3.5-4B-MLX-4bit")
 BIN = os.path.join(HERE, "acestep.cpp", "build")
 VAE_ARGS = ["--vae-chunk", "256", "--vae-overlap", "32"]  # default tiles hit Metal OOM on 8 GB
+AIL_LLM = os.environ.get("AIL_LLM", "")   # set: the music model and planner run in ail-llm (same flags, files, progress lines)
+
+
+def ace_cmd(tool):
+    """The command that starts acestep.cpp's `tool` (ace-lm, ace-synth), or `$AIL_LLM tool` when AIL_LLM is set."""
+    return [AIL_LLM, tool] if AIL_LLM else [os.path.join(BIN, tool)]
 
 # Draft = fast; Final = best quality (Kaleb's picks, 2026-10-17).
 MODES = {
@@ -159,7 +165,7 @@ def render(args):
         elif "[LM-Phase1] Step" in line or "[LM-Phase1] Prefill" in line:
             progress("plan", 0.08, "Reading your lyrics")
 
-    rc = g.run([os.path.join(BIN, "ace-lm"), "--models", MODELS, "--request", req_path,
+    rc = g.run(ace_cmd("ace-lm") + ["--models", MODELS, "--request", req_path,
                 "--device", "MTL0", "--max-seq", "4096"], on_lm, env=env, log=log)
     plan_path = os.path.join(work, "request0.json")
     if g.killed_for_memory:
@@ -196,7 +202,7 @@ def render(args):
 
     tk = threading.Thread(target=ticker, daemon=True)
     tk.start()
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--request", plan_path] + VAE_ARGS,
+    rc = g.run(ace_cmd("ace-synth") + ["--models", MODELS, "--request", plan_path] + VAE_ARGS,
                on_synth, log=log)
     ticker_stop.set()
     wav_tmp = os.path.join(work, "request00.wav")
@@ -517,7 +523,7 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
         if "[VAE] Tiled decode:" in line:
             progress(0.6, "Turning it into audio")
 
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--ref-audio", win,
+    rc = g.run(ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win, "--ref-audio", win,
                 "--request", req_path] + VAE_ARGS, on_line, log=log)
     blended = os.path.join(work, "request0.wav")
     if g.killed_for_memory:
@@ -892,7 +898,7 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
             progress(int(m.group(1)) / int(m.group(2)))
 
     log = open(os.path.join(sub, "engine.log"), "w")
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
+    rc = g.run(ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
                on_line, log=log)
     log.close()
     gen = os.path.join(sub, "request0.wav")
@@ -955,7 +961,7 @@ def harmonize_cmd(args):
                  message=f"Writing harmonies (step {m.group(1)} of {m.group(2)})")
 
     log = open(os.path.join(work, "engine.log"), "w")
-    rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
+    rc = g.run(ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win, "--request", req_path] + VAE_ARGS,
                on_line, log=log)
     gen = os.path.join(work, "request0.wav")
     if g.killed_for_memory or rc or not os.path.exists(gen):
@@ -1102,7 +1108,7 @@ def _harmonize_words(args, src, work, t_start):
 
 
 def check(_args):
-    need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
+    need = ([AIL_LLM] if AIL_LLM else [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")]) + \
            [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
            [os.path.join(MODELS, "Qwen3-Embedding-0.6B-Q8_0.gguf"), os.path.join(MODELS, "vae-BF16.gguf")]
     missing = [p for p in sorted(set(need)) if not os.path.exists(p)]
