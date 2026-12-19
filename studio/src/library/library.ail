@@ -1,0 +1,450 @@
+# The song library: every `.lyric` file in the library folder, plus files
+# opened from elsewhere. Ported from the Swift app's Library.swift
+# (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+#
+# Folders, as in the Swift app:
+#   <data>/Songs/          the library folder (`~/Music/Lyric Studio/Songs` by default)
+#   <data>/Renders/<file>/ each song's takes, layers, clips and Cover.jpg
+#   <data>/Backups/<file>/ each song's earlier versions (backups.ail)
+# The Swift app keeps its settings in UserDefaults (`libraryFolder`, `lastSong`,
+# `externalSongs`); this port keeps the same three in a small text file (Prefs).
+
+use std.fs
+use std.path
+use std.env
+use std.time
+use std.textwrap
+use song
+
+# ---- Settings --------------------------------------------------------------
+
+## The library's settings: the Swift app's UserDefaults keys.
+pub struct Prefs
+    ## Where they are saved; "" keeps them in memory only (tests).
+    pub file str = ""
+    ## The library folder chosen in Settings; "" is the default.
+    pub library_folder str = ""
+    ## The song open when the app last closed.
+    pub last_song str = ""
+    ## `.lyric` files opened from outside the library folder.
+    pub external List[str] = []
+
+pub fn load_prefs(file str) Prefs
+    mut p := Prefs(file: file)
+    text := fs.read_text(file) else return p
+    for line in text.split("\n")
+        eq := line.find("=") else continue
+        key := line.slice(0, eq)
+        value := line.slice(eq + 1, line.len())
+        match key
+            "libraryFolder" => p.library_folder = value
+            "lastSong" => p.last_song = value
+            "externalSong" => p.external.push(value)
+            _ => continue
+    p
+
+pub fn Prefs.save(self)
+    if self.file == ""
+        return
+    mut out := ["libraryFolder={self.library_folder}", "lastSong={self.last_song}"]
+    for e in self.external
+        out.push("externalSong={e}")
+    fs.make_dir(path.dir(self.file)) else return
+    body := out.join("\n")
+    fs.write_text(self.file, "{body}\n") else return
+
+## The default library folder: ~/Music/Lyric Studio/Songs.
+pub fn default_folder() str
+    home := env.get("HOME") else "."
+    path.join(home, "Music/Lyric Studio/Songs")
+
+# ---- Songs -----------------------------------------------------------------
+
+## One song in the sidebar: a `.lyric` file and its parsed contents.
+pub struct Entry
+    pub path str
+    pub file song.Song
+    ## The text last written to or read from disk, to skip saves that change nothing.
+    pub saved str
+    ## Set once the file is trashed or forgotten, so a pending save can't bring it back.
+    pub removed bool = false
+
+pub fn Entry.dirty(self) bool
+    song.text(self.file) != self.saved
+
+## Cheap-to-read facts about a song's files, cached so lists don't touch the
+## disk on every redraw.
+pub struct Info
+    pub takes int = 0
+    pub newest_take str? = none
+    pub modified_ms int? = none
+    ## The cover picture (Cover.jpg next to the takes), when there is one.
+    pub cover str? = none
+
+pub struct Library
+    pub prefs Prefs
+    pub songs List[Entry] = []
+    ## The selected song's path.
+    pub selection str? = none
+    pub last_error str? = none
+    ## Bumped whenever cached facts are refreshed, so views redraw.
+    pub info_revision int = 0
+    info List[(str, Info)] = []
+
+## Opens the library the settings point at and reselects the last song.
+pub fn open_library(prefs Prefs) Library
+    mut lib := Library(prefs: prefs)
+    lib.reload()
+    if prefs.last_song != "" and lib.index_of(prefs.last_song) != none
+        lib.selection = prefs.last_song
+    lib
+
+pub fn Library.folder(self) str
+    if self.prefs.library_folder != "" then self.prefs.library_folder else default_folder()
+
+## Chooses another library folder and lists it.
+pub fn Library.set_folder(mut self, folder str)
+    self.prefs.library_folder = folder
+    self.prefs.save()
+    self.reload()
+
+## Where everything the app makes lives: the folder holding Songs, Renders,
+## Backups, Releases and Voices.
+pub fn Library.app_data(self) str
+    path.dir(self.folder())
+
+fn file_name(p str) str
+    path.stem(p)
+
+## Where a song's renders go: <data>/Renders/<file name>/
+pub fn Library.renders_folder(self, song_path str) str
+    path.join(path.join(self.app_data(), "Renders"), file_name(song_path))
+
+## The cover picture a render writes next to the takes.
+pub fn Library.cover_path(self, song_path str) str
+    path.join(self.renders_folder(song_path), "Cover.jpg")
+
+## Where earlier versions of a song are kept: <data>/Backups/<file name>/
+pub fn Library.backups(self, song_path str) Backups
+    Backups(folder: path.join(path.join(self.app_data(), "Backups"), file_name(song_path)))
+
+pub fn Library.index_of(self, song_path str) int?
+    for i in 0..self.songs.len()
+        if self.songs[i].path == song_path
+            return i
+    none
+
+pub fn Library.selected(self) Entry?
+    p := self.selection?
+    i := self.index_of(p)?
+    self.songs[i]
+
+pub fn Library.select(mut self, song_path str?)
+    self.selection = song_path
+    self.prefs.last_song = song_path else ""
+    self.prefs.save()
+
+## Songs with one status, in list order.
+pub fn Library.with_status(self, status song.Status) List[Entry]
+    [e for e in self.songs if e.file.status == status]
+
+## Opened from somewhere other than the library folder.
+pub fn Library.is_external(self, song_path str) bool
+    self.prefs.external.contains(song_path)
+
+## Plain lyric files have no `#title:`; they take the file's name.
+pub fn parse_file(text str, file str) song.Song
+    mut s := song.parse(text)
+    if not text.to_lower().contains("#title:")
+        s.title = file_name(file)
+    s
+
+fn entry(file str, text str) Entry
+    s := parse_file(text, file)
+    Entry(path: file, file: s, saved: song.text(s))
+
+## Lists the library folder again, keeping songs already open.
+pub fn Library.reload(mut self)
+    folder := self.folder()
+    if not fs.exists(folder)
+        fs.make_dir(folder) else return
+    mut paths := List[str]()
+    for n in fs.list_dir(folder) else []
+        if path.ext(n) == "lyric"
+            paths.push(path.join(folder, n))
+    for p in self.prefs.external
+        if fs.exists(p)
+            paths.push(p)
+    # The same file can show up twice (an "opened from elsewhere" file inside a
+    # newly chosen library folder): list it once.
+    mut seen := Set[str]()
+    mut songs := List[Entry]()
+    for p in paths
+        key := path.clean(p)
+        if seen.contains(key)
+            continue
+        seen.add(key)
+        if i := self.index_of(p)
+            songs.push(self.songs[i])
+            continue
+        text := fs.read_text(p) else continue
+        songs.push(entry(p, text))
+    self.songs = songs
+    self.sort()
+
+## Finder's order: case-insensitive, numbers by value ("Song 2" before "Song 10").
+pub fn title_key(title str) str
+    textwrap.natural_key(title.to_lower())
+
+fn Library.sort(mut self)
+    self.songs.sort(by: |e| title_key(e.file.title))
+
+fn Library.is_sorted(self) bool
+    for i in 1..self.songs.len()
+        if title_key(self.songs[i - 1].file.title) > title_key(self.songs[i].file.title)
+            return false
+    true
+
+## A free `<folder>/<title>.lyric` path: "New Song", then "New Song 2", ...
+pub fn Library.unique_path(self, title str) str
+    base := title.replace("/", "-").replace(":", "-")
+    mut p := path.join(self.folder(), "{base}.lyric")
+    mut n := 2
+    while fs.exists(p)
+        p = path.join(self.folder(), "{base} {n}.lyric")
+        n += 1
+    p
+
+## Makes "New Song" (an empty style and no genre, Kaleb 2026-12-19), saves it
+## and selects it.
+pub fn Library.new_song(mut self) str
+    mut s := song.new_song()
+    s.title = "New Song"
+    p := self.unique_path(s.title)
+    text := song.text(s)
+    fs.write_text(p, text) else err
+        self.last_error = "{err}"
+    self.songs.push(Entry(path: p, file: s, saved: text))
+    self.sort()
+    self.select(p)
+    p
+
+## Opens a `.lyric` file from anywhere. Files outside the library stay where they are.
+pub fn Library.open(mut self, file str)
+    p := path.abs(file)
+    if self.index_of(p) != none
+        self.select(p)
+        return
+    text := fs.read_text(p) else
+        self.last_error = "Couldn't open {path.base(p)}."
+        return
+    if path.clean(path.dir(p)) != path.clean(self.folder()) and not self.prefs.external.contains(p)
+        self.prefs.external.push(p)
+        self.prefs.save()
+    self.songs.push(entry(p, text))
+    self.sort()
+    self.select(p)
+
+pub fn Library.set_status(mut self, song_path str, status song.Status)
+    i := self.index_of(song_path) else return
+    self.songs[i].file.status = status
+    self.save(song_path)
+
+## Writes a song if it changed. The version on disk goes into its history first.
+pub fn Library.save(mut self, song_path str)
+    i := self.index_of(song_path) else return
+    e := self.songs[i]
+    text := song.text(e.file)
+    if e.removed or text == e.saved
+        if not self.is_sorted()
+            self.sort()
+        return
+    old := fs.read_text(e.path) else ""
+    self.backups(e.path).record(old, time.now_ms(), false)
+    mut wrote := true
+    fs.write_text(e.path, text) else err
+        self.last_error = "Couldn't save {e.file.title}: {err}"
+        wrote = false
+    if wrote
+        self.songs[i].saved = text
+        self.refresh_info(song_path)
+    # a renamed song moves to its place in the alphabetical list
+    if not self.is_sorted()
+        self.sort()
+
+pub fn Library.save_all(mut self)
+    for p in [e.path for e in self.songs]
+        self.save(p)
+
+## Goes back to an earlier version. The version being replaced is copied into
+## the history first, so a restore can always be undone.
+pub fn Library.restore(mut self, backup Backup, song_path str)
+    i := self.index_of(song_path) else return
+    text := fs.read_text(backup.path) else
+        self.last_error = "Couldn't read that earlier version."
+        return
+    self.backups(song_path).record(song.text(self.songs[i].file), time.now_ms(), true)
+    self.songs[i].file = parse_file(text, song_path)
+    self.save(song_path)
+
+## Moves a song's file to the Trash; a file opened from elsewhere is only
+## forgotten, since it isn't the library's.
+pub fn Library.move_to_trash(mut self, song_path str)
+    i := self.index_of(song_path) else return
+    if self.is_external(song_path)
+        self.prefs.external = [p for p in self.prefs.external if p != song_path]
+        self.prefs.save()
+    else
+        fs.trash(song_path) else err
+            self.last_error = "{err}"
+            return
+    self.songs[i].removed = true
+    self.songs.remove_at(i)
+    if self.selection == song_path
+        self.select(none)
+
+# ---- File facts ------------------------------------------------------------
+
+## One path per take name (mp3 preferred over wav), newest first.
+pub fn Library.takes(self, song_path str) List[str]
+    dir := self.renders_folder(song_path)
+    mut by_name := Map[str, str]()
+    for n in fs.list_dir(dir) else []
+        ext := path.ext(n)
+        if ext != "mp3" and ext != "wav"
+            continue
+        stem := path.stem(n)
+        if ext == "mp3" or not by_name.contains(stem)
+            by_name[stem] = path.join(dir, n)
+    mut out := by_name.values()
+    out.sort(by: |p| -mtime(p))
+    out
+
+## When a file was last written, in ms since 1970; 0 when it can't be read.
+pub fn mtime(p str) int
+    m := fs.metadata(p) else return 0
+    m.modified_ms
+
+fn Library.load_info(self, song_path str) Info
+    takes := self.takes(song_path)
+    cover := self.cover_path(song_path)
+    m := mtime(song_path)
+    Info(
+        takes: takes.len(),
+        newest_take: takes.first(),
+        modified_ms: if m > 0 then m else none,
+        cover: if fs.exists(cover) then cover else none,
+    )
+
+## Cached takes, newest take, saved time and cover. `refresh_info` reads them again.
+pub fn Library.info(mut self, song_path str) Info
+    for pair in self.info
+        if pair.0 == song_path
+            return pair.1
+    i := self.load_info(song_path)
+    self.info.push((song_path, i))
+    i
+
+pub fn Library.refresh_info(mut self, song_path str)
+    i := self.load_info(song_path)
+    self.info = [pair for pair in self.info if pair.0 != song_path]
+    self.info.push((song_path, i))
+    self.info_revision += 1
+
+# ---- Tests -----------------------------------------------------------------
+
+fn test_library() Library
+    dir := fs.make_temp_dir("lyric-library") else unreachable("temp dir")
+    open_library(Prefs(library_folder: path.join(dir, "Songs")))
+
+@needs(fs) @test fn new_songs_get_unique_names_and_no_style()
+    mut lib := test_library()
+    a := lib.new_song()
+    b := lib.new_song()
+    assert_eq(path.base(a), "New Song.lyric")
+    assert_eq(path.base(b), "New Song 2.lyric")
+    assert_eq(lib.selection, b)
+    text := fs.read_text(b) else ""
+    assert(text.starts_with("#title: New Song\n#status: in-progress\n"))
+    assert(not text.contains("#style"))
+
+@needs(fs) @test fn reload_lists_lyric_files_sorted_like_finder()
+    mut lib := test_library()
+    folder := lib.folder()
+    fs.write_text(path.join(folder, "b.lyric"), "#title: Song 10\n\nx\n")?
+    fs.write_text(path.join(folder, "a.lyric"), "#title: song 2\n\nx\n")?
+    fs.write_text(path.join(folder, "Plain Words.lyric"), "just lyrics\n")?
+    fs.write_text(path.join(folder, "notes.txt"), "not a song")?
+    lib.reload()
+    assert_eq([e.file.title for e in lib.songs], ["Plain Words", "song 2", "Song 10"])
+
+@needs(fs) @test fn saving_copies_the_version_it_replaces()
+    mut lib := test_library()
+    p := path.join(lib.folder(), "Song.lyric")
+    fs.write_text(p, "#title: Song\n\nfirst draft\n")?
+    lib.reload()
+    i := lib.index_of(p) else unreachable("listed")
+    lib.songs[i].file.lyrics = "second draft"
+    lib.save(p)
+    assert_eq([b.first_line for b in lib.backups(p).list()], ["first draft"])
+    assert((fs.read_text(p) else "").contains("second draft"))
+    lib.save(p)
+    assert_eq(lib.backups(p).list().len(), 1)
+
+@needs(fs) @test fn a_renamed_song_moves_to_its_place()
+    mut lib := test_library()
+    a := lib.new_song()
+    b := lib.new_song()
+    i := lib.index_of(b) else unreachable("listed")
+    lib.songs[i].file.title = "Alpha"
+    lib.save(b)
+    assert_eq([e.file.title for e in lib.songs], ["Alpha", "New Song"])
+    assert_eq(lib.songs[1].path, a)
+
+@needs(fs) @test fn status_groups_and_trash()
+    mut lib := test_library()
+    a := lib.new_song()
+    lib.new_song()
+    lib.set_status(a, song.Status.Released)
+    assert_eq(lib.with_status(song.Status.Released).len(), 1)
+    assert((fs.read_text(a) else "").contains("#status: released"))
+    lib.select(a)
+    lib.move_to_trash(a)
+    assert_eq(lib.songs.len(), 1)
+    assert_eq(lib.selection, none)
+
+@needs(fs) @test fn files_from_elsewhere_are_remembered_and_only_forgotten()
+    mut lib := test_library()
+    other := fs.make_temp_dir("lyric-elsewhere") else unreachable("temp dir")
+    p := path.join(other, "Outside.lyric")
+    fs.write_text(p, "#title: Outside\n\nhey\n")?
+    lib.open(p)
+    assert(lib.is_external(p))
+    assert_eq(lib.selection, p)
+    lib.reload()
+    assert_eq(lib.songs.len(), 1)
+    lib.move_to_trash(p)
+    assert(fs.exists(p))
+    assert(lib.songs.is_empty())
+    assert(lib.prefs.external.is_empty())
+
+@needs(fs) @test fn takes_prefer_mp3_and_count_once_per_name()
+    mut lib := test_library()
+    p := lib.new_song()
+    dir := lib.renders_folder(p)
+    fs.make_dir(dir)?
+    for n in ["Take 1.mp3", "Take 1.wav", "Take 2.wav", "Cover.jpg", "notes.json"]
+        fs.write_text(path.join(dir, n), "x")?
+    takes := lib.takes(p)
+    assert_eq(takes.len(), 2)
+    assert(takes.contains(path.join(dir, "Take 1.mp3")))
+    inf := lib.info(p)
+    assert_eq(inf.takes, 2)
+    assert_eq(inf.cover, path.join(dir, "Cover.jpg"))
+
+@needs(fs) @test fn prefs_round_trip()
+    dir := fs.make_temp_dir("lyric-prefs") else unreachable("temp dir")
+    f := path.join(dir, "prefs")
+    p := Prefs(file: f, library_folder: "/x/Songs", last_song: "/x/Songs/a.lyric", external: ["/y/b.lyric", "/z/c=d.lyric"])
+    p.save()
+    assert_eq(load_prefs(f), p)
