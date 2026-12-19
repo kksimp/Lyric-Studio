@@ -17,6 +17,7 @@ use std.time
 use std.time.date
 use std.io
 use std.regex
+use afile
 use dsp
 use mixing
 use limiter
@@ -56,11 +57,11 @@ pub fn read_mono(p str, sr int, work str) List[float] ! Fail
                 if got.1 == sr and got.0.channels() == 1
                     return got.0.ch[0]
             else err
-                _ := err                            # another format: ffmpeg reads it
+                _ := err                            # another format: afile converts it
         else err
             return fail("{err}")
     out := path.join(work, "read{time.mono_ns() % 1000000000}.wav")
-    common.ff(["-i", p, "-ar", "{sr}", "-ac", "1", "-c:a", "pcm_s32le", out])?
+    afile.write(out, afile.read_at(p, sr, 1)?, 32)?
     b := fs.read_bytes(out) else err
         return fail("{err}")
     got := dsp.read_wav(b) else err
@@ -317,9 +318,9 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     mix48 := path.join(work, "mix48.wav")
     voc48 := path.join(work, "voc48.wav")
     new48 := path.join(work, "new48.wav")
-    common.ff(["-i", src, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", mix48])?
-    common.ff(["-i", stems["vocals"], "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", voc48])?
-    common.ff(["-i", conv, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", new48])?
+    afile.write(mix48, afile.read_at(src, 48000, 2)?, 16)?
+    afile.write(voc48, afile.read_at(stems["vocals"], 48000, 2)?, 16)?
+    afile.write(new48, afile.read_at(conv, 48000, 2)?, 16)?
     m := read_stereo(mix48)?
     ov := read_stereo(voc48)?
     mut nv := read_stereo(new48)?
@@ -351,7 +352,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     fs.write_bytes(wav, mixing.wav16(res, 48000)) else err
         return fail("{err}")
     mp3 := path.join(c.out_dir, "{c.name}.mp3")
-    common.ff(["-i", wav, "-c:a", "libmp3lame", "-b:a", "320k", mp3])?
+    afile.write(mp3, afile.read(wav)?, 16, kbps: 320)?
     # same words at the same times; the new take needs its own vocal split
     if tj := read_py("{base}.words.json")
         mut tv := tj
