@@ -319,5 +319,96 @@ stems2 = {k: (v[:300] * 0.9) for k, v in fit.items()}
 case("fold", {"take": take.T.tolist(), "stems": [stems[k].T.tolist() for k in ("vocals", "drums", "bass", "other")]},
      {"other": fit["other"].T.tolist(), "residual": res, "residual2": tracks.residual_db(take, stems2)})
 
+# --- the sound toolkit steps (onsets, notes, held notes, band-passes) ---------------------------
+# The signals are made the same way in src/words/golden.ail (synth below), so they aren't stored.
+
+def lcg_noise(n, seed):
+    st, out = seed, np.empty(n)
+    for i in range(n):
+        st = (st * 1103515245 + 12345) % 2147483648
+        out[i] = st / 2147483648.0 * 2 - 1
+    return out
+
+
+def synth(kind):
+    """kind vocal: 3 s at 16 kHz, four sung words (tones with harmonics, a noisy consonant first).
+    drums: 2 s at 16 kHz, kicks, snares and hats. bass: 3 s at 8 kHz, three held notes."""
+    if kind == "bass":
+        sr, n = 8000, 24000
+        t = np.arange(n) / sr
+        f = np.where(t < 1, 55.0, np.where(t < 2, 73.42, 41.2))
+        ph = 2 * np.pi * np.cumsum(f) / sr
+        return 0.4 * np.sin(ph) + 0.15 * np.sin(2 * ph), sr
+    sr = 16000
+    n = 48000 if kind == "vocal" else 32000
+    x = np.zeros(n)
+    noise = lcg_noise(n, 7 if kind == "vocal" else 11)
+    if kind == "vocal":
+        for a, b, hz in VOCAL_WORDS:
+            i, j = int(a * sr), int(b * sr)
+            tt = np.arange(j - i) / sr
+            env = np.minimum(1, np.minimum(tt / 0.01, (b - a - tt) / 0.02))
+            x[i:j] += 0.3 * env * (np.sin(2 * np.pi * hz * tt) + 0.5 * np.sin(4 * np.pi * hz * tt)
+                                   + 0.25 * np.sin(6 * np.pi * hz * tt))
+            k = min(j, i + int(0.02 * sr))
+            x[i:k] += 0.2 * noise[i:k]
+        return x, sr
+    for at, what in DRUM_HITS:
+        i = int(at * sr)
+        tt = np.arange(min(n - i, 4000)) / sr
+        if what == "kick":
+            x[i:i + len(tt)] += 0.8 * np.exp(-tt / 0.05) * np.sin(2 * np.pi * (50 + 60 * np.exp(-tt / 0.02)) * tt)
+        elif what == "snare":
+            x[i:i + len(tt)] += np.exp(-tt / 0.08) * (0.5 * noise[i:i + len(tt)] + 0.3 * np.sin(2 * np.pi * 200 * tt))
+        else:
+            x[i:i + len(tt)] += 0.3 * np.exp(-tt / 0.02) * (np.sin(2 * np.pi * 6500 * tt) + np.sin(2 * np.pi * 7100 * tt)
+                                                           + np.sin(2 * np.pi * 7700 * tt))
+    return x, sr
+
+
+VOCAL_WORDS = [(0.3, 0.6, 220.0), (0.8, 1.3, 246.94), (1.5, 1.7, 330.0), (1.9, 2.4, 196.0)]
+DRUM_HITS = [(0.1, "kick"), (0.35, "snare"), (0.6, "kick"), (0.85, "hat"), (1.1, "kick"), (1.35, "snare"),
+             (1.6, "kick"), (1.85, "hat")]
+
+
+def as16(x):
+    """What a 16-bit WAV of x reads back as (align.load_mono): float32 of round(x * 32767) / 32768."""
+    return (np.round(np.clip(x, -1, 1) * 32767) / 32768).astype(np.float32)
+
+
+v, vsr = synth("vocal")
+v16 = as16(v)
+s, db, t0 = align.onset_strength(v16, vsr)
+case("onsets", {}, {"strength": [f(z) for z in s], "db": [f(z) for z in db], "t0": t0,
+                    "onsets": [f(z) for z in align.vocal_onsets(v16, vsr)]})
+words = [dict(line=0, index=k, word=f"w{k}", start=a + 0.01, end=b - 0.1, matched=True)
+         for k, (a, b, hz) in enumerate(VOCAL_WORDS)]
+words.append(dict(line=1, index=0, word="gone", start=2.6, end=2.8, matched=False, skipped=True))
+nw = json.loads(json.dumps(words))
+align.word_notes(v16, vsr, nw)
+case("word_notes", {"words": words}, {"notes": [w.get("note") for w in nw]})
+work = tempfile.mkdtemp(prefix="held-")
+import wave  # noqa: E402
+vp = os.path.join(work, "vocals.wav")
+with wave.open(vp, "wb") as w:
+    w.setnchannels(2)
+    w.setsampwidth(2)
+    w.setframerate(vsr)
+    w.writeframes(np.repeat(np.round(np.clip(v, -1, 1) * 32767).astype("<i2")[:, None], 2, 1).tobytes())
+hw = json.loads(json.dumps(words))
+hw[1]["locked"] = True
+tp = os.path.join(work, "t.words.json")
+json.dump({"words": hw, "duration": 3.0, "stems": {"vocals": vp}}, open(tp, "w"))
+changed = align.extend_held(tp)
+case("extend_held", {"words": hw}, {"changed": changed, "ends": [w["end"] for w in json.load(open(tp))["words"]]})
+x = lcg_noise(20000, 3)
+got = tracks._bands(x.astype(np.float32), 8000, [(30, 150), (None, 400), (1000, None)], block_s=1.0)
+case("bands", {}, {"out": [[f(z) for z in b[::7]] for b in got]})
+d, dsr = synth("drums")
+case("drums_full", {}, {"hits": tracks.drum_hits(np.repeat(d[:, None], 2, 1).astype(np.float32), dsr)})
+bx, bsr = synth("bass")
+case("bass_full", {}, {"notes": tracks.bass_notes(np.repeat(bx[:, None], 2, 1).astype(np.float32), bsr)})
+case("melody_full", {}, {"notes": tracks.melody_notes(np.repeat(v16[:, None], 2, 1), vsr)})
+
 json.dump({"rev": REV, "cases": cases}, open(OUT, "w"))
 print(f"{len(cases)} cases -> {os.path.relpath(OUT)}")
