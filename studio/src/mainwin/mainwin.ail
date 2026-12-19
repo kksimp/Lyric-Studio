@@ -118,6 +118,11 @@ pub struct Main
     captured bool = false
     ## Whether the pointer is over the pane (the shell is told when it leaves).
     in_pane bool = false
+    ## Where the pointer last was: the hosts send a scroll with no position.
+    mouse_x float = 0.0
+    mouse_y float = 0.0
+    ## The player's last problem, shown once.
+    player_problem str? = none
 
 ## The window around `sh`; the screens open as the shell's selection asks.
 pub fn new_main(sh shell.Shell) Main
@@ -443,7 +448,23 @@ fn Main.pointer(mut self, ev app.Event)
     self.feed(self.to_pane(ev))
     self.after_pane()
 
-@allow("expr.match.3") fn Main.handle(mut self, ev app.Event)
+## The event with the pointer's position on a scroll, which the hosts leave
+## out (the scroll goes to what is under the pointer, as on macOS).
+fn Main.pointed(mut self, ev app.Event) app.Event
+    match ev.kind
+        Down | Click | Up | Move =>
+            self.mouse_x = ev.x
+            self.mouse_y = ev.y
+            return ev
+        Scroll =>
+            mut e := ev
+            e.x = self.mouse_x
+            e.y = self.mouse_y
+            return e
+        _ => return ev
+
+@allow("expr.match.3") fn Main.handle(mut self, input app.Event)
+    ev := self.pointed(input)
     if self.ask != none
         match ev.kind
             Click =>
@@ -492,6 +513,9 @@ fn Main.pointer(mut self, ev app.Event)
                     self.keep_awake()
                     if self.sh.show_queue
                         self.open_queue_sheet()
+                    # the player only posts when a take stops or fails: the
+                    # clock, the playhead and the play button follow it here
+                    self.show_player()
                     if self.pane == Pane.Beat
                         mut t := ev
                         t.text = "{time.now_ms()}"
@@ -613,7 +637,7 @@ impl app.App for Main
         true
 
     fn size(self) app.WindowSize?
-        app.WindowSize(w: 1280, h: 820)
+        app.WindowSize(w: 1280, h: 960)
 
     fn measures(self) List[app.Measure]
         mut out := self.sh.measures()

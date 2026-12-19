@@ -306,3 +306,81 @@ fn meta_key(k str) app.Event
     e := engine.Engine.new(engine.Config(folder: root, python_only: true))
     j := e.quick_input(["chat"], "\{\"reply\": \"hi\"}\n") else unreachable("the call failed")
     assert_eq(j.text("reply", ""), "hi")
+
+@needs(fs) @test fn a_scroll_with_no_position_scrolls_what_is_under_the_pointer()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    assert_eq(m.pane, Pane.Beat)
+    mut r := app.event(app.EventKind.Resize)
+    r.id = "main"
+    r.dx = 1000.0
+    r.dy = 560.0
+    m.update(r)
+    _ := m.ops()
+    cx, cy, cw, ch := m.sh.content()
+    mut mv := app.event(app.EventKind.Move)
+    mv.x = cx + cw / 2.0
+    mv.y = cy + ch / 2.0
+    m.update(mv)
+    # the hosts send a scroll with only its id and deltas
+    mut s := app.event(app.EventKind.Scroll)
+    s.id = "main"
+    s.dy = 120.0
+    m.update(s)
+    _ := m.ops()
+    assert(m.bt.scroll > 0.0)
+
+@needs(fs) @test fn the_edit_steps_layout_switch_takes_a_click()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    assert_eq(m.pane, Pane.Edit)
+    # a take with its words found: the line page shows
+    m.ed.screen = edit.demo("lines")
+    _ := m.ops()
+    hs := m.ed.render().hits.filter(|h| h.id.starts_with("layout"))
+    assert(not hs.is_empty())
+    h := hs[hs.len() - 1]
+    ox, oy := m.origin()
+    before := m.ed.screen.model.layout
+    # as the Mac sends a click: down and click on the press, up on release
+    x := ox + h.x + h.w - 4.0
+    y := oy + h.y + h.h / 2.0
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Move, app.EventKind.Up]
+        mut e := app.event(k)
+        e.x = x
+        e.y = y
+        e.text = "left"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+    assert(m.ed.screen.model.layout != before)
+
+@needs(fs) @test fn the_edit_steps_clock_follows_the_player_on_each_tick()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    assert_eq(m.pane, Pane.Edit)
+    # the player's task loaded the take and is playing it
+    with m.player.state as mut s
+        s.duration = 42.0
+        s.current_time = 3.0
+        s.is_playing = true
+    m.update(app.external("tick", ""))
+    assert_eq(m.ed.screen.duration, 42.0)
+    assert(m.ed.screen.is_playing)
+
+@needs(fs) @test fn end_and_page_down_scroll_the_beat_step()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    mut r := app.event(app.EventKind.Resize)
+    r.id = "main"
+    r.dx = 1000.0
+    r.dy = 560.0
+    m.update(r)
+    _ := m.ops()
+    m.update(app.key("end"))
+    _ := m.ops()
+    assert(m.bt.scroll > 0.0)
+    m.update(app.key("home"))
+    assert_eq(m.bt.scroll, 0.0)
+    m.update(app.key("pagedown"))
+    assert(m.bt.scroll > 0.0)
