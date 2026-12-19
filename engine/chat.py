@@ -171,13 +171,77 @@ def parse(text):
     return {"reply": str(d.get("reply", ""))[:300], "actions": acts}
 
 
+# ---------------------------------------------------------------- lyric editing (step 1 chat)
+
+LYRIC_TOOLS = """You help write song lyrics. You see the lyric sheet with numbered lines (section tags like
+[Chorus] are not numbered). Suggest concrete edits as actions (JSON objects):
+
+1. {"type": "replace_line", "line": 12, "text": "the new line"}
+2. {"type": "insert_after", "line": 12, "lines": ["new line", "another new line"]}   (line 0 = at the top)
+3. {"type": "delete_line", "line": 12}
+4. {"type": "add_section", "before_line": 5, "section": "Chorus"}
+
+Keep the writer's voice, slang, rhyme scheme and syllable count (count syllables; a replacement should have
+about the same number unless asked otherwise). Keep explicit words: the writer chose them, never censor.
+For a request for ideas ("give me a rhyme for line 4", "3 options for the hook"), give up to 3 alternatives as
+separate replace_line actions on the same line. Only touch the lines the request is about. If it's unclear
+which line, ask a short question with no actions. Keep "reply" to one or two short sentences.
+Answer with only JSON: {"reply": "...", "actions": [...]}"""
+
+LYRIC_EXAMPLES = [
+    ("make line 2 rhyme with line 1",
+     {"reply": "Line 2 now ends on a rhyme for \"night\".",
+      "actions": [{"type": "replace_line", "line": 2, "text": "Pull up in the whip and we ride till it's light"}]}),
+    ("give me 3 options for line 5, more aggressive",
+     {"reply": "Three harder takes on line 5, same flow.",
+      "actions": [{"type": "replace_line", "line": 5, "text": "Run up on me wrong and you're gone in a flash"},
+                  {"type": "replace_line", "line": 5, "text": "Talk that talk again and I'm taking your stash"},
+                  {"type": "replace_line", "line": 5, "text": "Step in my lane and you crash in a flash"}]}),
+    ("add a 4 line pre-chorus before the chorus",
+     {"reply": "A 4-line pre-chorus to build into the chorus.",
+      "actions": [{"type": "add_section", "before_line": 9, "section": "Pre-Chorus"},
+                  {"type": "insert_after", "line": 8, "lines": ["Feel it coming up", "Turn it up, turn it up",
+                                                                 "Hands high, can't stop", "Here it comes, let it drop"]}]}),
+]
+
+
+def lyric_sheet(ctx):
+    out = [f"Title: {ctx.get('title', '')}", f"Style: {ctx.get('style', '')}", "Lyric sheet:"]
+    n = 0
+    for raw in (ctx.get("lyrics") or "").splitlines():
+        t = raw.strip()
+        if not t:
+            out.append("")
+        elif t.startswith("[") and t.endswith("]"):
+            out.append(t)
+        else:
+            n += 1
+            out.append(f"{n}: {t}")
+    return "\n".join(out)
+
+
+def build_lyric_messages(req):
+    msgs = [{"role": "system", "content": LYRIC_TOOLS}]
+    for q, a in LYRIC_EXAMPLES:
+        msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": json.dumps(a)}]
+    for h in (req.get("history") or [])[-4:]:
+        msgs += [{"role": "user", "content": h["user"]}, {"role": "assistant", "content": h["assistant"]}]
+    msgs.append({"role": "user", "content": lyric_sheet(req.get("context") or {}) + "\n\nREQUEST: " + req["message"]})
+    return msgs
+
+
 def main():
     req = json.loads(sys.stdin.read())
     from mlx_lm import load, generate
     from mlx_lm.sample_utils import make_sampler
     model, tok = load(LLM_DIR)
-    prompt = tok.apply_chat_template(build_messages(req), add_generation_prompt=True, tokenize=False, enable_thinking=False)
-    text = generate(model, tok, prompt, max_tokens=500, sampler=make_sampler(temp=0.0))
+    lyrics = req.get("mode") == "lyrics"
+    msgs = build_lyric_messages(req) if lyrics else build_messages(req)
+    prompt = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False, enable_thinking=False)
+    # lyric ideas get a little variety; mix edits stay deterministic
+    sampler = make_sampler(temp=0.7, top_p=0.9) if lyrics else make_sampler(temp=0.0)
+    # 800 for both modes: mix edits were cut off at 500
+    text = generate(model, tok, prompt, max_tokens=800, sampler=sampler)
     print(json.dumps(parse(text)))
 
 

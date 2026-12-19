@@ -15,7 +15,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import release  # noqa: E402
-from engine import _ff, _wav_read, find_ffmpeg  # noqa: E402
+from common import _ff, _wav_read, find_ffmpeg  # noqa: E402
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/System/Library/Fonts/Supplemental/Arial Black.ttf"

@@ -68,15 +68,29 @@ enum PresetStore {
     static var all: [FXPreset] { FXPreset.builtIns + mine() }
 
     static func save(_ p: FXPreset) {
+        var p = p
+        // a name that matches a built-in would be hidden behind it (find() prefers the built-in)
+        if FXPreset.builtIns.contains(where: { $0.name.lowercased() == p.name.lowercased() }) { p.name += " (mine)" }
+        keepCopyIfUnreadable()
         var list = mine().filter { $0.name.lowercased() != p.name.lowercased() }
         list.append(p)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let d = try? JSONEncoder().encode(list) { try? d.write(to: url) }
+        if let d = try? JSONEncoder().encode(list) { try? d.write(to: url, options: .atomic) }
     }
 
     static func delete(_ p: FXPreset) {
+        keepCopyIfUnreadable()
         let list = mine().filter { $0.id != p.id }
-        if let d = try? JSONEncoder().encode(list) { try? d.write(to: url) }
+        if let d = try? JSONEncoder().encode(list) { try? d.write(to: url, options: .atomic) }
+    }
+
+    /// If the presets file exists but can't be read, set it aside before it is overwritten with a short list.
+    private static func keepCopyIfUnreadable() {
+        let fm = FileManager.default
+        guard let d = try? Data(contentsOf: url), (try? JSONDecoder().decode([FXPreset].self, from: d)) == nil else { return }
+        let bak = url.deletingLastPathComponent().appendingPathComponent("FX Presets (unreadable).json")
+        try? fm.removeItem(at: bak)
+        try? fm.copyItem(at: url, to: bak)
     }
 
     /// Best match for a name the chat (or you) typed: exact, then contains, then shared words.
@@ -103,6 +117,7 @@ enum PresetStore {
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = suggestion
         a.accessoryView = field
+        a.window.initialFirstResponder = field
         a.addButton(withTitle: "Save")
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return nil }

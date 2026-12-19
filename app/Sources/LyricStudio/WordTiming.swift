@@ -52,7 +52,7 @@ struct WordTiming: Codable, Equatable {
     func save(for take: URL) {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted]
-        if let d = try? enc.encode(self) { try? d.write(to: Self.url(for: take)) }
+        if let d = try? enc.encode(self) { try? d.write(to: Self.url(for: take), options: .atomic) }
     }
 
     static func load(for take: URL) -> WordTiming? {
@@ -130,7 +130,8 @@ struct WordEdits: Equatable {
             prev = j
             j += 1
         }
-        if let last = s.last, last.end > duration { return false }
+        // only a word this edit moved can run off the end (a song whose last word already ends past `duration` stays editable)
+        if s[prev].end > duration && s[prev].end > original[prev].end + 1e-9 { return false }
         spans = s
         return true
     }

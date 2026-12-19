@@ -269,8 +269,11 @@ def _whisper_words(path, offset=0.0):
         res = ail_whisper.transcribe(path, words=True)
     else:
         import mlx_whisper
+        # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and
+        # logprob<=-1); hallucination_silence_threshold skips real silence instead (needs word_timestamps)
         res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
-                                     word_timestamps=True, condition_on_previous_text=False)
+                                     word_timestamps=True, condition_on_previous_text=False,
+                                     no_speech_threshold=None, hallucination_silence_threshold=2.0)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
@@ -303,8 +306,31 @@ def _sung_gaps(vocals, words, min_gap=4.0):
     return gaps, sr, x
 
 
-def transcribe(vocals):
+WHISPER_OPTS = dict(model=WHISPER, language="en", no_speech_threshold=None, hallucination_silence_threshold=2.0,
+                    condition_on_previous_text=False)
+
+
+def _cached_whisper(vocals):
+    """Whisper's first pass, cached next to the stem (a relearn with the same stems skips Whisper)."""
+    st = os.stat(vocals)
+    key = dict(size=st.st_size, mtime=st.st_mtime_ns, opts=WHISPER_OPTS)   # stale when the stem or options change
+    cache = os.path.join(os.path.dirname(vocals), "whisper.json")
+    try:
+        c = json.load(open(cache))
+        if c.get("key") == key:
+            return [tuple(w) for w in c["words"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     words = _whisper_words(vocals)
+    try:
+        json.dump(dict(key=key, words=words), open(cache, "w"))
+    except OSError:
+        pass
+    return words
+
+
+def transcribe(vocals):
+    words = _cached_whisper(vocals)
     # fill the gaps Whisper skipped: listen to each one on its own
     gaps, sr, x = _sung_gaps(vocals, words)
     if gaps:
