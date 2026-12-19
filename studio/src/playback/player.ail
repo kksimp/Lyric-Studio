@@ -45,13 +45,19 @@ pub struct State
 ## follow-scrolling). While paused or scrubbing it equals `current_time`.
 ## Seeking, resuming and placing edits keep using `current_time`.
 pub fn State.heard_time(self) float
-    if not is_playing or is_scrubbing
-        return current_time
-    heard_time_at(current_time, output_delay, manual_offset, rate, heard_floor)
+    if not self.is_playing or self.is_scrubbing
+        return self.current_time
+    heard_time_at(
+        self.current_time,
+        self.output_delay,
+        self.manual_offset,
+        self.rate,
+        self.heard_floor,
+    )
 
 ## The take that is audibly playing right now (none when paused or stopped).
 pub fn State.playing(self) str?
-    if is_playing then url else none
+    if self.is_playing then self.url else none
 
 pub enum Cmd
     Play(path str, from float)
@@ -73,76 +79,78 @@ pub fn Player.new(cache str) Player
     Player(cmds: Channel[Cmd](64), state: Mutex(State()), cache: cache)
 
 pub fn Player.now(self) State
-    state.get()
+    self.state.get()
 
 pub fn Player.play(self, path str, from float = 0.0)
-    with state as mut s
+    with self.state as mut s
         s.url = path
         s.current_time = from.max(0.0)
         s.is_playing = true
         s.problem = none
-    cmds.send(Play(path: path, from: from))
+    self.cmds.send(Play(path: path, from: from))
 
 pub fn Player.toggle(self, path str)
-    s := state.get()
+    s := self.state.get()
     if s.url == path
         if s.is_playing then pause() else resume()
     else
-        play(path)
+        self.play(path)
 
 pub fn Player.resume(self)
-    with state as mut s
+    with self.state as mut s
         s.is_playing = s.url != none
-    cmds.send(Resume)
+    self.cmds.send(Resume)
 
 pub fn Player.pause(self)
-    with state as mut s
+    with self.state as mut s
         s.is_playing = false
-    cmds.send(Pause)
+    self.cmds.send(Pause)
 
 pub fn Player.seek(self, t float)
-    with state as mut s
+    with self.state as mut s
         s.current_time = t.max(0.0).min(s.duration)
-    cmds.send(Seek(t: t))
+    self.cmds.send(Seek(t: t))
 
 pub fn Player.skip(self, seconds float)
-    seek(state.get().current_time + seconds)
+    seek(self.state.get().current_time + seconds)
 
 pub fn Player.stop(self)
-    cmds.send(Stop)
+    self.cmds.send(Stop)
 
 pub fn Player.set_rate(self, r float)
-    with state as mut s
+    with self.state as mut s
         s.rate = r
-    cmds.send(Rate(r: r))
+    self.cmds.send(Rate(r: r))
 
 ## The fine-tune from Settings, in milliseconds.
 pub fn Player.set_manual_offset_ms(self, ms float)
-    with state as mut s
+    with self.state as mut s
         s.manual_offset = ms / 1000.0
 
 ## Dragging the scrubber: the shown time follows the finger, the sound doesn't
 ## move until the drag ends.
 pub fn Player.scrub(self, t float)
-    with state as mut s
+    with self.state as mut s
         s.is_scrubbing = true
         s.current_time = t.max(0.0).min(s.duration)
 
 pub fn Player.end_scrub(self, t float)
-    with state as mut s
+    with self.state as mut s
         s.is_scrubbing = false
     seek(t)
 
 ## Ends the player task (on quit).
 pub fn Player.quit(self)
-    cmds.send(Quit)
-    cmds.close()
+    self.cmds.send(Quit)
+    self.cmds.close()
 
 ## Which device the player opens: the real one, or the silent one whose clock
-## runs in real time (tests, machines with no sound card).
+## runs in real time (tests, machines with no sound card), or a host program
+## of the caller's (tests that act out a headphone change).
 pub enum Output
     Device
     Silent
+    Host(cmd str)
 
 ## The player task: run it once, in the window's task group. It starts the
 ## audio host only when something is first played (launch stays quick), and
@@ -170,6 +178,7 @@ fn open(out Output) proc.Child ! device.DeviceError
     match out
         Device => device.open()
         Silent => device.open_null()
+        Host(cmd) => device.open_at(cmd)
 
 fn notify(inbox app.Inbox?)
     if i := inbox
@@ -194,6 +203,8 @@ struct Deck
     ## The device's last count and when it changed (for a smooth clock).
     last_played int = 0
     last_change_ns int = 0
+    ## The host's output-change count when last seen, -1 before the first status.
+    routes int = -1
 
 ## Plays until Quit (true) or until the host fails (false).
 fn run(mut dev proc.Child, p Player, inbox app.Inbox?, path0 str, from0 float) bool
@@ -252,6 +263,7 @@ fn load(mut dev proc.Child, mut d Deck, p Player, path str, from float) bool
             return false
         d.stream_rate = w.rate
         d.stream_channels = w.channels
+        d.routes = -1
     d.src = w
     d.path = path
     with p.state as mut s
@@ -342,6 +354,14 @@ fn set_rate(mut dev proc.Child, mut d Deck, p Player, r float)
 fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
     w := d.src else return
     mut st := device.stream_status(mut dev)?
+    if st.routes != d.routes
+        moved := d.routes >= 0
+        d.routes = st.routes
+        if moved
+            # Headphones in or out: the host dropped what was queued (std.audio.14),
+            # so write again from where the clock had got to.
+            position(mut dev, mut d, p, p.state.get().current_time)
+            st = device.stream_status(mut dev)?
     ahead := w.rate * AHEAD_MS / 1000
     while st.buffered < ahead and not d.source_done
         piece := next_piece(mut d, w) else err
@@ -350,7 +370,11 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
         if piece.0.is_empty()
             d.source_done = true
             break
-        st = device.stream_write(mut dev, audio.Clip(rate: w.rate, channels: w.channels, samples: piece.0))?
+        st = device.stream_write_f32(mut dev, audio.Clip(
+            rate: w.rate,
+            channels: w.channels,
+            samples: piece.0,
+        ))?
         d.written += piece.0.len() / w.channels
         d.marks.push((d.written, piece.1))
     now := time.mono_ns()
@@ -365,7 +389,9 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
             s.current_time = s.duration
         return
     # The device counts whole pieces; between counts the clock runs on in real time.
-    est := (d.last_played + ((now - d.last_change_ns).to_float() / 1000000000.0 * w.rate.to_float()).to_int()).min(st.played + st.buffered).min(d.written)
+    est := (d.last_played + ((now - d.last_change_ns).to_float() / 1000000000.0 * w.rate.to_float()).to_int())
+        .min(st.played + st.buffered)
+        .min(d.written)
     t := song_time(d, est)
     with p.state as mut s
         if not s.is_scrubbing
@@ -373,7 +399,7 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
     trim_marks(mut d, st.played)
 
 ## The next 20 ms (or one stretch hop) of sound and the song time it reaches.
-fn next_piece(mut d Deck, w Wav) (List[float], float) ! WavError
+fn next_piece(mut d Deck, w Wav)(List[float], float) ! WavError
     if st := d.stretch
         mut s := st
         r := s.next(w)?
