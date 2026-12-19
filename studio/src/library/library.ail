@@ -30,6 +30,9 @@ pub struct Prefs
     pub external List[str] = []
     ## The engine folder chosen in Settings (`engineFolder`); "" is the default.
     pub engine_folder str = ""
+    ## The Swift app's `externalSongs` already taken over, so a song forgotten
+    ## here does not come back from the Swift app's list.
+    pub swift_seen List[str] = []
 
 pub fn load_prefs(file str) Prefs
     mut p := Prefs(file: file)
@@ -43,6 +46,7 @@ pub fn load_prefs(file str) Prefs
             "lastSong" => p.last_song = value
             "externalSong" => p.external.push(value)
             "engineFolder" => p.engine_folder = value
+            "swiftExternalSeen" => p.swift_seen.push(value)
             _ => continue
     p
 
@@ -54,14 +58,46 @@ pub fn Prefs.save(self)
         out.push("engineFolder={self.engine_folder}")
     for e in self.external
         out.push("externalSong={e}")
+    for e in self.swift_seen
+        out.push("swiftExternalSeen={e}")
     fs.make_dir(path.dir(self.file)) else return
     body := out.join("\n")
     fs.write_text(self.file, "{body}\n") else return
 
-## The default library folder: ~/Music/Lyric Studio/Songs.
+## Takes over the Swift app's songs opened from elsewhere that this app has
+## not seen yet; true when anything changed (then save).
+pub fn Prefs.adopt_swift(mut self, swift List[str]) bool
+    mut changed := false
+    for p in swift
+        if self.swift_seen.contains(p)
+            continue
+        self.swift_seen.push(p)
+        if not self.external.contains(p)
+            self.external.push(p)
+        changed = true
+    changed
+
+## The Swift app's `externalSongs` now (its UserDefaults, macOS); empty where
+## there is none.
+pub fn swift_external() List[str]
+    if not fs.exists("/usr/bin/defaults")
+        return []
+    r := proc.run("/usr/bin/defaults", ["export", SWIFT_DOMAIN, "-"], none, 5000) else return []
+    if r.status != 0
+        return []
+    from_plist(r.out).external
+
+## Where everything lives: $LYRIC_STUDIO_HOME (a test sandbox, as the engine
+## and the Swift app read it), else ~/Music/Lyric Studio.
+pub fn data_home() str
+    if h := env.get("LYRIC_STUDIO_HOME")
+        if h != ""
+            return h
+    path.join(env.get("HOME") else ".", "Music/Lyric Studio")
+
+## The default library folder: <data home>/Songs.
 pub fn default_folder() str
-    home := env.get("HOME") else "."
-    path.join(home, "Music/Lyric Studio/Songs")
+    path.join(data_home(), "Songs")
 
 # ---- Songs -----------------------------------------------------------------
 
@@ -108,8 +144,17 @@ pub fn open_library(prefs Prefs) Library
         lib.selection = prefs.last_song
     lib
 
+## The library folder; with LYRIC_STUDIO_HOME set, always the one inside it,
+## so a sandboxed run never touches the real library.
 pub fn Library.folder(self) str
+    if sandboxed()
+        return default_folder()
     if self.prefs.library_folder != "" then self.prefs.library_folder else default_folder()
+
+## LYRIC_STUDIO_HOME is set.
+pub fn sandboxed() bool
+    h := env.get("LYRIC_STUDIO_HOME") else return false
+    h != ""
 
 ## Chooses another library folder and lists it.
 pub fn Library.set_folder(mut self, folder str)
@@ -461,3 +506,20 @@ fn test_library() Library
     p := Prefs(file: f, library_folder: "/x/Songs", last_song: "/x/Songs/a.lyric", external: ["/y/b.lyric", "/z/c=d.lyric"], engine_folder: "/e/engine")
     p.save()
     assert_eq(load_prefs(f), p)
+
+@test fn swift_external_songs_are_taken_over_once()
+    mut p := Prefs()
+    assert(p.adopt_swift(["/y/von test.lyric"]))
+    assert_eq(p.external, ["/y/von test.lyric"])
+    # forgotten here, it stays forgotten
+    p.external = []
+    assert(not p.adopt_swift(["/y/von test.lyric"]))
+    assert(p.external.is_empty())
+
+@test @needs(fs) fn lyric_studio_home_holds_the_whole_library()
+    root := test.temp_dir()
+    test.env({"LYRIC_STUDIO_HOME": root})
+    lib := Library(prefs: Prefs(library_folder: "/real/Music/Lyric Studio/Songs"))
+    assert_eq(lib.folder(), path.join(root, "Songs"))
+    assert_eq(lib.app_data(), root)
+    assert(lib.renders_folder("/x/a.lyric").starts_with(root))
