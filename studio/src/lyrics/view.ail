@@ -23,11 +23,11 @@ pub struct Frame
     pub editor wk.Rect
 
 ## The screen drawn into a `w` by `h` canvas, the editor's ops placed in its box.
-pub fn draw(s Screen, ui wk.Ui, editor textedit.Editor, w float, h float) Frame
+pub fn draw(s Screen, ui wk.Ui, editor textedit.Editor, field wk.Field, w float, h float) Frame
     mut c := wk.Canvas.new()
     c.fill(0.0, 0.0, w, h, ui.p.window)
     left_w := w - SIDE
-    box := draw_left(mut c, ui, s, editor, PAD, PAD, left_w - 2.0 * PAD, h - 2.0 * PAD)
+    box := draw_left(mut c, ui, s, editor, field, PAD, PAD, left_w - 2.0 * PAD, h - 2.0 * PAD)
     wk.divider(mut c, ui, left_w, 0.0, 1.0, h: h)
     draw_side(mut c, ui, s, left_w + PAD, PAD, SIDE - 2.0 * PAD, h - 2.0 * PAD)
     Frame(canvas: c, editor: box)
@@ -58,7 +58,7 @@ pub fn msg_of(s Screen, id str, index int) Msg?
         "chatdismiss" => ChatDismiss
         "chatundo" => ChatUndo
         "chatsend" => ChatSend
-        "chatfield" => ChatFocus(true)
+        "chatfield" | "chat-input" => ChatFocus(true)
         "next" => Msg.Next
         _ => none
 
@@ -122,6 +122,7 @@ fn draw_left(
     ui wk.Ui,
     s Screen,
     editor textedit.Editor,
+    field wk.Field,
     x float,
     y float,
     w float,
@@ -136,7 +137,7 @@ fn draw_left(
         "Paste or type your lyrics. One line per line. Blank lines are fine.",
     )
     top := y + title.h + 8.0
-    chat_h := chat_height(mut c, ui, s, w)
+    chat_h := chat_height(mut c, ui, s, field, w)
     stats_h := ui.line(theme.CAPTION)
     bottom := y + h - chat_h - 8.0 - stats_h - 8.0
     box := wk.Rect(x: x, y: top, w: w, h: bottom - top)
@@ -150,7 +151,7 @@ fn draw_left(
         ui.p.secondary,
         400,
     )
-    draw_chat(mut c, ui, s, x, y + h - chat_h, w)
+    draw_chat(mut c, ui, s, field, x, y + h - chat_h, w)
     # The editor's own area: 4 pt inside the rounded border.
     wk.Rect(x: box.x + 4.0, y: box.y + 4.0, w: box.w - 8.0, h: box.h - 8.0)
 
@@ -289,25 +290,25 @@ fn cards_h(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
         total += chat_card_h(mut c, ui, card, w) + 6.0
     total - 6.0
 
-fn field_text_w(w float) float
-    w - 20.0 - 22.0 - 8.0 - 30.0 - 30.0
+## The chat field's text area: after the sparkles (10 + 15 + 8), before the send
+## button or "Writing…" and the undo arrow, 10 in from the right.
+fn field_text_w(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
+    mut right := 10.0
+    if s.chat.thinking
+        right += ui.text_w(mut c, "Writing…", theme.CAPTION, 400) + 6.0 + wk.spinner_d(Small)
+    else
+        right += 22.0
+    if not s.chat.undo.is_empty()
+        right += 8.0 + 15.0
+    w - 33.0 - right - 8.0
 
-fn chat_height(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
+fn chat_height(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, w float) float
     mut h := 0.0
     if r := last_reply(s)
         h += para_h(ui, mut c, w, r, theme.CALLOUT, 400, 3) + 6.0
     if not s.chat.cards.is_empty()
         h += cards_h(mut c, ui, s, w).min(CARDS_MAX) + 6.0 + wk.bezel_h(Small) + 6.0
-    lines := para_h(
-        ui,
-        mut c,
-        field_text_w(w),
-        s.chat.input,
-        theme.BODY,
-        400,
-        3,
-    ).max(ui.line(theme.BODY))
-    h + 20.0 + lines
+    h + 20.0 + field.height(ui, field_text_w(mut c, ui, s, w))
 
 fn badge_color(ui wk.Ui, name str) int
     match name
@@ -316,7 +317,7 @@ fn badge_color(ui wk.Ui, name str) int
         "red" => ui.p.red
         _ => ui.p.purple
 
-fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float)
+fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 float, w float)
     p := ui.p
     mut y := y0
     if r := last_reply(s)
@@ -363,16 +364,9 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float)
             bx += wk.button(mut c, ui, Small, "chatall", bx, y, "Use all", wk.Look.Bordered).w + 8.0
         _ := wk.button(mut c, ui, Small, "chatdismiss", bx, y, "Dismiss", wk.Look.Bordered)
         y += wk.bezel_h(Small) + 6.0
-    # The field: sparkles, the text, undo and send, in a rounded box.
-    lines_h := para_h(
-        ui,
-        mut c,
-        field_text_w(w),
-        s.chat.input,
-        theme.BODY,
-        400,
-        3,
-    ).max(ui.line(theme.BODY))
+    # The field: sparkles, the text (the kit's field, up to 3 lines), undo and send.
+    fw := field_text_w(mut c, ui, s, w)
+    lines_h := field.height(ui, fw)
     fh := 20.0 + lines_h
     focused := not s.editing
     bg := textedit.colors_for(p).background
@@ -424,24 +418,7 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float)
             p.secondary,
         )
         c.hit("chatundo", right - 4.0, y, 23.0, fh)
-    fw := right - 8.0 - tx
-    if s.chat.input == ""
-        hint := truncate(
-            ui,
-            mut c,
-            "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”",
-            fw,
-            theme.BODY,
-            400,
-        )
-        ui.text(mut c, tx, y + 10.0, hint, theme.BODY, p.tertiary, 400)
-    else
-        _ := para(mut c, ui, tx, y + 10.0, fw, s.chat.input, theme.BODY, p.text, 400, 3)
-    if focused
-        ls := wrap(ui, mut c, s.chat.input, fw, theme.BODY, 400)
-        last := ls.last() else ""
-        ly := y + 10.0 + (ls.len().min(3) - 1).max(0).to_float() * lh
-        c.fill(tx + ui.text_w(mut c, last, theme.BODY, 400), ly, 1.0, lh, p.text)
+    field.draw(mut c, ui, wk.Rect(x: tx, y: y + 10.0, w: fw, h: lines_h))
 
 # ---- The right column --------------------------------------------------------------
 

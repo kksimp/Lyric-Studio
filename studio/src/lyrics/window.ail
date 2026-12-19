@@ -3,7 +3,7 @@
 # screenshots of the same states. The lyrics editor (src/textedit) draws inside
 # the screen's one canvas: its events are passed on with its own id and origin.
 # Until the shell hosts this step and runs the engine, effects wait in
-# `pending`. The chat field's typing adds at the end until lane 3's text field.
+# `pending`. The chat box is the kit's text field (`wk.Field`), up to 3 lines.
 
 use std.app
 use song
@@ -15,6 +15,8 @@ pub struct Window
     pub screen Screen
     pub ui wk.Ui
     pub editor textedit.Editor
+    ## The chat box's text; the screen keeps a copy in `chat.input`.
+    pub chat_field wk.Field
     pub w float = 1000.0
     pub h float = 680.0
     ## Effects for the shell (lane 12), oldest first.
@@ -25,12 +27,19 @@ pub struct Window
 ## The editor's canvas id: events forwarded to it carry this id.
 EDITOR_ID := "lyrics-editor"
 
+## The chat field's id: its hit on the canvas and its popup.
+CHAT_ID := "chat-input"
+PLACEHOLDER := "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”"
+
 pub fn window(s Screen) Window
     mut ui := wk.Ui.new(false)
     ui.accent = theme.ACCENT
     mut e := textedit.new_editor(EDITOR_ID, s.file.lyrics, ui.p)
     e.focused = s.editing
-    mut w := Window(screen: s, ui: ui, editor: e)
+    mut f := wk.new_field(CHAT_ID, s.chat.input, 3)
+    f.placeholder = PLACEHOLDER
+    f.focused = not s.editing
+    mut w := Window(screen: s, ui: ui, editor: e, chat_field: f)
     w.place_editor()
     w
 
@@ -39,7 +48,7 @@ pub fn Window.set_dark(mut self, dark bool)
     self.editor.set_palette(self.ui.p)
 
 pub fn Window.frame(self) Frame
-    draw(self.screen, self.ui, self.editor, self.w, self.h)
+    draw(self.screen, self.ui, self.editor, self.chat_field, self.w, self.h)
 
 ## Tells the editor its size (as a host `resize` on its own canvas would).
 fn Window.place_editor(mut self)
@@ -58,6 +67,10 @@ pub fn Window.send(mut self, m Msg)
         self.editor.set_text(self.screen.file.lyrics)
     if self.editor.focused != self.screen.editing
         self.editor.set_focused(self.screen.editing)
+    if self.chat_field.text() != self.screen.chat.input
+        self.chat_field.set_text(self.screen.chat.input)
+    if self.chat_field.focused == self.screen.editing
+        self.chat_field.set_focused(not self.screen.editing)
 
 ## `ev` for the editor's canvas: its id, and positions from the editor's corner.
 fn Window.to_editor(self, ev app.Event) app.Event
@@ -76,23 +89,14 @@ fn Window.inside_editor(self, ev app.Event) bool
     box := self.frame().editor
     ev.x >= box.x and ev.x < box.x + box.w and ev.y >= box.y and ev.y < box.y + box.h
 
-## The chat field's typing (lane 3 brings a real text field).
-fn Window.typed_chat(mut self, ev app.Event)
-    if ev.meta or ev.ctrl
-        return
-    text := self.screen.chat.input
-    name := ev.text.to_lower()
-    mut next := text
-    if name == "enter" or name == "return"
-        self.send(ChatSend)
-        return
-    elif name == "backspace"
-        if text != ""
-            next = text.slice(0, text.len() - 1)
-    elif ev.kind == Paste or ev.text.len() == 1
-        next = "{text}{ev.text}"
-    if next != text
-        self.send(ChatInput(next))
+## `ev` for the chat field, which answers with what changed.
+fn Window.field_event(mut self, ev app.Event, frame Frame)
+    r := frame.canvas.rect_of(CHAT_ID) else return
+    match self.chat_field.handle(ev, r, self.ui)
+        Changed => self.send(ChatInput(self.chat_field.text()))
+        Submit => self.send(ChatSend)
+        Focus(on) => self.send(ChatFocus(on))
+        Idle | Cancel | Next => return
 
 ## Kit actions back to the screen's messages.
 fn Window.acts(mut self, acts List[wk.Act])
@@ -123,6 +127,8 @@ fn Window.acts(mut self, acts List[wk.Act])
             self.place_editor()
         Appearance => self.set_dark(ev.text == "dark")
         Down | Click =>
+            if ev.kind == Down
+                self.field_event(ev, frame)
             if self.inside_editor(ev)
                 self.in_editor = ev.kind == Down
                 if not self.screen.editing
@@ -140,10 +146,13 @@ fn Window.acts(mut self, acts List[wk.Act])
                 if ev.kind == Up
                     self.in_editor = false
             else
+                self.field_event(ev, frame)
                 self.acts(self.ui.handle(ev, hits))
         Leave => _ := self.ui.handle(ev, hits)
         Scroll =>
-            if self.inside_editor(ev)
+            if frame.canvas.at(ev.x, ev.y) == CHAT_ID
+                self.field_event(ev, frame)
+            elif self.inside_editor(ev)
                 self.editor_event(ev)
             elif ev.x < self.w - SIDE
                 self.screen.scroll_cards = (self.screen.scroll_cards + ev.dy).max(0.0)
@@ -153,11 +162,13 @@ fn Window.acts(mut self, acts List[wk.Act])
             if self.screen.editing
                 self.editor_event(ev)
             elif ev.kind != KeyUp
-                self.typed_chat(ev)
+                self.field_event(ev, frame)
         Popup =>
             if ev.id == EDITOR_ID
                 if self.editor.handle(ev)
                     self.send(Edited(self.editor.text()))
+            elif ev.id == CHAT_ID
+                self.field_event(ev, frame)
             else
                 self.acts(self.ui.handle(ev, hits))
         Close => self.send(Disappear)
@@ -182,17 +193,23 @@ impl app.App for Window
     fn measures(self) List[app.Measure]
         mut out := self.ui.measures(self.frame().canvas)
         out.extend(self.editor.wants())
+        out.extend(self.chat_field.wants())
         out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
         self.editor.measured(runs, widths)
+        self.chat_field.measured(runs, widths)
 
     fn lines(mut self) List[str]
-        self.editor.take_lines()
+        mut out := self.editor.take_lines()
+        out.extend(self.chat_field.take_lines())
+        out
 
     fn popup(self) app.Popup?
         if p := self.editor.popup()
+            return p
+        if p := self.chat_field.popup()
             return p
         self.ui.popup
 
@@ -396,8 +413,10 @@ fn click(mut w Window, h wk.Hit)
     click(mut w, hits.find(|h| h.id == "chatfield") else unreachable("no field"))
     assert(not w.screen.editing)
     assert(not w.editor.focused)
-    w.update(app.key("y"))
-    assert_eq(w.screen.chat.input, "y")
+    for k in ["y", "z", "left", "x"]
+        w.update(app.key(k))
+    # The kit's field: the caret moves, so typing lands mid-text.
+    assert_eq(w.screen.chat.input, "yxz")
     assert_eq(w.screen.file.lyrics, "hi\n")
     w.update(app.key("enter"))
     assert(w.screen.chat.thinking)
