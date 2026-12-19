@@ -10,6 +10,8 @@
 #   polish  <song.lyric|-> [--bpm N] [--fix N --goal fit|rhyme | --rhymes WORD --line N] [--limit-gb G]
 #   chat    (JSON on stdin)
 #   check   (are binaries and models in place?)
+#   compose <layers.json> --out <file.wav>
+#   bake    <layers.json> --name NAME --out <dir> [--strength light|medium|strong] [--quality best|fast] [--style TEXT] [--limit-gb G]
 #   lyric2req <file.lyric> <out.json> [--synth MODEL] [--lm MODEL] [--seed N]
 use std.fs
 use std.io
@@ -24,6 +26,7 @@ use glue.polish
 use glue.suggest
 use glue.chat
 use glue.render
+use glue.compose
 
 pub struct Parsed
     pub pos List[str]
@@ -70,7 +73,7 @@ fn read_input(arg str) str ! fs.IoError
     fs.read_text(arg)?
 
 fn usage() int
-    io.eprint("usage: engine render|suggest|polish|chat|check|lyric2req ... (other commands go to engine.py)")
+    io.eprint("usage: engine render|suggest|polish|chat|compose|bake|check|lyric2req ... (other commands go to engine.py)")
     2
 
 ## `check`: are the music engine's programs and models in place?
@@ -146,6 +149,17 @@ pub fn main(args List[str]) int
         "chat" =>
             chat.chat_main(7.0) else err
                 common.fail("{err}", none, "crash")
+        "compose" =>
+            p := parse_args(rest, [])
+            if p.pos.is_empty() or opt(p, "out", "") == ""
+                return usage()
+            compose.compose_cmd(p.pos[0], opt(p, "out", ""))
+        "bake" =>
+            p := parse_args(rest, [])
+            if p.pos.is_empty() or opt(p, "out", "") == "" or opt(p, "name", "") == ""
+                return usage()
+            compose.bake_cmd(compose.BakeArgs(spec: p.pos[0], strength: opt(p, "strength", "medium"), quality: opt(p, "quality", "best"),
+                style: opt(p, "style", ""), name: opt(p, "name", ""), out: opt(p, "out", ""), limit_gb: opt_float(p, "limit-gb", 7.0)))
         "check" => check()
         "lyric2req" =>
             p := parse_args(rest, [])

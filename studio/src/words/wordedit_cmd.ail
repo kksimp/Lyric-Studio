@@ -106,11 +106,20 @@ pub fn wordedit_cmd(args List[str]) int
     if args.is_empty()
         io.eprint("usage: studio words wordedit T.words.json --edits E.json --out new.wav [--vocal-out V.wav]")
         return 2
-    run_wordedit(args) else err
-        emit([ev("event", Json.Str("error")), ev("message", Json.Str("The word edit hit a problem: {err}"))])
-        return 1
+    evt := wordedit_event(args)
+    emit(evt)
+    if evt[0].value == Json.Str("done") then 0 else 1
 
-fn run_wordedit(args List[str]) !int
+## Runs a word edit and returns the event wordedit_cmd prints: "done" with the new take's
+## file, timing and regions, or "error" with a message (compose reads it in process).
+pub fn wordedit_event(args List[str]) List[JsonMember]
+    run_wordedit(args) else err
+        [ev("event", Json.Str("error")), ev("message", Json.Str("The word edit hit a problem: {err}"))]
+
+fn fail_event(message str) List[JsonMember]
+    [ev("event", Json.Str("error")), ev("message", Json.Str(message))]
+
+fn run_wordedit(args List[str]) !List[JsonMember]
     t := load_timing(args[0])?
     edits_path := opt(args, "--edits") else return Fail(msg: "--edits is needed")
     out_wav := opt(args, "--out") else return Fail(msg: "--out is needed")
@@ -133,11 +142,9 @@ fn run_wordedit(args List[str]) !int
     new := new_times(words, edits)
     changed := changed_words(words, new)
     if changed.is_empty()
-        emit([ev("event", Json.Str("error")), ev("message", Json.Str("No word was changed."))])
-        return 1
+        return fail_event("No word was changed.")
     anchors := edit_anchors(words, edits, total) else
-        emit([ev("event", Json.Str("error")), ev("message", Json.Str("The edit pushes words past the end of the song."))])
-        return 1
+        return fail_event("The edit pushes words past the end of the song.")
     tmp := fs.make_temp_dir("wordedit-")?
     defer remove_tree(tmp)
     v2 := warp(vocals, sr, anchors, |seg, want| ffmpeg_stretch(seg, want, sr, tmp))
@@ -175,8 +182,7 @@ fn run_wordedit(args List[str]) !int
     t2.doc = Json.Obj(ms)
     timing_out := path.join(path.dir(out_wav), "{path.stem(out_wav)}.words.json")
     save_timing(t2, timing_out)?
-    emit([ev("event", Json.Str("done")), ev("wav", Json.Str(out_wav)), ev("timing", Json.Str(timing_out)),
+    [ev("event", Json.Str("done")), ev("wav", Json.Str(out_wav)), ev("timing", Json.Str(timing_out)),
         ev("start", Json.Num(r3(windows[0].start))), ev("end", Json.Num(r3(windows[windows.len() - 1].end))),
         ev("changed", Json.Num(changed.len().to_float())),
-        ev("regions", Json.Arr([Json.Arr([Json.Num(r3(w.start)), Json.Num(r3(w.end))]) for w in windows]))])
-    0
+        ev("regions", Json.Arr([Json.Arr([Json.Num(r3(w.start)), Json.Num(r3(w.end))]) for w in windows]))]
