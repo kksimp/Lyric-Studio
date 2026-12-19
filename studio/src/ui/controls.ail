@@ -64,7 +64,17 @@ fn pad_x(size ControlSize) float
 
 ## The rounded push-button bezel: a raised plate in the appearance's style.
 ## `lit` is the pressed (or a toggle button's on) state.
-pub fn bezel(mut c Canvas, ui Ui, x float, y float, w float, h float, r float, lit bool, enabled bool)
+pub fn bezel(
+    mut c Canvas,
+    ui Ui,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    lit bool,
+    enabled bool,
+)
     a := if enabled then 1.0 else 0.5
     if ui.p.dark
         c.round_a(x, y + 1.0, w, h, r, 0x000000, 0.28 * a)
@@ -82,16 +92,17 @@ fn ink(ui Ui, enabled bool) int
 
 # Buttons.
 
-fn filled_pad(size ControlSize) (float, float)
+fn filled_pad(size ControlSize)(float, float)
     match size
         Mini | Small => (8.0, 3.0)
         Large => (16.0, 8.0)
         _ => (12.0, 5.0)
 
-fn label_font(look Look, size ControlSize) (float, int)
+fn label_font(look Look, size ControlSize)(float, int)
     match look
         Filled =>
-            if size == Small or size == Mini then (12.0, 400) else (13.0, 500)
+            if size == ControlSize.Small
+                or size == ControlSize.Mini then (12.0, 400) else (13.0, 500)
         _ => (font_of(size), 400)
 
 ## The width of an icon and text side by side (SwiftUI Label: 5 points apart).
@@ -110,7 +121,14 @@ pub fn icon_box(fs float) float
     (fs * 1.15).round()
 
 ## A button's size with its label laid out (before any fixed width).
-pub fn button_size(ui Ui, mut c Canvas, size ControlSize, text str, look Look, icon str = "") (float, float)
+pub fn button_size(
+    ui Ui,
+    mut c Canvas,
+    size ControlSize,
+    text str,
+    look Look,
+    icon str = "",
+)(float, float)
     fs, weight := label_font(look, size)
     cw := content_w(ui, mut c, text, icon, fs, weight)
     match look
@@ -118,7 +136,7 @@ pub fn button_size(ui Ui, mut c Canvas, size ControlSize, text str, look Look, i
             px, py := filled_pad(size)
             (cw + 2.0 * px, ui.line(fs) + 2.0 * py)
         Bordered | Prominent =>
-            minw := if size == Large then 40.0 else 0.0
+            minw := if size == ControlSize.Large then 40.0 else 0.0
             ((cw + 2.0 * pad_x(size)).max(minw).ceil(), bezel_h(size))
         _ => (cw, ui.line(fs))
 
@@ -217,18 +235,30 @@ pub fn checkbox(
             c.outline_a(x, by, s, s, r, 0x000000, 0.25 * a, 0.5)
     mut w := s
     if text != ""
-        gap := if size == Mini then 4.0 else 6.0
+        gap := if size == ControlSize.Mini then 4.0 else 6.0
         ui.text(mut c, x + s + gap, ui.text_top(y, rowh, fs), text, fs, ink(ui, enabled), 400)
         w += gap + ui.text_w(mut c, text, fs, 400)
     if enabled
-        c.hits.push(Hit(id: id, x: x, y: y, w: w, h: rowh, part: "toggle", v: if on then 1.0 else 0.0))
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: w,
+            h: rowh,
+            part: "toggle",
+            v: if on then 1.0 else 0.0,
+        ))
     Rect(x: x, y: y, w: w, h: rowh)
 
 ## The check mark in a box of side `s`.
 fn check(mut c Canvas, x float, y float, s float, color int)
-    c.line([x + s * 0.24, y + s * 0.52, x + s * 0.43, y + s * 0.72, x + s * 0.77, y + s * 0.3], color, (s * 0.13).max(1.3))
+    c.line(
+        [x + s * 0.24, y + s * 0.52, x + s * 0.43, y + s * 0.72, x + s * 0.77, y + s * 0.3],
+        color,
+        (s * 0.13).max(1.3),
+    )
 
-pub fn switch_size(size ControlSize) (float, float)
+pub fn switch_size(size ControlSize)(float, float)
     match size
         Mini => (26.0, 15.0)
         Small => (32.0, 18.0)
@@ -275,7 +305,15 @@ pub fn switch(
     if ui.is_pressed(id, "toggle", if on then 1.0 else 0.0)
         c.round_a(kx, ty + 1.0, k, k, k / 2.0, 0x000000, 0.1)
     if enabled
-        c.hits.push(Hit(id: id, x: x, y: y, w: total, h: rowh, part: "toggle", v: if on then 1.0 else 0.0))
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: total,
+            h: rowh,
+            part: "toggle",
+            v: if on then 1.0 else 0.0,
+        ))
     Rect(x: x, y: y, w: total, h: rowh)
 
 ## A toggle drawn as a push button that stays in (`.toggleStyle(.button)`).
@@ -333,7 +371,7 @@ pub fn slider(
 ) Rect
     k := knob_d(size)
     h := k + 2.0
-    th := if size == Mini then 3.0 else 4.0
+    th := if size == ControlSize.Mini then 3.0 else 4.0
     ty := y + (h - th) / 2.0
     span := hi - lo
     f := if span == 0.0 then 0.0 else ((value - lo) / span).max(0.0).min(1.0)
@@ -349,14 +387,36 @@ pub fn slider(
     if not ui.p.dark
         c.round_a(kx - 0.5, ky - 0.5, k + 1.0, k + 1.0, (k + 1.0) / 2.0, 0x000000, 0.08 * a)
     knob := if ui.p.dark then 0xcdcdcd else 0xffffff
-    c.round(kx, ky, k, k, k / 2.0, if ui.drag != none and ui.pressed.starts_with("{id}/slider/") then theme.blend(knob, 0x808080, 0.85) else knob)
+    c.round(
+        kx,
+        ky,
+        k,
+        k,
+        k / 2.0,
+        if ui.drag != none and ui.pressed.starts_with("{id}/slider/") then theme.blend(
+            knob,
+            0x808080,
+            0.85,
+        ) else knob,
+    )
     if enabled
-        c.hits.push(Hit(id: id, x: x, y: y, w: w, h: h, part: "slider", v: k, lo: lo, hi: hi, step: step))
+        c.hits.push(Hit(
+            id: id,
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            part: "slider",
+            v: k,
+            lo: lo,
+            hi: hi,
+            step: step,
+        ))
     Rect(x: x, y: y, w: w, h: h)
 
 # Steppers.
 
-pub fn stepper_size(size ControlSize) (float, float)
+pub fn stepper_size(size ControlSize)(float, float)
     match size
         Mini => (9.0, 14.0)
         Small => (11.0, 17.0)
@@ -398,9 +458,17 @@ pub fn stepper(
     down_c := if enabled and can_down then ui.p.text else ui.p.tertiary
     cw := sw * 0.42
     cx := lx + sw / 2.0
-    lw := if size == Regular or size == Large then 1.3 else 1.1
-    c.line([cx - cw / 2.0, sy + half * 0.62, cx, sy + half * 0.38, cx + cw / 2.0, sy + half * 0.62], up_c, lw)
-    c.line([cx - cw / 2.0, sy + half * 1.38, cx, sy + half * 1.62, cx + cw / 2.0, sy + half * 1.38], down_c, lw)
+    lw := if size == ControlSize.Regular or size == ControlSize.Large then 1.3 else 1.1
+    c.line(
+        [cx - cw / 2.0, sy + half * 0.62, cx, sy + half * 0.38, cx + cw / 2.0, sy + half * 0.62],
+        up_c,
+        lw,
+    )
+    c.line(
+        [cx - cw / 2.0, sy + half * 1.38, cx, sy + half * 1.62, cx + cw / 2.0, sy + half * 1.38],
+        down_c,
+        lw,
+    )
     if enabled and can_up
         c.hits.push(Hit(id: id, x: lx, y: sy, w: sw, h: half, part: "inc"))
     if enabled and can_down
@@ -444,13 +512,44 @@ pub fn segmented(
         sx := x + seg * i.to_float()
         if i == selected
             c.round_a(sx + 1.0, y + 1.5, seg - 2.0, h - 2.0, r - 1.0, 0x000000, 0.18 * a)
-            c.round(sx + 1.0, y + 1.0, seg - 2.0, h - 2.0, r - 1.0, if ui.p.dark then 0x656565 else 0xffffff)
+            c.round(
+                sx + 1.0,
+                y + 1.0,
+                seg - 2.0,
+                h - 2.0,
+                r - 1.0,
+                if ui.p.dark then 0x656565 else 0xffffff,
+            )
         elif ui.is_pressed(id, "seg", i.to_float())
-            c.round_a(sx + 1.0, y + 1.0, seg - 2.0, h - 2.0, r - 1.0, if ui.p.dark then 0xffffff else 0x000000, 0.08)
+            c.round_a(
+                sx + 1.0,
+                y + 1.0,
+                seg - 2.0,
+                h - 2.0,
+                r - 1.0,
+                if ui.p.dark then 0xffffff else 0x000000,
+                0.08,
+            )
         if i > 0 and i != selected and i - 1 != selected
-            c.round_a(sx - 0.5, y + h * 0.25, 1.0, h * 0.5, 0.0, if ui.p.dark then 0xffffff else 0x000000, 0.15)
+            c.round_a(
+                sx - 0.5,
+                y + h * 0.25,
+                1.0,
+                h * 0.5,
+                0.0,
+                if ui.p.dark then 0xffffff else 0x000000,
+                0.15,
+            )
         tw := ui.text_w(mut c, items[i], fs, 400)
-        ui.text(mut c, sx + (seg - tw) / 2.0, ui.text_top(y, h, fs), items[i], fs, ink(ui, enabled), 400)
+        ui.text(
+            mut c,
+            sx + (seg - tw) / 2.0,
+            ui.text_top(y, h, fs),
+            items[i],
+            fs,
+            ink(ui, enabled),
+            400,
+        )
         if enabled
             c.hits.push(Hit(id: id, x: sx, y: y, w: seg, h: h, part: "seg", v: i.to_float()))
     Rect(x: x, y: y, w: total, h: h)
@@ -493,7 +592,21 @@ pub fn popup(
         ui.text(mut c, x, ui.text_top(y, h, fs), label, fs, ink(ui, enabled), 400)
         px = x + ui.text_w(mut c, label, fs, 400) + 6.0
     bw := if w > 0.0 then w - (px - x) else popup_w(ui, mut c, size, items)
-    bezel(mut c, ui, px, y, bw, h, bezel_r(size), ui.is_pressed(id, "popup", 0.0) or ui.popup != none and (ui.popup else app_popup_none()).id == id, enabled)
+    bezel(
+        mut c,
+        ui,
+        px,
+        y,
+        bw,
+        h,
+        bezel_r(size),
+        ui.is_pressed(
+            id,
+            "popup",
+            0.0,
+        ) or ui.popup != none and (ui.popup else app_popup_none()).id == id,
+        enabled,
+    )
     shown := if selected >= 0 and selected < items.len() then items[selected] else ""
     fg := ink(ui, enabled)
     c.clip(px, y, bw - chevrons_w(size) - 8.0, h)
@@ -502,7 +615,7 @@ pub fn popup(
     cw := chevrons_w(size)
     cx := px + bw - 6.0 - cw
     cy := y + h / 2.0
-    lw := if size == Regular or size == Large then 1.4 else 1.2
+    lw := if size == ControlSize.Regular or size == ControlSize.Large then 1.4 else 1.2
     c.line([cx, cy - 1.5, cx + cw / 2.0, cy - 1.5 - cw * 0.45, cx + cw, cy - 1.5], fg, lw)
     c.line([cx, cy + 1.5, cx + cw / 2.0, cy + 1.5 + cw * 0.45, cx + cw, cy + 1.5], fg, lw)
     if enabled
@@ -515,8 +628,16 @@ fn app_popup_none() app.Popup
 # Progress.
 
 ## A linear progress bar (`ProgressView(value:)`), `value` 0 to 1.
-pub fn progress_bar(mut c Canvas, ui Ui, size ControlSize, x float, y float, w float, value float) Rect
-    h := if size == Regular or size == Large then 6.0 else 4.0
+pub fn progress_bar(
+    mut c Canvas,
+    ui Ui,
+    size ControlSize,
+    x float,
+    y float,
+    w float,
+    value float,
+) Rect
+    h := if size == ControlSize.Regular or size == ControlSize.Large then 6.0 else 4.0
     if ui.p.dark
         c.round_a(x, y, w, h, h / 2.0, 0xffffff, 0.12)
     else
@@ -551,12 +672,20 @@ pub fn spinner(mut c Canvas, ui Ui, size ControlSize, x float, y float, phase in
         dy := ang.sin()
         nx := -dy * half
         ny := dx * half
-        c.poly_a([
-            cx + dx * r1 + nx, cy + dy * r1 + ny,
-            cx + dx * r2 + nx, cy + dy * r2 + ny,
-            cx + dx * r2 - nx, cy + dy * r2 - ny,
-            cx + dx * r1 - nx, cy + dy * r1 - ny,
-        ], color, alpha)
+        c.poly_a(
+            [
+                cx + dx * r1 + nx,
+                cy + dy * r1 + ny,
+                cx + dx * r2 + nx,
+                cy + dy * r2 + ny,
+                cx + dx * r2 - nx,
+                cy + dy * r2 - ny,
+                cx + dx * r1 - nx,
+                cy + dy * r1 - ny,
+            ],
+            color,
+            alpha,
+        )
     Rect(x: x, y: y, w: d, h: d)
 
 # Dividers.

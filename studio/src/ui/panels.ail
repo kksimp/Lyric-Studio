@@ -43,7 +43,7 @@ pub fn section_title(mut c Canvas, ui Ui, x float, y float, title str, subtitle 
     Rect(x: x, y: y, w: w, h: h)
 
 ## A badge's size.
-pub fn badge_size(ui Ui, mut c Canvas, text str, icon str) (float, float)
+pub fn badge_size(ui Ui, mut c Canvas, text str, icon str)(float, float)
     fs := theme.CAPTION2
     mut w := ui.text_w(mut c, text, fs, 600) + 14.0
     if icon != ""
@@ -87,12 +87,30 @@ pub fn diagonal_gradient(mut c Canvas, x float, y float, w float, h float, r flo
 
 ## A soft drop shadow under a rounded rectangle: `radius` of blur, `dy` down,
 ## black at `alpha` (SwiftUI's `.shadow`), as layered rounded rectangles.
-pub fn shadow(mut c Canvas, x float, y float, w float, h float, r float, radius float, dy float, alpha float)
-    steps := 5
+pub fn shadow(
+    mut c Canvas,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    radius float,
+    dy float,
+    alpha float,
+)
+    steps := 8
     for i in 0..steps
         f := (steps - i).to_float() / steps.to_float()
-        grow := radius * f * 0.6
-        c.round_a(x - grow, y + dy - grow, w + 2.0 * grow, h + 2.0 * grow, r + grow, 0x000000, alpha / steps.to_float() * 1.4)
+        grow := radius * f
+        c.round_a(
+            x - grow,
+            y + dy - grow,
+            w + 2.0 * grow,
+            h + 2.0 * grow,
+            r + grow,
+            0x000000,
+            alpha * 0.32 / steps.to_float() * (2.0 - f),
+        )
 
 ## A cover thumbnail: an image file when `image` is a path, else the song's
 ## gradient with a music note (CoverThumb). Corners are 22% of the side.
@@ -112,11 +130,25 @@ pub fn cover_thumb(mut c Canvas, x float, y float, size float, title str, image 
 ## A warm empty state centred in `r`: the gradient tile, a headline, one line
 ## of hint and an optional filled button (id `button_id`). Returns the
 ## button's frame, or none.
-pub fn empty_hero(mut c Canvas, ui Ui, r Rect, title str, hint str, button_title str = "", button_id str = "") Rect?
+pub fn empty_hero(
+    mut c Canvas,
+    ui Ui,
+    r Rect,
+    title str,
+    hint str,
+    button_title str = "",
+    button_id str = "",
+) Rect?
     tile := 88.0
     th := ui.line(theme.TITLE2)
     hh := ui.line(theme.CALLOUT)
-    bw, bh := if button_title != "" then button_size(ui, mut c, Large, button_title, Look.Filled(color: ui.accent)) else (0.0, 0.0)
+    bw, bh := if button_title != "" then button_size(
+        ui,
+        mut c,
+        Large,
+        button_title,
+        Look.Filled(color: ui.accent),
+    ) else (0.0, 0.0)
     mut total := tile + 14.0 + th + 14.0 + hh
     if button_title != ""
         total += 14.0 + bh
@@ -133,7 +165,16 @@ pub fn empty_hero(mut c Canvas, ui Ui, r Rect, title str, hint str, button_title
     y += hh
     if button_title != ""
         y += 14.0
-        return button(mut c, ui, Large, button_id, cx - bw / 2.0, y, button_title, Look.Filled(color: ui.accent))
+        return button(
+            mut c,
+            ui,
+            Large,
+            button_id,
+            cx - bw / 2.0,
+            y,
+            button_title,
+            Look.Filled(color: ui.accent),
+        )
     none
 
 ## A GroupBox: its title above a rounded box filled a shade off the
@@ -171,6 +212,14 @@ pub fn clock_string(seconds float) str
 @test fn the_hero_button_is_clickable()
     ui := Ui.new(false)
     mut c := Canvas.new()
-    b := empty_hero(mut c, ui, Rect(x: 0.0, y: 0.0, w: 600.0, h: 400.0), "No songs yet", "Write your first lyric.", button_title: "New Song", button_id: "new")
+    b := empty_hero(
+        mut c,
+        ui,
+        Rect(x: 0.0, y: 0.0, w: 600.0, h: 400.0),
+        "No songs yet",
+        "Write your first lyric.",
+        button_title: "New Song",
+        button_id: "new",
+    )
     assert(b != none)
     assert_eq(c.at(300.0, (b else Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)).y + 5.0), "new")

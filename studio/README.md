@@ -7,6 +7,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh test        every test
     ./run.sh build       build/studio
     ./run.sh FILE.lyric  a song's summary (for now)
+    ./run.sh --gallery   every widget in a window (--light for light mode)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -17,6 +18,13 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 |---|---|---|
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |
+| `src/ui/` | widget kit A: drawing base (`draw.ail`, shared with lane 3), `Ui` state and events (`style.ail`), buttons in six looks and four sizes, checkbox, switch, toggle button, slider, stepper, segmented and pop-up pickers, progress bar and spinner (`controls.ail`), card, section title, badge, cover thumb, empty hero, group box (`panels.ail`), the 53 icons the app uses (`icons.ail`) | `Theme.swift` and the AppKit controls SwiftUI draws |
+| `src/gallery/` | the widget gallery (`./run.sh --gallery`), for comparing with the Swift app | new |
+
+Import the kit as `use ui as wk` (any alias): a plain `use ui` gets AIL's `std.ui` at the
+pinned commit ([kksimp/ail#2758](https://github.com/kksimp/ail/issues/2758)). A screen keeps
+one `wk.Ui`, passes every event to `Ui.handle` with its frame's hits, acts on the `Act`s it
+returns, and answers `measures`, `measured` and `popup` from it (see `src/gallery/`).
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
