@@ -17,7 +17,9 @@
 #                  beside the music folder or in ~/Documents/Projects
 #   htdemucs       $AIL_LLM_DEMUCS, else demucs-mlx's own file
 #                  ($DEMUCS_MLX_CACHE_DIR or ~/.cache/demucs-mlx/htdemucs.safetensors),
-#                  else <engine>/models/demucs/htdemucs.safetensors
+#                  else <engine>/models/demucs/955717e8.safetensors (the Demucs
+#                  package's file from huggingface.co/adefossez/HTDemucs, read
+#                  as is), else that file in the Hugging Face cache
 #   CLAP           $AIL_LLM_CLAP, else the Hugging Face snapshot of
 #                  laion/larger_clap_general under <engine>/models/hf, holding
 #                  model.safetensors (made once from pytorch_model.bin)
@@ -64,9 +66,17 @@ pub fn demucs_weights() str?
         return p
     cache := (env.get("DEMUCS_MLX_CACHE_DIR") else "").trim()
     dir := if cache != "" then path.expand_home(cache) else path.expand_home("~/.cache/demucs-mlx")
-    for p in [path.join(dir, "htdemucs.safetensors"), path.join(common.engine_dir(), "models/demucs/htdemucs.safetensors")]
+    for p in [path.join(dir, "htdemucs.safetensors"), path.join(common.engine_dir(), "models/demucs/955717e8.safetensors"),
+            path.join(common.engine_dir(), "models/demucs/htdemucs.safetensors")]
         if exists(p)
             return p
+    # the Demucs package's own file on Hugging Face (adefossez/HTDemucs, half precision), in the HF cache
+    for root in [path.join(common.engine_dir(), "models/hf/hub"), path.expand_home("~/.cache/huggingface/hub")]
+        snaps := path.join(root, "models--adefossez--HTDemucs/snapshots")
+        for name in fs.list_dir(snaps) else []
+            p := path.join(path.join(snaps, name), "955717e8.safetensors")
+            if exists(p)
+                return p
     none
 
 ## The CLAP model folder (config.json, tokenizer.json, model.safetensors), or none.
@@ -134,7 +144,7 @@ pub fn remove_tree(p str)
 ## The four stems of a WAV file into `dir` (drums, bass, other, vocals .wav,
 ## 16-bit, 44.1 kHz), with the engine's settings: one shift, seed 0, overlap 0.25.
 pub fn demucs(wav_in str, dir str) ! ModelFailed
-    w := demucs_weights() else return ModelFailed(msg: "The track splitter's weights (htdemucs.safetensors) aren't here. Put them in ~/.cache/demucs-mlx or set AIL_LLM_DEMUCS to the file.")
+    w := demucs_weights() else return ModelFailed(msg: "The track splitter's weights aren't here. Download https://huggingface.co/adefossez/HTDemucs/resolve/main/955717e8.safetensors into the engine's models/demucs folder, or set AIL_LLM_DEMUCS to the file.")
     run("The track splitter", ["demucs", w, wav_in, "-o", dir])?
 
 ## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
