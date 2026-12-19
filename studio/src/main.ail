@@ -127,13 +127,20 @@ fn main() !
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")
 
+## The app's settings, with the Swift app's songs opened from elsewhere.
+fn prefs_with_swift(file str) library.Prefs
+    mut p := library.load_prefs(file)
+    if p.adopt_swift(library.swift_external())
+        p.save()
+    p
+
 fn window(demo str, step str, area str)
     home := env.get("HOME") else "."
     jobs := Channel[str](4)
     inbox := app.new_inbox()
     stop := Mutex(0)
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
-        library.open_library(library.load_prefs(shell.prefs_file(home))),
+        library.open_library(prefs_with_swift(shell.prefs_file(home))),
         env.get("LYRIC_STUDIO_ENGINE") else path.join(home, "Documents/Projects/music/engine"),
         home,
         jobs,
