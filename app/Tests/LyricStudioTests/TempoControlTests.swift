@@ -38,7 +38,15 @@ final class TempoControlTests: XCTestCase {
                       "double up the pressure on the measure when I'm feeling every letter that I'm putting into you"]
     private let ch = ["Hold on to me", "I can't let go", "Hold on to me", "nobody knows"]
     private var lyrics: String {
-        (["[Verse 1]"] + v1 + ["", "[Chorus]"] + ch + ["", "[Verse 2]"] + v2 + ["", "[Chorus]"] + ch).joined(separator: "\n")
+        var rows: [String] = ["[Verse 1]"]
+        rows.append(contentsOf: v1)
+        rows.append(contentsOf: ["", "[Chorus]"])
+        rows.append(contentsOf: ch)
+        rows.append(contentsOf: ["", "[Verse 2]"])
+        rows.append(contentsOf: v2)
+        rows.append(contentsOf: ["", "[Chorus]"])
+        rows.append(contentsOf: ch)
+        return rows.joined(separator: "\n")
     }
 
     func testDoubleTimePicksOnlyTheWordyVerse() {
@@ -49,7 +57,11 @@ final class TempoControlTests: XCTestCase {
 
     func testDoubleTimeStaysOffWhenItWouldNotFit() {
         XCTAssertEqual(DoubleTime.plan(lyrics: lyrics, bpm: 150).verses, [])
-        let plain = (["[Verse 1]"] + v1 + ["[Chorus]"] + ch).joined(separator: "\n")
+        var plainRows: [String] = ["[Verse 1]"]
+        plainRows.append(contentsOf: v1)
+        plainRows.append("[Chorus]")
+        plainRows.append(contentsOf: ch)
+        let plain = plainRows.joined(separator: "\n")
         XCTAssertEqual(DoubleTime.plan(lyrics: plain, bpm: 90).verses, [])
         XCTAssertEqual(DoubleTime.plan(lyrics: lyrics.replacingOccurrences(of: "[Verse 2]", with: "[Verse 2 - whispered]"),
                                        bpm: 100).verses, [])
