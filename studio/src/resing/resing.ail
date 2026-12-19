@@ -18,11 +18,11 @@ use std.proc
 use std.regex
 use std.time
 use std.io
+use afile
 use dsp
 use mixing
 use words
 use safety
-use listen
 use glue.py
 use glue.common
 
@@ -79,11 +79,11 @@ fn read_at_sr(p str, work str) dsp.Audio ! Fail
             if got.1 == SR
                 return got.0
         else err
-            io.eprint("reading {p} through ffmpeg: {err}")
+            io.eprint("reading {p} directly: {err}; converting it")
     else err
         return fail("{err}")
     out := path.join(work, "sr{time.mono_ns() % 1000000000}.wav")
-    common.ff(["-i", p, "-ar", "{SR}", "-ac", "2", "-c:a", "pcm_s16le", out])?
+    afile.write(out, afile.read_at(p, SR, 2)?, 16)?
     read_take(out)
 
 fn track(x dsp.Audio) words.Track
@@ -126,7 +126,7 @@ fn clean_caption(text str) str
     if text == ""
         return text
     file := env.get("LYRIC_STUDIO_NAMES") else path.join(common.engine_dir(), "data/artist_names.txt")
-    safety.clean_caption(text, safety.all_names(file, safety.catalog_dir(), listen.find_ffprobe()))
+    safety.clean_caption(text, safety.all_names(file, safety.catalog_dir(), true))
 
 ## ace-synth under the memory guard, again with lighter decode tiles when it
 ## runs out of memory (common.run_lighter).
@@ -233,7 +233,7 @@ fn run(args List[str]) int ! Fail
 
     progress(0.02, "Finding the line")
     src := path.join(work, "source.wav")
-    common.ff(["-i", take, "-ar", "{SR}", "-ac", "2", "-c:a", "pcm_s16le", src])?
+    afile.write(src, afile.read_at(take, SR, 2)?, 16)?
     mix := read_take(src)?
     total := mix.frames().to_float() / SR.to_float()
     span := words.line_region(timing.words, line, total) else err
@@ -344,7 +344,7 @@ fn run(args List[str]) int ! Fail
     out_wav := path.join(out_dir, "{name}.wav")
     write_take(out_wav, audio(out))?           # every sample outside the line is the very same number
     mp3 := path.join(out_dir, "{name}.mp3")
-    common.ff(["-i", out_wav, "-b:a", "192k", mp3])?
+    afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
     if plan_p != "" and fs.exists(plan_p)
         data := fs.read_bytes(plan_p) else err
             return fail("{err}")
