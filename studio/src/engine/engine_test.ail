@@ -236,3 +236,22 @@ fn cancel_soon(e Engine, job Mutex[Job])
     j := job.get()
     assert_eq(j.error_text, "Cancelled.")
     assert_eq(j.finished_file, none)
+
+@test @needs(fs) fn files_for_writes_the_spec()
+    dir := test.temp_dir()
+    r := files_for(["compose", "-", "--out", "-"], "\{\"layers\": []}", dir)?
+    assert_eq(r.0, ["compose", path.join(dir, "spec.json"), "--out", path.join(dir, "mix.wav")])
+    assert_eq(r.1, path.join(dir, "mix.wav"))
+    assert_eq(fs.read_text(path.join(dir, "spec.json"))?, "\{\"layers\": []}")
+    plain := files_for(["bake", "/x/spec.json", "--strength", "medium"], none, dir)?
+    assert_eq(plain.0, ["bake", "/x/spec.json", "--strength", "medium"])
+    assert_eq(plain.1, "")
+
+@test @needs(fs) @needs(proc) fn chat_is_busy_during_a_render()
+    e := Engine.new(fake_engine()?)
+    e.gate.acquire()
+    _ := e.chat(Json.Obj([])) else err
+        assert_eq(err.kind, "busy")
+        e.gate.release()
+        return
+    assert(false)

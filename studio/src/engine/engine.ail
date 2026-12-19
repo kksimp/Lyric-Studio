@@ -153,8 +153,14 @@ pub fn Engine.stop_all(self)
 
 ## Runs a quick engine command (no big model) and returns its last JSON line.
 pub fn Engine.quick(self, args List[str]) Json ! EngineError
+    quick_input(args, none)
+
+## `quick` with `input` as the command's standard input.
+pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
     l := cfg.launch(args)
-    c := proc.start_with(l.cmd, l.args, l.opts) else err
+    mut opts := l.opts
+    opts.input = input
+    c := proc.start_with(l.cmd, l.args, opts) else err
         return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
     pid := c.pid
     remember(pid)
@@ -269,3 +275,40 @@ pub fn parse_suggestions(text str) Suggestions?
             last_line: s.str("last_line")?,
         ))
     Suggestions(source: source, items: items)
+
+## Asks the local chat model (`engine.py chat`, Qwen3.5 4B) with `payload`
+## ({"message", "context", "history", "mode"} as Chat.swift sends it) on its
+## standard input. It only proposes. Fails with kind "busy" while a render runs.
+pub fn Engine.chat(self, payload Json) Json ! EngineError
+    if not gate.try_acquire()
+        return EngineError(message: BUSY, kind: "busy")
+    defer gate.release()
+    r := quick_input(["chat"], payload.to_text()) else err
+        return EngineError(message: "The chat model stopped. {err.message}", kind: err.kind)
+    r
+
+## Engine commands that take a file (compose and bake read a spec.json path;
+## compose writes `--out PATH`) when the caller has text instead: a "-" spec is
+## written to `work`/spec.json, and `--out -` becomes `work`/mix.wav. Returns
+## the arguments to run and the output file ("" when none was asked for).
+pub fn files_for(args List[str], spec str?, work str) (List[str], str) ! fs.IoError
+    mut out := List[str]()
+    mut made := ""
+    mut i := 0
+    while i < args.len()
+        a := args[i]
+        if a == "-" and i == 1 and spec != none
+            fs.make_dir(work)?
+            p := path.join(work, "spec.json")
+            fs.write_text(p, spec else "")?
+            out.push(p)
+        elif a == "--out" and i + 1 < args.len() and args[i + 1] == "-"
+            fs.make_dir(work)?
+            made = path.join(work, "mix.wav")
+            out.push(a)
+            out.push(made)
+            i += 1
+        else
+            out.push(a)
+        i += 1
+    (out, made)
