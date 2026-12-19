@@ -1,0 +1,122 @@
+# The drawing base every widget and screen shares: a frame's canvas ops and
+# its clickable regions. Shaped like ail-llm's src/chat/draw.ail. New in the
+# port (the Swift app draws with SwiftUI), 2026-12-19.
+use std.app
+
+## A clickable region and the action id it fires. `part` names the piece of a
+## widget that was hit ("inc", "seg", "knob"); `v`, `lo`, `hi` and `step`
+## carry what the widget needs to answer the hit (a toggle's state, a
+## segment's index, a slider's range).
+pub struct Hit
+    pub id str
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+    pub part str = ""
+    pub v float = 0.0
+    pub lo float = 0.0
+    pub hi float = 0.0
+    pub step float = 0.0
+
+pub fn Hit.has(self, px float, py float) bool
+    px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h
+
+## Ops and hits of one frame, built in order (later is on top).
+pub struct Canvas
+    pub ops List[app.Op]
+    pub hits List[Hit]
+
+pub fn Canvas.new() Canvas
+    Canvas(ops: [], hits: [])
+
+pub fn Canvas.fill(mut self, x float, y float, w float, h float, color int)
+    self.ops.push(app.Op.Fill(x: x, y: y, w: w, h: h, color: color))
+
+## A filled rounded rectangle (r = h / 2 is a capsule).
+pub fn Canvas.round(mut self, x float, y float, w float, h float, r float, color int)
+    self.ops.push(app.Op.Round(x: x, y: y, w: w, h: h, r: r, color: color, alpha: 1.0, stroke: 0.0))
+
+## A rounded rectangle at opacity `alpha` (0..1) over what is drawn.
+pub fn Canvas.round_a(mut self, x float, y float, w float, h float, r float, color int, alpha float)
+    self.ops.push(app.Op.Round(x: x, y: y, w: w, h: h, r: r, color: color, alpha: alpha, stroke: 0.0))
+
+## A one-point border inside the rectangle (SwiftUI's strokeBorder).
+pub fn Canvas.outline(mut self, x float, y float, w float, h float, r float, color int)
+    self.outline_a(x, y, w, h, r, color, 1.0, 1.0)
+
+## A border of `width` points inside the rectangle, at opacity `alpha`.
+pub fn Canvas.outline_a(mut self, x float, y float, w float, h float, r float, color int, alpha float, width float)
+    half := width / 2.0
+    self.ops.push(app.Op.Round(
+        x: x + half,
+        y: y + half,
+        w: w - width,
+        h: h - width,
+        r: (r - half).max(0.0),
+        color: color,
+        alpha: alpha,
+        stroke: width,
+    ))
+
+## Text with its top-left at (x, y), in a family list, size and CSS weight.
+pub fn Canvas.label(mut self, x float, y float, t str, font str, size float, fg int, weight int)
+    self.ops.push(app.Op.StrStyled(
+        x: x,
+        y: y,
+        text: t,
+        font: font,
+        size: size,
+        fg: fg,
+        italic: false,
+        underline: false,
+        spacing: 0.0,
+        weight: weight,
+        variations: "",
+    ))
+
+## An open polyline with round caps and joins.
+pub fn Canvas.line(mut self, pts List[float], color int, width float)
+    self.ops.push(app.Op.Line(points: pts, color: color, width: width))
+
+pub fn Canvas.poly(mut self, pts List[float], color int)
+    self.ops.push(app.Op.Poly(points: pts, color: color, alpha: 1.0))
+
+pub fn Canvas.poly_a(mut self, pts List[float], color int, alpha float)
+    self.ops.push(app.Op.Poly(points: pts, color: color, alpha: alpha))
+
+pub fn Canvas.clip(mut self, x float, y float, w float, h float)
+    self.ops.push(app.Op.Clip(x: x, y: y, w: w, h: h))
+
+## A clip with rounded corners: the same radius at all four.
+pub fn Canvas.clip_round(mut self, x float, y float, w float, h float, r float)
+    self.ops.push(app.Op.ClipRound(x: x, y: y, w: w, h: h, tl: r, tr: r, br: r, bl: r))
+
+pub fn Canvas.unclip(mut self)
+    self.ops.push(app.Op.Unclip)
+
+pub fn Canvas.hit(mut self, id str, x float, y float, w float, h float)
+    self.hits.push(Hit(id: id, x: x, y: y, w: w, h: h))
+
+## The topmost region at a point, if any.
+pub fn Canvas.hit_at(self, x float, y float) Hit?
+    mut i := self.hits.len() - 1
+    while i >= 0
+        if self.hits[i].has(x, y)
+            return self.hits[i]
+        i -= 1
+    none
+
+## The id of the topmost region at a point, or "".
+pub fn Canvas.at(self, x float, y float) str
+    if h := self.hit_at(x, y)
+        return h.id
+    ""
+
+@test fn the_top_hit_wins()
+    mut c := Canvas.new()
+    c.hit("under", 0.0, 0.0, 100.0, 100.0)
+    c.hit("over", 10.0, 10.0, 20.0, 20.0)
+    assert_eq(c.at(15.0, 15.0), "over")
+    assert_eq(c.at(50.0, 50.0), "under")
+    assert_eq(c.at(150.0, 50.0), "")

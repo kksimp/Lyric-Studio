@@ -1,0 +1,440 @@
+# STUB WIDGETS for the Beat step, drawn on lane 2's drawing base (`ui.Canvas`).
+# Lanes 2 to 4 (widget kit A and B, text editing) replace these with the
+# shared kit; each function here names the SwiftUI control it stands in for,
+# with the macOS sizes, so the swap keeps the layout. New in the port
+# (the Swift app draws with SwiftUI), 2026-12-19.
+#
+# Text widths are estimated (`tw`) until the kit measures with the host
+# (std.app.13); the estimate is SF Pro's average advance.
+use std.app
+use ui
+use theme
+
+## SwiftUI's line height for a text size (SF Pro: about 1.19 times the size).
+pub fn line_h(size float) float
+    (size * 1.19).round()
+
+## An estimate of the width of `t` in SF Pro at `size` (`bold` is wider).
+pub fn tw(t str, size float, bold bool) float
+    mut units := 0.0
+    for c in t.chars()
+        units += char_units(c)
+    (units * size * (if bold then 1.05 else 1.0)).round()
+
+fn char_units(c char) float
+    if c == ' '
+        return 0.28
+    if "il.,:'|".contains(c)
+        return 0.26
+    if "mwMW".contains(c)
+        return 0.86
+    if c.is_digit()
+        return 0.6
+    if c.to_upper() == c and c.is_alpha()
+        return 0.66
+    0.53
+
+## Text with its top-left at (x, y).
+pub fn text(mut cv ui.Canvas, x float, y float, t str, size float, fg int, weight int)
+    cv.label(x, y, t, theme.SANS, size, fg, weight)
+
+## Text cut with "…" to fit `w`.
+pub fn text_fit(mut cv ui.Canvas, x float, y float, t str, size float, fg int, weight int, w float)
+    text(mut cv, x, y, fit(t, size, w), size, fg, weight)
+
+pub fn fit(t str, size float, w float) str
+    if tw(t, size, false) <= w
+        return t
+    mut cs := t.chars()
+    while cs.len() > 1 and tw("{cs.join("")}…", size, false) > w
+        _ := cs.pop()
+    "{cs.join("")}…"
+
+## Words wrapped to `w`: the lines.
+pub fn wrap(t str, size float, w float) List[str]
+    mut out := List[str]()
+    mut cur := ""
+    for word in t.split(" ")
+        next := if cur == "" then word else "{cur} {word}"
+        if cur != "" and tw(next, size, false) > w
+            out.push(cur)
+            cur = word
+        else
+            cur = next
+    if cur != ""
+        out.push(cur)
+    out
+
+## Wrapped text; gives its height.
+pub fn para(mut cv ui.Canvas, x float, y float, t str, size float, fg int, w float) float
+    lines := wrap(t, size, w)
+    lh := line_h(size)
+    for i in 0..lines.len()
+        text(mut cv, x, y + i.to_float() * lh, lines[i], size, fg, 400)
+    lines.len().to_float() * lh
+
+## `.card()`: the panel behind content of height `h` (padding included).
+pub fn card_back(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    x float,
+    y float,
+    w float,
+    h float,
+    emphasized bool,
+)
+    r := theme.CARD_RADIUS
+    if emphasized
+        cv.round_a(x, y, w, h, r, theme.ACCENT, 0.12)
+        cv.outline_a(x, y, w, h, r, theme.ACCENT, 0.35, 1.0)
+    else
+        cv.round(x, y, w, h, r, p.card)
+        cv.outline(x, y, w, h, r, p.card_line)
+
+## Draws `inner` (built at its final place) on a card starting at (x, y).
+pub fn card(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    x float,
+    y float,
+    w float,
+    h float,
+    emphasized bool,
+    inner ui.Canvas,
+)
+    card_back(mut cv, p, x, y, w, h, emphasized)
+    cv.ops.extend(inner.ops)
+    cv.hits.extend(inner.hits)
+
+## `SectionTitle`: headline, then an optional callout line. Gives its height.
+pub fn section_title(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    x float,
+    y float,
+    title str,
+    subtitle str,
+    w float,
+) float
+    text(mut cv, x, y, title, theme.HEADLINE, p.text, 600)
+    mut h := line_h(theme.HEADLINE)
+    if subtitle != ""
+        h += 2.0 + para(mut cv, x, y + h + 2.0, subtitle, theme.CALLOUT, p.secondary, w)
+    h
+
+## `Badge`: a caption2 semibold capsule. Gives its width.
+pub fn badge(mut cv ui.Canvas, x float, y float, t str, color int) float
+    w := tw(t, theme.CAPTION2, true) + 14.0
+    h := line_h(theme.CAPTION2) + 6.0
+    cv.round_a(x, y, w, h, h / 2.0, color, 0.15)
+    text(mut cv, x + 7.0, y + 3.0, t, theme.CAPTION2, color, 600)
+    w
+
+pub enum Look
+    ## The macOS bordered push button.
+    Bordered
+    ## `.filled(color)`: Lyric Studio's own accent button.
+    Filled(color int)
+    ## `.link`: accent-colored text.
+    Link
+    ## `.borderless`: icon or text with no chrome.
+    Plain
+
+pub enum Size
+    Small
+    Regular
+    Large
+
+pub fn control_h(s Size) float
+    match s
+        Small => 19.0
+        Regular => 22.0
+        Large => 30.0
+
+fn label_size(s Size) float
+    match s
+        Small => theme.CALLOUT
+        Regular | Large => theme.BODY
+
+## A push button with a text caption; gives its width. `w` 0 sizes it to fit.
+pub fn button(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    id str,
+    x float,
+    y float,
+    caption str,
+    look Look,
+    size Size,
+    enabled bool,
+    w float,
+) float
+    fs := label_size(size)
+    pad := match size
+        Small => 8.0
+        Regular => 12.0
+        Large => 16.0
+    bold := match look
+        Filled(_) => size != Small
+        Bordered | Link | Plain => false
+    bw := if w > 0.0 then w else tw(caption, fs, bold) + pad * 2.0
+    h := control_h(size)
+    alpha := if enabled then 1.0 else 0.4
+    fg := match look
+        Bordered => p.text
+        Filled(_) => 0xffffff
+        Link => p.blue
+        Plain => p.text
+    if look == Bordered
+        cv.round_a(x, y, bw, h, 5.0, if p.dark then 0x5a5a5a else 0xffffff, alpha)
+        cv.outline_a(x, y, bw, h, 5.0, if p.dark then 0x6a6a6a else 0xc8c8c8, alpha, 0.5)
+    if c := filled_color(look)
+        cv.round_a(x, y, bw, h, if size == Large then 8.0 else 6.0, c, alpha)
+    tx := if look == Link or look == Plain then x else x + (bw - tw(caption, fs, bold)) / 2.0
+    cv.label(
+        tx,
+        y + (h - line_h(fs)) / 2.0,
+        caption,
+        theme.SANS,
+        fs,
+        if enabled then fg else theme.blend(fg, p.window, 0.4),
+        if bold then 600 else 400,
+    )
+    if enabled
+        cv.hit(id, x, y, bw, h)
+    bw
+
+fn filled_color(look Look) int?
+    match look
+        Filled(c) => c
+        Bordered | Link | Plain => none
+
+## A style chip (`StyleChip`): a capsule with + or ✓. Gives its width.
+pub fn chip(mut cv ui.Canvas, p theme.Palette, id str, x float, y float, t str, on bool) float
+    fs := theme.CAPTION
+    w := tw(t, fs, false) + 18.0 + 12.0
+    h := line_h(fs) + 8.0
+    if on
+        cv.round_a(x, y, w, h, h / 2.0, theme.ACCENT, 0.22)
+        cv.outline_a(x, y, w, h, h / 2.0, theme.ACCENT, 0.6, 1.0)
+    else
+        cv.round_a(x, y, w, h, h / 2.0, p.text, 0.06)
+    fg := if on then p.text else p.secondary
+    mark := if on then "✓" else "+"
+    text(mut cv, x + 9.0, y + 4.0, mark, 9.0, fg, 700)
+    text(mut cv, x + 21.0, y + 4.0, t, fs, fg, 400)
+    cv.hit(id, x, y, w, h)
+    w
+
+pub fn chip_h() float
+    line_h(theme.CAPTION) + 8.0
+
+## A text box (`TextField` roundedBorder, or `TextEditor` in a rounded panel):
+## its value or the placeholder, and a caret when it has the focus.
+pub fn field(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    id str,
+    x float,
+    y float,
+    w float,
+    h float,
+    value str,
+    hint str,
+    focused bool,
+    mono bool,
+)
+    bg := if p.dark then 0x1e1e1e else 0xffffff
+    cv.round(x, y, w, h, if h > 30.0 then 8.0 else 5.0, bg)
+    if focused
+        cv.outline_a(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 7.0, theme.ACCENT, 0.6, 3.0)
+    else
+        cv.outline_a(x, y, w, h, if h > 30.0 then 8.0 else 5.0, p.text, 0.12, 1.0)
+    fs := theme.BODY
+    multi := h > 30.0
+    tx := x + (if multi then 8.0 else 6.0)
+    ty := y + (if multi then 8.0 else (h - line_h(fs)) / 2.0)
+    font := if mono then theme.MONO else theme.SANS
+    if value == ""
+        if hint != ""
+            cv.label(tx, ty, hint, font, fs, p.tertiary, 400)
+    elif multi
+        _ := para(mut cv, tx, ty, value, fs, p.text, w - 16.0)
+    else
+        cv.label(tx, ty, fit(value, fs, w - 12.0), font, fs, p.text, 400)
+    if focused
+        cx := if multi then tx + tw(
+            wrap(value, fs, w - 16.0).last() else "",
+            fs,
+            false,
+        ) else tx + tw(value, fs, false)
+        lines := if multi then wrap(value, fs, w - 16.0).len().max(1) else 1
+        cy := ty + (lines - 1).to_float() * line_h(fs)
+        cv.fill(cx + 1.0, cy + 1.0, 1.0, line_h(fs) - 2.0, p.text)
+    cv.hit(id, x, y, w, h)
+
+## A `.switch` toggle (small) and its caption. Gives its width.
+pub fn switch(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    id str,
+    x float,
+    y float,
+    caption str,
+    on bool,
+) float
+    tw0 := tw(caption, theme.CALLOUT, false)
+    text(mut cv, x, y + 1.0, caption, theme.CALLOUT, p.text, 400)
+    sx := x + tw0 + 8.0
+    cv.round(
+        sx,
+        y,
+        26.0,
+        15.0,
+        7.5,
+        if on then theme.ACCENT else theme.blend(p.text, p.window, 0.18),
+    )
+    cv.round(sx + (if on then 12.0 else 1.0), y + 1.0, 13.0, 13.0, 6.5, 0xffffff)
+    cv.hit(id, x, y, tw0 + 34.0, 15.0)
+    tw0 + 34.0
+
+## A horizontal `Slider`: track, filled part and knob. The hit carries the
+## range so a click or drag sets the value.
+pub fn slider(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    id str,
+    x float,
+    y float,
+    w float,
+    value float,
+    lo float,
+    hi float,
+    alpha float,
+)
+    f := ((value - lo) / (hi - lo)).max(0.0).min(1.0)
+    cy := y + 9.0
+    cv.round_a(x, cy - 2.0, w, 4.0, 2.0, p.text, 0.15 * alpha)
+    cv.round_a(x, cy - 2.0, w * f, 4.0, 2.0, theme.ACCENT, alpha)
+    kx := x + (w - 18.0) * f
+    cv.round_a(kx, y, 18.0, 18.0, 9.0, 0xffffff, alpha)
+    cv.outline_a(kx, y, 18.0, 18.0, 9.0, p.text, 0.2 * alpha, 0.5)
+    cv.hits.push(ui.Hit(
+        id: id,
+        x: x,
+        y: y,
+        w: w,
+        h: 18.0,
+        part: "slider",
+        lo: lo,
+        hi: hi,
+        step: 1.0,
+    ))
+
+## The value a click at `px` on a slider hit means.
+pub fn slider_at(h ui.Hit, px float) float
+    f := ((px - h.x - 9.0) / (h.w - 18.0)).max(0.0).min(1.0)
+    h.lo + (h.hi - h.lo) * f
+
+## A `Stepper` (labels hidden): two arrows, `id` with part "inc" or "dec".
+pub fn stepper(mut cv ui.Canvas, p theme.Palette, id str, x float, y float) float
+    cv.round(x, y, 13.0, 22.0, 4.0, if p.dark then 0x5a5a5a else 0xffffff)
+    cv.outline_a(x, y, 13.0, 22.0, 4.0, p.text, 0.18, 0.5)
+    cv.poly([x + 3.5, y + 9.0, x + 6.5, y + 5.0, x + 9.5, y + 9.0], p.text)
+    cv.poly([x + 3.5, y + 13.0, x + 6.5, y + 17.0, x + 9.5, y + 13.0], p.text)
+    cv.hits.push(ui.Hit(id: id, x: x, y: y, w: 13.0, h: 11.0, part: "inc"))
+    cv.hits.push(ui.Hit(id: id, x: x, y: y + 11.0, w: 13.0, h: 11.0, part: "dec"))
+    13.0
+
+## A pop-up `Picker` (`.labelsHidden().fixedSize()`): the choice and the
+## up-down arrows. Gives its width.
+pub fn popup_button(mut cv ui.Canvas, p theme.Palette, id str, x float, y float, choice str) float
+    w := tw(choice, theme.BODY, false) + 34.0
+    cv.round(x, y, w, 22.0, 5.0, if p.dark then 0x5a5a5a else 0xffffff)
+    cv.outline_a(x, y, w, 22.0, 5.0, p.text, 0.18, 0.5)
+    text(mut cv, x + 9.0, y + 3.0, choice, theme.BODY, p.text, 400)
+    ax := x + w - 18.0
+    cv.round(ax, y + 3.0, 15.0, 16.0, 4.0, theme.ACCENT)
+    cv.poly([ax + 4.0, y + 9.5, ax + 7.5, y + 6.0, ax + 11.0, y + 9.5], 0xffffff)
+    cv.poly([ax + 4.0, y + 12.5, ax + 7.5, y + 16.0, ax + 11.0, y + 12.5], 0xffffff)
+    cv.hit(id, x, y, w, 22.0)
+    w
+
+## A linear `ProgressView` (accent tint).
+pub fn progress(mut cv ui.Canvas, p theme.Palette, x float, y float, w float, value float)
+    cv.round_a(x, y, w, 6.0, 3.0, p.text, 0.1)
+    cv.round(x, y, (w * value.max(0.0).min(1.0)).max(6.0), 6.0, 3.0, theme.ACCENT)
+
+## `WaveformView`: peaks as rounded bars, the played part in `played`.
+pub fn waveform(
+    mut cv ui.Canvas,
+    p theme.Palette,
+    x float,
+    y float,
+    w float,
+    h float,
+    peaks List[float],
+    progress_f float,
+)
+    rest := theme.blend(p.secondary, p.window, 0.45)
+    if peaks.is_empty()
+        cv.fill(x, y + h / 2.0, w, 1.0, rest)
+        return
+    step := w / peaks.len().to_float()
+    bw := (step * 0.7).max(1.0)
+    for i in 0..peaks.len()
+        bh := (peaks[i] * h).max(1.5)
+        played := i.to_float() / peaks.len().to_float() < progress_f
+        cv.round(
+            x + i.to_float() * step,
+            y + (h - bh) / 2.0,
+            bw,
+            bh,
+            bw / 2.0,
+            if played then theme.ACCENT else rest,
+        )
+
+# ---- Icons (SF Symbols stand-ins until the kit's icon set) -------------------
+
+## play.circle.fill / pause.circle.fill at diameter `d`.
+pub fn play_icon(mut cv ui.Canvas, x float, y float, d float, color int, playing bool)
+    cv.round(x, y, d, d, d / 2.0, color)
+    if playing
+        cv.fill(x + d * 0.34, y + d * 0.3, d * 0.11, d * 0.4, 0xffffff)
+        cv.fill(x + d * 0.55, y + d * 0.3, d * 0.11, d * 0.4, 0xffffff)
+    else
+        cv.poly(
+            [x + d * 0.38, y + d * 0.28, x + d * 0.38, y + d * 0.72, x + d * 0.74, y + d * 0.5],
+            0xffffff,
+        )
+
+## ellipsis.circle
+pub fn more_icon(mut cv ui.Canvas, x float, y float, color int)
+    cv.ops.push(app_round_stroke(x, y, 16.0, color))
+    for i in 0..3
+        cv.round(x + 4.0 + i.to_float() * 3.2, y + 7.0, 2.0, 2.0, 1.0, color)
+
+fn app_round_stroke(x float, y float, d float, color int) app.Op
+    app.Op.Round(x: x, y: y, w: d, h: d, r: d / 2.0, color: color, alpha: 1.0, stroke: 1.2)
+
+## hand.thumbsup / thumbsdown: a simple hand mark, filled when chosen.
+pub fn thumb_icon(mut cv ui.Canvas, x float, y float, color int, up bool, filled bool)
+    by := if up then y + 6.0 else y + 2.0
+    if filled
+        cv.round(x + 5.0, by, 10.0, 8.0, 2.0, color)
+    else
+        cv.outline_a(x + 5.0, by, 10.0, 8.0, 2.0, color, 1.0, 1.2)
+    cv.fill(x + 1.0, by + 1.0, 3.0, 7.0, color)
+    tip := if up then [x + 7.0, by, x + 9.0, y + 1.0, x + 11.0, by] else [
+        x + 7.0,
+        by + 8.0,
+        x + 9.0,
+        y + 15.0,
+        x + 11.0,
+        by + 8.0,
+    ]
+    cv.poly(tip, color)
+
+## An arrow for the footer buttons ("←" or "→").
+pub fn arrow(left bool) str
+    if left then "←" else "→"
