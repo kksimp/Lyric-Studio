@@ -8,12 +8,14 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh build       build/studio
     ./run.sh FILE.lyric  a song's summary (for now)
     ./run.sh --gallery   every widget in a window (--light for light mode)
+    ./run.sh --kit-b [--light] [sheet|alert]   lists, menus, sheets and alerts in a window
     ./run.sh demo editor a window with the lyric editor and style chips
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
     ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
                                  record, recording, voice, song)
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+    ./run.sh goldens     rewrite the glue modules' goldens from the Python engine (lane 15)
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -25,6 +27,7 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
 | `src/engine/` | engine.py calls: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit | `Engine.swift` |
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
+| `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`; commands not ported yet go to engine.py): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`; `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`) | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
 | `procx/` | its own package, the only `unsafe` code: SIGTERM and a process's memory footprint through C, until std.proc has them | (new) |
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |
@@ -32,6 +35,8 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/layers/` | a take's layers: sounds, vocal and song effects, word edits; `<take>.layers.json` and the engine spec | `Layers.swift` (data types) |
 | `src/edit/` | the Edit step: sections and sung position, karaoke focus, word stepping, timeline geometry (`layout.ail`); the take's state, undo and redo, word layers, Layers panel rows, mix, bake and re-sing notes (`state.ail`); the chat: song map for the model, actions to steps, do it, undo, explain (`chat.ail`, `resolve.ail`) | `EditView.swift` and its extensions, `EditPieces.swift`, `TimelinePieces.swift`, `EditShortcuts.swift`, `LayersPanel.swift`, `Chat.swift` |
 | `src/ui/` | widget kit A: drawing base (`draw.ail`, shared with lane 3), `Ui` state and events (`style.ail`), buttons in six looks and four sizes, checkbox, switch, toggle button, slider, stepper, segmented and pop-up pickers, progress bar and spinner (`controls.ail`), card, section title, badge, cover thumb, empty hero, group box (`panels.ail`), the 53 icons the app uses (`icons.ail`) | `Theme.swift` and the AppKit controls SwiftUI draws |
+| `src/ui/` (widget kit B) | `scroll.ail` scroll views, scrollTo, lazy stacks, overlay scroller; `list.ail` sidebar and inset lists, sections, selection, DisclosureGroup; `menu.ail` menus and context menus (native, std.app.18); `sheet.ail` sheets, alerts, confirmation dialogs; `drag.ail` drags and row reordering | SwiftUI's `ScrollView`, `List`, `Menu`, `.contextMenu`, `.sheet`, `.alert`, `.confirmationDialog`, `DragGesture` as used across the app |
+| `src/kitb/` | widget kit B's demo window (`./run.sh --kit-b`): song sidebar, long list with drag, speed and row menus, history sheet, trash alert | new |
 | `src/gallery/` | the widget gallery (`./run.sh --gallery`), for comparing with the Swift app | new |
 
 Import the kit as `use ui as wk` (any alias): a plain `use ui` gets AIL's `std.ui` at the
@@ -47,14 +52,14 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets | `VocalFXEditorView.swift` (logic) |
 | `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json` | `ExportView.swift` (logic) |
 | `src/beat/` | the Beat step: style chips, song settings, tempo control and the Double time switch, Draft and Final cards, takes, now-playing bar, the render queue (Queue.json in the Swift app's format) and its sheet; `studio --beat-demo empty\|takes\|job\|queue` opens a demo state. Drawn on stub widgets (`widgets.ail`) until lanes 2 to 4 land | `BeatView.swift`, `BeatPieces.swift`, `TempoControl.swift`, `RenderQueue.swift` |
-| `src/lyrics/` | step 1, the lyric builder: section suggestions with Accept and Undo, Flow & rhyme notes and syllables, the lyrics chat, the editor's numbered gutter; demo states (`studio demo lyrics NAME [dark]`) | `LyricBuilderView.swift`, `LyricPolish.swift`, `LyricChat.swift`, `LyricTextView.swift` |
+| `src/lyrics/` | step 1, the lyric builder: section suggestions with Accept and Undo, Flow & rhyme notes and syllables, the lyrics chat; drawn on the widget kit with the lyrics editor (`src/textedit/`) inside its canvas; the engine calls it needs listed in `jobs.ail`; demo states (`studio demo lyrics NAME [dark]`) | `LyricBuilderView.swift`, `LyricPolish.swift`, `LyricChat.swift` |
 | `src/voice/` | the voice copier: YIN pitch, range, take checks and grading, the script, the four-step screen (state, flows, drawing on stub widgets, demo states) | `VoiceView.swift`, `PitchTools.swift` |
 | `src/timing/` | a take's word timing (`.words.json`): read, write, the word under the clock; word edits with ripple | `WordTiming.swift`, the WordEdits helpers in `Layers.swift` |
 | `src/tracks/` | the beat grid, `tracks.json`, `rows.json`, `lines/lines.json` and where a take's track folder is | `Tracks.swift` (data; the split job is lane 12's) |
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags), demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
-| `src/shell/` | the window frame: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
+| `src/shell/` | the window frame on the widget kit: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
 | `src/words/` | word timing: align a take's words to its vocal (Whisper matching, ad-libs, backing words, the fine forced-alignment pass, onset snap, locks, confidence), word edits (warp and mix), re-sing line regions and the vocal swap, track analysis (notes, drum hits, envelopes), lyric score; `studio words align\|lock\|wordedit\|score`. Whisper, wav2vec2, onsets and notes run through `bridge/words_models.py` until lanes 13, 17 and 20 land. Golden tests: `tools/words_golden.py`; end to end: `tools/words-e2e/run.sh` | `engine/align.py`, `fa.py`, `wordedit.py`, `resing.py` (logic), `tracks.py` (analysis), `lyric_score.py` at 8461078 |
 
 

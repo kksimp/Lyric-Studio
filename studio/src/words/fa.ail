@@ -3,7 +3,7 @@
 # at 8461078, 2026-12-19).
 #
 # The CTC speech model (wav2vec2 base 960h) still runs in Python
-# (bridge/fa_server.py) until lane 20 moves it onto ail-llm. Everything else is
+# (bridge/words_models.py fa-serve) until lane 20 moves it onto ail-llm. Everything else is
 # here: which window each line or ad-lib group is aligned in, which results are
 # taken, trimming silent edges, the first-word cap and the ordering. Windows
 # are asked for one at a time because each depends on the lines placed before:
@@ -12,6 +12,8 @@
 #     while win := fp.next_window()
 #         fp.give(server.align(win))
 #     fp.finish(voiced)
+
+use glue.common
 
 ## Seconds of context around each line.
 pub FA_PAD := 0.6
@@ -42,7 +44,7 @@ pub fn fa_letters(word str) str
             mut j := i
             while j < cs.len() and cs[j].is_digit()
                 j += 1
-            spelled.push(" {spell_number(cs[i..j].join(""))} ")
+            spelled.push(" {common.spell_number(cs[i..j].join(""))} ")
             i = j
         else
             spelled.push(cs[i].to_str())
@@ -52,27 +54,6 @@ pub fn fa_letters(word str) str
         if (c >= 'A' and c <= 'Z') or c == '\''
             out.push(c)
     out.join("")
-
-ONES := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
-TENS := ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
-
-## A run of digits as sung words, common.spell_number: "21" -> "twenty one",
-## "808" -> "eight oh eight", "007" -> "oh oh seven"; over 4 digits, digit by digit.
-pub fn spell_number(s str) str
-    cs := s.chars()
-    if cs.is_empty() or cs.len() > 4 or not cs.all(|c| c.is_digit())
-        return [ONES[(c.to_digit(10) else 0)] for c in cs if c.is_digit()].join(" ")
-    if (cs.len() == 3 and cs[1] == '0' and cs[2] != '0') or (cs.len() > 1 and cs[0] == '0')
-        return [if c == '0' then "oh" else ONES[(c.to_digit(10) else 0)] for c in cs].join(" ")
-    n := s.to_int() else 0
-    if n < 20
-        return ONES[n]
-    if n < 100
-        return if n % 10 != 0 then "{TENS[n / 10]} {ONES[n % 10]}" else TENS[n / 10]
-    if n < 1000
-        return if n % 100 != 0 then "{ONES[n / 100]} hundred {spell_number("{n % 100}")}" else "{ONES[n / 100]} hundred"
-    if n % 1000 != 0 then "{ONES[n / 1000]} thousand {spell_number("{n % 1000}")}" else "{ONES[n / 1000]} thousand"
 
 ## Runs of ad-libs (one per bracketed ad-lib) and of added words, as word
 ## numbers, in time order. fa.side_groups.
