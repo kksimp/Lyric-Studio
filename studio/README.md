@@ -16,7 +16,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
                                  record, recording, voice, song)
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh edit-demo [timeline|select|layers|chat|lines|empty] [dark]   the Edit step (lane 8)
-    ./run.sh --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+    ./run.sh --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles]   the app: one window with every screen
     ./run.sh sheet-demo history list|empty|confirm|selected [dark]   the History sheet
     ./run.sh sheet-demo settings found|missing|long [dark]           the Settings window on demo folders
     ./run.sh settings [dark]   the Settings window on the saved settings
@@ -79,6 +79,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/blend/`, `src/harmony/` | AI blends and backing vocals: windows, ace-synth requests, the splice filter graph, word groups and kept slices (the commands are wired once lanes 15, 16 and 18 land) | `engine/blend.py`, `engine/harmony.py` |
 | `src/fxcmd/` | `studio engine layer`, `blend`, `harmonize`: a sound layered on a take, an AI blend over a window, AI backing vocals (captions cleaned by `safety`) | `layer`, `blend`, `harmonize` in `engine/engine.py` |
 | `src/fxcli/` | `studio fx ...`: the effects on WAV files; `python3 tools/fx_parity.py` checks them against the Python engine | (new) |
+| `src/mainwin/` | the one app window: the shell's frame with the open song's step (lyrics, beat, edit), the voice copier or the sound profiles drawn into its content area; events routed by position, the song kept in step with the library | `ContentView.swift` (`detail:`, `SongView`) |
 | `src/shell/` | the window frame on the widget kit: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
 | `src/words/` | word timing: align a take's words to its vocal (Whisper matching, ad-libs, backing words, the fine forced-alignment pass, onset snap, locks, confidence), word edits (warp and mix), re-sing line regions and the vocal swap, track analysis (notes, drum hits, envelopes), lyric score, rows.json (waveforms, drum hits, bass and melody notes on std.audio.fft and std.audio.pitch); `studio words align\|lock\|wordedit\|score\|rows`. Whisper and wav2vec2 run through `bridge/words_models.py` until lane 20 lands. Golden tests: `tools/words_golden.py`; end to end: `tools/words-e2e/run.sh` | `engine/align.py`, `fa.py`, `wordedit.py`, `resing.py` (logic), `tracks.py` (analysis), `lyric_score.py` at 8461078 |
 

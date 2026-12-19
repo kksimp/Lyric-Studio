@@ -1,0 +1,487 @@
+# The one app window: the shell's frame (sidebar, toolbar, song header, sheets)
+# with the open song's step (lyrics, beat, edit), the voice copier or the sound
+# profiles drawn into its content area, as the Swift app's ContentView
+# (`detail:` and `SongView`, claude/project-thread-iqdd3z at 84610786).
+#
+# Each screen is still its own `app.App` on its own canvas, drawn at (0, 0).
+# This window draws the shell's canvas, then the open screen's ops moved to
+# the content area and clipped to it, then the shell's sheets and alerts on
+# top. Events inside the content area go to the screen, moved to its corner
+# and carrying its canvas id; a press that starts there keeps its moves and
+# release. The library holds the songs: whatever a screen changes in its song
+# is copied back to the library's entry and saved once typing pauses.
+#
+# Engine runs, playback and the render queue that the screens ask for wait in
+# their own queues (`pending` and friends) for the engine bridge lane.
+
+use std.app
+use std.fs
+use std.kit
+use std.path
+use std.time
+use song
+use library
+use shell
+use lyrics
+use beat
+use edit
+use editstep
+use voice
+use profiles
+use taste
+
+## What fills the content area.
+pub enum Pane
+    Nothing
+    Lyrics
+    Beat
+    Edit
+    Voice
+    Profiles
+
+pub struct Main
+    pub sh shell.Shell
+    pub lyr lyrics.Window
+    pub bt beat.Beat
+    pub ed editstep.EditApp
+    pub vc voice.VoiceApp
+    pub pr profiles.Page
+    pub pane Pane = Pane.Nothing
+    ## The song the pane was opened on, and the take (Edit step, voice copier).
+    pub song_path str = ""
+    pub take str? = none
+    ## The take the beat step sent to the voice copier.
+    pub voice_take str = ""
+    ## The voice copier's scroll (it is a fixed-width column, as in the Swift app's ScrollView).
+    pub voice_scroll float = 0.0
+    pub dark bool = true
+    ## What the beat and edit steps asked for that the engine bridge runs.
+    pub beat_pending List[beat.Action] = []
+    pub edit_pending List[edit.Effect] = []
+    ## A press that started in the pane: its moves and release stay the pane's.
+    captured bool = false
+    ## Whether the pointer is over the pane (the shell is told when it leaves).
+    in_pane bool = false
+
+## The window around `sh`; the screens open as the shell's selection asks.
+pub fn new_main(sh shell.Shell) Main
+    blank := song.new_song()
+    mut m := Main(
+        sh: sh,
+        lyr: lyrics.window(lyrics.screen(blank)),
+        bt: beat.open(blank, ""),
+        ed: editstep.new_app(edit.open(blank, "", "", [], none), true),
+        vc: voice.new_app(voice.new_screen("/nonexistent/Voices", none, "", "", true), dark: true),
+        pr: profiles.page(profiles.Store(folder: "/nonexistent/Profiles"), taste.Profile(), true),
+    )
+    m.sync_nav()
+    m
+
+# ---- Navigation -------------------------------------------------------------
+
+fn step_pane(s shell.Step) Pane
+    match s
+        Lyrics => Pane.Lyrics
+        Beat => Pane.Beat
+        Edit => Pane.Edit
+
+## The pane, song and take the shell asks for now.
+fn Main.wanted(self) (Pane, str, str?)
+    match self.sh.area
+        Voice => (Pane.Voice, "", none)
+        Profiles => (Pane.Profiles, "", none)
+        Songs =>
+            e := self.sh.lib.selected() else return (Pane.Nothing, "", none)
+            p := step_pane(self.sh.step)
+            (p, e.path, if p == Pane.Edit then self.sh.edit_take else none)
+
+## Opens the pane the shell asks for when it changed.
+pub fn Main.sync_nav(mut self)
+    want, p, take := self.wanted()
+    if want == self.pane and p == self.song_path and take == self.take
+        return
+    self.sync_song()
+    if self.pane == Pane.Lyrics
+        self.lyr.send(lyrics.Msg.Disappear)
+    self.pane = want
+    self.song_path = p
+    self.take = take
+    self.captured = false
+    self.in_pane = false
+    match want
+        Nothing => return
+        Lyrics => self.open_lyrics()
+        Beat => self.open_beat()
+        Edit => self.open_edit()
+        Voice => self.open_voice()
+        Profiles => self.open_profiles()
+    self.resize_pane()
+
+fn Main.entry_song(self) song.Song
+    e := self.sh.lib.song_at(self.song_path) else return song.new_song()
+    e.file
+
+fn Main.open_lyrics(mut self)
+    mut w := lyrics.window(lyrics.screen(self.entry_song()))
+    w.set_dark(self.dark)
+    w.ui.widths = self.sh.ui.widths
+    w.ui.sans_line = self.sh.ui.sans_line
+    self.lyr = w
+    mut start := app.event(app.EventKind.Start)
+    start.id = "lyrics"
+    self.lyr.update(start)
+
+fn Main.open_beat(mut self)
+    mut b := beat.open(self.entry_song(), self.song_path)
+    b.ui.p = self.sh.ui.p
+    b.ui.widths = self.sh.ui.widths
+    b.engine_folder = self.sh.engine
+    b.now = time.now_ms()
+    b.takes = [take_of(t) for t in self.sh.lib.takes(self.song_path)]
+    self.bt = b
+
+## A take as the beat step lists it: its file, name and when it was made.
+fn take_of(file str) beat.Take
+    beat.Take(path: file, name: path.stem(file), created: library.mtime(file))
+
+fn Main.open_edit(mut self)
+    renders := self.sh.lib.takes(self.song_path)
+    folder := self.sh.lib.renders_folder(self.song_path)
+    mut sc := edit.open(self.entry_song(), self.song_path, folder, renders, self.take)
+    self.edit_pending.extend(sc.take_effects())
+    mut a := editstep.new_app(sc, self.dark)
+    a.ui.widths = self.sh.ui.widths
+    self.ed = a
+
+fn Main.open_voice(mut self)
+    lib := self.sh.lib
+    sel := lib.selected()
+    s := if e := sel then e.file else song.new_song()
+    renders := if e := sel then lib.renders_folder(e.path) else ""
+    has_song := sel != none
+    mut v := voice.open(path.join(lib.app_data(), "Voices"), if has_song then s else none, self.voice_take, renders, true)
+    v.effects.push(voice.Effect.CheckMic)
+    self.vc.screen = v
+    self.vc.ui.p = self.sh.ui.p
+    self.vc.ui.widths = self.sh.ui.widths
+    self.voice_scroll = 0.0
+    # the copier runs its effects and draws on its next event
+    self.vc.update(app.event(app.EventKind.Start))
+
+fn Main.open_profiles(mut self)
+    lib := self.sh.lib
+    learned := taste.open(lib.app_data()).profile()
+    mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
+    p.ui.widths = self.sh.ui.widths
+    self.pr = p
+
+## Tells the pane its size (the content area) as a host `resize` would.
+fn Main.resize_pane(mut self)
+    _, _, w, h := self.sh.content()
+    mut r := app.event(app.EventKind.Resize)
+    r.id = self.pane_id()
+    r.dx = w
+    r.dy = h
+    r.sans_line = self.sh.ui.sans_line
+    self.feed(r)
+
+fn Main.pane_id(self) str
+    match self.pane
+        Nothing => ""
+        Lyrics => "lyrics"
+        Beat => "beat"
+        Edit => "edit"
+        Voice => "voice"
+        Profiles => "profiles"
+
+## The pane's top-left corner in the window.
+pub fn Main.origin(self) (float, float)
+    x, y, w, _ := self.sh.content()
+    if self.pane == Pane.Voice
+        return (x + ((w - voice.WIDTH) / 2.0).max(0.0), y - self.voice_scroll)
+    (x, y)
+
+fn Main.inside(self, ev app.Event) bool
+    if self.pane == Pane.Nothing
+        return false
+    x, y, w, h := self.sh.content()
+    ev.x >= x and ev.x < x + w and ev.y >= y and ev.y < y + h
+
+## The shell shows a sheet or an alert over everything.
+fn Main.modal(self) bool
+    s := self.sh
+    s.show_disk or s.pending != none or s.failure != none or s.lib.last_error != none
+
+# ---- The pane's song --------------------------------------------------------
+
+fn Main.pane_song(self) song.Song?
+    match self.pane
+        Lyrics => self.lyr.screen.file
+        Beat => self.bt.file
+        Edit => self.ed.screen.song
+        Nothing | Voice | Profiles => none
+
+## Copies the pane's song back to the library when it changed; it is saved once typing pauses.
+fn Main.sync_song(mut self)
+    f := self.pane_song() else return
+    i := self.sh.lib.index_of(self.song_path) else return
+    if song.text(f) != song.text(self.sh.lib.songs[i].file)
+        self.sh.lib.songs[i].file = f
+        self.sh.song_changed(self.song_path)
+
+## What a pane asked of the window: moving between steps, its song changing.
+fn Main.after_pane(mut self)
+    match self.pane
+        Lyrics =>
+            mut keep := List[lyrics.Effect]()
+            for e in self.lyr.pending
+                if e == lyrics.Effect.Next
+                    self.sh.go(shell.Step.Beat)
+                else
+                    keep.push(e)
+            self.lyr.pending = keep
+        Beat =>
+            for a in self.bt.actions()
+                self.beat_action(a)
+        Edit =>
+            for e in self.ed.screen.take_effects()
+                if e == edit.Effect.Back
+                    self.sh.go(shell.Step.Beat)
+                else
+                    self.edit_pending.push(e)
+        Nothing | Voice | Profiles => return
+    self.sync_song()
+    self.sync_nav()
+
+fn Main.beat_action(mut self, a beat.Action)
+    match a
+        Changed => self.sync_song()
+        Back => self.sh.go(shell.Step.Lyrics)
+        EditMix(take) =>
+            if t := take
+                self.sync_song()
+                self.sh.step = shell.Step.Edit
+                self.sh.edit_take = t
+            else
+                self.sh.go(shell.Step.Edit)
+        Voice(take) =>
+            self.voice_take = take
+            self.sh.area = shell.Area.Voice
+        _ => self.beat_pending.push(a)
+
+# ---- Events -----------------------------------------------------------------
+
+## `ev` for the pane: its canvas id and positions from its corner.
+fn Main.to_pane(self, ev app.Event) app.Event
+    ox, oy := self.origin()
+    mut e := ev
+    e.id = self.pane_id()
+    e.x = ev.x - ox
+    e.y = ev.y - oy
+    e
+
+## One event to the pane, as its own window would get it.
+fn Main.feed(mut self, ev app.Event)
+    match self.pane
+        Nothing => return
+        Lyrics => self.lyr.update(ev)
+        Beat => self.bt.update(ev)
+        Edit => self.ed.update(ev)
+        Voice => self.vc.update(ev)
+        Profiles => self.pr.update(ev)
+
+fn Main.to_shell(mut self, ev app.Event)
+    self.sh.update(ev)
+    self.sync_nav()
+
+## Shortcuts the window keeps for itself: ⌘N and ⌘1 to ⌘3.
+fn shell_key(ev app.Event) bool
+    ev.meta and (ev.text == "n" or ev.text == "1" or ev.text == "2" or ev.text == "3")
+
+fn Main.set_dark(mut self, dark bool)
+    self.dark = dark
+    p := if dark then kit.Palette.dark() else kit.Palette.light()
+    self.sh.ui.p = p
+    self.lyr.set_dark(dark)
+    self.bt.ui.p = p
+    self.ed.ui.p = p
+    self.vc.ui.p = p
+    self.pr.ui.p = p
+
+fn Main.pointer(mut self, ev app.Event)
+    if self.captured
+        self.feed(self.to_pane(ev))
+        if ev.kind == app.EventKind.Up or ev.kind == app.EventKind.Click
+            self.captured = false
+        self.after_pane()
+        return
+    if self.modal() or not self.inside(ev)
+        if self.in_pane
+            self.in_pane = false
+            mut leave := app.event(app.EventKind.Leave)
+            self.feed(self.to_pane(leave))
+        self.to_shell(ev)
+        return
+    if ev.kind == app.EventKind.Scroll and self.pane == Pane.Voice
+        _, _, _, h := self.sh.content()
+        most := (self.vc.frame.height - h).max(0.0)
+        self.voice_scroll = (self.voice_scroll + ev.dy).max(0.0).min(most)
+        return
+    if not self.in_pane
+        self.in_pane = true
+        mut leave := app.event(app.EventKind.Leave)
+        leave.id = "main"
+        self.sh.update(leave)
+    if ev.kind == app.EventKind.Down
+        self.captured = true
+        self.sh.search_focus = false
+    self.feed(self.to_pane(ev))
+    self.after_pane()
+
+@allow("expr.match.3") fn Main.handle(mut self, ev app.Event)
+    match ev.kind
+        Resize =>
+            self.to_shell(ev)
+            self.resize_pane()
+        Appearance =>
+            self.set_dark(ev.text == "dark")
+            self.to_shell(ev)
+        External =>
+            if ev.id == "tick" or ev.id == "disk"
+                self.to_shell(ev)
+                if ev.id == "tick" and self.pane == Pane.Beat
+                    mut t := ev
+                    t.text = "{time.now_ms()}"
+                    self.bt.update(t)
+            else
+                # the mic, the player and the voice engine jobs are the copier's
+                self.vc.update(ev)
+        Close =>
+            self.sync_song()
+            self.feed(self.to_pane(ev))
+            self.to_shell(ev)
+        Popup =>
+            if self.sh.popup() != none
+                self.to_shell(ev)
+            else
+                self.feed(ev)
+                self.after_pane()
+        Picked | PickError =>
+            self.feed(ev)
+            self.after_pane()
+        Key | KeyUp | Paste | Compose =>
+            if shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
+                self.to_shell(ev)
+            else
+                self.feed(self.to_pane(ev))
+                self.after_pane()
+        Down | Click | Up | Move | Leave | Scroll => self.pointer(ev)
+        _ =>
+            self.to_shell(ev)
+            self.feed(self.to_pane(ev))
+
+# ---- Drawing ----------------------------------------------------------------
+
+fn node_ops(n app.Node) List[app.Op]
+    match n
+        Canvas(_, _, _, ops) => ops
+        _ => []
+
+fn Main.pane_node(self) app.Node?
+    match self.pane
+        Nothing => none
+        Lyrics => self.lyr.view()
+        Beat => self.bt.view()
+        Edit => self.ed.view()
+        Voice => self.vc.view()
+        Profiles => self.pr.view()
+
+## The window's ops: the frame, the pane in the content area, then the sheets.
+pub fn Main.ops(self) List[app.Op]
+    frame := self.sh.cv.ops
+    cut := self.sh.overlay_at.min(frame.len())
+    mut out := frame[0..cut]
+    if n := self.pane_node()
+        x, y, w, h := self.sh.content()
+        ox, oy := self.origin()
+        out.push(app.Op.Clip(x: x, y: y, w: w, h: h))
+        for op in node_ops(n)
+            out.push(lyrics.shift(op, ox, oy))
+        out.push(app.Op.Unclip)
+    out.extend(frame[cut..frame.len()])
+    out
+
+fn Main.pane_popup(self) app.Popup?
+    p := match self.pane
+        Nothing => none
+        Lyrics => self.lyr.popup()
+        Beat => self.bt.popup()
+        Edit => self.ed.popup()
+        Voice => self.vc.popup()
+        Profiles => self.pr.popup()
+    mut q := p else return none
+    ox, oy := self.origin()
+    q.x = q.x + ox
+    q.y = q.y + oy
+    q
+
+impl app.App for Main
+    fn update(mut self, ev app.Event)
+        self.handle(ev)
+
+    fn view(self) app.Node
+        app.canvas("main", 0.0, 0.0, self.ops())
+
+    fn title(self) str
+        self.sh.title()
+
+    fn edge(self) bool
+        true
+
+    fn hover(self) bool
+        true
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 1280, h: 820)
+
+    fn measures(self) List[app.Measure]
+        mut out := self.sh.measures()
+        match self.pane
+            Nothing => return out
+            Lyrics => out.extend(self.lyr.measures())
+            Beat => out.extend(self.bt.measures())
+            Edit => out.extend(self.ed.measures())
+            Voice => out.extend(self.vc.measures())
+            Profiles => out.extend(self.pr.measures())
+        out
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.sh.measured(runs, widths)
+        match self.pane
+            Nothing => return
+            Lyrics => self.lyr.measured(runs, widths)
+            Beat => self.bt.measured(runs, widths)
+            Edit => self.ed.measured(runs, widths)
+            Voice => self.vc.measured(runs, widths)
+            Profiles => self.pr.measured(runs, widths)
+
+    fn popup(self) app.Popup?
+        if p := self.sh.popup()
+            return p
+        self.pane_popup()
+
+    fn pick(self) app.Picker?
+        if self.pane == Pane.Profiles
+            return self.pr.pick()
+        none
+
+    fn lines(mut self) List[str]
+        mut out := self.sh.lines()
+        match self.pane
+            Nothing => return out
+            Lyrics => out.extend(self.lyr.lines())
+            Beat => out.extend(self.bt.lines())
+            Edit => out.extend(self.ed.lines())
+            Voice => out.extend(self.vc.lines())
+            Profiles => out.extend(self.pr.lines())
+        out

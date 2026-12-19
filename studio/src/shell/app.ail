@@ -71,6 +71,9 @@ pub struct Shell
     out List[str] = []
     pub cv kit.Canvas
     pub now_ms int = 0
+    ## Where the sheets and alerts start in `cv.ops`: the one window draws the
+    ## open screen between the frame and them.
+    pub overlay_at int = 0
 
 pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
     mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: kit.Canvas.new())
@@ -327,6 +330,7 @@ pub fn Shell.render(mut self)
             draw_header(mut c, self.ui, x, self.w, e, inf, self.step, self.now_ms)
         else
             draw_hero(mut c, self.ui, x, self.w, self.h, hero(self.lib))
+    self.overlay_at = c.ops.len()
     if self.show_disk
         ds := DiskState(items: self.disk_items, scanning: self.scanning, free: self.free, scroll: self.disk_scroll,
             pending: self.pending, failure: self.failure, phase: (self.now_ms / 80) % 8)

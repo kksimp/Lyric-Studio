@@ -1,6 +1,6 @@
 ## Lyric Studio, written in AIL. While the port is in progress, each lane's
 ## screen opens on its own in a window, on demo states for look checks.
-##   studio --window [--demo empty|library|disk]   the window: sidebar, library, disk screen
+##   studio --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles]   the app: one window, sidebar, every screen
 ##   studio FILE.lyric                              a song's summary
 ##   studio --gallery [--light]                     the widget kit, for comparing with the Swift app
 ##   studio --kit-b [--light] [sheet|alert]         lists, menus, sheets and alerts (widget kit B)
@@ -32,6 +32,7 @@ use engine
 use playback
 use library
 use shell
+use mainwin
 use release
 
 use fxcli
@@ -61,7 +62,15 @@ fn main() !
     match args[0]
         "--window" =>
             demo := if args.len() > 2 and args[1] == "--demo" then args[2] else ""
-            window(demo)
+            # `--start-step beat|edit` opens songs on that step (the Swift app's `-startStep`)
+            mut step := ""
+            mut area := ""
+            for i, a in args.enumerate()
+                if a == "--start-step" and i + 1 < args.len()
+                    step = args[i + 1]
+                if a == "--area" and i + 1 < args.len()
+                    area = args[i + 1]
+            window(demo, step, area)
         "--gallery" => gallery.run(not args.contains("--light"))?
         "--kit-b" =>
             show := if args.contains("sheet") then "sheet" elif args.contains("alert") then "alert" else ""
@@ -118,26 +127,46 @@ fn main() !
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")
 
-fn window(demo str)
+fn window(demo str, step str, area str)
     home := env.get("HOME") else "."
     jobs := Channel[str](4)
     inbox := app.new_inbox()
     stop := Mutex(0)
-    mut a := shell.demo_shell(demo, jobs) else shell.Shell.new(
+    sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
         library.open_library(library.load_prefs(shell.prefs_file(home))),
         env.get("LYRIC_STUDIO_ENGINE") else path.join(home, "Documents/Projects/music/engine"),
         home,
         jobs,
         true,
     )
+    mut s := sh
+    if step != ""
+        s.start_step = shell.step_named(step)
+        s.step = s.start_step
+    if area == "voice"
+        s.area = shell.Area.Voice
+    elif area == "profiles"
+        s.area = shell.Area.Profiles
+    mut a := mainwin.new_main(s)
     host := app.host_path() else err
         io.eprint("studio: no window ({err.kind}: {err.message})")
         io.exit(1)
+    # the voice copier's mic, player and engine jobs run beside the window
+    a.vc.has_audio = true
+    a.vc.has_engine = true
     g := TaskGroup()
     g.add(spawn shell.disk_loop(jobs, inbox))
     g.add(spawn shell.ticker(inbox, stop, 200))
+    g.add(spawn voice.serve_tap(a.vc.tap, voice.Source.Input, inbox))
+    g.add(spawn playback.serve(a.vc.player, playback.Output.Device, inbox))
+    g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
     app.run_with(mut a, host, [], inbox) else err
         io.eprint("studio: the window closed ({err.kind}: {err.message})")
     stop.set(1)
     jobs.close()
+    a.vc.tap.quit()
+    a.vc.player.quit()
+    a.vc.runs.close()
+    a.vc.eng.cancel(a.vc.job)
+    a.vc.eng.stop_all()
     g.wait_all() else return

@@ -1,0 +1,121 @@
+# Tests of the one window: which screen shows, where events go, and the song
+# staying the same across the screens and the library.
+
+use std.app
+use std.kit
+use song
+use shell
+use lyrics
+use beat
+
+fn demo_main(name str) Main
+    jobs := Channel[str](4)
+    sh := shell.demo_shell(name, jobs) else unreachable("demo shell {name}")
+    mut m := new_main(sh)
+    mut r := app.event(app.EventKind.Resize)
+    r.id = "main"
+    r.dx = 1280.0
+    r.dy = 820.0
+    m.update(r)
+    m
+
+## The text runs drawn in the window.
+@allow("expr.match.3") fn texts(m Main) List[str]
+    mut out := List[str]()
+    for op in m.ops()
+        match op
+            Str(_, _, t, _, _, _, _, _, _) => out.push(t)
+            StrStyled(_, _, t, _, _, _, _, _, _, _, _) => out.push(t)
+            StrFeatures(_, _, t, _, _, _, _, _, _, _, _, _) => out.push(t)
+            _ => continue
+    out
+
+fn shows(m Main, want str) bool
+    texts(m).any(|t| t.contains(want))
+
+fn click_at(mut m Main, x float, y float)
+    for k in [app.EventKind.Down, app.EventKind.Up, app.EventKind.Click]
+        mut e := app.event(k)
+        e.x = x
+        e.y = y
+        e.text = "left"
+        m.update(e)
+
+fn meta_key(k str) app.Event
+    mut e := app.key(k)
+    e.meta = true
+    e
+
+@needs(fs) @test fn a_selected_song_opens_on_its_lyrics_inside_the_frame()
+    m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    # the frame and the screen in one canvas
+    assert(shows(m, "Next: make the beat"))
+    assert(shows(m, "In progress"))
+    x, y := m.origin()
+    cx, cy, _, _ := m.sh.content()
+    assert_eq((x, y), (cx, cy))
+
+@needs(fs) @test fn no_song_shows_only_the_frame()
+    m := demo_main("empty")
+    assert_eq(m.pane, Pane.Nothing)
+    assert(shows(m, "Write your first song"))
+
+@needs(fs) @test fn steps_move_with_the_shortcuts_and_the_screens()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    assert_eq(m.pane, Pane.Beat)
+    assert(shows(m, "Beat"))
+    # the beat step's own Back goes to the lyrics
+    m.beat_action(beat.Action.Back)
+    m.sync_nav()
+    assert_eq(m.pane, Pane.Lyrics)
+    # the lyric builder's Next goes to the beat step
+    m.lyr.pending.push(lyrics.Effect.Next)
+    m.after_pane()
+    assert_eq(m.pane, Pane.Beat)
+    m.update(meta_key("3"))
+    assert_eq(m.pane, Pane.Edit)
+    assert(m.take != none)
+
+@needs(fs) @test fn the_toolbar_and_the_area_picker_switch_screens()
+    mut m := demo_main("library")
+    m.sh.area = shell.Area.Voice
+    m.sync_nav()
+    assert_eq(m.pane, Pane.Voice)
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    assert_eq(m.pane, Pane.Profiles)
+    assert(shows(m, "Sound profiles") or shows(m, "profile"))
+
+@needs(fs) @test fn clicks_in_the_content_area_reach_the_screen()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    hit := m.bt.render().hits.find(|h| h.id == "back") else unreachable("no back button")
+    ox, oy := m.origin()
+    click_at(mut m, ox + hit.x + 2.0, oy + hit.y + 2.0)
+    assert_eq(m.pane, Pane.Lyrics)
+
+@needs(fs) @test fn typing_in_the_lyrics_changes_the_library_song()
+    mut m := demo_main("library")
+    before := (m.sh.lib.song_at(m.song_path) else unreachable("song")).file.lyrics
+    m.lyr.send(lyrics.Msg.Edited("{before}one more line\n"))
+    m.after_pane()
+    after := (m.sh.lib.song_at(m.song_path) else unreachable("song")).file.lyrics
+    assert(after.ends_with("one more line\n"))
+    # the beat step opens on the changed song
+    m.update(meta_key("2"))
+    assert(m.bt.file.lyrics.ends_with("one more line\n"))
+
+@needs(fs) @test fn sheets_stay_on_top_of_the_screen()
+    mut m := demo_main("library")
+    m.sh.open_disk()
+    m.sh.render()
+    ops := m.ops()
+    # the pane is drawn before the shell's sheet
+    mut clip := -1
+    for i, o in ops.enumerate()
+        if o == app.Op.Unclip and clip < 0
+            clip = i
+    assert(clip >= 0 and clip < ops.len() - 1)
+    assert(m.modal())
