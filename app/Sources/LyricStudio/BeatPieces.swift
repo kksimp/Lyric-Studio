@@ -277,8 +277,10 @@ struct SongSettingsCard: View {
                 // keep the profile's tempo range and keys in the song, also for songs that picked it before
                 .onAppear { song.file.syncProfileTempo() }
                 .onChange(of: song.file.profileName) { _, _ in song.file.syncProfileTempo() }
+            // Tempo gets its own row: its box, slider and Double time switch need the width, and
+            // beside them the Key and Length pickers were squeezed to tiny boxes
+            field("Tempo") { TempoControl(song: song) }
             HStack(alignment: .top, spacing: 24) {
-                field("Tempo") { TempoControl(song: song) }
                 field("Key") {
                     Picker("Key", selection: Binding(get: { song.file.header("key") ?? "" },
                                                      set: { song.file.setHeader("key", $0.isEmpty ? nil : $0) })) {

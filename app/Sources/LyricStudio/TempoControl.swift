@@ -148,7 +148,7 @@ struct TempoControl: View {
         HStack(spacing: 6) {
             TextField(song.file.tempoRangeLabel ?? "Auto", text: $text)
                 .focused($typing)
-                .frame(width: 64).textFieldStyle(.roundedBorder).monospacedDigit()
+                .frame(width: 84).textFieldStyle(.roundedBorder).monospacedDigit()
                 .onSubmit { commitTyped() }
                 .onChange(of: typing) { _, now in if !now { commitTyped() } }
                 .help("Type a tempo and press Return. Leave it empty for Auto.")
