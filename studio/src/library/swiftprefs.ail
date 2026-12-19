@@ -1,0 +1,86 @@
+# The Swift app's settings, carried over once. The Swift Lyric Studio keeps them in
+# UserDefaults (domain com.kksimp.lyricstudio): `libraryFolder`, `engineFolder`,
+# `lastSong` and `externalSongs`. The first time the AIL app starts with no prefs file
+# of its own, it reads them through `defaults export` (macOS) and saves them as its
+# prefs, so both apps open the same library, engine and song. Nothing is written back
+# to the Swift app's settings.
+
+use std.fs
+use std.path
+use std.proc
+use std.xml
+
+## The Swift app's UserDefaults domain (its bundle id).
+pub SWIFT_DOMAIN := "com.kksimp.lyricstudio"
+
+## The prefs saved in `file`: read when the file exists; else, on macOS, the Swift
+## app's settings, saved to `file` so this happens once. Settings with nothing
+## carried over (no Swift app, or not macOS) are the defaults, as before.
+pub fn load_or_import(file str) Prefs
+    if file == "" or fs.exists(file)
+        return load_prefs(file)
+    if not fs.exists("/usr/bin/defaults")
+        return load_prefs(file)
+    r := proc.run("/usr/bin/defaults", ["export", SWIFT_DOMAIN, "-"], none, 5000) else return load_prefs(file)
+    if r.status != 0
+        return load_prefs(file)
+    mut p := from_plist(r.out)
+    p.file = file
+    if p.library_folder != "" or p.engine_folder != "" or p.last_song != "" or not p.external.is_empty()
+        p.save()
+    p
+
+## The four settings in a property list's XML text (`defaults export`); missing or
+## unreadable ones stay at their defaults.
+pub fn from_plist(text str) Prefs
+    mut p := Prefs()
+    # std.xml refuses a DOCTYPE (std.xml.6); a plist's names only the plist DTD.
+    mut body := text
+    if at := body.find("<!DOCTYPE")
+        end := body.slice(at, body.len()).find(">") else return p
+        body = "{body.slice(0, at)}{body.slice(at + end + 1, body.len())}"
+    root := xml.parse(body) else return p
+    dict := root.find("dict") else return p
+    kids := dict.elements()
+    mut i := 0
+    while i + 1 < kids.len()
+        k := kids[i]
+        v := kids[i + 1]
+        if k.name() != "key"
+            i += 1
+            continue
+        match k.text()
+            "libraryFolder" if v.name() == "string" => p.library_folder = v.text()
+            "engineFolder" if v.name() == "string" => p.engine_folder = v.text()
+            "lastSong" if v.name() == "string" => p.last_song = v.text()
+            "externalSongs" if v.name() == "array" =>
+                for s in v.elements()
+                    if s.name() == "string" and s.text() != ""
+                        p.external.push(s.text())
+            _ => i += 0
+        i += 2
+    p
+
+@test
+fn reads_the_swift_settings()
+    text := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>NSWindow Frame main</key>\n\t<string>0 0 800 600</string>\n\t<key>engineFolder</key>\n\t<string>/Users/k/Documents/Projects/music/engine</string>\n\t<key>externalSongs</key>\n\t<array>\n\t\t<string>/Users/k/Desktop/A &amp; B.lyric</string>\n\t\t<string>/Users/k/x.lyric</string>\n\t</array>\n\t<key>lastSong</key>\n\t<string>/Users/k/Music/Lyric Studio/Songs/Rising.lyric</string>\n\t<key>loadTakeAt</key>\n\t<real>12.5</real>\n\t<key>libraryFolder</key>\n\t<string>/Volumes/SSD/Songs</string>\n</dict>\n</plist>\n"
+    p := from_plist(text)
+    assert_eq(p.library_folder, "/Volumes/SSD/Songs")
+    assert_eq(p.engine_folder, "/Users/k/Documents/Projects/music/engine")
+    assert_eq(p.last_song, "/Users/k/Music/Lyric Studio/Songs/Rising.lyric")
+    assert_eq(p.external, ["/Users/k/Desktop/A & B.lyric", "/Users/k/x.lyric"])
+
+@test
+fn nothing_to_carry_over()
+    p := from_plist("not a plist")
+    assert_eq(p.library_folder, "")
+    assert(p.external.is_empty())
+    e := from_plist("<plist version=\"1.0\"><dict/></plist>")
+    assert_eq(e.engine_folder, "")
+
+@test
+fn an_existing_prefs_file_wins()
+    dir := fs.make_temp_dir("swiftprefs") else return
+    f := path.join(dir, "prefs")
+    fs.write_text(f, "libraryFolder=/mine\nlastSong=\n") else return
+    assert_eq(load_or_import(f).library_folder, "/mine")

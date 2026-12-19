@@ -27,13 +27,20 @@ launcher shrinks to one `exec`.
 ## Still blocking day-to-day use
 
 1. **The Mac check.** It's running now, and the screens it finds broken go to their lanes.
-2. **Opening a .lyric file from Finder.** The app host has no open-document event, so a
-   double-click can't reach the app. The AIL app is not registered for `.lyric`, so Finder keeps
-   opening those files with the Swift app. The library lists the same songs, so this doesn't block
-   use. Fixing it takes a std.app PR (an open-files event in the macOS host).
-3. **Settings carry-over.** The AIL app keeps its prefs in
-   `~/Library/Application Support/Lyric Studio AIL/prefs`. The Swift app's settings aren't
-   imported, so set them, including the engine folder, once in Settings (⌘,).
+2. **Opening a .lyric file from Finder.** The app host had no open-document event, so a
+   double-click couldn't reach the app. kksimp/ail#2837 (std.app.46, ADR 1644) adds one: the host
+   becomes the bundle's own executable ("launcher mode", `AILProgram` in Info.plist), starts
+   `studio --window` itself, and sends each file Finder opens as an `open` event. Once it is in the
+   pin, the bundle drops `launcher.sh` and `LSUIElement`, the window handles `open`, and the bundle
+   claims `.lyric` (only after "go"; until then Finder keeps opening them with the Swift app).
+3. **Settings carry-over (done).** On its first start (no
+   `~/Library/Application Support/Lyric Studio AIL/prefs` yet) the AIL app reads the Swift app's
+   settings with `defaults export com.kksimp.lyricstudio` and saves the library folder, engine
+   folder, last song and songs opened from outside the library as its own prefs. Nothing is written
+   back. Later changes in either app stay in that app. To import again, delete that prefs file.
+   Everything else is shared already: songs, renders, backups, voices, Queue.json, Taste.json, FX
+   presets and sound profiles live in `~/Music/Lyric Studio` (the library's parent), the same files
+   for both apps.
 4. **Python still runs some jobs:** voice, line re-sing, the tracks split and `reference --deep`.
    So do the models (ACE-Step, the planner, Whisper, Demucs, Seed-VC) until the ail-llm work
    lands. The engine folder and its `.venv-llm` must stay where they are.
