@@ -945,6 +945,33 @@ fn render_sized(
     fw int,
     fh int,
 ) ! Fail
+    v := video_sized(c, t, vocal, bg, artist, title, hook_text, progress, fw, fh)?
+    finish_clip(v, audio, out)?
+
+## A clip's coded video, waiting for its audio (`finish_clip`). The video needs no audio, so
+## the song's mastering can run while it is drawn and coded.
+pub struct ClipVideo
+    mw mp4.Writer
+    n int
+    times str
+
+## A ClipVideo with nothing in it, for a path that fails.
+pub fn empty_video() ClipVideo
+    ClipVideo(mw: mp4.writer(16, 16, FPS), n: 0, times: "")
+
+## The video half of `render_sized`.
+fn video_sized(
+    c Clip,
+    t Timing,
+    vocal List[float]?,
+    bg str,
+    artist str,
+    title str,
+    hook_text str,
+    progress fn(float, str),
+    fw int,
+    fh int,
+) ClipVideo ! Fail
     t_start := time.mono_ns()
     dur := c.end - c.start
     n := (dur * FPS.to_float()).round().to_int()
@@ -1010,7 +1037,17 @@ fn render_sized(
         mw.add_video(cd.data, cd.index, cd.key)
     flush_ms := ms_since(t_flush)
     video_ms := ms_since(t_video)
+    ClipVideo(
+        mw: mw,
+        n: n,
+        times: "setup {setup_ms} ms, video {video_ms} ms (encode {code_ns / 1000000} ms, flush {flush_ms} ms, {n} frames)",
+    )
+
+## Adds the clip's audio (`audio`, a WAV) to its coded video and writes the MP4 to `out`.
+pub fn finish_clip(v ClipVideo, audio str, out str) ! Fail
     t_audio := time.mono_ns()
+    n := v.n
+    mut mw := v.mw
 
     # the audio: as long as the video at most (ffmpeg's -shortest)
     wav := listen.read_wav(audio) else err
@@ -1035,9 +1072,7 @@ fn render_sized(
     fs.write_bytes(out, bytes.from_list(mw.finish())) else err
         return Fail(msg: "can't write {out}: {err}")
     if timed()
-        io.eprint(
-            "clip render: setup {setup_ms} ms, video {video_ms} ms (encode {code_ns / 1000000} ms, flush {flush_ms} ms, {n} frames), audio {audio_ms} ms, write {ms_since(t_write)} ms\n",
-        )
+        io.eprint("clip render: {v.times}, audio {audio_ms} ms, write {ms_since(t_write)} ms\n")
 
 ## `render_clip` with the timing and vocal stem read from the take's words.json.
 pub fn render_file(
@@ -1050,6 +1085,18 @@ pub fn render_file(
     title str,
     hook_text str,
 ) ! Fail
+    v := video_file(c, timing_file, bg, artist, title, hook_text)?
+    finish_clip(v, audio, out)?
+
+## The video half of `render_file`; `finish_clip` adds the audio.
+pub fn video_file(
+    c Clip,
+    timing_file str,
+    bg str,
+    artist str,
+    title str,
+    hook_text str,
+) ClipVideo ! Fail
     t := read_timing(timing_file) else err
         return Fail(msg: err)
     mut vocal := List[float]()
@@ -1060,18 +1107,7 @@ pub fn render_file(
                 return Fail(msg: "can't read the vocal stem: {err}")
             vocal = w.mono()
             have = true
-    render_clip(
-        c,
-        t,
-        if have then vocal else none,
-        audio,
-        bg,
-        out,
-        artist,
-        title,
-        hook_text,
-        quiet,
-    )?
+    video_sized(c, t, if have then vocal else none, bg, artist, title, hook_text, quiet, W, H)?
 
 fn quiet(f float, m str)
     return
