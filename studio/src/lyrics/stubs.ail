@@ -1,0 +1,307 @@
+# STAND-INS for the widget kit (lanes 2 to 4): just enough drawing for the lyric
+# builder to show and be clicked while those lanes are open. Each piece names the
+# SwiftUI control it stands for; when the kit lands, the screen's drawing calls the
+# kit's widgets instead and this file goes away. Text widths here are estimates
+# (lane 2 measures with the host's fonts through std.app's `measures`).
+
+use theme
+
+## A clickable rectangle and the message a click sends.
+pub struct Hit
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+    pub msg Msg
+
+## Drawing ops and click targets, in points.
+pub struct Pen
+    pub p theme.Palette
+    pub ops List[app.Op] = []
+    pub hits List[Hit] = []
+
+pub fn pen(p theme.Palette) Pen
+    Pen(p: p)
+
+## The text background (NSColor.textBackgroundColor).
+pub fn text_background(p theme.Palette) int
+    if p.dark then 0x1e1e1e else 0xffffff
+
+## Estimated width of `s` in the sans face at `size`; mono advances are 0.6 em.
+pub fn text_width(s str, size float, bold bool) float
+    em := if bold then 0.56 else 0.52
+    s.len().to_float() * size * em
+
+pub fn mono_width(s str, size float) float
+    s.len().to_float() * size * 0.6
+
+## Line height of a sans run at `size`.
+pub fn line_height(size float) float
+    (size * 1.25).ceil()
+
+## `s` broken into lines no wider than `w`, at word boundaries.
+pub fn wrap(s str, w float, size float, bold bool) List[str]
+    mut out := List[str]()
+    for para in s.split("\n")
+        mut line := ""
+        for word in para.split(" ")
+            next := if line == "" then word else "{line} {word}"
+            if line != "" and text_width(next, size, bold) > w
+                out.push(line)
+                line = word
+            else
+                line = next
+        out.push(line)
+    out
+
+## `s` cut to fit `w`, ending in "…" (lineLimit(1) with tail truncation).
+pub fn truncate(s str, w float, size float, bold bool) str
+    if text_width(s, size, bold) <= w
+        return s
+    mut n := s.len()
+    while n > 0 and text_width("{s.slice(0, n)}…", size, bold) > w
+        n -= 1
+    "{s.slice(0, n)}…"
+
+pub fn Pen.text(mut self, x float, y float, s str, size float, fg int, bold bool)
+    self.ops.push(app.Op.Str(
+        x: x,
+        y: y,
+        text: s,
+        font: theme.SANS,
+        size: size,
+        fg: fg,
+        bold: bold,
+        italic: false,
+        underline: false,
+    ))
+
+pub fn Pen.mono(mut self, x float, y float, s str, size float, fg int, bold bool)
+    self.ops.push(app.Op.Str(
+        x: x,
+        y: y,
+        text: s,
+        font: theme.MONO,
+        size: size,
+        fg: fg,
+        bold: bold,
+        italic: false,
+        underline: false,
+    ))
+
+## Wrapped text; returns its height.
+pub fn Pen.para(
+    mut self,
+    x float,
+    y float,
+    w float,
+    s str,
+    size float,
+    fg int,
+    bold bool,
+    max_lines int,
+) float
+    mut lines := wrap(s, w, size, bold)
+    if max_lines > 0 and lines.len() > max_lines
+        lines = lines.take(max_lines)
+        last := lines.len() - 1
+        lines[last] = truncate("{lines[last]} …", w, size, bold)
+    lh := line_height(size)
+    for i in 0..lines.len()
+        self.text(x, y + i.to_float() * lh, lines[i], size, fg, bold)
+    lines.len().to_float() * lh
+
+pub fn Pen.round(mut self, x float, y float, w float, h float, r float, color int, alpha float)
+    self.ops.push(app.Op.Round(
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        r: r,
+        color: color,
+        alpha: alpha,
+        stroke: 0.0,
+    ))
+
+pub fn Pen.outline(mut self, x float, y float, w float, h float, r float, color int, width float)
+    self.ops.push(app.Op.Round(
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        r: r,
+        color: color,
+        alpha: 1.0,
+        stroke: width,
+    ))
+
+pub fn Pen.fill(mut self, x float, y float, w float, h float, color int)
+    self.ops.push(app.Op.Fill(x: x, y: y, w: w, h: h, color: color))
+
+pub fn Pen.clip(mut self, x float, y float, w float, h float)
+    self.ops.push(app.Op.Clip(x: x, y: y, w: w, h: h))
+
+pub fn Pen.unclip(mut self)
+    self.ops.push(app.Op.Unclip)
+
+pub fn Pen.hit(mut self, x float, y float, w float, h float, m Msg)
+    self.hits.push(Hit(x: x, y: y, w: w, h: h, msg: m))
+
+## `.card()`: the soft panel behind suggestions and notes.
+pub fn Pen.card(mut self, x float, y float, w float, h float)
+    self.round(x, y, w, h, theme.CARD_RADIUS, self.p.card, 1.0)
+    self.outline(x, y, w, h, theme.CARD_RADIUS, self.p.card_line, 1.0)
+
+## `Badge`: a capsule label in `color`; returns its width.
+pub fn Pen.badge(mut self, x float, y float, s str, color int) float
+    w := text_width(s, theme.CAPTION2, true) + 14.0
+    self.round(x, y, w, 16.0, 8.0, color, 0.15)
+    self.text(x + 7.0, y + 2.0, s, theme.CAPTION2, color, true)
+    w
+
+pub enum Look
+    ## `.buttonStyle(.filled)`: accent fill, white text.
+    Filled
+    ## `.bordered`: a quiet gray fill.
+    Bordered
+    ## `.link`: blue text.
+    Link
+    ## `.borderless`: just the label.
+    Plain
+
+## A button; `small` is `.controlSize(.small)`. Returns its width.
+pub fn Pen.button(
+    mut self,
+    x float,
+    y float,
+    s str,
+    look Look,
+    small bool,
+    enabled bool,
+    m Msg,
+) float
+    size := if small then theme.CAPTION + 1.0 else theme.BODY
+    h := if small then 20.0 else 24.0
+    w := text_width(s, size, false) + (if small then 16.0 else 22.0)
+    alpha := if enabled then 1.0 else 0.4
+    match look
+        Filled =>
+            self.round(x, y, w, h, 6.0, theme.ACCENT, alpha)
+            self.text(
+                x + (w - text_width(s, size, false)) / 2.0,
+                y + (h - line_height(size)) / 2.0,
+                s,
+                size,
+                0xffffff,
+                false,
+            )
+        Bordered =>
+            self.round(x, y, w, h, 6.0, self.p.gray, 0.18 * alpha)
+            self.text(
+                x + (w - text_width(s, size, false)) / 2.0,
+                y + (h - line_height(size)) / 2.0,
+                s,
+                size,
+                self.dim(self.p.text, enabled),
+                false,
+            )
+        Link =>
+            self.text(
+                x,
+                y + (h - line_height(size)) / 2.0,
+                s,
+                size,
+                self.dim(self.p.blue, enabled),
+                false,
+            )
+        Plain =>
+            self.text(
+                x,
+                y + (h - line_height(size)) / 2.0,
+                s,
+                size,
+                self.dim(self.p.secondary, enabled),
+                false,
+            )
+    if enabled
+        self.hit(x, y, w, h, m)
+    match look
+        Link | Plain => text_width(s, size, false)
+        Filled | Bordered => w
+
+fn Pen.dim(self, c int, enabled bool) int
+    if enabled then c else theme.blend(c, self.p.window, 0.4)
+
+## A wide button (`.frame(maxWidth: .infinity)`, `.controlSize(.large)`).
+pub fn Pen.wide_button(mut self, x float, y float, w float, s str, look Look, enabled bool, m Msg)
+    h := 30.0
+    alpha := if enabled then 1.0 else 0.4
+    fill, fg := match look
+        Filled => (theme.ACCENT, 0xffffff)
+        Bordered | Link | Plain => (self.p.gray, self.p.text)
+    self.round(x, y, w, h, 7.0, fill, if look == Filled then alpha else 0.18 * alpha)
+    tw := text_width(s, theme.BODY, false)
+    self.text(
+        x + (w - tw) / 2.0,
+        y + (h - line_height(theme.BODY)) / 2.0,
+        s,
+        theme.BODY,
+        if enabled then fg else self.dim(fg, false),
+        false,
+    )
+    if enabled
+        self.hit(x, y, w, h, m)
+
+## `ProgressView().controlSize(.small)`: a still ring of ticks.
+pub fn Pen.spinner(mut self, x float, y float)
+    for i in 0..8
+        a := i.to_float() * float.PI / 4.0
+        cx := x + 7.0 + 5.0 * a.cos()
+        cy := y + 7.0 + 5.0 * a.sin()
+        self.round(cx - 1.2, cy - 1.2, 2.4, 2.4, 1.2, self.p.secondary, 0.3 + 0.08 * i.to_float())
+
+## `Picker(.segmented)`: equal segments, the chosen one raised.
+pub fn Pen.segmented(
+    mut self,
+    x float,
+    y float,
+    w float,
+    labels List[str],
+    chosen int,
+    msgs List[Msg],
+)
+    h := 22.0
+    self.round(x, y, w, h, 6.0, self.p.gray, 0.18)
+    seg := w / labels.len().to_float()
+    for i in 0..labels.len()
+        sx := x + i.to_float() * seg
+        if i == chosen
+            self.round(
+                sx + 2.0,
+                y + 2.0,
+                seg - 4.0,
+                h - 4.0,
+                5.0,
+                if self.p.dark then 0x5a5a5a else 0xffffff,
+                1.0,
+            )
+        tw := text_width(labels[i], theme.BODY, false)
+        self.text(sx + (seg - tw) / 2.0, y + 4.0, labels[i], theme.BODY, self.p.text, false)
+        self.hit(sx, y, seg, h, msgs[i])
+
+## A divider line.
+pub fn Pen.hline(mut self, x float, y float, w float)
+    self.fill(x, y, w, 1.0, self.p.separator)
+
+pub fn Pen.vline(mut self, x float, y float, h float)
+    self.fill(x, y, 1.0, h, self.p.separator)
+
+## The top hit under a point, if any.
+pub fn hit_at(hits List[Hit], x float, y float) Msg?
+    mut k := hits.len()
+    while k > 0
+        k -= 1
+        h := hits[k]
+        if x >= h.x and x < h.x + h.w and y >= h.y and y < h.y + h.h
+            return h.msg
+    none

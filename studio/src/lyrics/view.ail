@@ -1,0 +1,729 @@
+# The lyric builder's drawing: the Swift app's LyricBuilderView layout, point for
+# point where the stand-in widgets allow (stubs.ail). Left: title, the lyrics
+# editor with its numbered gutter, the stats line and the chat bar. Right, 320 pt
+# wide: the Sections / Flow & rhyme picker, the panel, and "Next: make the beat".
+
+use song
+use theme
+
+## The right column's width (`.frame(width: 320)`).
+SIDE := 320.0
+PAD := 20.0
+## The editor's text: SF Mono 14 with 3 pt between lines (LyricTextView).
+EDITOR_SIZE := 14.0
+EDITOR_LINE := 20.0
+GUTTER := 42.0
+
+## The screen drawn into a `w` by `h` canvas, with its click targets.
+pub fn draw(s Screen, p theme.Palette, w float, h float) Pen
+    mut pen := pen(p)
+    pen.fill(0.0, 0.0, w, h, p.window)
+    left_w := w - SIDE
+    draw_left(mut pen, s, PAD, PAD, left_w - 2.0 * PAD, h - 2.0 * PAD)
+    pen.vline(left_w, 0.0, h)
+    draw_side(mut pen, s, left_w + PAD, PAD, SIDE - 2.0 * PAD, h - 2.0 * PAD)
+    pen
+
+fn draw_left(mut pen Pen, s Screen, x float, y float, w float, h float)
+    p := pen.p
+    pen.text(x, y, "Lyrics", theme.HEADLINE, p.text, true)
+    sub := pen.para(
+        x,
+        y + 18.0,
+        w,
+        "Paste or type your lyrics. One line per line. Blank lines are fine.",
+        theme.CALLOUT,
+        p.secondary,
+        false,
+        0,
+    )
+    top := y + 18.0 + sub + 8.0
+    chat_h := chat_height(s, w)
+    stats_h := line_height(theme.CAPTION)
+    bottom := y + h - chat_h - 8.0 - stats_h - 8.0
+    draw_editor(mut pen, s, x, top, w, bottom - top)
+    pen.text(
+        x + 4.0,
+        bottom + 8.0,
+        song.summary(song.stats(s.file)),
+        theme.CAPTION,
+        p.secondary,
+        false,
+    )
+    draw_chat(mut pen, s, x, y + h - chat_h, w)
+
+# ---- The lyrics editor -------------------------------------------------------
+
+## One drawn row of the editor: a wrapped piece of a text row.
+struct Row
+    text str
+    ## The text row it belongs to, and whether it is that row's first piece.
+    row int
+    first bool
+
+fn editor_rows(lyrics str, w float) List[Row]
+    cols := (w / mono_width("m", EDITOR_SIZE)).floor().to_int().max(1)
+    mut out := List[Row]()
+    rows := lyrics.split("\n")
+    for i in 0..rows.len()
+        mut t := rows[i]
+        mut first := true
+        while t.len() > cols
+            mut cut := cols
+            if sp := t.slice(0, cols).rfind(" ")
+                if sp > 0
+                    cut = sp + 1
+            out.push(Row(text: t.slice(0, cut), row: i, first: first))
+            t = t.slice(cut, t.len())
+            first = false
+        out.push(Row(text: t, row: i, first: first))
+    out
+
+fn draw_editor(mut pen Pen, s Screen, x float, y float, w float, h float)
+    p := pen.p
+    pen.round(x, y, w, h, 8.0, text_background(p), 1.0)
+    pen.outline(x, y, w, h, 8.0, p.separator, 1.0)
+    pen.hit(x, y, w, h, ChatFocus(false))
+    # The text view sits 4 pt inside the border; its text 4 + 5 pt past the gutter, 8 pt down.
+    ix := x + 4.0
+    iy := y + 4.0
+    ih := h - 8.0
+    tx := ix + GUTTER + 4.0 + 5.0
+    tw := w - 8.0 - GUTTER - 9.0
+    if s.file.lyrics == ""
+        pen.text(x + 56.0, y + 12.0, "Paste lyrics here…", theme.BODY, p.tertiary, false)
+    gutter := gutter(s.file.lyrics)
+    rows := editor_rows(s.file.lyrics, tw)
+    total := rows.len().to_float() * EDITOR_LINE + 16.0
+    scroll := s.scroll_lyrics.min((total - ih).max(0.0)).max(0.0)
+    pen.clip(ix, iy, w - 8.0, ih)
+    for k in 0..rows.len()
+        r := rows[k]
+        ry := iy + 8.0 + k.to_float() * EDITOR_LINE - scroll
+        if ry + EDITOR_LINE < iy or ry > iy + ih
+            continue
+        g := gutter[r.row]
+        if sec := g.section
+            pen.fill(ix + 3.0, ry, 3.0, EDITOR_LINE, theme.section_color(p, sec))
+        if r.first
+            if n := g.number
+                label := "{n}"
+                small := 11.0
+                pen.text(
+                    ix + GUTTER - 6.0 - text_width(label, small, false) * 1.05,
+                    ry + 3.0,
+                    label,
+                    small,
+                    p.secondary,
+                    false,
+                )
+        if tag := g.tag
+            pen.mono(tx, ry + 1.0, r.text, EDITOR_SIZE, theme.section_color(p, tag), true)
+        else
+            pen.mono(tx, ry + 1.0, r.text, EDITOR_SIZE, p.text, false)
+    # The caret, at the end of the text while the editor has the keyboard (lane 4 moves it).
+    if s.editing and rows.len() > 0
+        last := rows[rows.len() - 1]
+        cy := iy + 8.0 + (rows.len() - 1).to_float() * EDITOR_LINE - scroll
+        pen.fill(tx + mono_width(last.text, EDITOR_SIZE), cy + 1.0, 1.5, EDITOR_LINE - 4.0, p.text)
+    pen.unclip()
+    pen.fill(ix + GUTTER - 1.0, iy, 1.0, ih, p.separator)
+
+# ---- The chat bar ------------------------------------------------------------
+
+fn last_reply(s Screen) str?
+    mut k := s.chat.messages.len()
+    while k > 0
+        k -= 1
+        if not s.chat.messages[k].from_user
+            return s.chat.messages[k].text
+    none
+
+CARDS_MAX := 150.0
+
+fn chat_card_height(c Card, w float) float
+    tw := w - 16.0 - 70.0 - 60.0
+    lines := wrap(card_title(c), tw, theme.CALLOUT, false).len().min(3)
+    (lines.to_float() * line_height(theme.CALLOUT)).max(20.0) + 16.0
+
+fn cards_height(s Screen, w float) float
+    mut total := 0.0
+    for c in s.chat.cards
+        total += chat_card_height(c, w) + 6.0
+    total
+
+fn input_lines(s Screen, w float) int
+    wrap(s.chat.input, w - 100.0, theme.BODY, false).len().min(3).max(1)
+
+fn chat_height(s Screen, w float) float
+    mut h := 0.0
+    if r := last_reply(s)
+        h += wrap(
+            r,
+            w,
+            theme.CALLOUT,
+            false,
+        ).len().min(3).to_float() * line_height(theme.CALLOUT) + 6.0
+    if not s.chat.cards.is_empty()
+        h += cards_height(s, w).min(CARDS_MAX) + 6.0 + 20.0 + 6.0
+    h + 20.0 + input_lines(s, w).to_float() * line_height(theme.BODY)
+
+fn draw_chat(mut pen Pen, s Screen, x float, y0 float, w float)
+    p := pen.p
+    mut y := y0
+    if r := last_reply(s)
+        y += pen.para(x, y, w, r, theme.CALLOUT, p.secondary, false, 3) + 6.0
+    if not s.chat.cards.is_empty()
+        box := cards_height(s, w).min(CARDS_MAX)
+        scroll := s.scroll_cards.min((cards_height(s, w) - box).max(0.0)).max(0.0)
+        pen.clip(x, y, w, box)
+        mut cy := y - scroll
+        for i in 0..s.chat.cards.len()
+            c := s.chat.cards[i]
+            ch := chat_card_height(c, w)
+            pen.card(x, cy, w, ch)
+            bt, bc := badge(c)
+            color := match bc
+                "blue" => p.blue
+                "green" => p.green
+                "red" => p.red
+                _ => p.purple
+            bw := pen.badge(x + 8.0, cy + 9.0, bt, color)
+            _ := pen.para(
+                x + 16.0 + bw,
+                cy + 8.0,
+                w - 16.0 - bw - 70.0,
+                card_title(c),
+                theme.CALLOUT,
+                p.text,
+                false,
+                3,
+            )
+            _ := pen.button(x + w - 8.0 - 44.0, cy + 8.0, "Use", Filled, true, true, ChatUse(i))
+            cy += ch + 6.0
+        pen.unclip()
+        y += box + 6.0
+        mut bx := x
+        if s.chat.cards.len() > 1 and not has_alternatives(s.chat.cards)
+            bx += pen.button(bx, y, "Use all", Bordered, true, true, ChatUseAll) + 8.0
+        _ := pen.button(bx, y, "Dismiss", Bordered, true, true, ChatDismiss)
+        y += 26.0
+    # The field: a rounded box with sparkles, the text, undo and send.
+    lines := input_lines(s, w)
+    fh := 20.0 + lines.to_float() * line_height(theme.BODY)
+    focused := not s.editing
+    pen.round(x, y, w, fh, 10.0, text_background(p), 1.0)
+    pen.outline(
+        x,
+        y,
+        w,
+        fh,
+        10.0,
+        if focused then theme.ACCENT else theme.blend(p.secondary, text_background(p), 0.3),
+        1.0,
+    )
+    pen.hit(x, y, w, fh, ChatFocus(true))
+    pen.text(x + 10.0, y + 10.0, "✦", theme.BODY, theme.ACCENT, false)
+    fx := x + 10.0 + 16.0 + 8.0
+    mut right := x + w - 10.0
+    if s.chat.thinking
+        right -= text_width("Writing…", theme.CAPTION, false)
+        pen.text(right, y + 12.0, "Writing…", theme.CAPTION, p.secondary, false)
+        right -= 20.0
+        pen.spinner(right, y + 10.0)
+    else
+        right -= 22.0
+        can := s.chat.input.trim() != ""
+        pen.round(
+            right,
+            y + (fh - 22.0) / 2.0,
+            22.0,
+            22.0,
+            11.0,
+            theme.ACCENT,
+            if can then 1.0 else 0.4,
+        )
+        pen.text(right + 6.5, y + (fh - 22.0) / 2.0 + 3.0, "↑", theme.BODY, 0xffffff, true)
+        if can
+            pen.hit(right, y, 22.0, fh, ChatSend)
+    if not s.chat.undo.is_empty()
+        right -= 22.0
+        pen.text(right, y + 10.0, "↩", theme.BODY, p.secondary, false)
+        pen.hit(right - 4.0, y, 22.0, fh, ChatUndo)
+    fw := right - 8.0 - fx
+    if s.chat.input == ""
+        hint := truncate(
+            "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”",
+            fw,
+            theme.BODY,
+            false,
+        )
+        pen.text(fx, y + 10.0, hint, theme.BODY, p.tertiary, false)
+    else
+        _ := pen.para(fx, y + 10.0, fw, s.chat.input, theme.BODY, p.text, false, 3)
+    if focused
+        lines_in := wrap(s.chat.input, fw, theme.BODY, false)
+        last := lines_in.last() else ""
+        ly := y + 10.0 + (lines_in.len().min(3) - 1).max(0).to_float() * line_height(theme.BODY)
+        pen.fill(fx + text_width(last, theme.BODY, false), ly, 1.5, line_height(theme.BODY), p.text)
+
+# ---- The right column --------------------------------------------------------
+
+fn draw_side(mut pen Pen, s Screen, x float, y float, w float, h float)
+    p := pen.p
+    chosen := if s.tab == Sections then 0 else 1
+    pen.segmented(
+        x,
+        y,
+        w,
+        [tab_name(Sections), tab_name(Flow)],
+        chosen,
+        [ShowTab(Sections), ShowTab(Flow)],
+    )
+    # Bottom: a divider and the wide Next button.
+    next_y := y + h - 30.0
+    pen.hline(x, next_y - 10.0, w)
+    has := not song.lyric_lines(s.file).is_empty()
+    pen.wide_button(x, next_y, w, "Next: make the beat  →", Filled, has, Next)
+    top := y + 22.0 + 10.0
+    bottom := next_y - 20.0
+    if s.tab == Flow
+        draw_flow(mut pen, s, x, top, w, bottom - top)
+    else
+        draw_sections(mut pen, s, x, top, w, bottom - top)
+
+fn draw_sections(mut pen Pen, s Screen, x float, y0 float, w float, h float)
+    p := pen.p
+    mut y := y0
+    pen.text(x, y + 3.0, "Suggestions", theme.HEADLINE, p.text, true)
+    if s.builder.thinking
+        label := "AI is reading…"
+        lw := text_width(label, theme.CAPTION, false)
+        pen.text(x + w - lw, y + 4.0, label, theme.CAPTION, p.secondary, false)
+        pen.spinner(x + w - lw - 20.0, y + 2.0)
+    else
+        label := "Suggest again"
+        enough := song.lyric_lines(s.file).len() >= 4
+        _ := pen.button(
+            x + w - text_width(label, theme.CAPTION + 1.0, false),
+            y,
+            label,
+            Link,
+            true,
+            enough,
+            SuggestAgain,
+        )
+    y += 20.0 + 10.0
+    if note := s.builder.note
+        undo := note_undo(s)
+        tw := if undo == NoUndo then w else w - 60.0
+        nh := pen.para(x, y, tw, note, theme.CAPTION, p.secondary, false, 0)
+        if undo == Expand
+            _ := pen.button(x + w - 50.0, y, "Undo", Bordered, true, true, UndoExpand)
+        elif undo == Accepted
+            _ := pen.button(x + w - 50.0, y, "Undo", Bordered, true, true, UndoAccept)
+        y += nh.max(if undo == NoUndo then 0.0 else 20.0) + 10.0
+    many := s.builder.suggestions.len() > 1
+    list_bottom := y0 + h - (if many then 40.0 else 0.0)
+    pen.clip(x, y, w, list_bottom - y)
+    mut cy := y - s.scroll_side
+    for i in 0..s.builder.suggestions.len()
+        cy += draw_suggestion(mut pen, s.builder.suggestions[i], i, x, cy, w) + 8.0
+    if s.builder.suggestions.is_empty() and not s.builder.thinking
+        draw_empty(mut pen, s, x, cy, w)
+    pen.unclip()
+    if many
+        pen.wide_button(
+            x,
+            y0 + h - 30.0,
+            w,
+            "Accept all {s.builder.suggestions.len()}",
+            Bordered,
+            true,
+            AcceptAll,
+        )
+
+## One suggestion card; returns its height.
+fn draw_suggestion(mut pen Pen, sg Suggestion, i int, x float, y float, w float) float
+    p := pen.p
+    inner := w - 20.0
+    color := theme.section_color(p, sg.section)
+    bw := text_width(sg.section, theme.CAPTION2, true) + 14.0
+    qw := inner - bw - 6.0 - 20.0
+    q := wrap(question(sg), qw, theme.CALLOUT, true)
+    mut h := 10.0 + (q.len().to_float() * line_height(theme.CALLOUT)).max(16.0) + 6.0
+    h += line_height(theme.CAPTION) + 6.0
+    if sg.end > sg.start
+        h += 2.0 * (line_height(theme.CAPTION) + 6.0)
+    reason := if sg.reason == "" then List[str]() else wrap(
+        sg.reason,
+        inner,
+        theme.CAPTION,
+        false,
+    ).take(2)
+    if not reason.is_empty()
+        h += reason.len().to_float() * line_height(theme.CAPTION) + 6.0
+    h += 20.0 + 10.0
+    pen.card(x, y, w, h)
+    mut cy := y + 10.0
+    for k in 0..q.len()
+        pen.text(
+            x + 10.0,
+            cy + k.to_float() * line_height(theme.CALLOUT),
+            q[k],
+            theme.CALLOUT,
+            p.text,
+            true,
+        )
+    _ := pen.badge(x + 10.0 + qw + 6.0, cy, sg.section, color)
+    pen.text(x + w - 10.0 - 12.0, cy, "✕", theme.CALLOUT, p.secondary, false)
+    pen.hit(x + w - 10.0 - 16.0, cy - 2.0, 20.0, 20.0, Dismiss(i))
+    cy += (q.len().to_float() * line_height(theme.CALLOUT)).max(16.0) + 6.0
+    pen.text(
+        x + 10.0,
+        cy,
+        truncate("“{sg.first_line}”", inner, theme.CAPTION, false),
+        theme.CAPTION,
+        p.secondary,
+        false,
+    )
+    cy += line_height(theme.CAPTION) + 6.0
+    if sg.end > sg.start
+        pen.text(x + 10.0, cy, "…", theme.CAPTION, p.tertiary, false)
+        cy += line_height(theme.CAPTION) + 6.0
+        pen.text(
+            x + 10.0,
+            cy,
+            truncate("“{sg.last_line}”", inner, theme.CAPTION, false),
+            theme.CAPTION,
+            p.secondary,
+            false,
+        )
+        cy += line_height(theme.CAPTION) + 6.0
+    for k in 0..reason.len()
+        pen.text(
+            x + 10.0,
+            cy + k.to_float() * line_height(theme.CAPTION),
+            reason[k],
+            theme.CAPTION,
+            p.tertiary,
+            false,
+        )
+    if not reason.is_empty()
+        cy += reason.len().to_float() * line_height(theme.CAPTION) + 6.0
+    # Accept: `.frame(minWidth: 56)`; Return accepts the top card.
+    _ := pen.button(x + 10.0, cy, "  Accept  ", Filled, true, true, Accept(i))
+    h
+
+## Nothing to suggest: a soft gradient tile and one plain sentence.
+fn draw_empty(mut pen Pen, s Screen, x float, y float, w float)
+    p := pen.p
+    text, icon := empty_state(s)
+    tx := x + (w - 64.0) / 2.0
+    ty := y + 18.0
+    # Accent to pink to purple, top-left to bottom-right, in diagonal bands.
+    pen.ops.push(app.Op.ClipRound(
+        x: tx,
+        y: ty,
+        w: 64.0,
+        h: 64.0,
+        tl: 16.0,
+        tr: 16.0,
+        br: 16.0,
+        bl: 16.0,
+    ))
+    for i in 0..32
+        t := i.to_float() / 31.0
+        c := if t < 0.5 then theme.blend(theme.blend(p.pink, p.window, 0.7), theme.blend(theme.ACCENT, p.window, 0.85), t * 2.0) else theme.blend(
+            theme.blend(p.purple, p.window, 0.7),
+            theme.blend(p.pink, p.window, 0.7),
+            (t - 0.5) * 2.0,
+        )
+        o := t * 128.0 - 64.0
+        pen.ops.push(app.Op.Poly(
+            points: [
+                tx + o,
+                ty,
+                tx + o + 6.0,
+                ty,
+                tx + o + 70.0,
+                ty + 64.0,
+                tx + o + 64.0,
+                ty + 64.0,
+            ],
+            color: c,
+            alpha: 1.0,
+        ))
+    pen.unclip()
+    glyph := if icon == "text.append" then "≡" else "✓"
+    pen.text(
+        tx + 32.0 - text_width(glyph, 26.0, true) / 2.0,
+        ty + 16.0,
+        glyph,
+        26.0,
+        0xffffff,
+        true,
+    )
+    lines := wrap(text, w - 20.0, theme.CALLOUT, false)
+    for k in 0..lines.len()
+        lw := text_width(lines[k], theme.CALLOUT, false)
+        pen.text(
+            x + (w - lw) / 2.0,
+            ty + 64.0 + 10.0 + k.to_float() * line_height(theme.CALLOUT),
+            lines[k],
+            theme.CALLOUT,
+            p.secondary,
+            false,
+        )
+
+# ---- Flow & rhyme --------------------------------------------------------------
+
+fn draw_flow(mut pen Pen, s Screen, x float, y0 float, w float, h float)
+    p := pen.p
+    mut y := y0
+    pen.text(
+        x,
+        y,
+        "Checks how each line fits the flow and rhyme of its section.",
+        theme.CAPTION,
+        p.secondary,
+        false,
+    )
+    if s.polish.checking
+        pen.spinner(x + w - 14.0, y - 2.0)
+    y += line_height(theme.CAPTION) + 10.0
+    if m := s.polish.message
+        y += pen.para(x, y, w, m, theme.CAPTION, p.secondary, false, 0) + 10.0
+    pen.clip(x, y, w, y0 + h - y)
+    mut cy := y - s.scroll_side
+    cy += draw_syllables(mut pen, s, x, cy, w)
+    for i in 0..s.polish.notes.len()
+        cy += draw_note(mut pen, s, i, x, cy, w) + 8.0
+    if s.polish.notes.is_empty() and not s.polish.checking and s.polish.checked != none
+        pen.text(
+            x,
+            cy + 4.0,
+            "✓  Every line sits well with its neighbours.",
+            theme.CALLOUT,
+            p.secondary,
+            false,
+        )
+    pen.unclip()
+
+## "Syllables per line" (a DisclosureGroup in a card); returns its height and gap.
+fn draw_syllables(mut pen Pen, s Screen, x float, y float, w float) float
+    p := pen.p
+    rows := syllable_rows(s.file.lyrics)
+    if rows.is_empty()
+        return 0.0
+    pad := theme.CARD_PADDING
+    inner := w - 2.0 * pad
+    sub := wrap(
+        "A rough count, to spot lines that run long or short.",
+        inner - 16.0,
+        theme.CALLOUT,
+        false,
+    )
+    head := 16.0 + sub.len().to_float() * line_height(theme.CALLOUT)
+    body := if s.polish.syllables_open then 6.0 + rows.len().to_float() * 17.0 else 0.0
+    h := pad + head + body + pad
+    pen.card(x, y, w, h)
+    pen.text(
+        x + pad,
+        y + pad,
+        if s.polish.syllables_open then "▾" else "▸",
+        theme.CALLOUT,
+        p.secondary,
+        false,
+    )
+    pen.text(x + pad + 16.0, y + pad, "Syllables per line", theme.HEADLINE, p.text, true)
+    for k in 0..sub.len()
+        pen.text(
+            x + pad + 16.0,
+            y + pad + 16.0 + k.to_float() * line_height(theme.CALLOUT),
+            sub[k],
+            theme.CALLOUT,
+            p.secondary,
+            false,
+        )
+    pen.hit(x, y, w, pad + head, ToggleSyllables)
+    if s.polish.syllables_open
+        mut ry := y + pad + head + 6.0
+        for i in 0..rows.len()
+            r := rows[i]
+            bar := if sec := r.section then theme.section_color(p, sec) else theme.blend(
+                p.secondary,
+                p.card,
+                0.3,
+            )
+            pen.round(x + pad, ry + 1.0, 3.0, 14.0, 1.5, bar, 1.0)
+            num := "{i + 1}"
+            pen.text(
+                x + pad + 9.0 + 24.0 - text_width(num, theme.CAPTION2, false),
+                ry + 2.0,
+                num,
+                theme.CAPTION2,
+                p.tertiary,
+                false,
+            )
+            count := "{r.count}"
+            cw := text_width(count, theme.CAPTION, true)
+            pen.text(x + pad + inner - cw, ry + 1.0, count, theme.CAPTION, p.text, true)
+            pen.text(
+                x + pad + 39.0,
+                ry + 1.0,
+                truncate(r.text, inner - 39.0 - cw - 4.0, theme.CAPTION, false),
+                theme.CAPTION,
+                p.text,
+                false,
+            )
+            ry += 17.0
+    h + 8.0
+
+fn note_word(s Screen, n Note) str?
+    if w := n.word
+        return w
+    last_word(s.lyric_line(n.line) else "")
+
+## One note card; returns its height.
+fn draw_note(mut pen Pen, s Screen, i int, x float, y float, w float) float
+    p := pen.p
+    n := s.polish.notes[i]
+    inner := w - 20.0
+    busy := s.polish.thinking != none
+    line := s.lyric_line(n.line) else ""
+    label := "L{n.line + 1}"
+    bw := text_width(label, theme.CAPTION2, true) + 14.0
+    quote := wrap("“{line}”", inner - bw - 6.0, theme.CALLOUT, true).take(2)
+    msg := wrap(n.message, inner, theme.CAPTION, false)
+    fixes := s.polish.fixes.get(n.line)
+    rhymes := s.polish.rhymes.get(n.line)
+    # Measure first: the card is drawn behind its contents.
+    mut h := 10.0 + quote.len().to_float() * line_height(theme.CALLOUT) + 6.0
+    h += msg.len().to_float() * line_height(theme.CAPTION) + 6.0 + 20.0
+    if opts := fixes
+        h += 6.0 + (if opts.is_empty() then line_height(theme.CAPTION) + 6.0 else 0.0)
+        for o in opts
+            h += (wrap(o.text, inner - 50.0 - 40.0, theme.CALLOUT, false).len().to_float() * line_height(theme.CALLOUT)).max(20.0)
+                + 6.0
+        h += line_height(theme.CAPTION)
+    if r := rhymes
+        h += 6.0 + rhymes_height(r, inner)
+    h += 10.0
+    pen.card(x, y, w, h)
+    mut cy := y + 10.0
+    _ := pen.badge(x + 10.0, cy, label, theme.ACCENT)
+    for k in 0..quote.len()
+        pen.text(
+            x + 10.0 + bw + 6.0,
+            cy + k.to_float() * line_height(theme.CALLOUT),
+            quote[k],
+            theme.CALLOUT,
+            p.text,
+            true,
+        )
+    cy += quote.len().to_float() * line_height(theme.CALLOUT) + 6.0
+    for k in 0..msg.len()
+        pen.text(
+            x + 10.0,
+            cy + k.to_float() * line_height(theme.CAPTION),
+            msg[k],
+            theme.CAPTION,
+            p.secondary,
+            false,
+        )
+    cy += msg.len().to_float() * line_height(theme.CAPTION) + 6.0
+    mut bx := x + 10.0
+    fix := if n.kind == "rhyme" then "Suggest a rhyming line" else "Suggest a better fit"
+    bx += pen.button(bx, cy, fix, Bordered, true, not busy, SuggestFix(i)) + 6.0
+    if word := note_word(s, n)
+        bx += pen.button(
+            bx,
+            cy,
+            "Rhymes for “{word}”",
+            Bordered,
+            true,
+            not busy,
+            FindRhymes(note: i, word: word),
+        ) + 6.0
+    if s.polish.thinking == note_id(n)
+        pen.spinner(bx, cy + 3.0)
+        pen.text(bx + 18.0, cy + 4.0, "Thinking (about 25 s)…", theme.CAPTION2, p.secondary, false)
+    cy += 20.0
+    if opts := fixes
+        cy += 6.0
+        if opts.is_empty()
+            pen.text(
+                x + 10.0,
+                cy,
+                "No ideas this time. Try again, or keep yours.",
+                theme.CAPTION,
+                p.secondary,
+                false,
+            )
+            cy += line_height(theme.CAPTION) + 6.0
+        for k in 0..opts.len()
+            o := opts[k]
+            uw := pen.button(
+                x + 10.0,
+                cy,
+                "Use",
+                Bordered,
+                true,
+                true,
+                UseOption(note: i, option: k),
+            )
+            th := pen.para(
+                x + 10.0 + uw + 8.0,
+                cy + 3.0,
+                inner - uw - 8.0 - 40.0,
+                o.text,
+                theme.CALLOUT,
+                p.text,
+                false,
+                0,
+            )
+            syl := "{o.syllables} syl."
+            pen.text(
+                x + w - 10.0 - text_width(syl, theme.CAPTION2, false),
+                cy + 4.0,
+                syl,
+                theme.CAPTION2,
+                p.tertiary,
+                false,
+            )
+            cy += th.max(20.0) + 6.0
+        _ := pen.button(x + 10.0, cy - 3.0, "Keep mine", Link, true, true, KeepMine(i))
+        cy += line_height(theme.CAPTION)
+    if r := rhymes
+        cy += 6.0
+        draw_rhymes(mut pen, r, x + 10.0, cy, inner)
+    h
+
+fn rhymes_height(r Rhymes, w float) float
+    if r.in_song.is_empty() and r.ideas.is_empty()
+        return line_height(theme.CAPTION)
+    mut h := 0.0
+    for words in [r.in_song, r.ideas]
+        if not words.is_empty()
+            h += line_height(theme.CAPTION2) + 3.0 + wrap(
+                words.join(" · "),
+                w,
+                theme.CALLOUT,
+                false,
+            ).len().to_float() * line_height(theme.CALLOUT) + 4.0
+    h
+
+## Rhymes: the song's own words first, then the AI's ideas.
+fn draw_rhymes(mut pen Pen, r Rhymes, x float, y float, w float)
+    p := pen.p
+    if r.in_song.is_empty() and r.ideas.is_empty()
+        pen.text(x, y, "No rhymes found for “{r.word}”.", theme.CAPTION, p.secondary, false)
+        return
+    mut cy := y
+    for pair in [("Already in your song", r.in_song), ("Ideas", r.ideas)]
+        if pair.1.is_empty()
+            continue
+        pen.text(x, cy, pair.0, theme.CAPTION2, p.secondary, true)
+        cy += line_height(theme.CAPTION2) + 3.0
+        cy += pen.para(x, cy, w, pair.1.join(" · "), theme.CALLOUT, p.text, false, 0) + 4.0

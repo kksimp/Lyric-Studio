@@ -1,0 +1,414 @@
+# Stub widgets for the voice screen, drawn on a std.app canvas, until the
+# widget kit (lanes 2 to 4, `studio/src/ui/`) lands; then these calls move to
+# it one for one. Sizes follow SwiftUI on macOS (regular control size 22 pt,
+# small 18 pt, corner radius 6), so the layout already matches the Swift app.
+# Text width is estimated (0.52 em a character) until the kit measures it in
+# the host's fonts (std.app.13).
+use std.app
+use theme
+
+## A clickable region and the action id it fires.
+pub struct Hit
+    pub id str
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+
+pub fn Hit.has(self, px float, py float) bool
+    px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h
+
+## The ops and hits of one frame, in order (later on top).
+pub struct Canvas
+    pub p theme.Palette
+    pub ops List[app.Op] = []
+    pub hits List[Hit] = []
+    ## The id under the pointer, for hover looks.
+    pub hover str = ""
+    ## The height drawn, in points (the window's height).
+    pub height float = 0.0
+
+## The id of the topmost enabled region at a point, or "".
+pub fn Canvas.at(self, x float, y float) str
+    mut i := self.hits.len() - 1
+    while i >= 0
+        if self.hits[i].has(x, y)
+            return self.hits[i].id
+        i -= 1
+    ""
+
+pub fn Canvas.hit(mut self, id str, x float, y float, w float, h float)
+    self.hits.push(Hit(id: id, x: x, y: y, w: w, h: h))
+
+pub fn Canvas.text(mut self, x float, y float, t str, size float, fg int, weight int = 400)
+    self.ops.push(app.Op.StrStyled(
+        x: x,
+        y: y,
+        text: t,
+        font: theme.SANS,
+        size: size,
+        fg: fg,
+        italic: false,
+        underline: false,
+        spacing: 0.0,
+        weight: weight,
+        variations: "",
+    ))
+
+pub fn Canvas.fill(mut self, x float, y float, w float, h float, color int)
+    self.ops.push(app.Op.Fill(x: x, y: y, w: w, h: h, color: color))
+
+pub fn Canvas.round(
+    mut self,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    color int,
+    alpha float = 1.0,
+)
+    self.ops.push(app.Op.Round(
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        r: r,
+        color: color,
+        alpha: alpha,
+        stroke: 0.0,
+    ))
+
+pub fn Canvas.outline(
+    mut self,
+    x float,
+    y float,
+    w float,
+    h float,
+    r float,
+    color int,
+    alpha float = 1.0,
+)
+    self.ops.push(app.Op.Round(
+        x: x + 0.5,
+        y: y + 0.5,
+        w: w - 1.0,
+        h: h - 1.0,
+        r: r,
+        color: color,
+        alpha: alpha,
+        stroke: 1.0,
+    ))
+
+pub fn Canvas.line(mut self, pts List[float], color int, width float)
+    self.ops.push(app.Op.Line(points: pts, color: color, width: width))
+
+pub fn Canvas.poly(mut self, pts List[float], color int)
+    self.ops.push(app.Op.Poly(points: pts, color: color, alpha: 1.0))
+
+## The estimated width of `t` at `size` points.
+pub fn text_width(t str, size float) float
+    t.len().to_float() * size * 0.52
+
+## The line height SwiftUI gives `size`-point SF Pro.
+pub fn line_height(size float) float
+    (size * 1.25).round()
+
+## `t` broken into lines no wider than `w` at `size`, keeping its own breaks.
+pub fn wrap(t str, w float, size float) List[str]
+    per := 1.max((w / (size * 0.52)).to_int())
+    mut out := List[str]()
+    for para in t.split("\n")
+        mut line := ""
+        for word in para.split(" ")
+            if line == ""
+                line = word
+            elif line.len() + 1 + word.len() <= per
+                line = "{line} {word}"
+            else
+                out.push(line)
+                line = word
+        out.push(line)
+    out
+
+## Wrapped text at `x`, `y` in width `w`; returns the height it took.
+pub fn Canvas.para(
+    mut self,
+    x float,
+    y float,
+    w float,
+    t str,
+    size float,
+    fg int,
+    weight int = 400,
+) float
+    lh := line_height(size)
+    mut yy := y
+    for l in wrap(t, w, size)
+        self.text(x, yy, l, size, fg, weight: weight)
+        yy += lh
+    yy - y
+
+## The height `para` takes.
+pub fn para_height(w float, t str, size float) float
+    wrap(t, w, size).len().to_float() * line_height(size)
+
+## How a button looks.
+pub enum Look
+    ## Filled with a color (the app's `.filled` style).
+    Filled(color int)
+    ## The macOS bordered button.
+    Bordered
+    ## Text only.
+    Plain
+
+## A push button; returns its width. `icon` is drawn before the caption.
+pub fn Canvas.button(
+    mut self,
+    id str,
+    x float,
+    y float,
+    caption str,
+    look Look,
+    enabled bool,
+    icon Icon,
+    min_w float = 0.0,
+    small bool = false,
+) float
+    size := if small then theme.CALLOUT else theme.BODY
+    h := if small then 18.0 else 22.0
+    iw := if icon == Icon.None then 0.0 else size + 4.0
+    w := (text_width(caption, size) + iw + 20.0).max(min_w)
+    hot := enabled and self.hover == id
+    fg := match look
+        Filled(c) =>
+            bg := if hot then theme.blend(c, 0x000000, 0.88) else c
+            self.round(x, y, w, h, 6.0, bg, alpha: if enabled then 1.0 else 0.45)
+            0xffffff
+        Bordered =>
+            bg := if self.p.dark then 0x5a5a5a else 0xffffff
+            self.round(x, y, w, h, 6.0, if hot then theme.blend(bg, self.p.text, 0.92) else bg)
+            self.outline(x, y, w, h, 6.0, self.p.separator)
+            self.p.text
+        Plain => self.p.text
+    color := if enabled then fg else self.p.tertiary
+    tx := x + (w - text_width(caption, size) - iw) / 2.0
+    ty := y + (h - line_height(size)) / 2.0
+    if icon != Icon.None
+        self.icon(icon, tx, y + (h - size) / 2.0, size, color)
+    self.text(tx + iw, ty, caption, size, color)
+    if enabled
+        self.hit(id, x, y, w, h)
+    w
+
+## A capsule progress bar, `value` 0 to 1.
+pub fn Canvas.progress(mut self, x float, y float, w float, value float)
+    self.round(x, y, w, 6.0, 3.0, self.p.separator)
+    self.round(x, y, w * value.min(1.0).max(0.0), 6.0, 3.0, theme.ACCENT)
+
+## A grouped box (SwiftUI `GroupBox`): returns the inner rectangle's origin.
+pub fn Canvas.group_box(mut self, x float, y float, w float, h float)
+    self.round(x, y, w, h, 8.0, self.p.card, alpha: 0.6)
+    self.outline(x, y, w, h, 8.0, self.p.card_line)
+
+## A labelled pop-up menu (SwiftUI `Picker`); returns its width.
+pub fn Canvas.picker(mut self, id str, x float, y float, label str, value str, enabled bool) float
+    mut lx := x
+    if label != ""
+        self.text(x, y + 3.0, label, theme.BODY, self.p.text)
+        lx += text_width(label, theme.BODY) + 8.0
+    w := text_width(value, theme.BODY) + 44.0
+    bg := if self.p.dark then 0x5a5a5a else 0xffffff
+    self.round(lx, y, w, 22.0, 6.0, bg)
+    self.outline(lx, y, w, 22.0, 6.0, self.p.separator)
+    self.text(
+        lx + 9.0,
+        y + 3.0,
+        value,
+        theme.BODY,
+        if enabled then self.p.text else self.p.tertiary,
+    )
+    self.round(lx + w - 20.0, y + 3.0, 16.0, 16.0, 4.0, theme.ACCENT)
+    self.line(
+        [lx + w - 16.0, y + 9.0, lx + w - 12.0, y + 6.0, lx + w - 8.0, y + 9.0],
+        0xffffff,
+        1.3,
+    )
+    self.line(
+        [lx + w - 16.0, y + 13.0, lx + w - 12.0, y + 16.0, lx + w - 8.0, y + 13.0],
+        0xffffff,
+        1.3,
+    )
+    if enabled
+        self.hit(id, x, y, lx + w - x, 22.0)
+    lx + w - x
+
+## A check box with a caption; returns its width.
+pub fn Canvas.toggle(mut self, id str, x float, y float, caption str, on bool) float
+    if on
+        self.round(x, y + 3.0, 16.0, 16.0, 4.0, theme.ACCENT)
+        self.icon(Icon.Check, x + 2.0, y + 5.0, 12.0, 0xffffff)
+    else
+        self.round(x, y + 3.0, 16.0, 16.0, 4.0, if self.p.dark then 0x5a5a5a else 0xffffff)
+        self.outline(x, y + 3.0, 16.0, 16.0, 4.0, self.p.separator)
+    self.text(x + 22.0, y + 3.0, caption, theme.BODY, self.p.text)
+    w := 22.0 + text_width(caption, theme.BODY)
+    self.hit(id, x, y, w, 22.0)
+    w
+
+## A one-line text field (stub: shows the text; editing comes with lane 4).
+pub fn Canvas.field(mut self, id str, x float, y float, w float, value str, enabled bool)
+    self.round(x, y, w, 22.0, 5.0, if self.p.dark then 0x2a2a2a else 0xffffff)
+    self.outline(x, y, w, 22.0, 5.0, self.p.separator)
+    self.text(x + 6.0, y + 3.0, value, theme.BODY, if enabled then self.p.text else self.p.tertiary)
+    if enabled
+        self.hit(id, x, y, w, 22.0)
+
+## The recording level, 0 to 1: green, orange past 0.7, red past 0.9.
+pub fn Canvas.level_meter(mut self, x float, y float, w float, h float, level float)
+    self.round(x, y, w, h, h / 2.0, self.p.separator)
+    c := if level > 0.9 then self.p.red elif level > 0.7 then self.p.orange else self.p.green
+    if level > 0.0
+        self.round(x, y, w * level.min(1.0), h, h / 2.0, c)
+
+## A thin separator line.
+pub fn Canvas.divider(mut self, x float, y float, w float)
+    self.fill(x, y, w, 1.0, self.p.separator)
+
+## The SF Symbols the screen uses, drawn as simple strokes.
+pub enum Icon
+    None
+    Check
+    CheckCircle
+    Warning
+    Info
+    ChevronLeft
+    ChevronRight
+    Play
+    Stop
+    Record
+    Mic
+    Note
+    Undo
+    Dot
+
+## Draws `i` in an `s`-point square at `x`, `y`.
+pub fn Canvas.icon(mut self, i Icon, x float, y float, s float, c int)
+    m := s / 2.0
+    match i
+        None => return
+        Check => self.line(
+            [x + 1.5, y + s * 0.52, x + s * 0.4, y + s * 0.8, x + s - 1.5, y + s * 0.22],
+            c,
+            1.8,
+        )
+        CheckCircle =>
+            self.round(x, y, s, s, m, c)
+            self.line(
+                [x + s * 0.28, y + s * 0.52, x + s * 0.44, y + s * 0.68, x + s * 0.74, y + s * 0.34],
+                0xffffff,
+                1.6,
+            )
+        Warning =>
+            self.poly([x + m, y + 0.5, x + s - 0.5, y + s - 1.0, x + 0.5, y + s - 1.0], c)
+            self.line([x + m, y + s * 0.38, x + m, y + s * 0.62], 0xffffff, 1.6)
+            self.round(x + m - 0.9, y + s * 0.72, 1.8, 1.8, 0.9, 0xffffff)
+        Info =>
+            self.outline(x, y, s, s, m, c)
+            self.line([x + m, y + s * 0.45, x + m, y + s * 0.75], c, 1.4)
+            self.round(x + m - 0.8, y + s * 0.25, 1.6, 1.6, 0.8, c)
+        ChevronLeft => self.line(
+            [x + s * 0.62, y + 2.0, x + s * 0.35, y + m, x + s * 0.62, y + s - 2.0],
+            c,
+            1.6,
+        )
+        ChevronRight => self.line(
+            [x + s * 0.38, y + 2.0, x + s * 0.65, y + m, x + s * 0.38, y + s - 2.0],
+            c,
+            1.6,
+        )
+        Play => self.poly([x + s * 0.22, y + 1.5, x + s - 1.5, y + m, x + s * 0.22, y + s - 1.5], c)
+        Stop => self.round(x + 2.0, y + 2.0, s - 4.0, s - 4.0, 2.0, c)
+        Record =>
+            self.outline(x, y, s, s, m, c)
+            self.round(x + s * 0.27, y + s * 0.27, s * 0.46, s * 0.46, s * 0.23, c)
+        Mic =>
+            self.round(x + s * 0.32, y + 1.0, s * 0.36, s * 0.58, s * 0.18, c)
+            self.line(
+                [
+                    x + s * 0.18,
+                    y + s * 0.45,
+                    x + s * 0.2,
+                    y + s * 0.62,
+                    x + m,
+                    y + s * 0.8,
+                    x + s * 0.8,
+                    y + s * 0.62,
+                    x + s * 0.82,
+                    y + s * 0.45,
+                ],
+                c,
+                1.3,
+            )
+            self.line([x + m, y + s * 0.8, x + m, y + s - 1.0], c, 1.3)
+        Note =>
+            self.round(x + 1.0, y + s * 0.62, s * 0.42, s * 0.34, s * 0.17, c)
+            self.line(
+                [x + s * 0.4, y + s * 0.78, x + s * 0.4, y + 1.0, x + s - 1.5, y + s * 0.18],
+                c,
+                1.6,
+            )
+        Undo =>
+            self.line(
+                [x + s * 0.3, y + s * 0.2, x + 1.5, y + s * 0.45, x + s * 0.3, y + s * 0.7],
+                c,
+                1.5,
+            )
+            self.line(
+                [
+                    x + 2.0,
+                    y + s * 0.45,
+                    x + s * 0.7,
+                    y + s * 0.45,
+                    x + s - 1.5,
+                    y + s * 0.65,
+                    x + s * 0.7,
+                    y + s - 1.5,
+                ],
+                c,
+                1.5,
+            )
+        Dot => self.round(x + m - 3.0, y + m - 3.0, 6.0, 6.0, 3.0, c)
+
+## An icon and wrapped text, as SwiftUI's `Label`; returns the height.
+pub fn Canvas.label(
+    mut self,
+    x float,
+    y float,
+    w float,
+    icon Icon,
+    t str,
+    size float,
+    fg int,
+    icon_color int,
+) float
+    self.icon(icon, x, y + (line_height(size) - size) / 2.0, size, icon_color)
+    self.para(x + size + 6.0, y, w - size - 6.0, t, size, fg)
+
+@test fn wrap_keeps_words_whole()
+    assert_eq(wrap("one two three", 10.0 * 13.0 * 0.52, 13.0), ["one two", "three"])
+    assert_eq(wrap("a\nb", 500.0, 13.0), ["a", "b"])
+
+@test fn hits_pick_the_topmost()
+    mut c := Canvas(p: theme.light())
+    c.hit("under", 0.0, 0.0, 100.0, 100.0)
+    c.hit("over", 10.0, 10.0, 20.0, 20.0)
+    assert_eq(c.at(15.0, 15.0), "over")
+    assert_eq(c.at(50.0, 50.0), "under")
+    assert_eq(c.at(150.0, 50.0), "")
+
+@test fn disabled_buttons_take_no_clicks()
+    mut c := Canvas(p: theme.light())
+    w := c.button("go", 0.0, 0.0, "Go", Look.Filled(theme.ACCENT), false, Icon.None)
+    assert(w >= 20.0)
+    assert_eq(c.at(5.0, 5.0), "")

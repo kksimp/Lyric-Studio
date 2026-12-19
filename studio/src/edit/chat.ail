@@ -1,0 +1,423 @@
+# The Edit step's chat: the conversation, the AI's proposal, and the chat's own
+# changes so "what did you do?" can answer and "undo" can take exactly that back.
+# Ported from the Swift app's Chat.swift (ChatModel) and the second half of
+# EditView+Chat.swift (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+#
+# The local model runs as `engine.py chat` (lane 12's engine bridge starts it):
+# `chat_payload` is what goes to its stdin and `parse_chat_reply` reads its answer.
+
+use layers
+use timing
+
+pub struct Message
+    pub from_user bool
+    pub text str
+
+## One "Do it" from the chat: what was asked, the layers before and after, and in
+## words what changed.
+pub struct Change
+    pub request str
+    pub before layers.LayerStack
+    pub after layers.LayerStack
+    pub made List[str]
+    pub undone bool = false
+
+pub struct ChatModel
+    pub messages List[Message] = []
+    pub thinking bool = false
+    ## The steps the AI proposes; nothing changes until "Do it".
+    pub proposal List[Step] = []
+    ## For follow-ups ("make it louder"): previous requests and the AI's raw answers.
+    pub history List[(str, str)] = []
+    pub changes List[Change] = []
+    ## The request the current proposal answers.
+    pub request str = ""
+
+pub HISTORY_KEEP := 6
+pub CHANGES_KEEP := 30
+
+pub fn ChatModel.say(mut self, text str)
+    self.messages.push(Message(from_user: false, text: text))
+
+## Layers the chat added that haven't been undone (marked ✨ in the Layers panel).
+pub fn ChatModel.made_ids(self) Set[str]
+    mut ids := Set[str]()
+    for c in self.changes
+        if c.undone
+            continue
+        for s in c.after.sounds
+            if not c.before.sounds.any(|b| b.id == s.id)
+                _ := ids.add(s.id)
+        for f in c.after.vocal_fx
+            if not c.before.vocal_fx.any(|b| b.id == f.id)
+                _ := ids.add(f.id)
+    ids
+
+## A take was loaded: a plan made for another take would point at the wrong words.
+pub fn ChatModel.forget_take(mut self)
+    self.proposal = []
+    self.changes = []
+
+# ---- Talking to the model ---------------------------------------------------
+
+## What `engine.py chat` reads on stdin.
+pub fn chat_payload(c ChatModel, text str, context Json, mode str?) Json
+    hist := [Json.Obj([JsonMember(key: "user", value: Json.Str(h.0)), JsonMember(key: "assistant", value: Json.Str(h.1))])
+        for h in c.history]
+    mut members := [
+        JsonMember(key: "message", value: Json.Str(text)),
+        JsonMember(key: "context", value: context),
+        JsonMember(key: "history", value: Json.Arr(hist)),
+    ]
+    if md := mode
+        members.push(JsonMember(key: "mode", value: Json.Str(md)))
+    Json.Obj(members)
+
+## The model's answer: a reply and the actions it proposes.
+pub struct Reply
+    pub text str
+    pub actions List[Json]
+
+## Reads the model's stdout (its last line is the JSON answer) and remembers the
+## exchange for follow-ups. None when it didn't answer clearly.
+pub fn ChatModel.take_reply(mut self, request str, out str) Reply?
+    lines := out.split("\n").filter(|l| l.trim() != "")
+    last := lines.last() else return none
+    j := parse_json(last) else return none
+    if j.get("reply") == none and j.get("actions") == none
+        return none
+    self.history.push((request, last))
+    if self.history.len() > HISTORY_KEEP
+        self.history.remove_at(0)
+    Reply(text: j.text("reply", ""), actions: j.arr("actions") else [])
+
+## "undo" and "what did you do?" are answered right here, without the model.
+pub enum Intent
+    Undo
+    Explain
+
+UNDO_WORDS := {"undo", "undo that", "undo it", "undo this", "undo the last change", "undo last change", "take that back",
+    "take it back", "revert that", "revert it", "go back", "put it back", "never mind", "nevermind"}
+EXPLAIN_WORDS := ["what did you do", "what did you change", "what changed", "what have you done", "what did you just do",
+    "what did you add", "what was that"]
+
+fn is_punct(c char) bool
+    not (c.is_alpha() or c.is_digit() or c.is_space())
+
+## Trims whitespace and punctuation from both ends.
+fn trim_punct(s str) str
+    cs := s.chars()
+    mut a := 0
+    mut b := cs.len()
+    while a < b and (cs[a].is_space() or is_punct(cs[a]))
+        a += 1
+    while b > a and (cs[b - 1].is_space() or is_punct(cs[b - 1]))
+        b -= 1
+    s.slice(a, b)
+
+pub fn local_intent(text str) Intent?
+    q := trim_punct(text.to_lower())
+    if UNDO_WORDS.contains(q)
+        return Intent.Undo
+    if EXPLAIN_WORDS.any(|p| q.starts_with(p))
+        return Intent.Explain
+    none
+
+## What to say after the model answered: its reply, and why any action was skipped.
+pub fn answer_text(reply str, steps int, skipped List[str]) str
+    mut answer := if reply != "" then reply elif steps == 0 then "I'm not sure what to change. Can you say it another way?" else "Here's the plan:"
+    if not skipped.is_empty()
+        why := skipped.join(" ")
+        answer = if steps == 0 then why else "{answer}\n{why}"
+    answer
+
+pub BUSY_TEXT := "I'm busy with a render or bake right now. Ask me again when it's done."
+pub SWITCHED_TEXT := "You switched takes while I was thinking, so I dropped that plan. Ask me again here."
+pub UNCLEAR_TEXT := "The chat model didn't answer clearly."
+
+# ---- Carrying out the steps ---------------------------------------------------
+
+## What the screen does after the steps ran (the Swift app's closures did it inline).
+pub enum Follow
+    ## Rebuild the mix and play from just before `focus`.
+    Mix(focus float?)
+    HearMix
+    Bake(quality str)
+    ## Ask the AI for backing vocals, then add this layer.
+    Harmonize(fx layers.VocalFX)
+
+## Carry out the confirmed steps as one chat change, and say which layers it made.
+pub fn ChatModel.perform(mut self, mut m EditModel, steps List[Step], now_ms int) List[Follow]
+    before := m.stack
+    mut follow := List[Follow]()
+    for s in steps
+        if f := apply_step(mut m, s.op, now_ms)
+            follow.push(f)
+    after := m.stack
+    made := describe_change_named(before, after, m.word_timing, kind_title, rhythm_or_raw)
+    if before != after
+        self.changes.push(Change(request: self.request, before: before, after: after, made: made))
+        if self.changes.len() > CHANGES_KEEP
+            self.changes.remove_at(0)
+    rest := [s.text.to_lower() for s in steps if s.text.starts_with("Have the AI") or s.text.starts_with("Bake")
+        or s.text.starts_with("Play")]
+    mut answer := ""
+    if not made.is_empty()
+        answer = "Done: {made.join("; ")}. They're in Layers, marked with ✨. Say “undo” to take this back."
+    if not rest.is_empty()
+        sep := if answer == "" then "" else " "
+        answer = "{answer}{sep}Also started: {rest.join("; ")}."
+    if answer != ""
+        self.say(answer)
+    follow
+
+## The lowest index of `id` in a list of sound layers.
+fn sound_at(st layers.LayerStack, id str) int?
+    for i, s in st.sounds.enumerate()
+        if s.id == id
+            return i
+    none
+
+fn fx_at(st layers.LayerStack, id str) int?
+    for i, f in st.vocal_fx.enumerate()
+        if f.id == id
+            return i
+    none
+
+fn clamp(x float, lo float, hi float) float
+    x.max(lo).min(hi)
+
+## Runs one step on the model. Returns what the screen should do next.
+pub fn apply_step(mut m EditModel, op Op, now_ms int) Follow?
+    before := m.stack
+    match op
+        AddSounds(ls, focus) =>
+            m.stack.sounds.extend(ls)
+            m.commit(before, now_ms)
+            Follow.Mix(focus: focus)
+        AddEffects(fs, focus) =>
+            m.stack.vocal_fx.extend(fs)
+            m.commit(before, now_ms)
+            Follow.Mix(focus: focus)
+        Harmonize(fx) => Follow.Harmonize(fx: fx)
+        Stretch(i, secs) =>
+            # measured when you press Do it (you may have nudged the word since)
+            e := m.edits else return none
+            if i < 0 or i >= e.spans.len()
+                return none
+            _ := m.resize(i, true, e.spans[i].end + secs, now_ms)
+            Follow.Mix(focus: (m.edits?.spans[i].start))
+        AdjustSound(id, dv, mv, pitch) =>
+            k := sound_at(m.stack, id) else return none
+            m.stack.sounds[k].gain = clamp(m.stack.sounds[k].gain + dv, -30.0, 12.0)
+            m.stack.sounds[k].at = (m.stack.sounds[k].at + mv).max(0.0)
+            if p := pitch
+                m.stack.sounds[k].pitch = p
+            m.commit(before, now_ms)
+            Follow.Mix(focus: m.stack.sounds[k].at)
+        AdjustFx(id, a) =>
+            k := fx_at(m.stack, id) else return none
+            mut f := m.stack.vocal_fx[k]
+            if level := a.level
+                f.amount = level
+            elif a.dv != 0.0
+                top := if f.kind == layers.FxKind.VocalGain then 12.0 else 0.0
+                f.amount = clamp(f.amount + a.dv, -60.0, top)
+            if a.mv != 0.0
+                f.start += a.mv
+                f.end += a.mv
+            if n := a.note
+                f.note = n
+                f.delay_ms = none
+            if d := a.delay_ms
+                f.delay_ms = clamp(d, 20.0, 1500.0)
+            if w := a.wash
+                f.wash = if w > 0.02 then w.min(1.0) else none
+            if r := a.repeats
+                f.feedback = clamp(r, 0.05, 0.85)
+            if s := a.size
+                f.size = clamp(s, 0.0, 1.0)
+            m.stack.vocal_fx[k] = f
+            m.commit(before, now_ms)
+            Follow.Mix(focus: f.start)
+        Duplicate(copy) =>
+            m.stack.sounds.push(copy)
+            m.commit(before, now_ms)
+            Follow.Mix(focus: copy.at)
+        SetSound(id, verb) =>
+            k := sound_at(m.stack, id) else return none
+            at := m.stack.sounds[k].at
+            if verb == "remove"
+                m.stack.sounds.remove_at(k)
+            else
+                m.stack.sounds[k].enabled = verb == "show"
+            m.commit(before, now_ms)
+            Follow.Mix(focus: at)
+        SetEffect(id, verb) =>
+            k := fx_at(m.stack, id) else return none
+            at := m.stack.vocal_fx[k].start
+            if verb == "remove"
+                m.stack.vocal_fx.remove_at(k)
+            else
+                m.stack.vocal_fx[k].enabled = verb == "show"
+            m.commit(before, now_ms)
+            Follow.Mix(focus: at)
+        SetWordLayer(g, verb) =>
+            if verb == "remove"
+                m.delete_word_layer(g, now_ms)
+            else
+                visible := m.stack.words.any(|c| (c.group else c.i) == g)
+                if visible != (verb == "show")
+                    m.toggle_word_layer(g, now_ms)
+            Follow.Mix(focus: (m.edits?.spans[g].start))
+        HearMix => Follow.HearMix
+        Bake(q) => Follow.Bake(quality: q)
+
+# ---- Naming, explaining and undoing chat changes -------------------------------------
+
+fn sound_name(l layers.SoundLayer, kind_title fn(str) str, rhythm_title fn(str) str) str
+    "“{l.title(kind_title, rhythm_title)}” at {short_time(sound_span(l).0)}"
+
+fn fx_name(f layers.VocalFX) str
+    where := if t := f.target then "on {t}" else "at {short_time(f.start)}"
+    "“{f.title()}” {where}"
+
+## In words, what changed between two layer stacks: “added “Bass drop” at 0:42.0”.
+pub fn describe_change(before layers.LayerStack, after layers.LayerStack, t timing.WordTiming?) List[str]
+    describe_change_named(before, after, t, |k| k, |r| r)
+
+## The same with the sound editor's kind and rhythm titles.
+pub fn describe_change_named(before layers.LayerStack, after layers.LayerStack, t timing.WordTiming?,
+    kind_title fn(str) str, rhythm_title fn(str) str) List[str]
+    mut out := List[str]()
+    for l in after.sounds
+        if o := before.sounds.find(|b| b.id == l.id)
+            if o == l
+                continue
+            name := sound_name(l, kind_title, rhythm_title)
+            if o.enabled != l.enabled
+                out.push("{if l.enabled then "showed" else "hid"} {name}")
+            else
+                out.push("changed {name}")
+        else
+            out.push("added {sound_name(l, kind_title, rhythm_title)}")
+    for l in before.sounds
+        if not after.sounds.any(|a| a.id == l.id)
+            out.push("removed {sound_name(l, kind_title, rhythm_title)}")
+    for f in after.vocal_fx
+        if o := before.vocal_fx.find(|b| b.id == f.id)
+            if o == f
+                continue
+            if o.enabled != f.enabled
+                out.push("{if f.enabled then "showed" else "hid"} {fx_name(f)}")
+            else
+                out.push("changed {fx_name(f)}")
+        else
+            out.push("added {fx_name(f)}")
+    for f in before.vocal_fx
+        if not after.vocal_fx.any(|a| a.id == f.id)
+            out.push("removed {fx_name(f)}")
+    if before.words != after.words or before.hidden_words != after.hidden_words
+        a := {c.i for c in after.words}
+        b := {c.i for c in before.words}
+        mut changed := a.difference(b).union(b.difference(a))
+        for c in after.words
+            if not before.words.contains(c)
+                _ := changed.add(c.i)
+        idx := changed.sorted()
+        mut names := List[str]()
+        if tt := t
+            if not tt.words.is_empty()
+                for i in idx.take(3)
+                    names.push("“{tt.words[i.min(tt.words.len() - 1)].word}”")
+        which := if names.is_empty() then "some words" else names.join(", ")
+        more := if idx.len() > 3 then " and {idx.len() - 3} more" else ""
+        out.push("changed the timing of {which}{more}")
+    out
+
+## `now` with every sound the change touched put back the way it was before (added ones removed).
+pub fn put_back_sounds(now List[layers.SoundLayer], before List[layers.SoundLayer], after List[layers.SoundLayer]) List[layers.SoundLayer]
+    mut out := now
+    mut ids := [s.id for s in after]
+    ids.extend([s.id for s in before])
+    for id in {x for x in ids}
+        b := before.find(|s| s.id == id)
+        if b == after.find(|s| s.id == id)
+            continue
+        if old := b
+            if k := sound_at(layers.LayerStack(sounds: out), id)
+                out[k] = old
+            else
+                out.push(old)
+        else
+            out = out.filter(|s| s.id != id)
+    out
+
+pub fn put_back_fx(now List[layers.VocalFX], before List[layers.VocalFX], after List[layers.VocalFX]) List[layers.VocalFX]
+    mut out := now
+    mut ids := [f.id for f in after]
+    ids.extend([f.id for f in before])
+    for id in {x for x in ids}
+        b := before.find(|f| f.id == id)
+        if b == after.find(|f| f.id == id)
+            continue
+        if old := b
+            if k := fx_at(layers.LayerStack(vocal_fx: out), id)
+                out[k] = old
+            else
+                out.push(old)
+        else
+            out = out.filter(|f| f.id != id)
+    out
+
+## Take back the last chat change still in effect. If you changed things by hand since,
+## only what the chat did is put back. Returns whether anything was undone (then the
+## mix is rebuilt).
+pub fn ChatModel.undo(mut self, mut m EditModel) bool
+    mut k := -1
+    for i, c in self.changes.enumerate()
+        if not c.undone
+            k = i
+    if k < 0
+        self.say("There's no chat change to undo. (⌘Z undoes any change.)")
+        return false
+    c := self.changes[k]
+    mut st := m.stack
+    if st == c.after
+        st = c.before
+    else
+        st.sounds = put_back_sounds(st.sounds, c.before.sounds, c.after.sounds)
+        st.vocal_fx = put_back_fx(st.vocal_fx, c.before.vocal_fx, c.after.vocal_fx)
+        if st.words == c.after.words and st.hidden_words == c.after.hidden_words
+            st.words = c.before.words
+            st.hidden_words = c.before.hidden_words
+    m.future.push(m.stack) # like ⌘Z: ⇧⌘Z brings it back
+    m.restore(st)
+    self.changes[k].undone = true
+    what := if c.made.is_empty() then "" else ": {c.made.join("; ")}"
+    self.say("Undid “{c.request}”{what}. ⌘⇧Z brings it back.")
+    true
+
+## "What did you do?": the last few chat changes in plain words.
+pub fn ChatModel.explain(mut self)
+    n := self.changes.len()
+    if n == 0
+        self.say("I haven't changed anything on this take yet.")
+        return
+    mut lines := List[str]()
+    for c in self.changes.slice((n - 3).max(0))
+        did := if c.made.is_empty() then "started it (it isn't a layer)" else c.made.join("; ")
+        undone := if c.undone then " (undone since)" else ""
+        lines.push("You asked “{c.request}”: I {did}{undone}.")
+    lines.push("Layers the chat added are marked ✨ in Layers. Say “undo” to take back the last one.")
+    self.say(lines.join("\n"))
+
+## The bar under the chat: "Last chat change: …" (none when there's nothing to undo).
+pub fn ChatModel.last_change_line(self) str?
+    if not self.proposal.is_empty()
+        return none
+    c := self.changes.last() else return none
+    if c.undone
+        return none
+    what := if c.made.is_empty() then "“{c.request}”" else c.made.join(", ")
+    "Last chat change: {what}"

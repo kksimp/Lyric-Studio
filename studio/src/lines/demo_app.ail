@@ -1,0 +1,87 @@
+# The line page on its own, with the demo take, for screenshots and trying it out:
+#   ./run.sh lines-demo [light|dark] [selected word] [time]
+# With AIL_APP_SHOT=FILE.png the host writes the window to FILE (std.app, kksimp/ail#1752).
+use std.app
+use theme
+
+struct Demo
+    page LinePage
+    inp PageInput
+    p theme.Palette
+    selected int?
+    clock float?
+    playing bool
+    note str = ""
+
+fn Demo.frame(self) Frame
+    demo_frame(self.page, self.inp, self.selected, self.clock, self.playing)
+
+@allow("expr.match.3") fn Demo.apply(mut self, reqs List[Request])
+    for r in reqs
+        match r
+            Select(w) => self.selected = w
+            Move(w, t) =>
+                mut e := self.inp.edits
+                if e.move_word(w, t)
+                    self.inp.edits = e
+            Stretch(w, t) =>
+                mut e := self.inp.edits
+                if e.set_end(w, t)
+                    self.inp.edits = e
+            NudgeStart(d) =>
+                if w := self.selected
+                    mut e := self.inp.edits
+                    if e.move_word(w, e.spans[w].start + d)
+                        self.inp.edits = e
+            NudgeLength(d) =>
+                if w := self.selected
+                    mut e := self.inp.edits
+                    if e.set_end(w, e.spans[w].end + d)
+                        self.inp.edits = e
+            PlayPause => self.playing = not self.playing
+            _ => self.note = "{r}"
+
+impl app.App for Demo
+    fn update(mut self, ev app.Event)
+        handle(mut self, ev)
+
+    fn view(self) app.Node
+        d := self.page.draw(self.frame(), self.p)
+        app.canvas("lines", self.page.view_w, self.page.view_h, d.ops)
+
+    fn title(self) str
+        "Lines"
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 1180, h: 760)
+
+@allow("expr.match.3") fn handle(mut d Demo, ev app.Event)
+    f := d.frame()
+    now := time.now_ms()
+    match ev.kind
+        Resize =>
+            d.page.view_w = ev.dx
+            d.page.view_h = ev.dy
+        Appearance => d.p = theme.for_appearance(ev.text)
+        Down => d.apply(d.page.down(f, d.p, ev.x, ev.y))
+        Move => d.apply(d.page.drag_to(f, ev.x, ev.alt))
+        Up => d.apply(d.page.up(f, d.p, ev.x, ev.y))
+        Click => d.apply(d.page.click(f, d.p, ev.x, ev.y))
+        Scroll => d.page.scrolled(f, ev.x, ev.dy, now)
+        Popup => d.apply(d.page.tracks_picked(ev.text.to_int() else -1))
+        _ => return
+    d.page.follow(d.frame(), now)
+    _ := d.page.tick(now)
+
+## Runs the demo window; `args` are [light|dark] [selected word] [time].
+pub fn run_demo(args List[str]) ! app.AppError
+    p := if args.len() > 0 and args[0] == "light" then theme.light() else theme.dark()
+    sel := if args.len() > 1 then args[1].to_int() else none
+    t := if args.len() > 2 then args[2].to_float() else none
+    mut page := new_page("")
+    page.view_w = 1180.0
+    page.view_h = 760.0
+    if s := sel
+        page.open_line = demo_timing().words[s].line
+    mut demo := Demo(page: page, inp: demo_input(), p: p, selected: sel, clock: t, playing: false)
+    app.run(mut demo)?
