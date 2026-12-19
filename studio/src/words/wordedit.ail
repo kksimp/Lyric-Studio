@@ -74,14 +74,14 @@ pub fn warp(vocals Track, sr int, anchors List[Anchor], stretch fn(List[List[flo
     nc := vocals.ch.len()
     nv := vocals.frames()
     k := (JOIN * sr.to_float()).to_int()
-    total := (anchors[anchors.len() - 1].new * sr.to_float()).round().to_int()
+    total := round_half_even(anchors[anchors.len() - 1].new * sr.to_float())
     mut out := Track(ch: [[0.0 for _ in 0..total + k] for _ in 0..nc])
     mut pending := false
     for q in 0..anchors.len() - 1
-        a := (anchors[q].old * sr.to_float()).round().to_int().min(nv)
-        b := (anchors[q + 1].old * sr.to_float()).round().to_int().min(nv)
-        p0 := (anchors[q].new * sr.to_float()).round().to_int()
-        p1 := (anchors[q + 1].new * sr.to_float()).round().to_int()
+        a := round_half_even(anchors[q].old * sr.to_float()).min(nv)
+        b := round_half_even(anchors[q + 1].old * sr.to_float()).min(nv)
+        p0 := round_half_even(anchors[q].new * sr.to_float())
+        p1 := round_half_even(anchors[q + 1].new * sr.to_float())
         want := p1 - p0
         if want <= 0
             continue

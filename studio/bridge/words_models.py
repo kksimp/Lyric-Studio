@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The model and FFT steps of word timing that still run in the Python engine, for
+"""The model steps of word timing that still run in the Python engine, for
 `studio words` (studio/src/words/). Each reuses the engine's own function, so the
 results are the same as before the port:
 
@@ -10,12 +10,6 @@ results are the same as before the port:
   words_models.py ENGINE fa-serve VOCALS
       fa.align_window, one window per stdin line {"ws", "we", "words": [...]};
       answers {"placed": [[k, start, end, ctc|null], ...]} per line   (wav2vec2 CTC; lane 20)
-  words_models.py ENGINE onsets WAV
-      align.vocal_onsets: [t, ...]                                  (needs std.audio.fft, lane 13)
-  words_models.py ENGINE notes WAV TIMING.json
-      align.word_notes: [note|null per word]                       (needs std.audio.pitch, lane 13)
-  words_models.py ENGINE held TIMING.json
-      align.extend_held in place; {"changed": n}                   (needs vocalfx.sung_end, lane 17)
 
 ENGINE is the engine folder (engine.py, align.py, fa.py, vocalfx.py ...).
 """
@@ -57,19 +51,6 @@ def main():
             except Exception:  # noqa: BLE001 - keep the rough timing for this window
                 got = {}
             print(json.dumps({"placed": [[k, s, e, c] for k, (s, e, c) in sorted(got.items())]}), flush=True)
-    elif cmd == "onsets":
-        import align
-        x, sr = align.load_mono(args[0])
-        print(json.dumps([float(t) for t in align.vocal_onsets(x, sr)]))
-    elif cmd == "notes":
-        import align
-        x, sr = align.load_mono(args[0])
-        t = json.load(open(args[1]))
-        align.word_notes(x, sr, t["words"])
-        print(json.dumps([w.get("note") for w in t["words"]]))
-    elif cmd == "held":
-        import align
-        print(json.dumps({"changed": align.extend_held(args[0])}))
     else:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 2
