@@ -1,0 +1,293 @@
+# The taste index: a small log of keep/skip/thumbs per take, and what it says about your sound
+# (style phrases you keep going back to, ones you skip, the tempo you like). It only ever
+# suggests style words you typed yourself, never anything that looks like a name.
+# Ported from the Swift app's Taste.swift at claude/project-thread-iqdd3z 8461078 (2026-12-19).
+# Kept in "<Lyric Studio>/Taste.json" in the Swift app's format, so both apps share it.
+
+use jsonx
+
+pub enum Signal
+    ## Thumbs up, thumbs down, or taken back (the latest one counts).
+    Liked
+    Disliked
+    Cleared
+    ## Opened in Edit mix.
+    Edited
+    ## Opened Export & release.
+    Released
+    ## Moved to the Trash.
+    Trashed
+
+pub fn signal_name(s Signal) str
+    match s
+        Liked => "liked"
+        Disliked => "disliked"
+        Cleared => "cleared"
+        Edited => "edited"
+        Released => "released"
+        Trashed => "trashed"
+
+pub fn signal_from(name str) Signal?
+    for s in [Signal.Liked, Signal.Disliked, Signal.Cleared, Signal.Edited, Signal.Released, Signal.Trashed]
+        if signal_name(s) == name
+            return s
+    none
+
+## Seconds between 1970 and 2001: Swift's `Date` is stored as seconds since 2001-01-01.
+SWIFT_EPOCH := 978307200.0
+
+## One thing you did with a take that says something about your taste.
+pub struct Event
+    ## Seconds since 2001-01-01 UTC (Swift's Date).
+    pub date float
+    ## The take's file name without extension ("Final 2026-10-18 21.04.53").
+    pub take str
+    pub song str
+    ## The style words the take was made with.
+    pub style str
+    pub bpm int? = none
+    pub key str? = none
+    pub signal Signal
+
+pub fn now_date() float
+    time.now_ms().to_float() / 1000.0 - SWIFT_EPOCH
+
+## What your taste looks like so far.
+pub struct Profile
+    pub liked List[str] = []
+    pub disliked List[str] = []
+    pub bpm int? = none
+    ## Takes with any signal at all.
+    pub takes int = 0
+
+## Thumbs up or down currently on a take (`none` = none).
+pub fn rating(take str, events List[Event]) Signal?
+    mut last := none
+    for e in events
+        if e.take == take and (e.signal == Liked or e.signal == Disliked or e.signal == Cleared)
+            last = e.signal
+    s := last else return none
+    if s == Cleared then none else s
+
+## How much one take says, from everything you did with it: its latest rating (±3), released
+## (+2), edited (+1), trashed (−1.5). Each kind of signal counts once per take.
+pub fn weight(take str, events List[Event]) float
+    mut w := 0.0
+    r := rating(take, events)
+    if r == Liked
+        w += 3.0
+    elif r == Disliked
+        w -= 3.0
+    mine := events.filter(|e| e.take == take)
+    if mine.any(|e| e.signal == Released)
+        w += 2.0
+    if mine.any(|e| e.signal == Edited)
+        w += 1.0
+    if mine.any(|e| e.signal == Trashed)
+        w -= 1.5
+    w
+
+NAME_HINTS := ["style of", "like ", "type beat", "inspired by", "in the vein", " feat", "ft."]
+TEMPO := regex.compile(r"^\d+\s*bpm$") else unreachable("pattern")
+
+## Style text to phrases ("punchy 808s", "distorted guitar"). Leaves out tempos (tracked on
+## their own) and anything that looks like an artist or song name.
+pub fn phrases(style str) List[str]
+    mut out := List[str]()
+    for raw in style.replace(";", ",").replace("\n", ",").split(",")
+        p := raw.trim().replace("  ", " ")
+        l := p.to_lower()
+        if p == "" or p.len() > 60 or TEMPO.is_match(l)
+            continue
+        if NAME_HINTS.any(|h| l.contains(h))
+            continue
+        # a capital letter after the first word usually means a name
+        ws := p.split(" ").filter(|w| w != "")
+        if ws.len() > 1 and ws[1..].any(|w| (w.char_at(0) else 'a').is_upper())
+            continue
+        out.push(p)
+    out
+
+## What the events add up to.
+pub fn profile_of(events List[Event]) Profile
+    # take -> its latest event (for style and tempo), in first-seen order
+    mut latest := Map[str, Event]()
+    for e in events
+        latest[e.take] = e
+    mut score := Map[str, float]()
+    mut shown := Map[str, str]()
+    mut bpm_sum := 0.0
+    mut bpm_weight := 0.0
+    mut takes := 0
+    for take, e in latest
+        w := weight(take, events)
+        if w == 0.0
+            continue
+        takes += 1
+        for p in phrases(e.style)
+            k := p.to_lower()
+            score[k] = (score.get(k) else 0.0) + w
+            if not shown.contains(k)
+                shown[k] = p
+        if w > 0.0
+            if b := e.bpm
+                bpm_sum += b.to_float() * w
+                bpm_weight += w
+    ranked := score.keys().sorted(by: |k| k).sorted(by: |k| -score[k])
+    Profile(
+        liked: [shown[k] for k in ranked if score[k] >= 2.0],
+        disliked: [shown[k] for k in ranked.reversed() if score[k] <= -2.0],
+        bpm: if bpm_weight > 0.0 then (bpm_sum / bpm_weight).round().to_int() else none,
+        takes: takes,
+    )
+
+## Up to `limit` liked phrases that aren't in `style` yet: what the style box offers to add.
+pub fn suggestions(p Profile, style str, limit int = 4) List[str]
+    have := {x.to_lower() for x in phrases(style)}
+    p.liked.filter(|x| not have.contains(x.to_lower())).take(limit)
+
+## "You tend to keep songs around 120 BPM." and friends, for the Sound profiles tab.
+pub fn tempo_line(p Profile) str
+    b := p.bpm else return "Not enough takes yet for a tempo."
+    "You tend to keep songs around {b} BPM."
+
+pub fn takes_line(p Profile) str
+    s := if p.takes == 1 then "" else "s"
+    "Learned from {p.takes} take{s}."
+
+# ---- Plans and the log file -------------------------------------------------------
+
+## A take's plan ("<take>.plan.json": tempo, key, caption); takes made from takes
+## ("Final ... + layers (AI blend)") use their source take's plan.
+pub fn plan_for(take str) Json?
+    dir := path.dir(take)
+    mut name := path.stem(take)
+    for _ in 0..8
+        text := fs.read_text(path.join(dir, "{name}.plan.json")) else ""
+        j := parse_json(text) else Json.Null
+        if j.as_obj() != none
+            return j
+        r := name.rfind(" + ") else return none
+        name = name.slice(0, r)
+    none
+
+## The event for `signal` on a take, reading the style, tempo and key it was really made
+## with from its plan (falling back to the song's style box).
+pub fn event_for(signal Signal, take str, song_title str, song_style str) Event
+    plan := plan_for(take) else Json.Obj([])
+    # "style" = the words you typed (newer takes); "caption" may be the planner's rewrite of them
+    mut style := song_style
+    for k in ["caption", "style"]
+        if v := plan.str(k)
+            if v != ""
+                style = v
+    bpm := (plan.num("bpm") else 0.0).to_int()
+    key := plan.str("keyscale") else ""
+    Event(date: now_date(), take: path.stem(take), song: song_title, style: style,
+        bpm: if bpm > 0 then bpm else none, key: if key == "" then none else key, signal: signal)
+
+pub fn event_json(e Event) Json
+    mut o := jsonx.obj()
+    o.num("date", e.date)
+    o.str("take", e.take)
+    o.str("song", e.song)
+    o.str("style", e.style)
+    o.opt_int("bpm", e.bpm)
+    o.opt_str("key", e.key)
+    o.str("signal", signal_name(e.signal))
+    o.done()
+
+pub fn event_from(j Json) Event?
+    signal := signal_from(j.text("signal", "")) else return none
+    take := j.str("take") else return none
+    Event(date: j.num("date") else 0.0, take: take, song: j.text("song", ""), style: j.text("style", ""),
+        bpm: j.int("bpm"), key: j.str("key"), signal: signal)
+
+pub MAX_EVENTS := 5000
+
+## The log, in memory and (unless `file` is "") in a file.
+pub struct Store
+    pub file str
+    pub events List[Event] = []
+
+## Opens "<root>/Taste.json" (root is the "Lyric Studio" folder); "" keeps it in memory (tests).
+pub fn open(root str) Store
+    if root == ""
+        return Store(file: "")
+    file := path.join(root, "Taste.json")
+    mut events := List[Event]()
+    if text := fs.read_text(file)
+        j := parse_json(text) else Json.Null
+        for x in j.as_arr() else []
+            if e := event_from(x)
+                events.push(e)
+    else err
+        _ := err
+    Store(file: file, events: events)
+
+pub fn Store.record(mut self, e Event)
+    self.events.push(e)
+    if self.events.len() > MAX_EVENTS
+        self.events = self.events[self.events.len() - MAX_EVENTS..]
+    if self.file == ""
+        return
+    jsonx.write_atomic(self.file, Json.Arr([event_json(x) for x in self.events]).to_text()) else return
+
+pub fn Store.rating_of(self, take str) Signal?
+    rating(path.stem(take), self.events)
+
+pub fn Store.profile(self) Profile
+    profile_of(self.events)
+
+# ---- Tests ----------------------------------------------------------------------
+
+fn ev(take str, style str, signal Signal, bpm int? = none) Event
+    Event(date: 0.0, take: take, song: "S", style: style, bpm: bpm, signal: signal)
+
+@test fn ratings_take_the_latest()
+    es := [ev("a", "x", Liked), ev("a", "x", Edited), ev("a", "x", Disliked), ev("b", "x", Liked), ev("b", "x", Cleared)]
+    assert_eq(rating("a", es), Disliked)
+    assert_eq(rating("b", es), none)
+    assert_eq(weight("a", es), -2.0)
+
+@test fn liked_phrases_and_tempo()
+    es := [
+        ev("a", "punchy 808s, distorted guitar", Signal.Liked, bpm: 120),
+        ev("a", "punchy 808s, distorted guitar", Signal.Released, bpm: 120),
+        ev("b", "punchy 808s, Piano", Signal.Liked, bpm: 100),
+        ev("c", "acoustic guitar, 90 BPM", Disliked),
+        ev("d", "punchy 808s", Edited),
+    ]
+    p := profile_of(es)
+    assert_eq(p.liked, ["punchy 808s", "distorted guitar", "Piano"])
+    assert_eq(p.disliked, ["acoustic guitar"])
+    assert_eq(p.bpm, 113)
+    assert_eq(p.takes, 4)
+    assert_eq(suggestions(p, "Punchy 808s, dark"), ["distorted guitar", "Piano"])
+    assert_eq(suggestions(p, "", limit: 1), ["punchy 808s"])
+
+@test fn names_are_never_phrases()
+    assert_eq(phrases("dark trap; in the style of Someone\nmelodic Drake vibes, ft. X, 130 bpm,  hard   drums"),
+        ["dark trap", "hard  drums"])
+
+@test @needs(fs) fn plan_of_a_take_made_from_a_take()
+    dir := test.temp_dir()
+    fs.write_text(path.join(dir, "Final 1.plan.json"), r"""{"caption": "dark trap", "bpm": 120.0, "keyscale": "C minor"}""")?
+    e := event_for(Liked, path.join(dir, "Final 1 + hi-hat at 0.12.0 + layers (AI blend).wav"), "Song", "pop")
+    assert_eq(e.style, "dark trap")
+    assert_eq(e.bpm, 120)
+    assert_eq(e.key, "C minor")
+    assert_eq(e.take, "Final 1 + hi-hat at 0.12.0 + layers (AI blend)")
+    plain := event_for(Liked, path.join(dir, "Other.wav"), "Song", "pop")
+    assert_eq(plain.style, "pop")
+    assert_eq(plain.bpm, none)
+
+@test @needs(fs) fn store_keeps_the_log()
+    root := test.temp_dir()
+    mut st := open(root)
+    st.record(ev("a", "dark", Liked))
+    st.record(ev("a", "dark", Released))
+    again := open(root)
+    assert_eq(again.events, st.events)
+    assert_eq(again.rating_of("/x/a.wav"), Liked)
+    assert_eq(again.profile().liked, ["dark"])

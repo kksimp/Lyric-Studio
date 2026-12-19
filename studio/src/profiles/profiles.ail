@@ -1,0 +1,478 @@
+# Sound profiles: a named sound in words ("Kaleb's rap mix") that any song can pick, and
+# how a profile's words, tempo range, keys and section directions reach a render.
+# Ported from the Swift app's Profiles.swift (model, store and LyricFile extension) at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19). The Sound profiles tab is in view.ail.
+#
+# Profiles live as one JSON file each in "<Lyric Studio>/Profiles", with the Swift app's
+# keys (camelCase, missing optionals left out), so both apps share them.
+
+use jsonx
+use song
+
+## What one measured song suggested (its file name is for your memory only).
+pub struct Measured
+    pub file str
+    pub words List[str] = []
+    pub bpm int? = none
+    pub key str? = none
+    pub delivery str? = none
+    pub effects List[str]? = none
+
+pub struct Profile
+    pub name str
+    ## Comma-separated words, added in front of the song's own style.
+    pub style str = ""
+    ## Words never sent, even if the song's style has them.
+    pub avoid str = ""
+    ## The older single "usual tempo" (kept for old files).
+    pub bpm int? = none
+    ## Tempo range: songs with this profile and no fixed tempo pick one in it.
+    pub bpm_low int? = none
+    pub bpm_high int? = none
+    ## Keys typed by hand; `none` = from the measured songs.
+    pub keys List[str]? = none
+    pub notes str = ""
+    pub measured List[Measured] = []
+    ## Effects you like (echo, autotune, stutter...); the chat uses them tastefully.
+    pub effects List[str] = []
+    ## The sound written out in sentences; when set, the model hears this instead of the word list.
+    pub portrait str = ""
+    ## One short direction per kind of part: "verse" => "aggressive rap".
+    pub sections Map[str, str] = Map[str, str]()
+
+## The kinds of song part a profile can direct, in song order.
+pub SECTION_KINDS := ["verse", "pre-chorus", "chorus", "bridge"]
+
+pub SECTION_HINTS := {"verse": "e.g. aggressive rap", "pre-chorus": "e.g. building", "chorus": "e.g. melodic sung",
+    "bridge": "e.g. stripped back"}
+
+## The effects a profile can like (the app's names).
+pub ALL_EFFECTS := ["reverb", "echo", "autotune", "double", "ai_harmonies", "stutter", "swell", "radio", "pan",
+    "beat_pump", "beat_dropout", "filter_build", "tape_stop", "riser"]
+
+## Comma-separated text to its trimmed, non-empty words.
+pub fn words(s str) List[str]
+    [w.trim() for w in s.split(",") if w.trim() != ""]
+
+## 25th to 75th percentile, so one unusually fast or slow song doesn't stretch the range.
+pub fn middle_range(bpms List[int]) (int, int)?
+    b := bpms.filter(|x| x > 0).sorted()
+    if b.is_empty()
+        return none
+    if b.len() < 4
+        return (b[0], b[b.len() - 1])
+    (quantile(b, 0.25), quantile(b, 0.75))
+
+fn quantile(b List[int], q float) int
+    x := q * (b.len() - 1).to_float()
+    i := x.to_int()
+    f := x - i.to_float()
+    if i + 1 < b.len()
+        return (b[i].to_float() * (1.0 - f) + b[i + 1].to_float() * f).round().to_int()
+    b[i]
+
+## The tempo range for songs: set by hand, else the middle half of the measured songs, else
+## the usual tempo ±8.
+pub fn Profile.tempo_range(self) (int, int)?
+    if lo := self.bpm_low
+        if hi := self.bpm_high
+            if lo > 0 and hi > 0
+                return (lo.min(hi), lo.max(hi))
+    if r := middle_range([m.bpm else 0 for m in self.measured])
+        return r
+    b := self.bpm else return none
+    ((b - 8).max(50), (b + 8).min(200))
+
+## Keys a take can pick from: typed by hand, else keys heard in 2+ measured songs, topped up
+## to 3 with other measured keys in the most common mode (minor or major).
+pub fn Profile.key_choices(self) List[str]
+    if ks := self.keys
+        if not ks.is_empty()
+            return ks
+    mut count := Map[str, int]()
+    mut order := List[str]()
+    for m in self.measured
+        k := m.key else continue
+        if k == ""
+            continue
+        if not count.contains(k)
+            order.push(k)
+        count[k] += 1
+    mut out := order.filter(|k| count[k] >= 2).sorted(by: |k| -count[k])
+    minor := order.count(|k| k.ends_with("minor"))
+    major := order.len() - minor
+    mode := if minor >= major then "minor" else "major"
+    for k in order
+        if out.len() < 3 and k.ends_with(mode) and not out.contains(k)
+            out.push(k)
+    out
+
+## "verse=aggressive rap|chorus=melodic sung" for the song's `#section_style:` line.
+pub fn Profile.section_style_header(self) str?
+    mut parts := List[str]()
+    for k in SECTION_KINDS
+        v := (self.sections.get(k) else "").replace("|", " ").replace("=", " ").trim()
+        if v != ""
+            parts.push("{k}={v}")
+    if parts.is_empty() then none else parts.join("|")
+
+TEMPO_OR_KEY := regex.compile(r"(?i)^(\d{2,3}\s*bpm|([a-g][#b]?\s+)?(minor|major)(\s+key)?)$") else unreachable("pattern")
+
+## Tempo and key go to the model as numbers, never as words in the description.
+pub fn is_tempo_or_key_word(w str) bool
+    TEMPO_OR_KEY.is_match(w)
+
+## What the model is told. With a written description: that description, then the song's own
+## words it doesn't already say. Without one: profile words first, then the song's. Never
+## repeats, avoid-list words, or tempo and key words (those go as numbers).
+pub fn merged(profile Profile?, song_style str) str
+    p := profile else return song_style
+    avoid := {w.to_lower() for w in words(p.avoid)}
+    portrait := p.portrait.trim().replace("\n", " ")
+    said := portrait.to_lower()
+    mut seen := Set[str]()
+    mut out := List[str]()
+    mut all := if portrait == "" then words(p.style) else List[str]()
+    all.extend(words(song_style))
+    for w in all
+        k := w.to_lower()
+        if avoid.contains(k) or seen.contains(k) or is_tempo_or_key_word(k)
+            continue
+        if portrait != "" and said.contains(k)
+            continue
+        _ := seen.add(k)
+        out.push(w)
+    if portrait == ""
+        return out.join(", ")
+    if out.is_empty()
+        return portrait
+    end := if portrait.ends_with(".") or portrait.ends_with("!") then "" else "."
+    "{portrait}{end} Also: {out.join(", ")}."
+
+## Measured words not in the profile yet (tempo words left out): the "+ word" chips.
+pub fn fresh_words(p Profile, m Measured) List[str]
+    have := {w.to_lower() for w in words(p.style)}
+    m.words.filter(|w| not have.contains(w.to_lower()) and not w.ends_with(" BPM"))
+
+## The profile's style with `new` words added at the end (no repeats).
+pub fn with_words(style str, new List[str]) str
+    have := {w.to_lower() for w in words(style)}
+    add := new.filter(|w| not have.contains(w.to_lower()))
+    if add.is_empty()
+        return style
+    mut all := words(style)
+    all.extend(add)
+    all.join(", ")
+
+## "120 BPM · C major · sung vocals" under a measured song.
+pub fn measured_summary(m Measured) str
+    mut parts := List[str]()
+    if b := m.bpm
+        parts.push("{b} BPM")
+    if k := m.key
+        parts.push(k)
+    if d := m.delivery
+        parts.push(d)
+    parts.join(" · ")
+
+## The line under the tempo and key fields.
+pub fn tempo_note(p Profile) str
+    r := p.tempo_range() else
+        return "Measure songs or type a range; songs on Auto then pick a tempo and key from here each take."
+    lo, hi := r
+    tail := if p.bpm_low == none then " (from the songs you measured; type to change)." else "."
+    "Songs on Auto tempo pick a tempo between {lo} and {hi} each take, and on Auto key one of these keys{tail}"
+
+# ---- JSON ---------------------------------------------------------------------
+
+fn measured_json(m Measured) Json
+    mut o := jsonx.obj()
+    o.str("file", m.file)
+    o.strs("words", m.words)
+    o.opt_int("bpm", m.bpm)
+    o.opt_str("key", m.key)
+    o.opt_str("delivery", m.delivery)
+    if e := m.effects
+        o.strs("effects", e)
+    o.done()
+
+fn measured_from(j Json) Measured
+    Measured(file: j.text("file", ""), words: jsonx.opt_strs(j, "words") else [], bpm: j.int("bpm"), key: j.str("key"),
+        delivery: j.str("delivery"), effects: jsonx.opt_strs(j, "effects"))
+
+## The profile file's JSON, keys sorted as the Swift app writes them.
+pub fn Profile.to_json(self) Json
+    mut o := jsonx.obj()
+    o.str("avoid", self.avoid)
+    o.opt_int("bpm", self.bpm)
+    o.opt_int("bpmHigh", self.bpm_high)
+    o.opt_int("bpmLow", self.bpm_low)
+    o.strs("effects", self.effects)
+    if ks := self.keys
+        o.strs("keys", ks)
+    o.put("measured", Json.Arr([measured_json(m) for m in self.measured]))
+    o.str("name", self.name)
+    o.str("notes", self.notes)
+    o.str("portrait", self.portrait)
+    mut secs := jsonx.obj()
+    for k in self.sections.keys().sorted()
+        secs.str(k, self.sections[k])
+    o.put("sections", secs.done())
+    o.str("style", self.style)
+    o.done()
+
+## Reads a profile file; older files lack some keys, which get their defaults.
+pub fn profile_from_json(j Json) Profile ! str
+    name := j.str("name") else return "a profile with no name"
+    mut secs := Map[str, str]()
+    if obj := j.get("sections")
+        for m in obj.as_obj() else []
+            if v := m.value.as_str()
+                secs[m.key] = v
+    Profile(
+        name: name,
+        style: j.text("style", ""),
+        avoid: j.text("avoid", ""),
+        bpm: j.int("bpm"),
+        bpm_low: j.int("bpmLow"),
+        bpm_high: j.int("bpmHigh"),
+        keys: jsonx.opt_strs(j, "keys"),
+        notes: j.text("notes", ""),
+        measured: [measured_from(m) for m in (j.arr("measured") else [])],
+        effects: jsonx.opt_strs(j, "effects") else [],
+        portrait: j.text("portrait", ""),
+        sections: secs,
+    )
+
+# ---- The store ----------------------------------------------------------------
+
+## Profiles as one JSON file each in a folder (by default "<Lyric Studio>/Profiles", next to Songs).
+pub struct Store
+    pub folder str
+
+## The Profiles folder next to the songs folder.
+pub fn store_for(songs_folder str) Store
+    Store(folder: path.join(path.dir(path.clean(songs_folder)), "Profiles"))
+
+## "Rap/Rock: mix" -> "Rap-Rock- mix.json".
+pub fn file_name(name str) str
+    "{name.replace("/", "-").replace(":", "-").replace("\\", "-")}.json"
+
+## Every readable profile, sorted by name (case ignored).
+pub fn Store.all(self) List[Profile]
+    mut out := List[Profile]()
+    entries := fs.list_dir(self.folder) else return out
+    for f in entries
+        if path.ext(f) != "json"
+            continue
+        text := fs.read_text(path.join(self.folder, f)) else continue
+        j := parse_json(text) else continue
+        p := profile_from_json(j) else continue
+        out.push(p)
+    out.sorted(by: |p| p.name.to_lower())
+
+pub fn Store.load(self, name str?) Profile?
+    n := name else return none
+    if n == ""
+        return none
+    text := fs.read_text(path.join(self.folder, file_name(n))) else return none
+    j := parse_json(text) else return none
+    p := profile_from_json(j) else return none
+    p
+
+pub fn Store.save(self, p Profile) ! fs.IoError
+    jsonx.write_atomic(path.join(self.folder, file_name(p.name)), p.to_json().pretty(2))?
+
+## Moves the profile's file to the Trash (recoverable).
+pub fn Store.delete(self, name str)
+    fs.trash(path.join(self.folder, file_name(name))) else return
+
+# ---- What a song takes from its profile ------------------------------------------
+
+## The song's picked profile name (`#profile:` line).
+pub fn profile_name(s song.Song) str?
+    song.header_value(s, "profile")
+
+## Picks a profile for the song (`none` or "" for None) and copies its tempo and keys over.
+pub fn pick(mut s song.Song, store Store, name str?)
+    n := name else ""
+    song.set_header(mut s, "profile", if n == "" then none else n)
+    sync_tempo(mut s, store.load(profile_name(s)))
+
+## Copies the picked profile's tempo range (`#bpm_range:`), keys (`#key_choices:`) and part
+## directions (`#section_style:`) into the song, so each take on Auto picks in them. Called
+## when the profile is picked and before every render; touches only what changed.
+pub fn sync_tempo(mut s song.Song, p Profile?)
+    mut range := none
+    mut keys := none
+    mut parts := none
+    if prof := p
+        if r := prof.tempo_range()
+            lo, hi := r
+            range = "{lo}-{hi}"
+        k := prof.key_choices().join("|")
+        if k != ""
+            keys = k
+        parts = prof.section_style_header()
+    if song.header_value(s, "bpm_range") != range
+        song.set_header(mut s, "bpm_range", range)
+    if song.header_value(s, "key_choices") != keys
+        song.set_header(mut s, "key_choices", keys)
+    if song.header_value(s, "section_style") != parts
+        song.set_header(mut s, "section_style", parts)
+
+## "A# minor, C minor or E minor" when the song follows its profile's keys.
+pub fn key_choices_label(s song.Song) str?
+    v := song.header_value(s, "key_choices") else return none
+    k := v.split("|")
+    if k.len() < 2
+        return k[0]
+    "{k[..k.len() - 1].join(", ")} or {k[k.len() - 1]}"
+
+## "107–125" when the song follows its profile's tempo range.
+pub fn tempo_range_label(s song.Song) str?
+    v := song.header_value(s, "bpm_range") else return none
+    v.replace("-", "–")
+
+## What renders send as the style: the profile's description or words, then the song's.
+pub fn render_style(s song.Song, store Store) str
+    merged(store.load(profile_name(s)), s.style)
+
+# ---- Tests (ProfileTests.swift) -------------------------------------------------
+
+@test fn merge_puts_profile_first_without_repeats()
+    p := Profile(name: "Rap mix", style: "heavy bass, dark, trap hi-hats")
+    assert_eq(merged(p, "Dark, piano"), "heavy bass, dark, trap hi-hats, piano")
+
+@test fn avoid_words_are_dropped()
+    p := Profile(name: "Rock", style: "distorted guitar", avoid: "acoustic guitar")
+    assert_eq(merged(p, "acoustic guitar, anthemic"), "distorted guitar, anthemic")
+
+@test fn no_profile_keeps_song_style()
+    assert_eq(merged(none, "pop, 808"), "pop, 808")
+
+@test fn tempo_range_is_middle_of_measured_songs()
+    mut p := Profile(name: "Mix")
+    p.measured = [Measured(file: "s{b}", bpm: b) for b in [149, 120, 115, 125, 106, 108, 125, 130, 107, 95]]
+    assert_eq(p.tempo_range(), (107, 125))
+    p.bpm_low = 100
+    p.bpm_high = 110
+    assert_eq(p.tempo_range(), (100, 110))
+
+@test fn key_choices_from_measured_songs()
+    mut p := Profile(name: "Mix")
+    keys := ["C minor", "A# minor", "A# major", "A# minor", "A major", "A minor", "A# minor", "E minor", "D# major",
+        "A# minor"]
+    p.measured = [Measured(file: "s{i}", key: k) for i, k in keys.enumerate()]
+    assert_eq(p.key_choices(), ["A# minor", "C minor", "A minor"])
+    p.keys = ["F minor"]
+    assert_eq(p.key_choices(), ["F minor"])
+
+@test fn song_follows_profile_labels()
+    mut s := song.new_song()
+    song.set_header(mut s, "key_choices", "A# minor|C minor|A minor")
+    song.set_header(mut s, "bpm_range", "107-125")
+    assert_eq(key_choices_label(s), "A# minor, C minor or A minor")
+    assert_eq(tempo_range_label(s), "107–125")
+
+@test fn no_tempo_range_without_data()
+    assert_eq(Profile(name: "Empty").tempo_range(), none)
+    assert_eq(Profile(name: "Old", bpm: 117).tempo_range(), (109, 125))
+
+@test fn file_name_is_safe()
+    assert_eq(file_name("Rap/Rock: mix"), "Rap-Rock- mix.json")
+
+@test fn old_profile_files_still_load()
+    old := r"""{"name":"Old","style":"dark","avoid":"","notes":"","measured":[]}"""
+    p := profile_from_json(parse_json(old)?)?
+    assert_eq(p.style, "dark")
+    assert_eq(p.effects, [])
+    bare := profile_from_json(parse_json(r"""{"name":"Old"}""")?)?
+    assert_eq(bare.portrait, "")
+    assert(bare.sections.is_empty())
+
+@test fn json_round_trip()
+    mut p := Profile(name: "Kaleb's pop mix", style: "bright synths", bpm: 120)
+    p.measured = [Measured(file: "demo", words: ["sung vocals"], bpm: 120, key: "C major", delivery: "sung vocals",
+        effects: ["echo"])]
+    p.effects = ["echo", "stutter"]
+    p.portrait = "Dark."
+    p.sections = {"verse": "aggressive rap"}
+    assert_eq(profile_from_json(parse_json(p.to_json().pretty(2))?)?, p)
+
+@test fn swift_profile_file_reads()
+    text := r"""
+    {
+      "avoid" : "",
+      "bpm" : 117,
+      "effects" : [
+        "autotune"
+      ],
+      "measured" : [
+        {
+          "bpm" : 130,
+          "delivery" : "rapped vocals",
+          "file" : "song a",
+          "key" : "A# minor",
+          "words" : [
+            "dark",
+            "130 BPM"
+          ]
+        }
+      ],
+      "name" : "Kaleb's Hard Mix",
+      "notes" : "",
+      "portrait" : "Hard emo trap.",
+      "sections" : {
+        "chorus" : "melodic sung"
+      },
+      "style" : "dark, 808"
+    }
+    """
+    p := profile_from_json(parse_json(text)?)?
+    assert_eq(p.bpm, 117)
+    assert_eq(p.measured[0].key, "A# minor")
+    assert_eq(p.measured[0].effects, none)
+    assert_eq(fresh_words(p, p.measured[0]), List[str]())
+    assert_eq(p.section_style_header(), "chorus=melodic sung")
+
+@test fn tempo_and_key_words_never_reach_the_description()
+    p := Profile(name: "Mix", style: "dark, minor key, 808 bass")
+    assert_eq(merged(p, "117 BPM, A# minor, piano"), "dark, 808 bass, piano")
+    assert(not is_tempo_or_key_word("dark minor key trap"))
+
+@test fn written_description_replaces_the_word_list()
+    mut p := Profile(name: "Hard", style: "trap, gritty", avoid: "piano")
+    p.portrait = "Dark aggressive trap with hard 808 bass"
+    assert_eq(merged(p, ""), "Dark aggressive trap with hard 808 bass")
+    assert_eq(merged(p, "808 bass, christmas bells, piano"), "Dark aggressive trap with hard 808 bass. Also: christmas bells.")
+
+@test fn section_directions_go_into_the_song()
+    mut p := Profile(name: "Blend")
+    assert_eq(p.section_style_header(), none)
+    p.sections = {"chorus": "melodic sung", "verse": "aggressive rap", "bridge": " "}
+    assert_eq(p.section_style_header(), "verse=aggressive rap|chorus=melodic sung")
+
+@test @needs(fs) fn store_and_sync()
+    root := test.temp_dir()
+    st := store_for(path.join(root, "Songs"))
+    assert_eq(st.folder, path.join(root, "Profiles"))
+    mut p := Profile(name: "Rap/mix", style: "dark")
+    p.bpm_low = 100
+    p.bpm_high = 110
+    p.keys = ["F minor", "C minor"]
+    st.save(p)?
+    st.save(Profile(name: "another"))?
+    assert_eq([x.name for x in st.all()], ["another", "Rap/mix"])
+    mut s := song.new_song()
+    s.style = "piano"
+    pick(mut s, st, "Rap/mix")
+    assert_eq(song.header_value(s, "bpm_range"), "100-110")
+    assert_eq(key_choices_label(s), "F minor or C minor")
+    assert_eq(render_style(s, st), "dark, piano")
+    pick(mut s, st, none)
+    assert_eq(song.header_value(s, "profile"), none)
+    assert_eq(song.header_value(s, "bpm_range"), none)
+    assert_eq(render_style(s, st), "piano")
+    st.delete("another")
+    assert_eq(st.all().len(), 1)
