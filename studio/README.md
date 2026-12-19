@@ -33,7 +33,6 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
 | `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`; commands not ported yet go to engine.py): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`, `compose` and `bake` (a take's layers: word edits, vocal effects, harmony stems, sound layers, song effects, the beat grid; then AI blends of the changed spots); `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`); `tools/compose-e2e/run.sh` runs compose and bake against engine/compose.py on a synthetic take | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `compose.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
-| `procx/` | its own package, the only `unsafe` code: SIGTERM and a process's memory footprint through C, until std.proc has them | (new) |
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |
 | `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
 | `src/layers/` | a take's layers: sounds, vocal and song effects, word edits; `<take>.layers.json` and the engine spec | `Layers.swift` (data types) |
@@ -112,9 +111,8 @@ at the top of each file.
 - The player plays a take's WAV (the render writes it beside the MP3): lossless. An MP3
   with no WAV beside it is decoded once to a cached WAV by ffmpeg.
 - `./run.sh test` builds AIL's audio host once and plays through its silent device.
-- Waiting on AIL (pull requests to kksimp/ail): float output and the output delay from the
-  audio host (the measured delay is 0 until then; the Settings fine-tune works), carrying on
-  when headphones are plugged in or out, an MP3 decoder, `proc` SIGTERM and memory footprint
-  (then `procx/` goes away).
+- Waiting on AIL (pull requests to kksimp/ail): the output delay from the audio host (the
+  measured delay is 0 until then; the Settings fine-tune works) and an MP3 decoder.
+  SIGTERM and a process's memory come from std.proc (std.proc.18-21).
 - Speed changes use WSOLA in AIL (the Swift app used Apple's time-pitch unit); Kaleb's ear
   decides on the Mac.
