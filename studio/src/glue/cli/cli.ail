@@ -15,6 +15,7 @@
 #   lyric2req <file.lyric> <out.json> [--synth MODEL] [--lm MODEL] [--seed N]
 #   layer, blend, harmonize   sound layers, AI blends, AI backing vocals (lane 17, src/fxcmd)
 #   release|safety|tiktok|reference|sound|beatgrid|bassnote ...   (lane 18, release/cli.ail)
+#   words, words-lock, wordedit, tracks rows   word timing (src/words: studio words align|lock|wordedit|rows)
 use std.fs
 use std.io
 use std.path
@@ -31,6 +32,7 @@ use glue.render
 use glue.compose
 use fxcmd
 use release
+use words
 
 pub struct Parsed
     pub pos List[str]
@@ -193,6 +195,11 @@ pub fn main(args List[str]) int
         "sound" => release.sound_cli(rest)
         "beatgrid" => release.beatgrid_cli(rest)
         "bassnote" => release.bassnote_cli(rest)
+        "words" => words.run(["align"].concat(rest))
+        "words-lock" => words.run(["lock"].concat(rest))
+        "wordedit" => words.run(["wordedit"].concat(rest))
+        # tracks split runs the Demucs model, still in Python
+        "tracks" => if rest.len() > 0 and rest[0] == "rows" then words.run(["rows"].concat(rest[1..])) else pass_through(args)
         _ => pass_through(args)
 
 @test fn parses_engine_args()

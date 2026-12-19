@@ -51,7 +51,7 @@ case "${1:-}" in
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
         "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
-    demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" build/studio --demo "$@" ;;
+    demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio --demo "$@" ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
         tmp="$(mktemp -d)"
@@ -63,5 +63,7 @@ case "${1:-}" in
     *)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
-        mkdir -p build && "$ail" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" build/studio "$@" ;;
+        # The window runs the ported engine commands as `build/studio engine CMD`.
+        mkdir -p build && "$ail" build src -o build/studio >&2 && \
+            AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio "$@" ;;
 esac
