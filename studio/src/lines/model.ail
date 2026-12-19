@@ -52,7 +52,7 @@ pub struct LayerSpan
 
 ## The time a sound layer covers (from `lineEffects`): a riser ends at `at`, a pattern lasts
 ## `bars` bars at `bpm`, a one-shot lasts `length`.
-pub fn sound_range(kind str, at float, length float, rhythm str, bars int, bpm float) (float, float)
+pub fn sound_range(kind str, at float, length float, rhythm str, bars int, bpm float)(float, float)
     start := if kind == "riser" then (at - length).max(0.0) else at
     len := if rhythm == "one" then length else (bars * 4).to_float() * 60.0 / bpm.max(1.0)
     (start, start + len.max(0.05))
@@ -187,7 +187,13 @@ pub fn sections(inp PageInput) List[LineSection]
     mut out := List[LineSection]()
     for g in gs
         cards := [card_model(inp, l, g.name, any_note) for l in g.lines]
-        out.push(LineSection(id: g.id, name: g.name, label: g.label, detail: section_detail(cards, any_note), cards: cards))
+        out.push(LineSection(
+            id: g.id,
+            name: g.name,
+            label: g.label,
+            detail: section_detail(cards, any_note),
+            cards: cards,
+        ))
     out
 
 ## "rapped · bars 9 to 12" under a section's name.
@@ -212,7 +218,7 @@ pub fn section_detail(cards List[LineCardModel], any_note bool) str
                 parts.push("bars {(f + 1).max(1)} to {(l + 1).max(1)}")
                 barred = true
         if not barred
-            parts.push("{clock(a.start)} to {clock(b.end)}")
+            parts.push("{song.clock(a.start)} to {song.clock(b.end)}")
     parts.join(" · ")
 
 fn valid(inp PageInput, i int) bool
@@ -295,7 +301,15 @@ pub fn line_effects(layers List[LayerSpan], sp CardSpan) List[LineEffect]
     mut out := List[LineEffect]()
     for l in layers
         x0, x1 := clip(l.start, l.end, sp) else continue
-        out.push(LineEffect(id: l.id, layer: l.layer, title: l.title, kind: l.kind, x0: x0, x1: x1, enabled: l.enabled))
+        out.push(LineEffect(
+            id: l.id,
+            layer: l.layer,
+            title: l.title,
+            kind: l.kind,
+            x0: x0,
+            x1: x1,
+            enabled: l.enabled,
+        ))
     out
 
 ## The playing line by the clock alone: the line that started last (going by the lit word
@@ -366,7 +380,7 @@ pub fn take_detail(t tracks.Take) str?
     if t.is_original() then "As first sung" else none
 
 ## "Word timing: 12 of 14 confirmed", and whether every word is.
-pub fn timing_badge(t timing.WordTiming) (str, bool)
+pub fn timing_badge(t timing.WordTiming)(str, bool)
     if not t.has_confidence()
         return ("Word timing: not checked yet", false)
     c, n := t.confirmed_count()
@@ -390,14 +404,31 @@ fn word(line int, i int, start float, end float) timing.Word
     timing.Word(line: line, index: i, word: "w{i}", start: start, end: end, matched: true)
 
 fn input(lyrics str, words List[timing.Word]) PageInput
-    t := timing.WordTiming(words: words, lines: ["one", "two", "three"], match_rate: 1.0, duration: 60.0, take: "t.wav")
-    PageInput(lyrics: lyrics, timing: t, edits: timing.edits(t), grid: tracks.beat_grid(0.5, 0.2, 0.2, 4), rows: none, takes: none)
+    t := timing.WordTiming(
+        words: words,
+        lines: ["one", "two", "three"],
+        match_rate: 1.0,
+        duration: 60.0,
+        take: "t.wav",
+    )
+    PageInput(
+        lyrics: lyrics,
+        timing: t,
+        edits: timing.edits(t),
+        grid: tracks.beat_grid(0.5, 0.2, 0.2, 4),
+        rows: none,
+        takes: none,
+    )
 
 @test fn groups_number_repeated_sections()
-    g := groups("[Chorus]\na\n\n[Verse]\nb\n[Chorus]\nc\n[Empty]\n", ["a", "b", "c", "d"], [0, 0, 1, 3])
+    g := groups(
+        "[Chorus]\na\n\n[Verse]\nb\n[Chorus]\nc\n[Empty]\n",
+        ["a", "b", "c", "d"],
+        [0, 0, 1, 3],
+    )
     assert_eq([x.label for x in g], ["Chorus 1", "Verse", "Chorus 2"])
     assert_eq(g[0].lines[0].words, [0, 1])
-    assert_eq(g[2].lines.len(), 2)    # "d" from the timing's own lines
+    assert_eq(g[2].lines.len(), 2) # "d" from the timing's own lines
     assert_eq(g[2].lines[1].text, "d")
     assert_eq(g[2].lines[1].words, [3])
     plain := groups("x\ny", [], [])
@@ -407,11 +438,16 @@ fn input(lyrics str, words List[timing.Word]) PageInput
 @test fn cards_span_the_lines_own_words()
     mut far := word(0, 2, 30.0, 31.0)
     far.adlib = true
-    inp := input("[Verse]\none\ntwo", [word(0, 0, 4.5, 5.0), word(0, 1, 5.0, 7.9), far, word(1, 3, 10.0, 11.0)])
+    inp := input("[Verse]\none\ntwo", [
+        word(0, 0, 4.5, 5.0),
+        word(0, 1, 5.0, 7.9),
+        far,
+        word(1, 3, 10.0, 11.0),
+    ])
     s := sections(inp)
     assert_eq(s.len(), 1)
     c := s[0].cards[0]
-    assert(c.span.start > 4.0 and c.span.end < 9.0)    # the far ad-lib doesn't stretch it
+    assert(c.span.start > 4.0 and c.span.end < 9.0) # the far ad-lib doesn't stretch it
     assert_eq(c.words.len(), 3)
     assert_eq(c.span.label(), "bars 3–4")
     assert_eq(s[0].detail, "bars 3 to 6")
@@ -430,10 +466,29 @@ fn input(lyrics str, words List[timing.Word]) PageInput
 
 @test fn effects_are_clipped_to_the_card()
     sp := span(10.0, 20.0)
-    fx := line_effects([
-        LayerSpan(id: "a", layer: "L1", title: "Echo", kind: EffectKind.Vocal, start: 5.0, end: 15.0, enabled: true),
-        LayerSpan(id: "b", layer: "L2", title: "Clap", kind: EffectKind.Sound, start: 25.0, end: 26.0, enabled: true),
-    ], sp)
+    fx := line_effects(
+        [
+            LayerSpan(
+                id: "a",
+                layer: "L1",
+                title: "Echo",
+                kind: EffectKind.Vocal,
+                start: 5.0,
+                end: 15.0,
+                enabled: true,
+            ),
+            LayerSpan(
+                id: "b",
+                layer: "L2",
+                title: "Clap",
+                kind: EffectKind.Sound,
+                start: 25.0,
+                end: 26.0,
+                enabled: true,
+            ),
+        ],
+        sp,
+    )
     assert_eq(fx.len(), 1)
     assert_eq(fx[0].x0, 0.0)
     assert_eq(fx[0].x1, 0.5)
