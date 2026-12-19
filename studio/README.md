@@ -93,9 +93,12 @@ at the top of each file.
 - Each module's tests check it against the Python engine on the same inputs
   (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
 - Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
-  Real-ESRGAN, the cover lettering and TikTok frame drawing (Pillow: AIL's std.font has no
-  glyph outlines yet), Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
+  Real-ESRGAN, Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
   and the deep reference listen (`--deep`, CLAP).
+- Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
+  sizes and placement as the engine's Pillow code to the pixel; glyph edges differ slightly
+  because FreeType hints and std.font doesn't (`letter_test`, `tools/parity/gen_letter.py`).
+  `load_font`, `text_length`, `draw_text` and `fit` are shared with the TikTok frames.
 - Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
   the noise bursts sound the same but aren't sample-identical.
 - `src/listen/fft.ail` is a stand-in with `std.audio.fft`'s names (mixed radix 2/3/4/5 and
