@@ -66,7 +66,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/history/` | the History sheet: a song's earlier versions newest first ("Today, 9:12 PM", first line, line count), Restore with its confirmation, Show in Finder; restore, reveal and close go to the window as `Action`s (the window saves the song before opening it); demo states (`sheet-demo history NAME`) | `HistoryView.swift` |
 | `src/settings/` | the Settings window: library folder, engine folder with the engine check, notifications, as a grouped form; folder choosers through std.app's picker; `Window` saves choices to the prefs file (`engineFolder` joins `libraryFolder`); `studio settings`, demo states (`sheet-demo settings NAME`). Allow Notifications stays disabled until std.app can post notifications | `SettingsView.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
-| `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` |
+| `src/listen/` | audio for the engine ports: afile decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` |
 | `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |
 | `src/synth/` | made sounds (kick to riser), rhythm patterns, the beat and bar grid of a take, snapping, the bass note under a point | `engine/sounds.py` |
 | `src/release/` | streaming masters, instrumentals, album art, the release folder and checklist (Amuse), swears, TikTok hook clips and captions; `cli.ail` is the `studio release\|safety\|tiktok\|reference\|sound\|beatgrid\|bassnote` commands, with engine.py's arguments and JSON lines | `engine/release.py`, `engine/tiktok.py`, `sound`/`beatgrid` in `engine/blend.py`, `bassnote` in `engine/tools.py` |
@@ -93,10 +93,10 @@ at the top of each file.
 
 - Each module's tests check it against the Python engine on the same inputs
   (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
-- Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
-  Real-ESRGAN. The "too close" check's vocal split and pitch are AIL (`safety.ail_ears`:
-  htdemucs on ail-llm, WORLD); `safety.python_ears` stays for side-by-side checks. The deep
-  reference listen (`--deep`) is `release/deep.ail` (htdemucs and CLAP on ail-llm).
+- Still programs, as the port plan says: sips, the image model (mflux), Real-ESRGAN. The
+  "too close" check's vocal split and pitch are AIL (`safety.ail_ears`: htdemucs on ail-llm,
+  WORLD); `safety.python_ears` stays for side-by-side checks. The deep reference listen
+  (`--deep`) is `release/deep.ail` (htdemucs and CLAP on ail-llm).
 - Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
   sizes and placement as the engine's Pillow code to the pixel; glyph edges differ slightly
   because FreeType hints and std.font doesn't (`letter_test`, `tools/parity/gen_letter.py`).
@@ -109,10 +109,24 @@ at the top of each file.
 - The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
   blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 
+## No ffmpeg (afile)
+
+- `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV and FLAC decode, WAV/FLAC/MP3
+  encode, band-limited resampling, cuts, fades, the blend splice (`acrossfade`), header
+  info and durations, artist tags (ID3, FLAC, M4A), loudness normalising and a WSOLA time
+  stretch (`atempo`).
+- `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
+  true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
+  the gain is raised until the loudness is on target.
+- Reading MP3 and M4A waits on AIL's decoders (std.audio.37 and .38); until the studio pin
+  has them those files give a plain "needs the decoder" message. The stretch goes to AIL as
+  std.audio.pitch.stretch (std.audio.39).
+
 ## Lane 12 notes (engine bridge and playback)
 
 - The player plays a take's WAV (the render writes it beside the MP3): lossless. An MP3
-  with no WAV beside it is decoded once to a cached WAV by ffmpeg.
+  with no WAV beside it is decoded once to a cached WAV (afile).
 - `./run.sh test` builds AIL's audio host once and plays through its silent device.
 - Waiting on AIL (pull requests to kksimp/ail): the output delay from the audio host (the
   measured delay is 0 until then; the Settings fine-tune works) and an MP3 decoder.
