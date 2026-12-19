@@ -1,13 +1,44 @@
-## Lyric Studio, written in AIL. For now: prints a .lyric file's summary.
-##   studio FILE.lyric
+## Lyric Studio, written in AIL.
+##   studio --window [--demo NAME]   the window (sidebar, library, disk screen)
+##   studio FILE.lyric               a song's summary
+## Demo states for look checks (`--demo`): empty, library, disk (src/shell/demo.ail).
+use std.app
 use song
 use library
-use disk
+use shell
 
 fn main() !
     args := env.args()
     if args.is_empty()
-        print("usage: studio FILE.lyric")
+        print("usage: studio --window [--demo empty|library|disk] | FILE.lyric")
+        return
+    if args[0] == "--window"
+        demo := if args.len() > 2 and args[1] == "--demo" then args[2] else ""
+        window(demo)
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
+
+fn window(demo str)
+    home := env.get("HOME") else "."
+    jobs := Channel[str](4)
+    inbox := app.new_inbox()
+    stop := Mutex(0)
+    mut a := shell.demo_shell(demo, jobs) else shell.Shell.new(
+        library.open_library(library.load_prefs(shell.prefs_file(home))),
+        env.get("LYRIC_STUDIO_ENGINE") else path.join(home, "Documents/Projects/music/engine"),
+        home,
+        jobs,
+        true,
+    )
+    host := app.host_path() else err
+        io.eprint("studio: no window ({err.kind}: {err.message})")
+        io.exit(1)
+    g := TaskGroup()
+    g.add(spawn shell.disk_loop(jobs, inbox))
+    g.add(spawn shell.ticker(inbox, stop, 200))
+    app.run_with(mut a, host, [], inbox) else err
+        io.eprint("studio: the window closed ({err.kind}: {err.message})")
+    stop.set(1)
+    jobs.close()
+    g.wait_all() else return
