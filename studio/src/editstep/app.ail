@@ -6,13 +6,14 @@
 use std.app
 use edit
 use lines
-use ui as wk
+use std.kit
+use theme
 
 pub struct EditApp
     pub screen edit.Screen
     pub view edit.ViewState
     pub host LinesHost
-    pub kit wk.Ui
+    pub ui kit.Ui
     pub w float = 1680.0
     pub h float = 900.0
     ## The take's files and stems folder, for save and re-sing.
@@ -20,28 +21,28 @@ pub struct EditApp
     pub stems List[str] = []
 
 pub fn new_app(sc edit.Screen, dark bool) EditApp
-    EditApp(screen: sc, view: edit.new_view(), host: new_host(""), kit: wk.Ui.new(dark))
+    EditApp(screen: sc, view: edit.new_view(), host: new_host(""), ui: theme.new_ui(dark))
 
-pub fn EditApp.area(self) wk.Rect
-    wk.Rect(x: 20.0, y: 20.0, w: self.w - 40.0, h: self.h - 40.0)
+pub fn EditApp.area(self) kit.Rect
+    kit.Rect(x: 20.0, y: 20.0, w: self.w - 40.0, h: self.h - 40.0)
 
 fn EditApp.showing_lines(self) bool
     self.screen.model.layout == edit.Layout.Lines and self.screen.model.word_timing != none
 
 ## Draws the window; the line page goes into the Edit view's "lines-page" rect.
-pub fn EditApp.render(mut self) wk.Canvas
-    d := edit.paint(self.screen, self.view, self.kit, self.area())
-    mut c := wk.Canvas.new()
-    c.fill(0.0, 0.0, self.w, self.h, self.kit.p.window)
+pub fn EditApp.render(mut self) kit.Canvas
+    d := edit.paint(self.screen, self.view, self.ui, self.area())
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
     for op in d.ops
         c.ops.push(op)
     c.hits = d.hits
     c.miss = d.miss
-    self.host.at = wk.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    self.host.at = kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
     if self.showing_lines()
         if slot := d.hits.find(|h| h.id == "lines-page")
             self.host.read_tracks(self.screen)
-            self.host.paint(mut c, self.screen, self.kit, wk.Rect(
+            self.host.paint(mut c, self.screen, self.ui, kit.Rect(
                 x: slot.x,
                 y: slot.y,
                 w: slot.w,
@@ -50,11 +51,11 @@ pub fn EditApp.render(mut self) wk.Canvas
     c
 
 ## As `render`, for the read-only calls of `app.App`.
-pub fn EditApp.draw(self) wk.Canvas
+pub fn EditApp.draw(self) kit.Canvas
     mut a := self
     a.render()
 
-fn EditApp.own_down(mut self, hits List[wk.Hit], x float, y float)
+fn EditApp.own_down(mut self, hits List[kit.Hit], x float, y float)
     mut i := hits.len() - 1
     while i >= 0
         h := hits[i]
@@ -82,7 +83,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
                     f := self.host.frame(self.screen) else return true
                     reqs := self.host.page.down(
                         f,
-                        self.kit,
+                        self.ui,
                         ev.x - self.host.at.x,
                         ev.y - self.host.at.y,
                     )
@@ -100,7 +101,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
             self.host.page.up()
             if self.view.drag_word >= 0 or self.view.scrubbing
                 edit.up(mut self.screen, mut self.view, ev.x, self.area())
-                self.kit.pressed = ""
+                self.ui.pressed = ""
                 return false
         Key =>
             edit.key(
@@ -116,7 +117,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
         Scroll =>
             if self.host.has(ev.x, ev.y)
                 f := self.host.frame(self.screen) else return false
-                self.host.page.scrolled(self.kit, f, ev.x - self.host.at.x, ev.dy, time.now_ms())
+                self.host.page.scrolled(self.ui, f, ev.x - self.host.at.x, ev.dy, time.now_ms())
                 return false
             tl := edit.timeline_rect(self.area())
             if ev.x >= tl.x and ev.x <= tl.right() and ev.y >= tl.y and ev.y <= tl.bottom()
@@ -129,7 +130,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
     true
 
 ## One kit action: to the line page when it is one of the page's hits, else to the Edit view.
-fn EditApp.act(mut self, a wk.Act, page Set[str])
+fn EditApp.act(mut self, a kit.Act, page Set[str])
     id := match a
         Press(i) => i
         Toggle(i, _) => i
@@ -151,10 +152,10 @@ fn EditApp.act(mut self, a wk.Act, page Set[str])
         Pick(i, n) => edit.choose(mut self.screen, i, n)
 
 ## The chat field's turn at an event: true when it took the event (a key while it has the focus).
-@allow("expr.match.3") fn EditApp.field(mut self, ev app.Event, c wk.Canvas) bool
-    r := c.rect_of("chat") else wk.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+@allow("expr.match.3") fn EditApp.field(mut self, ev app.Event, c kit.Canvas) bool
+    r := c.rect_of("chat") else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
     had := self.view.chat.focused
-    match self.view.chat.handle(ev, r, self.kit)
+    match self.view.chat.handle(ev, r, self.ui)
         Submit => edit.send(mut self.screen, mut self.view)
         Cancel => self.view.chat.set_focused(false)
         Next(_) => self.view.chat.set_focused(false)
@@ -169,12 +170,12 @@ impl app.App for EditApp
             return
         c := self.render()
         page := self.host.ids(c)
-        for a in self.kit.handle(ev, c.hits)
+        for a in self.ui.handle(ev, c.hits)
             self.act(a, page)
         if self.showing_lines()
             if f := self.host.frame(self.screen)
                 now := time.now_ms()
-                self.host.page.follow(self.kit, f, now)
+                self.host.page.follow(self.ui, f, now)
                 _ := self.host.page.tick(now)
 
     fn view(self) app.Node
@@ -187,18 +188,18 @@ impl app.App for EditApp
         "edit"
 
     fn measures(self) List[app.Measure]
-        mut out := self.kit.measures(self.draw())
+        mut out := self.ui.measures(self.draw())
         out.extend(self.view.chat.wants())
         out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
-        self.kit.measured(runs, widths)
+        self.ui.measured(runs, widths)
         self.view.chat.measured(runs, widths)
 
     fn popup(self) app.Popup?
         if m := self.view.chat.popup()
             return m
-        self.kit.popup
+        self.ui.popup
 
     fn lines(mut self) List[str]
         self.view.chat.take_lines()

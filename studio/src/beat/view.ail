@@ -18,8 +18,12 @@
 # (lanes 10 and 11) open.
 use std.app
 use song
+use std.kit
 use theme
-use ui as wk
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+use std.kit.field as kfield
 
 # ---- What other lanes give the screen ------------------------------------------
 
@@ -130,7 +134,7 @@ pub struct Beat
     pub now int = 0
     pub tz_offset int = 0
     ## The widget kit's state: palette, measured widths, hover, press, menu.
-    pub ui wk.Ui
+    pub ui kit.Ui
     pub w float = 900.0
     pub h float = 760.0
     pub scroll float = 0.0
@@ -139,16 +143,16 @@ pub struct Beat
     ## The text box with the focus: "", "style", "bpm" or "length-box".
     focus str = ""
     ## The kit's text fields (src/ui/field.ail) of the three boxes.
-    style_f wk.Field
-    bpm_f wk.Field
-    len_f wk.Field
+    style_f kfield.Field
+    bpm_f kfield.Field
+    len_f kfield.Field
     show_queue bool = false
     queue_when int = 0
     take_to_trash str? = none
     show_detail bool = false
     ## The take a take menu was opened for.
     menu_take str = ""
-    cv wk.Canvas
+    cv kit.Canvas
     content_h float = 0.0
     out List[Action] = []
 
@@ -160,12 +164,12 @@ pub fn open(s song.Song, path str) Beat
         song_path: path,
         player: Playing(),
         queue: Queue(),
-        ui: wk.Ui.new(false),
+        ui: theme.new_ui(false),
         tempo: Tempo(),
-        cv: wk.Canvas.new(),
-        style_f: wk.new_field("style", s.style, 3),
-        bpm_f: wk.new_field("bpm", "", 1),
-        len_f: wk.new_field("length-box", "", 1),
+        cv: kit.Canvas.new(),
+        style_f: kfield.new_field("style", s.style, 3),
+        bpm_f: kfield.new_field("bpm", "", 1),
+        len_f: kfield.new_field("length-box", "", 1),
     )
     b.tempo.follow(b.file)
     b.sync_fields()
@@ -199,18 +203,18 @@ GAP := 14.0
 FOOTER_H := 46.0
 BAR_H := 76.0
 
-SMALL := wk.ControlSize.Small
-REGULAR := wk.ControlSize.Regular
-LARGE := wk.ControlSize.Large
+SMALL := kit.ControlSize.Small
+REGULAR := kit.ControlSize.Regular
+LARGE := kit.ControlSize.Large
 
 # ---- Drawing -------------------------------------------------------------------
 
 ## The whole screen, top to bottom: the scrolling column, the now-playing bar,
 ## the footer, then any sheet on top.
-pub fn Beat.render(mut self) wk.Canvas
+pub fn Beat.render(mut self) kit.Canvas
     self.sync_fields()
     p := self.ui.p
-    mut cv := wk.Canvas.new()
+    mut cv := kit.Canvas.new()
     cv.fill(0.0, 0.0, self.w, self.h, p.window)
     bar_h := if self.player.path != none then 8.0 + BAR_H else 0.0
     view_h := (self.h - FOOTER_H - bar_h).max(0.0)
@@ -238,15 +242,15 @@ pub fn Beat.render(mut self) wk.Canvas
 
 # ---- Style card ------------------------------------------------------------------
 
-fn Beat.draw_style_card(mut self, mut cv wk.Canvas, x float, y float, w float) float
+fn Beat.draw_style_card(mut self, mut cv kit.Canvas, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    pad := theme.CARD_PADDING
-    mut c := wk.Canvas.new()
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
     ix := x + pad
     iw := w - pad * 2.0
     mut cy := y + pad
-    t := wk.section_title(
+    t := panels.section_title(
         mut c,
         ui,
         ix,
@@ -258,12 +262,12 @@ fn Beat.draw_style_card(mut self, mut cv wk.Canvas, x float, y float, w float) f
     box(mut c, ui, self.style_f, ix, cy, iw, 70.0)
     cy += 70.0 + 8.0
     if self.artist_warning != ""
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut c,
             "exclamationmark.triangle",
             ix,
             cy,
-            line_h(ui, theme.CALLOUT),
+            line_h(ui, kit.CALLOUT),
             p.orange,
         )
         cy += para(
@@ -272,7 +276,7 @@ fn Beat.draw_style_card(mut self, mut cv wk.Canvas, x float, y float, w float) f
             ix + 18.0,
             cy,
             self.artist_warning,
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.orange,
             iw - 18.0,
         ) + 8.0
@@ -286,18 +290,18 @@ fn Beat.draw_style_card(mut self, mut cv wk.Canvas, x float, y float, w float) f
     h
 
 ## `StyleChipsRow`: Genre, Mood and Sound rows of tap-to-toggle chips.
-fn Beat.draw_chips(mut self, mut c wk.Canvas, x float, y float, w float) float
+fn Beat.draw_chips(mut self, mut c kit.Canvas, x float, y float, w float) float
     ui := self.ui
     mut cy := y
     for gi in 0..CHIP_GROUPS.len()
         g := CHIP_GROUPS[gi]
-        text(mut c, ui, x, cy + 4.0, g.title, theme.CAPTION, ui.p.tertiary, 400)
+        text(mut c, ui, x, cy + 4.0, g.title, kit.CAPTION, ui.p.tertiary, 400)
         left := x + 44.0 + 8.0
         mut cx := left
         mut row_y := cy
         for ii in 0..g.items.len()
             item := g.items[ii]
-            cw := (tw(ui, mut c, item, theme.CAPTION, 400) + 30.0).ceil()
+            cw := (tw(ui, mut c, item, kit.CAPTION, 400) + 30.0).ceil()
             if cx > left and cx + cw > x + w
                 cx = left
                 row_y += chip_h(ui) + 5.0
@@ -315,8 +319,8 @@ fn Beat.draw_chips(mut self, mut c wk.Canvas, x float, y float, w float) float
     cy - 6.0 - y
 
 ## The Sound profile row (lane 11 brings the real picker and its list).
-fn Beat.draw_profile_row(mut self, mut c wk.Canvas, x float, y float) float
-    r := wk.popup(
+fn Beat.draw_profile_row(mut self, mut c kit.Canvas, x float, y float) float
+    r := controls.popup(
         mut c,
         self.ui,
         REGULAR,
@@ -330,43 +334,43 @@ fn Beat.draw_profile_row(mut self, mut c wk.Canvas, x float, y float) float
     r.h
 
 ## "Your taste:" with "+ phrase" buttons and the usual tempo.
-fn Beat.draw_taste(mut self, mut c wk.Canvas, x float, y float, w float) float
+fn Beat.draw_taste(mut self, mut c kit.Canvas, x float, y float, w float) float
     ui := self.ui
     p := ui.p
     ideas := self.taste_ideas.filter(|i| not has_style(self.file.style, i))
     if ideas.is_empty() and self.taste_bpm == none
         return 0.0
-    rh := wk.bezel_h(SMALL)
+    rh := controls.bezel_h(SMALL)
     mut cx := x
     mut cy := y
     lead := "Your taste:"
-    text(mut c, ui, cx, ui.text_top(cy, rh, theme.CAPTION), lead, theme.CAPTION, p.secondary, 400)
-    cx += tw(ui, mut c, lead, theme.CAPTION, 400) + 6.0
+    text(mut c, ui, cx, ui.text_top(cy, rh, kit.CAPTION), lead, kit.CAPTION, p.secondary, 400)
+    cx += tw(ui, mut c, lead, kit.CAPTION, 400) + 6.0
     for i in 0..ideas.len()
         label := "+ {ideas[i]}"
-        bw, _ := wk.button_size(ui, mut c, SMALL, label, wk.Look.Bordered)
+        bw, _ := controls.button_size(ui, mut c, SMALL, label, controls.Look.Bordered)
         if cx > x and cx + bw > x + w
             cx = x
             cy += rh + 6.0
-        _ := wk.button(mut c, ui, SMALL, "taste:{i}", cx, cy, label, wk.Look.Bordered)
+        _ := controls.button(mut c, ui, SMALL, "taste:{i}", cx, cy, label, controls.Look.Bordered)
         cx += bw + 6.0
     if b := self.taste_bpm
         t := "you tend to keep songs around {b} BPM"
-        if cx > x and cx + tw(ui, mut c, t, theme.CAPTION, 400) > x + w
+        if cx > x and cx + tw(ui, mut c, t, kit.CAPTION, 400) > x + w
             cx = x
             cy += rh + 6.0
-        text(mut c, ui, cx, ui.text_top(cy, rh, theme.CAPTION), t, theme.CAPTION, p.tertiary, 400)
+        text(mut c, ui, cx, ui.text_top(cy, rh, kit.CAPTION), t, kit.CAPTION, p.tertiary, 400)
     cy + rh - y
 
 # ---- Song settings card --------------------------------------------------------------
 
-fn Beat.draw_settings_card(mut self, mut cv wk.Canvas, x float, y float, w float) float
+fn Beat.draw_settings_card(mut self, mut cv kit.Canvas, x float, y float, w float) float
     ui := self.ui
-    pad := theme.CARD_PADDING
-    mut c := wk.Canvas.new()
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
     ix := x + pad
     mut cy := y + pad
-    cy += wk.section_title(mut c, ui, ix, cy, "Song settings", "").h + 10.0
+    cy += panels.section_title(mut c, ui, ix, cy, "Song settings", "").h + 10.0
     # Tempo gets its own row: its box, slider and Double time switches need the width
     cy += self.field_title(mut c, ix, cy, "Tempo")
     cy += self.draw_tempo(mut c, ix, cy) + 10.0
@@ -375,41 +379,41 @@ fn Beat.draw_settings_card(mut self, mut cv wk.Canvas, x float, y float, w float
     lx := ix + kw + 24.0
     _ := self.field_title(mut c, lx, cy, "Length")
     self.draw_length(mut c, lx, cy + kh)
-    cy += kh + wk.bezel_h(REGULAR) + 10.0
+    cy += kh + controls.bezel_h(REGULAR) + 10.0
     text(
         mut c,
         ui,
         ix,
         cy,
         "Leave on Auto and the AI picks what fits the lyrics.",
-        theme.CAPTION,
+        kit.CAPTION,
         ui.p.secondary,
         400,
     )
-    cy += line_h(ui, theme.CAPTION)
+    cy += line_h(ui, kit.CAPTION)
     h := cy - y + pad
     card(mut cv, ui, x, y, w, h, false, c)
     h
 
-fn Beat.field_title(mut self, mut c wk.Canvas, x float, y float, t str) float
-    text(mut c, self.ui, x, y, t, theme.CAPTION, self.ui.p.secondary, 600)
-    line_h(self.ui, theme.CAPTION) + 4.0
+fn Beat.field_title(mut self, mut c kit.Canvas, x float, y float, t str) float
+    text(mut c, self.ui, x, y, t, kit.CAPTION, self.ui.p.secondary, 600)
+    line_h(self.ui, kit.CAPTION) + 4.0
 
 ## `TempoControl`: box, BPM, stepper, Tap, Auto; the 60 to 180 slider; the
 ## two Double time switches, each with its line.
-fn Beat.draw_tempo(mut self, mut c wk.Canvas, x float, y float) float
+fn Beat.draw_tempo(mut self, mut c kit.Canvas, x float, y float) float
     ui := self.ui
     p := ui.p
     tempo := tempo_of(self.file)
     range := tempo_range_label(self.file)
-    rh := wk.bezel_h(REGULAR) + 2.0
+    rh := controls.bezel_h(REGULAR) + 2.0
     self.bpm_f.placeholder = range else "Auto"
     box(mut c, ui, self.bpm_f, x, y, 84.0, rh)
     mut cx := x + 84.0 + 6.0
-    text(mut c, ui, cx, ui.text_top(y, rh, theme.CAPTION), "BPM", theme.CAPTION, p.secondary, 400)
-    cx += tw(ui, mut c, "BPM", theme.CAPTION, 400) + 6.0
-    _, sh := wk.stepper_size(REGULAR)
-    cx += wk.stepper(
+    text(mut c, ui, cx, ui.text_top(y, rh, kit.CAPTION), "BPM", kit.CAPTION, p.secondary, 400)
+    cx += tw(ui, mut c, "BPM", kit.CAPTION, 400) + 6.0
+    _, sh := controls.stepper_size(REGULAR)
+    cx += controls.stepper(
         mut c,
         ui,
         REGULAR,
@@ -418,15 +422,15 @@ fn Beat.draw_tempo(mut self, mut c wk.Canvas, x float, y float) float
         y + (rh - sh) / 2.0,
         can_up: tempo < TEMPO_MAX,
     ).w + 6.0
-    by := y + (rh - wk.bezel_h(SMALL)) / 2.0
-    cx += wk.button(mut c, ui, SMALL, "tap", cx, by, "Tap", wk.Look.Bordered).w + 6.0
+    by := y + (rh - controls.bezel_h(SMALL)) / 2.0
+    cx += controls.button(mut c, ui, SMALL, "tap", cx, by, "Tap", controls.Look.Bordered).w + 6.0
     if tempo != 0
         label := if r := range then "Use {r}" else "Auto"
-        _ := wk.button(mut c, ui, SMALL, "tempo-auto", cx, by, label, wk.Look.Bordered)
+        _ := controls.button(mut c, ui, SMALL, "tempo-auto", cx, by, label, controls.Look.Bordered)
     mut cy := y + rh + 6.0
-    sx := x + tw(ui, mut c, "60", theme.CAPTION2, 400) + 6.0
+    sx := x + tw(ui, mut c, "60", kit.CAPTION2, 400) + 6.0
     value := slider_value(tempo, song.header_value(self.file, "bpm_range"))
-    sl := wk.slider(
+    sl := controls.slider(
         mut c,
         ui,
         REGULAR,
@@ -439,20 +443,20 @@ fn Beat.draw_tempo(mut self, mut c wk.Canvas, x float, y float) float
         SLIDER_MAX,
         step: 1.0,
     )
-    text(mut c, ui, x, ui.text_top(cy, sl.h, theme.CAPTION2), "60", theme.CAPTION2, p.tertiary, 400)
+    text(mut c, ui, x, ui.text_top(cy, sl.h, kit.CAPTION2), "60", kit.CAPTION2, p.tertiary, 400)
     text(
         mut c,
         ui,
         sx + 206.0,
-        ui.text_top(cy, sl.h, theme.CAPTION2),
+        ui.text_top(cy, sl.h, kit.CAPTION2),
         "180",
-        theme.CAPTION2,
+        kit.CAPTION2,
         p.tertiary,
         400,
     )
     cy += sl.h + 6.0
     for d in DOUBLE_SWITCHES
-        r := wk.switch(
+        r := controls.switch(
             mut c,
             ui,
             SMALL,
@@ -463,7 +467,7 @@ fn Beat.draw_tempo(mut self, mut c wk.Canvas, x float, y float) float
             text: d.title,
         )
         cy += r.h + 2.0
-        cy += para(mut c, ui, x, cy, d.line, theme.CAPTION, p.secondary, 300.0) + 6.0
+        cy += para(mut c, ui, x, cy, d.line, kit.CAPTION, p.secondary, 300.0) + 6.0
     cy - 6.0 - y
 
 fn Beat.key_items(self) List[str]
@@ -479,23 +483,23 @@ fn Beat.key_index(self, items List[str]) int
     k := song.header_value(self.file, "key") else return 0
     items.index_of(k) else 0
 
-fn Beat.draw_key(mut self, mut c wk.Canvas, x float, y float) float
+fn Beat.draw_key(mut self, mut c kit.Canvas, x float, y float) float
     items := self.key_items()
-    wk.popup(mut c, self.ui, REGULAR, "key", x, y, items, self.key_index(items)).w
+    controls.popup(mut c, self.ui, REGULAR, "key", x, y, items, self.key_index(items)).w
 
 fn length_items() List[str]
     mut items := [length_label(n) for n in LENGTHS]
     items.push("Custom")
     items
 
-fn Beat.draw_length(mut self, mut c wk.Canvas, x float, y float)
+fn Beat.draw_length(mut self, mut c kit.Canvas, x float, y float)
     ui := self.ui
     n := self.length()
     custom := self.custom_length or length_selection(n) == CUSTOM_LENGTH
     sel := if custom then LENGTHS.len() else LENGTHS.index_of(n) else 0
-    mut cx := x + wk.popup(mut c, ui, REGULAR, "length", x, y, length_items(), sel).w + 6.0
+    mut cx := x + controls.popup(mut c, ui, REGULAR, "length", x, y, length_items(), sel).w + 6.0
     if custom
-        fh := wk.bezel_h(REGULAR) + 2.0
+        fh := controls.bezel_h(REGULAR) + 2.0
         self.len_f.placeholder = "seconds"
         box(mut c, ui, self.len_f, cx, y - 1.0, 64.0, fh)
         cx += 64.0 + 6.0
@@ -503,9 +507,9 @@ fn Beat.draw_length(mut self, mut c wk.Canvas, x float, y float)
             mut c,
             ui,
             cx,
-            ui.text_top(y, wk.bezel_h(REGULAR), theme.CAPTION),
+            ui.text_top(y, controls.bezel_h(REGULAR), kit.CAPTION),
             "seconds",
-            theme.CAPTION,
+            kit.CAPTION,
             ui.p.secondary,
             400,
         )
@@ -523,19 +527,19 @@ fn Beat.queue_label(self) str
     n := self.queue.waiting().len()
     if n == 0 then "Queue" else "Queue ({n} waiting)"
 
-fn Beat.draw_render_section(mut self, mut cv wk.Canvas, x float, y float, w float) float
+fn Beat.draw_render_section(mut self, mut cv kit.Canvas, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    _ := wk.section_title(mut cv, ui, x, y + 2.0, "Make a beat", "")
+    _ := panels.section_title(mut cv, ui, x, y + 2.0, "Make a beat", "")
     # the Queue menu (`.menuStyle(.borderlessButton)`): icon, label, chevron
     ql := self.queue_label()
-    fs := theme.BODY
+    fs := kit.BODY
     lw := tw(ui, mut cv, ql, fs, 400)
     qw := 16.0 + 5.0 + lw + 4.0 + 8.0
     qx := x + w - qw
     color := if self.engine_ok then ui.accent else p.tertiary
     rh := line_h(ui, fs) + 4.0
-    _ := wk.draw_icon(mut cv, "list.bullet.rectangle", qx, y + (rh - 15.0) / 2.0, 15.0, color)
+    _ := icons.draw_icon(mut cv, "list.bullet.rectangle", qx, y + (rh - 15.0) / 2.0, 15.0, color)
     text(mut cv, ui, qx + 21.0, ui.text_top(y, rh, fs), ql, fs, color, 400)
     cvx := qx + 21.0 + lw + 4.0
     cv.line(
@@ -559,38 +563,38 @@ fn Beat.draw_render_section(mut self, mut cv wk.Canvas, x float, y float, w floa
     cy += tallest
     if not self.engine_ok
         cy += 8.0
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut cv,
             "exclamationmark.triangle",
             x,
             cy,
-            line_h(ui, theme.CALLOUT),
+            line_h(ui, kit.CALLOUT),
             p.orange,
         )
         msg := "The music engine isn't set up at {self.engine_folder}. See engine/README.md, or change the folder in Settings."
-        cy += para(mut cv, ui, x + 18.0, cy, msg, theme.CALLOUT, p.orange, w - 18.0)
+        cy += para(mut cv, ui, x + 18.0, cy, msg, kit.CALLOUT, p.orange, w - 18.0)
     cy - y
 
 ## `ModeCard`: the mode, its line, the job running in it, Render and Queue instead.
-fn Beat.draw_mode_card(mut self, mut cv wk.Canvas, mode RenderMode, x float, y float, w float) float
+fn Beat.draw_mode_card(mut self, mut cv kit.Canvas, mode RenderMode, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    pad := theme.CARD_PADDING
-    mut c := wk.Canvas.new()
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
     ix := x + pad
     iw := w - pad * 2.0
     mut cy := y + pad
     raw := mode_raw(mode)
     final := mode == Final
     mode_icon(mut c, final, ix, cy + 3.0, if final then ui.accent else p.secondary)
-    text(mut c, ui, ix + 40.0, cy, mode_title(mode), theme.HEADLINE, p.text, 600)
+    text(mut c, ui, ix + 40.0, cy, mode_title(mode), kit.HEADLINE, p.text, 600)
     text(
         mut c,
         ui,
         ix + 40.0,
-        cy + line_h(ui, theme.HEADLINE) + 1.0,
+        cy + line_h(ui, kit.HEADLINE) + 1.0,
         mode_card_line(mode),
-        theme.CAPTION,
+        kit.CAPTION,
         p.secondary,
         400,
     )
@@ -600,7 +604,7 @@ fn Beat.draw_mode_card(mut self, mut cv wk.Canvas, mode RenderMode, x float, y f
         if j.mode == mode
             cy += self.draw_job(mut c, j, ix, cy, iw) + 10.0
     color := if final then ui.accent else p.gray
-    r := wk.button(
+    r := controls.button(
         mut c,
         ui,
         LARGE,
@@ -608,13 +612,13 @@ fn Beat.draw_mode_card(mut self, mut cv wk.Canvas, mode RenderMode, x float, y f
         ix,
         cy,
         "Render {mode_title(mode)}",
-        wk.Look.Filled(color),
+        controls.Look.Filled(color),
         icon: "play.fill",
         enabled: not busy and self.engine_ok,
         w: iw,
     )
     cy += r.h + 10.0
-    q := wk.button(
+    q := controls.button(
         mut c,
         ui,
         SMALL,
@@ -622,7 +626,7 @@ fn Beat.draw_mode_card(mut self, mut cv wk.Canvas, mode RenderMode, x float, y f
         ix,
         cy,
         "Queue instead",
-        wk.Look.Link,
+        controls.Look.Link,
         enabled: self.engine_ok,
     )
     cy += q.h
@@ -634,46 +638,46 @@ fn clock_of(ms int) str
     song.clock((ms / 1000).to_float())
 
 ## `BeatJobView`: plan, elapsed and Cancel; progress, or the error and what to do.
-fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) float
+fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    mut c := wk.Canvas.new()
+    mut c := kit.Canvas.new()
     ix := x + 10.0
     iw := w - 20.0
     mut cy := y + 10.0
-    sh := wk.bezel_h(SMALL)
+    sh := controls.bezel_h(SMALL)
     if pl := j.plan
-        text(mut c, ui, ix, ui.text_top(cy, sh, theme.CAPTION), pl, theme.CAPTION, p.secondary, 400)
+        text(mut c, ui, ix, ui.text_top(cy, sh, kit.CAPTION), pl, kit.CAPTION, p.secondary, 400)
     if j.running
-        bw, _ := wk.button_size(ui, mut c, SMALL, "Cancel", wk.Look.Bordered)
-        _ := wk.button(mut c, ui, SMALL, "job-cancel", ix + iw - bw, cy, "Cancel", wk.Look.Bordered)
+        bw, _ := controls.button_size(ui, mut c, SMALL, "Cancel", controls.Look.Bordered)
+        _ := controls.button(mut c, ui, SMALL, "job-cancel", ix + iw - bw, cy, "Cancel", controls.Look.Bordered)
         el := clock_of(self.now - j.started)
         text(
             mut c,
             ui,
-            ix + iw - bw - 8.0 - tw(ui, mut c, el, theme.CAPTION, 400),
-            ui.text_top(cy, sh, theme.CAPTION),
+            ix + iw - bw - 8.0 - tw(ui, mut c, el, kit.CAPTION, 400),
+            ui.text_top(cy, sh, kit.CAPTION),
             el,
-            theme.CAPTION,
+            kit.CAPTION,
             p.secondary,
             400,
         )
     if j.plan != none or j.running
         cy += sh + 6.0
     if e := j.error
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut c,
             "exclamationmark.triangle",
             ix,
             cy,
-            line_h(ui, theme.CALLOUT),
+            line_h(ui, kit.CALLOUT),
             p.red,
         )
-        cy += para(mut c, ui, ix + 18.0, cy, e, theme.CALLOUT, p.red, iw - 18.0) + 6.0
+        cy += para(mut c, ui, ix + 18.0, cy, e, kit.CALLOUT, p.red, iw - 18.0) + 6.0
         if j.error_kind != "cancelled"
             mut cx := ix
             if j.can_try_draft
-                cx += wk.button(
+                cx += controls.button(
                     mut c,
                     ui,
                     SMALL,
@@ -681,10 +685,10 @@ fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) f
                     cx,
                     cy,
                     "Try a Draft instead",
-                    wk.Look.Filled(ui.accent),
+                    controls.Look.Filled(ui.accent),
                 ).w + 8.0
             if not j.error_detail.is_empty()
-                cx += wk.button(
+                cx += controls.button(
                     mut c,
                     ui,
                     SMALL,
@@ -692,10 +696,10 @@ fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) f
                     cx,
                     cy + 1.0,
                     if self.show_detail then "Hide details" else "What happened?",
-                    wk.Look.Link,
+                    controls.Look.Link,
                 ).w + 8.0
             if j.log != none
-                _ := wk.button(
+                _ := controls.button(
                     mut c,
                     ui,
                     SMALL,
@@ -703,14 +707,14 @@ fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) f
                     cx,
                     cy + 1.0,
                     "Show the log",
-                    wk.Look.Link,
+                    controls.Look.Link,
                 )
             cy += sh + 6.0
             if self.show_detail
                 mut lines := List[str]()
                 for d in j.error_detail
-                    lines.extend(wrap(ui, mut c, d, theme.CAPTION, iw - 12.0))
-                lh := line_h(ui, theme.CAPTION)
+                    lines.extend(wrap(ui, mut c, d, kit.CAPTION, iw - 12.0))
+                lh := line_h(ui, kit.CAPTION)
                 dh := lines.len().to_float() * lh + 12.0
                 c.round_a(ix, cy, iw, dh, 4.0, p.window, 0.6)
                 for i in 0..lines.len()
@@ -718,24 +722,24 @@ fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) f
                         ix + 6.0,
                         cy + 6.0 + i.to_float() * lh,
                         lines[i],
-                        theme.MONO,
-                        theme.CAPTION,
+                        kit.MONO,
+                        kit.CAPTION,
                         p.secondary,
                         400,
                     )
                 cy += dh + 6.0
     else
-        _ := wk.progress_bar(mut c, ui, REGULAR, ix, cy, iw, j.overall)
+        _ := controls.progress_bar(mut c, ui, REGULAR, ix, cy, iw, j.overall)
         cy += 6.0 + 6.0
-        cy += para(mut c, ui, ix, cy, j.message, theme.CAPTION, p.secondary, iw) + 6.0
+        cy += para(mut c, ui, ix, cy, j.message, kit.CAPTION, p.secondary, iw) + 6.0
         quiet := (self.now - j.last_activity) / 60000
         if j.running and quiet >= 5
             msg := "No word from the engine for {quiet} min. It may still be working (the audio step is quiet); Cancel if it seems stuck."
-            cy += para(mut c, ui, ix, cy, msg, theme.CAPTION, p.orange, iw) + 6.0
+            cy += para(mut c, ui, ix, cy, msg, kit.CAPTION, p.orange, iw) + 6.0
     if not j.retry_notes.is_empty() and j.error == none
         note := if j.running then j.retry_notes.last() else "" else "Ran out of memory once, so it used {j.retry_notes.join(" and ")}."
-        _ := wk.draw_icon(mut c, "memorychip", ix, cy, line_h(ui, theme.CAPTION), p.secondary)
-        cy += para(mut c, ui, ix + 16.0, cy, note, theme.CAPTION, p.secondary, iw - 16.0) + 6.0
+        _ := icons.draw_icon(mut c, "memorychip", ix, cy, line_h(ui, kit.CAPTION), p.secondary)
+        cy += para(mut c, ui, ix + 16.0, cy, note, kit.CAPTION, p.secondary, iw - 16.0) + 6.0
     h := cy - 6.0 - y + 10.0
     cv.round_a(x, y, w, h, 8.0, p.window, 0.5)
     merge(mut cv, c)
@@ -743,7 +747,7 @@ fn Beat.draw_job(mut self, mut cv wk.Canvas, j Job, x float, y float, w float) f
 
 # ---- Takes ---------------------------------------------------------------------------------
 
-fn kind_color(ui wk.Ui, k TakeKind) int
+fn kind_color(ui kit.Ui, k TakeKind) int
     match k
         TFinal => ui.accent
         TDraft => ui.p.gray
@@ -759,28 +763,28 @@ TAKE_MENU := [
     "Move Take to Trash…",
 ]
 
-fn Beat.draw_takes(mut self, mut cv wk.Canvas, x float, y float, w float) float
+fn Beat.draw_takes(mut self, mut cv kit.Canvas, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    t := wk.section_title(mut cv, ui, x, y, "Takes", "")
+    t := panels.section_title(mut cv, ui, x, y, "Takes", "")
     if not self.takes.is_empty()
-        tw0 := tw(ui, mut cv, "Takes", theme.HEADLINE, 600)
-        _ := wk.badge_plain(mut cv, ui, x + tw0 + 8.0, y, "{self.takes.len()}")
+        tw0 := tw(ui, mut cv, "Takes", kit.HEADLINE, 600)
+        _ := panels.badge_plain(mut cv, ui, x + tw0 + 8.0, y, "{self.takes.len()}")
     mut cy := y + t.h + 8.0
     if self.takes.is_empty()
-        pad := theme.CARD_PADDING
-        mut c := wk.Canvas.new()
+        pad := kit.CARD_PADDING
+        mut c := kit.Canvas.new()
         text(
             mut c,
             ui,
             x + pad,
             cy + pad,
             "Nothing yet. Start with a Draft to hear how it's shaping up.",
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.secondary,
             400,
         )
-        h := line_h(ui, theme.CALLOUT) + pad * 2.0
+        h := line_h(ui, kit.CALLOUT) + pad * 2.0
         card(mut cv, ui, x, cy, w, h, false, c)
         return cy + h - y
     for i in 0..self.takes.len()
@@ -791,7 +795,7 @@ TAKE_ROW_H := 30.0
 
 ## `TakeRowView`: play, kind and date, plan and suffix, waveform, thumbs,
 ## Edit mix and the ... menu.
-fn Beat.draw_take(mut self, mut cv wk.Canvas, i int, x float, y float, w float) float
+fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float) float
     ui := self.ui
     p := ui.p
     t := self.takes[i]
@@ -799,18 +803,18 @@ fn Beat.draw_take(mut self, mut cv wk.Canvas, i int, x float, y float, w float) 
     playing := current and self.player.playing
     pad := 10.0
     h := TAKE_ROW_H + pad * 2.0
-    mut c := wk.Canvas.new()
+    mut c := kit.Canvas.new()
     ix := x + pad
     cy := y + pad
     play_icon(mut c, ix, cy, 30.0, if current then ui.accent else p.text, playing)
     c.hit("take-play:{i}", ix, cy, 30.0, 30.0)
     # the right side, from the right edge in
     mut rx := x + w - pad - 22.0
-    _ := wk.draw_icon(mut c, "ellipsis.circle", rx, cy + 7.0, 16.0, p.text)
+    _ := icons.draw_icon(mut c, "ellipsis.circle", rx, cy + 7.0, 16.0, p.text)
     menu_hit(mut c, "take-more:{i}", rx, cy + 5.0, 22.0, 20.0, TAKE_MENU)
-    ew, eh := wk.button_size(ui, mut c, SMALL, "Edit mix", wk.Look.Filled(ui.accent))
+    ew, eh := controls.button_size(ui, mut c, SMALL, "Edit mix", controls.Look.Filled(ui.accent))
     rx -= 8.0 + ew
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
         SMALL,
@@ -818,7 +822,7 @@ fn Beat.draw_take(mut self, mut cv wk.Canvas, i int, x float, y float, w float) 
         rx,
         cy + (30.0 - eh) / 2.0,
         "Edit mix",
-        wk.Look.Filled(ui.accent),
+        controls.Look.Filled(ui.accent),
     )
     rx -= 8.0 + 16.0
     thumb_icon(mut c, rx, cy + 7.0, p.text, false, t.rating < 0)
@@ -834,20 +838,20 @@ fn Beat.draw_take(mut self, mut cv wk.Canvas, i int, x float, y float, w float) 
     tx := ix + 30.0 + 12.0
     tmax := rx - 8.0 - tx
     kind := kind_of(t.name)
-    mut lx := tx + wk.badge(mut c, ui, tx, cy, kind_name(kind), kind_color(ui, kind)).w + 6.0
+    mut lx := tx + panels.badge(mut c, ui, tx, cy, kind_name(kind), kind_color(ui, kind)).w + 6.0
     date := friendly_date(t.created, self.now, self.tz_offset)
-    text(mut c, ui, lx, cy, date, theme.CALLOUT, p.text, 500)
-    lx += tw(ui, mut c, date, theme.CALLOUT, 500) + 6.0
+    text(mut c, ui, lx, cy, date, kit.CALLOUT, p.text, 500)
+    lx += tw(ui, mut c, date, kit.CALLOUT, 500) + 6.0
     if t.duration > 0.0
-        text(mut c, ui, lx, cy, song.clock(t.duration), theme.CALLOUT, p.secondary, 400)
+        text(mut c, ui, lx, cy, song.clock(t.duration), kit.CALLOUT, p.secondary, 400)
     mut sx := tx
-    l2 := cy + line_h(ui, theme.CALLOUT) + 3.0
+    l2 := cy + line_h(ui, kit.CALLOUT) + 3.0
     if pl := t.plan
-        text(mut c, ui, sx, l2, pl, theme.CAPTION, p.secondary, 400)
-        sx += tw(ui, mut c, pl, theme.CAPTION, 400) + 6.0
+        text(mut c, ui, sx, l2, pl, kit.CAPTION, p.secondary, 400)
+        sx += tw(ui, mut c, pl, kit.CAPTION, 400) + 6.0
     if s := name_suffix(t.name)
-        text_fit(mut c, ui, sx, l2, s, theme.CAPTION, p.tertiary, 400, (tx + tmax - sx).max(20.0))
-    wk.card(mut cv, ui, wk.Rect(x: x, y: y, w: w, h: h), current)
+        text_fit(mut c, ui, sx, l2, s, kit.CAPTION, p.tertiary, 400, (tx + tmax - sx).max(20.0))
+    panels.card(mut cv, ui, kit.Rect(x: x, y: y, w: w, h: h), current)
     merge(mut cv, c)
     h
 
@@ -855,44 +859,44 @@ fn Beat.draw_take(mut self, mut cv wk.Canvas, i int, x float, y float, w float) 
 
 ## `NowPlayingBar`: ±10 s, play or pause, the time, a scrubbable waveform,
 ## the length and the speed.
-fn Beat.draw_now_playing(mut self, mut cv wk.Canvas, x float, y float, w float)
+fn Beat.draw_now_playing(mut self, mut cv kit.Canvas, x float, y float, w float)
     ui := self.ui
     p := ui.p
     pl := self.player
     pad := 10.0
-    wk.card(mut cv, ui, wk.Rect(x: x, y: y, w: w, h: BAR_H), false)
+    panels.card(mut cv, ui, kit.Rect(x: x, y: y, w: w, h: BAR_H), false)
     ix := x + pad
     mut cy := y + pad
     if path := pl.path
         name := if t := self.current_take() then t.name else path
-        text_fit(mut cv, ui, ix, cy, name, theme.CAPTION, p.secondary, 400, w - pad * 2.0)
-    cy += line_h(ui, theme.CAPTION) + 4.0
+        text_fit(mut cv, ui, ix, cy, name, kit.CAPTION, p.secondary, 400, w - pad * 2.0)
+    cy += line_h(ui, kit.CAPTION) + 4.0
     mid := cy + 18.0
     mut cx := ix
-    _ := wk.draw_icon(mut cv, "gobackward.10", cx, mid - 8.0, 16.0, p.text)
+    _ := icons.draw_icon(mut cv, "gobackward.10", cx, mid - 8.0, 16.0, p.text)
     cv.hit("np-back", cx - 2.0, mid - 10.0, 20.0, 20.0)
     cx += 16.0 + 10.0
     play_icon(mut cv, cx, mid - 15.0, 30.0, ui.accent, pl.playing)
     cv.hit("np-play", cx, mid - 15.0, 30.0, 30.0)
     cx += 30.0 + 10.0
-    _ := wk.draw_icon(mut cv, "goforward.10", cx, mid - 8.0, 16.0, p.text)
+    _ := icons.draw_icon(mut cv, "goforward.10", cx, mid - 8.0, 16.0, p.text)
     cv.hit("np-fwd", cx - 2.0, mid - 10.0, 20.0, 20.0)
     cx += 16.0 + 10.0
     now_t := song.clock(pl.time)
-    th := line_h(ui, theme.CAPTION)
+    th := line_h(ui, kit.CAPTION)
     text(
         mut cv,
         ui,
-        cx + 40.0 - tw(ui, mut cv, now_t, theme.CAPTION, 400),
+        cx + 40.0 - tw(ui, mut cv, now_t, kit.CAPTION, 400),
         mid - th / 2.0,
         now_t,
-        theme.CAPTION,
+        kit.CAPTION,
         p.text,
         400,
     )
     cx += 40.0 + 10.0
     sp := speed_text(pl.rate)
-    spw := tw(ui, mut cv, sp, theme.CAPTION, 400) + 12.0
+    spw := tw(ui, mut cv, sp, kit.CAPTION, 400) + 12.0
     ww := x + w - pad - spw - 10.0 - 40.0 - 10.0 - cx
     peaks := if t := self.current_take() then t.peaks else []
     waveform(
@@ -905,7 +909,7 @@ fn Beat.draw_now_playing(mut self, mut cv wk.Canvas, x float, y float, w float)
         peaks,
         if pl.duration > 0.0 then pl.heard / pl.duration else 0.0,
     )
-    cv.hits.push(wk.Hit(
+    cv.hits.push(kit.Hit(
         id: "np-scrub",
         x: cx,
         y: mid - 18.0,
@@ -916,16 +920,16 @@ fn Beat.draw_now_playing(mut self, mut cv wk.Canvas, x float, y float, w float)
         hi: pl.duration,
     ))
     cx += ww + 10.0
-    text(mut cv, ui, cx, mid - th / 2.0, song.clock(pl.duration), theme.CAPTION, p.secondary, 400)
+    text(mut cv, ui, cx, mid - th / 2.0, song.clock(pl.duration), kit.CAPTION, p.secondary, 400)
     cx += 40.0 + 10.0
-    text(mut cv, ui, cx, mid - th / 2.0, sp, theme.CAPTION, p.text, 400)
+    text(mut cv, ui, cx, mid - th / 2.0, sp, kit.CAPTION, p.text, 400)
     items := [if r == pl.rate then "✓ {speed_text(r)}" else speed_text(r) for r in PLAYER_SPEEDS]
     menu_hit(mut cv, "np-speed", cx - 4.0, mid - 10.0, spw, 20.0, items)
 
-fn Beat.draw_footer(mut self, mut cv wk.Canvas, x float, y float, w float)
+fn Beat.draw_footer(mut self, mut cv kit.Canvas, x float, y float, w float)
     ui := self.ui
-    by := y + (FOOTER_H - wk.bezel_h(REGULAR)) / 2.0
-    back := wk.button(
+    by := y + (FOOTER_H - controls.bezel_h(REGULAR)) / 2.0
+    back := controls.button(
         mut cv,
         ui,
         REGULAR,
@@ -933,18 +937,18 @@ fn Beat.draw_footer(mut self, mut cv wk.Canvas, x float, y float, w float)
         x,
         by,
         "Back to lyrics",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "arrow.left",
     )
-    nw, _ := wk.button_size(
+    nw, _ := controls.button_size(
         ui,
         mut cv,
         REGULAR,
         "Next: edit mix",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "arrow.right",
     )
-    _ := wk.button(
+    _ := controls.button(
         mut cv,
         ui,
         REGULAR,
@@ -952,40 +956,40 @@ fn Beat.draw_footer(mut self, mut cv wk.Canvas, x float, y float, w float)
         x + w - nw,
         by,
         "Next: edit mix",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "arrow.right",
         enabled: not self.takes.is_empty(),
     )
     secs := song.sections(self.file)
     if not secs.is_empty()
         room := w - nw - 8.0 - back.w - 8.0
-        line := fit(ui, mut cv, secs.join(" · "), theme.CAPTION, 400, room)
-        lw := tw(ui, mut cv, line, theme.CAPTION, 400)
+        line := fit(ui, mut cv, secs.join(" · "), kit.CAPTION, 400, room)
+        lw := tw(ui, mut cv, line, kit.CAPTION, 400)
         text(
             mut cv,
             ui,
             x + w - nw - 8.0 - lw,
-            ui.text_top(by, wk.bezel_h(REGULAR), theme.CAPTION),
+            ui.text_top(by, controls.bezel_h(REGULAR), kit.CAPTION),
             line,
-            theme.CAPTION,
+            kit.CAPTION,
             ui.p.secondary,
             400,
         )
 
 # ---- Sheets ----------------------------------------------------------------------------------
 
-fn Beat.sheet_frame(mut self, mut cv wk.Canvas, sw float, sh float)(float, float)
+fn Beat.sheet_frame(mut self, mut cv kit.Canvas, sw float, sh float)(float, float)
     p := self.ui.p
     cv.ops.push(app.Op.Shade(x: 0.0, y: 0.0, w: self.w, h: self.h, color: 0x000000, alpha: 0.25))
     cv.hit("", 0.0, 0.0, self.w, self.h)
     sx := ((self.w - sw) / 2.0).max(0.0)
     sy := ((self.h - sh) / 2.0).max(0.0)
-    wk.shadow(mut cv, sx, sy, sw, sh, 10.0, 16.0, 6.0, 0.3)
+    panels.shadow(mut cv, sx, sy, sw, sh, 10.0, 16.0, 6.0, 0.3)
     cv.round(sx, sy, sw, sh, 10.0, if p.dark then 0x2c2c2e else 0xf6f6f6)
     cv.outline_a(sx, sy, sw, sh, 10.0, p.text, 0.12, 1.0)
     (sx, sy)
 
-fn queue_icon(ui wk.Ui, s Status)(str, int)
+fn queue_icon(ui kit.Ui, s Status)(str, int)
     match s
         Waiting => ("clock", ui.p.secondary)
         Running => ("waveform", ui.accent)
@@ -995,7 +999,7 @@ fn queue_icon(ui wk.Ui, s Status)(str, int)
 
 ## `QueueView`: what's waiting, running (with progress) and done; start now
 ## or at a time.
-fn Beat.draw_queue_sheet(mut self, mut cv wk.Canvas)
+fn Beat.draw_queue_sheet(mut self, mut cv kit.Canvas)
     ui := self.ui
     p := ui.p
     sw := 600.0
@@ -1005,27 +1009,27 @@ fn Beat.draw_queue_sheet(mut self, mut cv wk.Canvas)
     x := sx + pad
     w := sw - pad * 2.0
     mut y := sy + pad
-    hh := wk.bezel_h(REGULAR) + 4.0
-    _ := wk.draw_icon(mut cv, "list.bullet.rectangle", x, y + (hh - 20.0) / 2.0, 20.0, ui.accent)
+    hh := controls.bezel_h(REGULAR) + 4.0
+    _ := icons.draw_icon(mut cv, "list.bullet.rectangle", x, y + (hh - 20.0) / 2.0, 20.0, ui.accent)
     title := "Render queue"
-    text(mut cv, ui, x + 28.0, ui.text_top(y, hh, theme.TITLE2), title, theme.TITLE2, p.text, 600)
+    text(mut cv, ui, x + 28.0, ui.text_top(y, hh, kit.TITLE2), title, kit.TITLE2, p.text, 600)
     n := self.queue.waiting().len()
     if n > 0
-        bx := x + 28.0 + tw(ui, mut cv, title, theme.TITLE2, 600) + 8.0
-        _ := wk.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", ui.accent)
-    dw, _ := wk.button_size(ui, mut cv, REGULAR, "Done", wk.Look.Bordered)
-    _ := wk.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", wk.Look.Bordered)
+        bx := x + 28.0 + tw(ui, mut cv, title, kit.TITLE2, 600) + 8.0
+        _ := panels.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", ui.accent)
+    dw, _ := controls.button_size(ui, mut cv, REGULAR, "Done", controls.Look.Bordered)
+    _ := controls.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", controls.Look.Bordered)
     y += hh + 12.0
-    mut info := wk.Canvas.new()
+    mut info := kit.Canvas.new()
     msg := "Queued renders run one after another, so you can line up Finals and sleep. The Mac stays awake while the queue runs (keep it plugged in with the lid open), and you get a notification when it's done."
-    ih := para(mut info, ui, x + 14.0, y + 14.0, msg, theme.CALLOUT, p.secondary, w - 28.0)
+    ih := para(mut info, ui, x + 14.0, y + 14.0, msg, kit.CALLOUT, p.secondary, w - 28.0)
     card(mut cv, ui, x, y, w, ih + 28.0, false, info)
     y += ih + 28.0 + 12.0
-    controls_y := sy + sh - pad - wk.bezel_h(REGULAR)
+    controls_y := sy + sh - pad - controls.bezel_h(REGULAR)
     list_bottom := controls_y - 12.0 - 1.0 - 12.0
     if self.queue.items.is_empty()
         mid := (y + list_bottom) / 2.0
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut cv,
             "list.bullet.rectangle",
             x + w / 2.0 - 20.0,
@@ -1037,10 +1041,10 @@ fn Beat.draw_queue_sheet(mut self, mut cv wk.Canvas)
         text(
             mut cv,
             ui,
-            x + (w - tw(ui, mut cv, t, theme.TITLE3, 600)) / 2.0,
+            x + (w - tw(ui, mut cv, t, kit.TITLE3, 600)) / 2.0,
             mid - 14.0,
             t,
-            theme.TITLE3,
+            kit.TITLE3,
             p.text,
             600,
         )
@@ -1048,40 +1052,40 @@ fn Beat.draw_queue_sheet(mut self, mut cv wk.Canvas)
         text(
             mut cv,
             ui,
-            x + (w - tw(ui, mut cv, d, theme.CALLOUT, 400)) / 2.0,
+            x + (w - tw(ui, mut cv, d, kit.CALLOUT, 400)) / 2.0,
             mid + 10.0,
             d,
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.secondary,
             400,
         )
     else
-        mut rows := wk.Canvas.new()
+        mut rows := kit.Canvas.new()
         for i in 0..self.queue.items.len()
             y += self.draw_queue_row(mut rows, i, x, y, w) + 8.0
         rows.hits = rows.hits.filter(|h| h.y < list_bottom)
         cv.clip(x, sy, w, list_bottom - sy)
         merge(mut cv, rows)
         cv.unclip()
-    wk.divider(mut cv, ui, x, list_bottom + 12.0, w)
+    controls.divider(mut cv, ui, x, list_bottom + 12.0, w)
     self.draw_queue_controls(mut cv, x, controls_y, w)
 
-fn Beat.draw_queue_row(mut self, mut cv wk.Canvas, i int, x float, y float, w float) float
+fn Beat.draw_queue_row(mut self, mut cv kit.Canvas, i int, x float, y float, w float) float
     ui := self.ui
     p := ui.p
     item := self.queue.items[i]
     running := item.status == Running
     pad := 10.0
-    mut c := wk.Canvas.new()
+    mut c := kit.Canvas.new()
     ix := x + pad
     mut cy := y + pad + 2.0
     icon, color := queue_icon(ui, item.status)
-    _ := wk.draw_icon(mut c, icon, ix, cy, 16.0, color)
+    _ := icons.draw_icon(mut c, icon, ix, cy, 16.0, color)
     tx := ix + 18.0 + 10.0
-    text(mut c, ui, tx, cy, item.title, theme.CALLOUT, p.text, 500)
-    mut bx := tx + tw(ui, mut c, item.title, theme.CALLOUT, 500) + 6.0
+    text(mut c, ui, tx, cy, item.title, kit.CALLOUT, p.text, 500)
+    mut bx := tx + tw(ui, mut c, item.title, kit.CALLOUT, 500) + 6.0
     mode := item.render_mode()
-    bx += wk.badge(
+    bx += panels.badge(
         mut c,
         ui,
         bx,
@@ -1090,27 +1094,27 @@ fn Beat.draw_queue_row(mut self, mut cv wk.Canvas, i int, x float, y float, w fl
         if mode == Final then ui.accent else p.gray,
     ).w + 6.0
     if running
-        _ := wk.badge(mut c, ui, bx, cy, "Rendering", ui.accent)
+        _ := panels.badge(mut c, ui, bx, cy, "Rendering", ui.accent)
     # actions on the right
     mut rx := x + w - pad
     match item.status
         Waiting =>
             rx -= 16.0
-            _ := wk.draw_icon(mut c, "xmark", rx, cy, 12.0, p.secondary)
+            _ := icons.draw_icon(mut c, "xmark", rx, cy, 12.0, p.secondary)
             c.hit("q-remove:{i}", rx - 4.0, cy - 4.0, 20.0, 20.0)
         Done =>
             if item.output != none
                 rx -= 18.0
-                _ := wk.draw_icon(mut c, "folder", rx, cy, 15.0, p.secondary)
+                _ := icons.draw_icon(mut c, "folder", rx, cy, 15.0, p.secondary)
                 c.hit("q-finder:{i}", rx - 3.0, cy - 3.0, 22.0, 21.0)
         Failed | Cancelled =>
-            aw, _ := wk.button_size(ui, mut c, SMALL, "Again", wk.Look.Bordered)
+            aw, _ := controls.button_size(ui, mut c, SMALL, "Again", controls.Look.Bordered)
             rx -= aw
-            _ := wk.button(mut c, ui, SMALL, "q-again:{i}", rx, cy - 2.0, "Again", wk.Look.Bordered)
+            _ := controls.button(mut c, ui, SMALL, "q-again:{i}", rx, cy - 2.0, "Again", controls.Look.Bordered)
             if mode == Final
-                dw, _ := wk.button_size(ui, mut c, SMALL, "Try as Draft", wk.Look.Bordered)
+                dw, _ := controls.button_size(ui, mut c, SMALL, "Try as Draft", controls.Look.Bordered)
                 rx -= dw + 6.0
-                _ := wk.button(
+                _ := controls.button(
                     mut c,
                     ui,
                     SMALL,
@@ -1118,17 +1122,17 @@ fn Beat.draw_queue_row(mut self, mut cv wk.Canvas, i int, x float, y float, w fl
                     rx,
                     cy - 2.0,
                     "Try as Draft",
-                    wk.Look.Bordered,
+                    controls.Look.Bordered,
                 )
         Running => rx -= 0.0
-    cy += line_h(ui, theme.CALLOUT) + 3.0
+    cy += line_h(ui, kit.CALLOUT) + 3.0
     room := rx - 8.0 - tx
     if running and self.job_for_queue() != none
         j := self.job_for_queue() else unreachable("checked")
-        _ := wk.progress_bar(mut c, ui, SMALL, tx, cy + 2.0, room, j.overall)
+        _ := controls.progress_bar(mut c, ui, SMALL, tx, cy + 2.0, room, j.overall)
         cy += 10.0
-        text_fit(mut c, ui, tx, cy, j.message, theme.CAPTION, p.secondary, 400, room)
-        cy += line_h(ui, theme.CAPTION)
+        text_fit(mut c, ui, tx, cy, j.message, kit.CAPTION, p.secondary, 400, room)
+        cy += line_h(ui, kit.CAPTION)
     elif n := item.note
         cy += para(
             mut c,
@@ -1136,14 +1140,14 @@ fn Beat.draw_queue_row(mut self, mut cv wk.Canvas, i int, x float, y float, w fl
             tx,
             cy,
             n,
-            theme.CAPTION,
+            kit.CAPTION,
             if item.status == Failed then p.red else p.secondary,
             room,
         )
     elif item.status == Waiting
         st := if item.style == "" then "the song's default" else item.style
-        text_fit(mut c, ui, tx, cy, "Style: {st}", theme.CAPTION, p.secondary, 400, room)
-        cy += line_h(ui, theme.CAPTION)
+        text_fit(mut c, ui, tx, cy, "Style: {st}", kit.CAPTION, p.secondary, 400, room)
+        cy += line_h(ui, kit.CAPTION)
     h := cy + 2.0 - y + pad
     card(mut cv, ui, x, y, w, h, running, c)
     h
@@ -1154,25 +1158,25 @@ fn Beat.job_for_queue(self) Job?
     j := self.job?
     if self.queue.running then j else none
 
-fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w float)
+fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w float)
     ui := self.ui
     p := ui.p
     q := self.queue
-    bh := wk.bezel_h(REGULAR)
+    bh := controls.bezel_h(REGULAR)
     if q.running
-        _ := wk.spinner(mut cv, ui, SMALL, x, y + (bh - wk.spinner_d(SMALL)) / 2.0, 0)
+        _ := controls.spinner(mut cv, ui, SMALL, x, y + (bh - controls.spinner_d(SMALL)) / 2.0, 0)
         text(
             mut cv,
             ui,
-            x + wk.spinner_d(SMALL) + 6.0,
-            ui.text_top(y, bh, theme.CALLOUT),
+            x + controls.spinner_d(SMALL) + 6.0,
+            ui.text_top(y, bh, kit.CALLOUT),
             "Rendering… {q.waiting().len()} more waiting",
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.text,
             400,
         )
-        sw, _ := wk.button_size(ui, mut cv, REGULAR, "Stop the queue", wk.Look.Bordered)
-        _ := wk.button(
+        sw, _ := controls.button_size(ui, mut cv, REGULAR, "Stop the queue", controls.Look.Bordered)
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1180,10 +1184,10 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             x + w - sw,
             y,
             "Stop the queue",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
-        kw, _ := wk.button_size(ui, mut cv, REGULAR, "Skip this one", wk.Look.Bordered)
-        _ := wk.button(
+        kw, _ := controls.button_size(ui, mut cv, REGULAR, "Skip this one", controls.Look.Bordered)
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1191,22 +1195,22 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             x + w - sw - 8.0 - kw,
             y,
             "Skip this one",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
     elif at := q.start_at
-        _ := wk.draw_icon(mut cv, "moon.zzz", x, y + 2.0, 16.0, p.secondary)
+        _ := icons.draw_icon(mut cv, "moon.zzz", x, y + 2.0, 16.0, p.secondary)
         text(
             mut cv,
             ui,
             x + 22.0,
-            ui.text_top(y, bh, theme.CALLOUT),
+            ui.text_top(y, bh, kit.CALLOUT),
             "Starts at {time_of_day(at, self.tz_offset)}",
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.text,
             400,
         )
-        nw, _ := wk.button_size(ui, mut cv, REGULAR, "Start now", wk.Look.Filled(ui.accent))
-        _ := wk.button(
+        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1214,10 +1218,10 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             x + w - nw,
             y,
             "Start now",
-            wk.Look.Filled(ui.accent),
+            controls.Look.Filled(ui.accent),
         )
-        dw, _ := wk.button_size(ui, mut cv, REGULAR, "Don't start", wk.Look.Bordered)
-        _ := wk.button(
+        dw, _ := controls.button_size(ui, mut cv, REGULAR, "Don't start", controls.Look.Bordered)
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1225,10 +1229,10 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             x + w - nw - 8.0 - dw,
             y,
             "Don't start",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
     else
-        _ := wk.button(
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1236,13 +1240,13 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             x,
             y,
             "Clear finished",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             enabled: q.has_finished(),
         )
         some_waiting := not q.waiting().is_empty()
-        nw, _ := wk.button_size(ui, mut cv, REGULAR, "Start now", wk.Look.Filled(ui.accent))
+        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
         mut rx := x + w - nw
-        _ := wk.button(
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1250,12 +1254,12 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             rx,
             y,
             "Start now",
-            wk.Look.Filled(ui.accent),
+            controls.Look.Filled(ui.accent),
             enabled: some_waiting,
         )
-        aw, _ := wk.button_size(ui, mut cv, REGULAR, "Start at this time", wk.Look.Bordered)
+        aw, _ := controls.button_size(ui, mut cv, REGULAR, "Start at this time", controls.Look.Bordered)
         rx -= 8.0 + aw
-        _ := wk.button(
+        _ := controls.button(
             mut cv,
             ui,
             REGULAR,
@@ -1263,15 +1267,15 @@ fn Beat.draw_queue_controls(mut self, mut cv wk.Canvas, x float, y float, w floa
             rx,
             y,
             "Start at this time",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             enabled: some_waiting,
         )
         # the time picker (DatePicker, hour and minute): the time and its stepper
         when := time_of_day(self.queue_when, self.tz_offset)
-        stw, sth := wk.stepper_size(REGULAR)
+        stw, sth := controls.stepper_size(REGULAR)
         rx -= 8.0 + stw
-        _ := wk.stepper(mut cv, ui, REGULAR, "q-when-step", rx, y + (bh - sth) / 2.0)
-        ww := tw(ui, mut cv, when, theme.BODY, 400) + 14.0
+        _ := controls.stepper(mut cv, ui, REGULAR, "q-when-step", rx, y + (bh - sth) / 2.0)
+        ww := tw(ui, mut cv, when, kit.BODY, 400) + 14.0
         rx -= 3.0 + ww
         field(mut cv, ui, "q-when", rx, y - 1.0, ww, bh + 2.0, when, "", false)
 
@@ -1280,46 +1284,46 @@ pub fn time_of_day(ms int, offset_min int) str
     s := friendly_date(ms, ms, offset_min)
     s.strip_prefix("Today, ") else s
 
-fn Beat.draw_trash_dialog(mut self, mut cv wk.Canvas, path str)
+fn Beat.draw_trash_dialog(mut self, mut cv kit.Canvas, path str)
     ui := self.ui
     p := ui.p
     sw := 300.0
     name := if t := self.takes.find(|t| t.path == path) then t.name else path
     msg := "“{name}” and its plan, words and layers go to the Trash. You can put them back from there."
-    lines := wrap(ui, mut cv, msg, theme.CAPTION, sw - 40.0)
-    bh := wk.bezel_h(REGULAR)
+    lines := wrap(ui, mut cv, msg, kit.CAPTION, sw - 40.0)
+    bh := controls.bezel_h(REGULAR)
     sh := 20.0 + line_h(
         ui,
-        theme.HEADLINE,
-    ) + 8.0 + lines.len().to_float() * line_h(ui, theme.CAPTION) + 16.0 + bh * 2.0 + 8.0 + 20.0
+        kit.HEADLINE,
+    ) + 8.0 + lines.len().to_float() * line_h(ui, kit.CAPTION) + 16.0 + bh * 2.0 + 8.0 + 20.0
     sx, sy := self.sheet_frame(mut cv, sw, sh)
     mut y := sy + 20.0
     t := "Move this take to the Trash?"
     text(
         mut cv,
         ui,
-        sx + (sw - tw(ui, mut cv, t, theme.HEADLINE, 600)) / 2.0,
+        sx + (sw - tw(ui, mut cv, t, kit.HEADLINE, 600)) / 2.0,
         y,
         t,
-        theme.HEADLINE,
+        kit.HEADLINE,
         p.text,
         600,
     )
-    y += line_h(ui, theme.HEADLINE) + 8.0
+    y += line_h(ui, kit.HEADLINE) + 8.0
     for l in lines
         text(
             mut cv,
             ui,
-            sx + (sw - tw(ui, mut cv, l, theme.CAPTION, 400)) / 2.0,
+            sx + (sw - tw(ui, mut cv, l, kit.CAPTION, 400)) / 2.0,
             y,
             l,
-            theme.CAPTION,
+            kit.CAPTION,
             p.text,
             400,
         )
-        y += line_h(ui, theme.CAPTION)
+        y += line_h(ui, kit.CAPTION)
     y += 16.0
-    _ := wk.button(
+    _ := controls.button(
         mut cv,
         ui,
         REGULAR,
@@ -1327,12 +1331,12 @@ fn Beat.draw_trash_dialog(mut self, mut cv wk.Canvas, path str)
         sx + 20.0,
         y,
         "Move to Trash",
-        wk.Look.Filled(p.red),
+        controls.Look.Filled(p.red),
         w: sw - 40.0,
         h: bh,
     )
     y += bh + 8.0
-    _ := wk.button(
+    _ := controls.button(
         mut cv,
         ui,
         REGULAR,
@@ -1340,7 +1344,7 @@ fn Beat.draw_trash_dialog(mut self, mut cv wk.Canvas, path str)
         sx + 20.0,
         y,
         "Cancel",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         w: sw - 40.0,
     )
 
@@ -1431,7 +1435,7 @@ fn is_field(id str) bool
     id == "style" or id == "bpm" or id == "length-box"
 
 ## What the user did to a widget (widget kit A's `Act`).
-pub fn Beat.act(mut self, a wk.Act)
+pub fn Beat.act(mut self, a kit.Act)
     match a
         Press(id) => self.press(id)
         Toggle(id, on) =>

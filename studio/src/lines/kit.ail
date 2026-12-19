@@ -3,17 +3,19 @@
 # other screen (hover, press on release, host-measured text). What is left here is what only
 # the line page draws: rounded fills and borders at an alpha, struck-through text, wrapping.
 use std.app
+use std.kit
 use theme
-use ui as wk
+use std.kit.controls
+use std.kit.icons
 
 ## A frame being drawn: the kit's canvas (ops, hits, text to measure) and its `Ui`.
 pub struct Draw
-    pub c wk.Canvas
-    pub ui wk.Ui
-    pub p theme.Palette
+    pub c kit.Canvas
+    pub ui kit.Ui
+    pub p kit.Palette
 
-pub fn new_draw(ui wk.Ui) Draw
-    Draw(c: wk.Canvas.new(), ui: ui, p: ui.p)
+pub fn new_draw(ui kit.Ui) Draw
+    Draw(c: kit.Canvas.new(), ui: ui, p: ui.p)
 
 ## The id of the top-most hit at a point.
 pub fn Draw.hit_at(self, x float, y float) str?
@@ -79,20 +81,20 @@ pub fn Draw.struck(mut self, x float, y float, s str, size float, color int, wei
 
 ## An SF Symbol stand-in from the kit in an `s`-point square.
 pub fn Draw.icon(mut self, name str, x float, y float, s float, color int)
-    _ := wk.draw_icon(mut self.c, name, x, y, s, color)
+    _ := icons.draw_icon(mut self.c, name, x, y, s, color)
 
 ## The width of `s`: as the host measured it, else the kit's estimate (the same numbers the
 ## kit's widgets lay out with, so a frame never disagrees with itself).
-pub fn tw(ui wk.Ui, s str, size float, weight int) float
-    mut scratch := wk.Canvas.new()
+pub fn tw(ui kit.Ui, s str, size float, weight int) float
+    mut scratch := kit.Canvas.new()
     ui.text_w(mut scratch, s, size, weight)
 
 ## The line height SwiftUI gives text of `size` points (the host's, when it says).
-pub fn lh(ui wk.Ui, size float) float
+pub fn lh(ui kit.Ui, size float) float
     ui.line(size)
 
 ## `s` cut with "…" to fit `width` (SwiftUI `lineLimit(1)`).
-pub fn fit(ui wk.Ui, s str, size float, weight int, width float) str
+pub fn fit(ui kit.Ui, s str, size float, weight int, width float) str
     if tw(ui, s, size, weight) <= width
         return s
     mut n := s.len()
@@ -101,7 +103,7 @@ pub fn fit(ui wk.Ui, s str, size float, weight int, width float) str
     "{s.slice(0, n)}…"
 
 ## `s` broken into lines that fit `width` (at most `max` lines, the last cut with "…").
-pub fn wrap(ui wk.Ui, s str, size float, weight int, width float, max int) List[str]
+pub fn wrap(ui kit.Ui, s str, size float, weight int, width float, max int) List[str]
     mut out := List[str]()
     mut cur := ""
     for word in s.split(" ")
@@ -123,18 +125,18 @@ pub fn wrap(ui wk.Ui, s str, size float, weight int, width float, max int) List[
 
 ## A bordered push button's height: 17 points small, 20 regular (measured on the app).
 pub fn small_h() float
-    wk.bezel_h(wk.ControlSize.Small)
+    controls.bezel_h(kit.ControlSize.Small)
 
 pub fn regular_h() float
-    wk.bezel_h(wk.ControlSize.Regular)
+    controls.bezel_h(kit.ControlSize.Regular)
 
-fn size_of(small bool) wk.ControlSize
-    if small then wk.ControlSize.Small else wk.ControlSize.Regular
+fn size_of(small bool) kit.ControlSize
+    if small then kit.ControlSize.Small else kit.ControlSize.Regular
 
 ## A bordered button's width for its caption (and icon).
-pub fn button_w(ui wk.Ui, caption str, small bool, icon str = "") float
-    mut scratch := wk.Canvas.new()
-    w, _ := wk.button_size(ui, mut scratch, size_of(small), caption, wk.Look.Bordered, icon: icon)
+pub fn button_w(ui kit.Ui, caption str, small bool, icon str = "") float
+    mut scratch := kit.Canvas.new()
+    w, _ := controls.button_size(ui, mut scratch, size_of(small), caption, controls.Look.Bordered, icon: icon)
     w
 
 ## A bordered button with its top-left at `x`, `y`; returns its width. `width` 0 sizes it to
@@ -150,7 +152,7 @@ pub fn Draw.button(
     enabled bool,
     icon str = "",
 ) float
-    r := wk.button(
+    r := controls.button(
         mut self.c,
         self.ui,
         size_of(small),
@@ -158,7 +160,7 @@ pub fn Draw.button(
         x,
         y,
         caption,
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: icon,
         enabled: enabled,
         w: width,
@@ -166,11 +168,11 @@ pub fn Draw.button(
     r.w
 
 ## SwiftUI's `.yellow`.
-pub fn yellow(p theme.Palette) int
+pub fn yellow(p kit.Palette) int
     if p.dark then 0xffd60a else 0xffcc00
 
 @test fn hits_on_top_win()
-    mut d := new_draw(wk.Ui.new(false))
+    mut d := new_draw(theme.new_ui(false))
     d.hit("a", 0.0, 0.0, 10.0, 10.0)
     d.hit("b", 5.0, 5.0, 10.0, 10.0)
     assert_eq(d.hit_at(6.0, 6.0), "b")
@@ -178,14 +180,14 @@ pub fn yellow(p theme.Palette) int
     assert(d.hit_at(20.0, 20.0) == none)
 
 @test fn fit_cuts_with_an_ellipsis()
-    ui := wk.Ui.new(false)
+    ui := theme.new_ui(false)
     assert_eq(fit(ui, "short", 11.0, 400, 200.0), "short")
     cut := fit(ui, "a much longer line of lyrics", 11.0, 400, 60.0)
     assert(cut.ends_with("…"))
     assert(tw(ui, cut, 11.0, 400) <= 60.0)
 
 @test fn text_widths_come_from_the_host_when_measured()
-    mut ui := wk.Ui.new(true)
+    mut ui := theme.new_ui(true)
     mut d := new_draw(ui)
     d.text(0.0, 0.0, "Sing again", 11.0, 0xffffff, 400)
     ms := ui.measures(d.c)
@@ -194,7 +196,7 @@ pub fn yellow(p theme.Palette) int
     assert_eq(tw(ui, "Sing again", 11.0, 400), 55.5)
 
 @test fn wrap_breaks_at_spaces()
-    ui := wk.Ui.new(false)
+    ui := theme.new_ui(false)
     lines := wrap(
         ui,
         "Click a word to see and change it here. Click a line to open it.",

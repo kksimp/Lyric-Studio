@@ -10,8 +10,13 @@
 use std.app
 use song
 use theme
-use ui as wk
-use textedit
+use std.kit
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+use std.kit.textedit as ktextedit
+use std.kit.field as kfield
+use std.kit.editor as keditor
 
 ## The right column's width (`.frame(width: 320)`).
 pub SIDE := 320.0
@@ -19,16 +24,16 @@ PAD := 20.0
 
 ## A drawn frame: the canvas and where the editor sits in it.
 pub struct Frame
-    pub canvas wk.Canvas
-    pub editor wk.Rect
+    pub canvas kit.Canvas
+    pub editor kit.Rect
 
 ## The screen drawn into a `w` by `h` canvas, the editor's ops placed in its box.
-pub fn draw(s Screen, ui wk.Ui, editor textedit.Editor, field wk.Field, w float, h float) Frame
-    mut c := wk.Canvas.new()
+pub fn draw(s Screen, ui kit.Ui, editor keditor.Editor, field kfield.Field, w float, h float) Frame
+    mut c := kit.Canvas.new()
     c.fill(0.0, 0.0, w, h, ui.p.window)
     left_w := w - SIDE
     box := draw_left(mut c, ui, s, editor, field, PAD, PAD, left_w - 2.0 * PAD, h - 2.0 * PAD)
-    wk.divider(mut c, ui, left_w, 0.0, 1.0, h: h)
+    controls.divider(mut c, ui, left_w, 0.0, 1.0, h: h)
     draw_side(mut c, ui, s, left_w + PAD, PAD, SIDE - 2.0 * PAD, h - 2.0 * PAD)
     Frame(canvas: c, editor: box)
 
@@ -65,7 +70,7 @@ pub fn msg_of(s Screen, id str, index int) Msg?
 # ---- Text ----------------------------------------------------------------------
 
 ## `t` broken into lines no wider than `w` at word boundaries, in the system font.
-fn wrap(ui wk.Ui, mut c wk.Canvas, t str, w float, size float, weight int) List[str]
+fn wrap(ui kit.Ui, mut c kit.Canvas, t str, w float, size float, weight int) List[str]
     mut out := List[str]()
     for para in t.split("\n")
         mut line := ""
@@ -80,7 +85,7 @@ fn wrap(ui wk.Ui, mut c wk.Canvas, t str, w float, size float, weight int) List[
     out
 
 ## `t` cut to fit `w` with "…" (`.lineLimit(1)`).
-fn truncate(ui wk.Ui, mut c wk.Canvas, t str, w float, size float, weight int) str
+fn truncate(ui kit.Ui, mut c kit.Canvas, t str, w float, size float, weight int) str
     if ui.text_w(mut c, t, size, weight) <= w
         return t
     mut n := t.len()
@@ -90,8 +95,8 @@ fn truncate(ui wk.Ui, mut c wk.Canvas, t str, w float, size float, weight int) s
 
 ## Wrapped text, at most `max` lines (0: all), the last cut with "…"; returns its height.
 fn para(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     w float,
@@ -111,24 +116,24 @@ fn para(
         ui.text(mut c, x, y + i.to_float() * lh, lines[i], size, fg, weight)
     lines.len().to_float() * lh
 
-fn para_h(ui wk.Ui, mut c wk.Canvas, w float, t str, size float, weight int, max int) float
+fn para_h(ui kit.Ui, mut c kit.Canvas, w float, t str, size float, weight int, max int) float
     n := wrap(ui, mut c, t, w, size, weight).len()
     (if max > 0 then n.min(max) else n).to_float() * ui.line(size)
 
 # ---- The left side -------------------------------------------------------------
 
 fn draw_left(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     s Screen,
-    editor textedit.Editor,
-    field wk.Field,
+    editor keditor.Editor,
+    field kfield.Field,
     x float,
     y float,
     w float,
     h float,
-) wk.Rect
-    title := wk.section_title(
+) kit.Rect
+    title := panels.section_title(
         mut c,
         ui,
         x,
@@ -138,27 +143,27 @@ fn draw_left(
     )
     top := y + title.h + 8.0
     chat_h := chat_height(mut c, ui, s, field, w)
-    stats_h := ui.line(theme.CAPTION)
+    stats_h := ui.line(kit.CAPTION)
     bottom := y + h - chat_h - 8.0 - stats_h - 8.0
-    box := wk.Rect(x: x, y: top, w: w, h: bottom - top)
+    box := kit.Rect(x: x, y: top, w: w, h: bottom - top)
     draw_editor(mut c, ui, editor, box)
     ui.text(
         mut c,
         x + 4.0,
         bottom + 8.0,
         song.summary(song.stats(s.file)),
-        theme.CAPTION,
+        kit.CAPTION,
         ui.p.secondary,
         400,
     )
     draw_chat(mut c, ui, s, field, x, y + h - chat_h, w)
     # The editor's own area: 4 pt inside the rounded border.
-    wk.Rect(x: box.x + 4.0, y: box.y + 4.0, w: box.w - 8.0, h: box.h - 8.0)
+    kit.Rect(x: box.x + 4.0, y: box.y + 4.0, w: box.w - 8.0, h: box.h - 8.0)
 
 ## The editor in a rounded box: the text background, clipped to radius 8, with the
 ## quaternary border (`.padding(4)`, `.background(in: RoundedRectangle(8))`).
-fn draw_editor(mut c wk.Canvas, ui wk.Ui, editor textedit.Editor, box wk.Rect)
-    bg := textedit.colors_for(ui.p).background
+fn draw_editor(mut c kit.Canvas, ui kit.Ui, editor keditor.Editor, box kit.Rect)
+    bg := ktextedit.colors_for(ui.p).background
     c.round(box.x, box.y, box.w, box.h, 8.0, bg)
     c.clip_round(box.x, box.y, box.w, box.h, 8.0)
     for op in editor.draw_ops()
@@ -292,16 +297,16 @@ fn last_reply(s Screen) str?
 
 CARDS_MAX := 150.0
 
-fn use_w(ui wk.Ui, mut c wk.Canvas) float
-    bw, _ := wk.button_size(ui, mut c, Small, "Use", wk.Look.Filled(color: ui.accent))
+fn use_w(ui kit.Ui, mut c kit.Canvas) float
+    bw, _ := controls.button_size(ui, mut c, Small, "Use", controls.Look.Filled(color: ui.accent))
     bw
 
-fn chat_card_h(mut c wk.Canvas, ui wk.Ui, card Card, w float) float
-    bw, bh := wk.badge_size(ui, mut c, badge(card).0, "")
+fn chat_card_h(mut c kit.Canvas, ui kit.Ui, card Card, w float) float
+    bw, bh := panels.badge_size(ui, mut c, badge(card).0, "")
     tw := w - 16.0 - bw - 8.0 - 8.0 - use_w(ui, mut c)
-    para_h(ui, mut c, tw, card_title(card), theme.CALLOUT, 400, 3).max(bh) + 16.0
+    para_h(ui, mut c, tw, card_title(card), kit.CALLOUT, 400, 3).max(bh) + 16.0
 
-fn cards_h(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
+fn cards_h(mut c kit.Canvas, ui kit.Ui, s Screen, w float) float
     mut total := 0.0
     for card in s.chat.cards
         total += chat_card_h(mut c, ui, card, w) + 6.0
@@ -309,36 +314,36 @@ fn cards_h(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
 
 ## The chat field's text area: after the sparkles (10 + 15 + 8), before the send
 ## button or "Writing…" and the undo arrow, 10 in from the right.
-fn field_text_w(mut c wk.Canvas, ui wk.Ui, s Screen, w float) float
+fn field_text_w(mut c kit.Canvas, ui kit.Ui, s Screen, w float) float
     mut right := 10.0
     if s.chat.thinking
-        right += ui.text_w(mut c, "Writing…", theme.CAPTION, 400) + 6.0 + wk.spinner_d(Small)
+        right += ui.text_w(mut c, "Writing…", kit.CAPTION, 400) + 6.0 + controls.spinner_d(Small)
     else
         right += 22.0
     if not s.chat.undo.is_empty()
         right += 8.0 + 15.0
     w - 33.0 - right - 8.0
 
-fn chat_height(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, w float) float
+fn chat_height(mut c kit.Canvas, ui kit.Ui, s Screen, field kfield.Field, w float) float
     mut h := 0.0
     if r := last_reply(s)
-        h += para_h(ui, mut c, w, r, theme.CALLOUT, 400, 3) + 6.0
+        h += para_h(ui, mut c, w, r, kit.CALLOUT, 400, 3) + 6.0
     if not s.chat.cards.is_empty()
-        h += cards_h(mut c, ui, s, w).min(CARDS_MAX) + 6.0 + wk.bezel_h(Small) + 6.0
+        h += cards_h(mut c, ui, s, w).min(CARDS_MAX) + 6.0 + controls.bezel_h(Small) + 6.0
     h + 20.0 + field.height(ui, field_text_w(mut c, ui, s, w))
 
-fn badge_color(ui wk.Ui, name str) int
+fn badge_color(ui kit.Ui, name str) int
     match name
         "blue" => ui.p.blue
         "green" => ui.p.green
         "red" => ui.p.red
         _ => ui.p.purple
 
-fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 float, w float)
+fn draw_chat(mut c kit.Canvas, ui kit.Ui, s Screen, field kfield.Field, x float, y0 float, w float)
     p := ui.p
     mut y := y0
     if r := last_reply(s)
-        y += para(mut c, ui, x, y, w, r, theme.CALLOUT, p.secondary, 400, 3) + 6.0
+        y += para(mut c, ui, x, y, w, r, kit.CALLOUT, p.secondary, 400, 3) + 6.0
     if not s.chat.cards.is_empty()
         box := cards_h(mut c, ui, s, w).min(CARDS_MAX)
         scroll := s.scroll_cards.min((cards_h(mut c, ui, s, w) - box).max(0.0)).max(0.0)
@@ -348,9 +353,9 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 fl
         for i in 0..s.chat.cards.len()
             card := s.chat.cards[i]
             ch := chat_card_h(mut c, ui, card, w)
-            wk.card(mut c, ui, wk.Rect(x: x, y: cy, w: w, h: ch), false)
+            panels.card(mut c, ui, kit.Rect(x: x, y: cy, w: w, h: ch), false)
             bt, bc := badge(card)
-            b := wk.badge(mut c, ui, x + 8.0, cy + 8.0, bt, badge_color(ui, bc))
+            b := panels.badge(mut c, ui, x + 8.0, cy + 8.0, bt, badge_color(ui, bc))
             _ := para(
                 mut c,
                 ui,
@@ -358,12 +363,12 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 fl
                 cy + 8.0,
                 w - 16.0 - b.w - 16.0 - uw,
                 card_title(card),
-                theme.CALLOUT,
+                kit.CALLOUT,
                 p.text,
                 400,
                 3,
             )
-            _ := wk.button(
+            _ := controls.button(
                 mut c,
                 ui,
                 Small,
@@ -371,62 +376,62 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 fl
                 x + w - 8.0 - uw,
                 cy + 8.0,
                 "Use",
-                wk.Look.Filled(color: ui.accent),
+                controls.Look.Filled(color: ui.accent),
             )
             cy += ch + 6.0
         c.unclip()
         y += box + 6.0
         mut bx := x
         if s.chat.cards.len() > 1 and not has_alternatives(s.chat.cards)
-            bx += wk.button(mut c, ui, Small, "chatall", bx, y, "Use all", wk.Look.Bordered).w + 8.0
-        _ := wk.button(mut c, ui, Small, "chatdismiss", bx, y, "Dismiss", wk.Look.Bordered)
-        y += wk.bezel_h(Small) + 6.0
+            bx += controls.button(mut c, ui, Small, "chatall", bx, y, "Use all", controls.Look.Bordered).w + 8.0
+        _ := controls.button(mut c, ui, Small, "chatdismiss", bx, y, "Dismiss", controls.Look.Bordered)
+        y += controls.bezel_h(Small) + 6.0
     # The field: sparkles, the text (the kit's field, up to 3 lines), undo and send.
     fw := field_text_w(mut c, ui, s, w)
     lines_h := field.height(ui, fw)
     fh := 20.0 + lines_h
     focused := not s.editing
-    bg := textedit.colors_for(p).background
+    bg := ktextedit.colors_for(p).background
     c.round(x, y, w, fh, 10.0, bg)
     if focused
         c.outline(x, y, w, fh, 10.0, ui.accent)
     else
         c.outline_a(x, y, w, fh, 10.0, p.secondary, 0.3, 1.0)
     c.hit("chatfield", x, y, w, fh)
-    lh := ui.line(theme.BODY)
-    _ := wk.draw_icon(mut c, "sparkles", x + 10.0, y + 10.0 + (lh - 15.0) / 2.0, 15.0, ui.accent)
+    lh := ui.line(kit.BODY)
+    _ := icons.draw_icon(mut c, "sparkles", x + 10.0, y + 10.0 + (lh - 15.0) / 2.0, 15.0, ui.accent)
     tx := x + 10.0 + 15.0 + 8.0
     mut right := x + w - 10.0
     if s.chat.thinking
         label := "Writing…"
-        right -= ui.text_w(mut c, label, theme.CAPTION, 400)
+        right -= ui.text_w(mut c, label, kit.CAPTION, 400)
         ui.text(
             mut c,
             right,
-            y + 10.0 + (lh - ui.line(theme.CAPTION)) / 2.0,
+            y + 10.0 + (lh - ui.line(kit.CAPTION)) / 2.0,
             label,
-            theme.CAPTION,
+            kit.CAPTION,
             p.secondary,
             400,
         )
-        right -= 6.0 + wk.spinner_d(Small)
-        _ := wk.spinner(mut c, ui, Small, right, y + 10.0 + (lh - 16.0) / 2.0, 0)
+        right -= 6.0 + controls.spinner_d(Small)
+        _ := controls.spinner(mut c, ui, Small, right, y + 10.0 + (lh - 16.0) / 2.0, 0)
     else
         right -= 22.0
         can := s.chat.input.trim() != ""
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut c,
             "arrow.up.circle.fill",
             right,
             y + 10.0 + (lh - 22.0) / 2.0,
             22.0,
-            if can then ui.accent else theme.blend(ui.accent, bg, 0.4),
+            if can then ui.accent else kit.blend(ui.accent, bg, 0.4),
         )
         if can
             c.hit("chatsend", right, y, 22.0, fh)
     if not s.chat.undo.is_empty()
         right -= 8.0 + 15.0
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut c,
             "arrow.uturn.backward",
             right,
@@ -435,13 +440,13 @@ fn draw_chat(mut c wk.Canvas, ui wk.Ui, s Screen, field wk.Field, x float, y0 fl
             p.secondary,
         )
         c.hit("chatundo", right - 4.0, y, 23.0, fh)
-    field.draw(mut c, ui, wk.Rect(x: tx, y: y + 10.0, w: fw, h: lines_h))
+    field.draw(mut c, ui, kit.Rect(x: tx, y: y + 10.0, w: fw, h: lines_h))
 
 # ---- The right column --------------------------------------------------------------
 
-fn draw_side(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float, h float)
+fn draw_side(mut c kit.Canvas, ui kit.Ui, s Screen, x float, y float, w float, h float)
     chosen := if s.tab == Sections then 0 else 1
-    seg := wk.segmented(
+    seg := controls.segmented(
         mut c,
         ui,
         Regular,
@@ -453,11 +458,11 @@ fn draw_side(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float, h f
         w: w,
     )
     # Bottom: a divider and the large filled Next button.
-    nh := wk.bezel_h(Large) + 6.0
+    nh := controls.bezel_h(Large) + 6.0
     next_y := y + h - nh
-    wk.divider(mut c, ui, x, next_y - 10.0, w)
+    controls.divider(mut c, ui, x, next_y - 10.0, w)
     has := not song.lyric_lines(s.file).is_empty()
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
         Large,
@@ -465,7 +470,7 @@ fn draw_side(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float, h f
         x,
         next_y,
         "Next: make the beat",
-        wk.Look.Filled(color: ui.accent),
+        controls.Look.Filled(color: ui.accent),
         icon: "arrow.right",
         enabled: has,
         w: w,
@@ -477,28 +482,28 @@ fn draw_side(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float, h f
     else
         draw_sections(mut c, ui, s, x, top, w, bottom - top)
 
-fn draw_sections(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float, h float)
+fn draw_sections(mut c kit.Canvas, ui kit.Ui, s Screen, x float, y0 float, w float, h float)
     p := ui.p
     mut y := y0
-    hl := ui.line(theme.HEADLINE)
-    ui.text(mut c, x, y, "Suggestions", theme.HEADLINE, p.text, 700)
+    hl := ui.line(kit.HEADLINE)
+    ui.text(mut c, x, y, "Suggestions", kit.HEADLINE, p.text, 700)
     if s.builder.thinking
         label := "AI is reading…"
-        lw := ui.text_w(mut c, label, theme.CAPTION, 400)
+        lw := ui.text_w(mut c, label, kit.CAPTION, 400)
         ui.text(
             mut c,
             x + w - lw,
-            ui.text_top(y, hl, theme.CAPTION),
+            ui.text_top(y, hl, kit.CAPTION),
             label,
-            theme.CAPTION,
+            kit.CAPTION,
             p.secondary,
             400,
         )
-        _ := wk.spinner(mut c, ui, Small, x + w - lw - 6.0 - 16.0, y + (hl - 16.0) / 2.0, 0)
+        _ := controls.spinner(mut c, ui, Small, x + w - lw - 6.0 - 16.0, y + (hl - 16.0) / 2.0, 0)
     else
         enough := song.lyric_lines(s.file).len() >= 4
-        bw, bh := wk.button_size(ui, mut c, Regular, "Suggest again", wk.Look.Link)
-        _ := wk.button(
+        bw, bh := controls.button_size(ui, mut c, Regular, "Suggest again", controls.Look.Link)
+        _ := controls.button(
             mut c,
             ui,
             Regular,
@@ -506,22 +511,22 @@ fn draw_sections(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float
             x + w - bw,
             y + (hl - bh) / 2.0,
             "Suggest again",
-            wk.Look.Link,
+            controls.Look.Link,
             enabled: enough,
         )
     y += hl + 10.0
     if note := s.builder.note
         undo := note_undo(s)
-        uw, _ := wk.button_size(ui, mut c, Small, "Undo", wk.Look.Bordered)
+        uw, _ := controls.button_size(ui, mut c, Small, "Undo", controls.Look.Bordered)
         tw := if undo == NoUndo then w else w - uw - 8.0
-        nh := para(mut c, ui, x, y, tw, note, theme.CAPTION, p.secondary, 400, 0)
+        nh := para(mut c, ui, x, y, tw, note, kit.CAPTION, p.secondary, 400, 0)
         if undo == Expand
-            _ := wk.button(mut c, ui, Small, "undoexpand", x + w - uw, y, "Undo", wk.Look.Bordered)
+            _ := controls.button(mut c, ui, Small, "undoexpand", x + w - uw, y, "Undo", controls.Look.Bordered)
         elif undo == Accepted
-            _ := wk.button(mut c, ui, Small, "undoaccept", x + w - uw, y, "Undo", wk.Look.Bordered)
-        y += nh.max(if undo == NoUndo then 0.0 else wk.bezel_h(Small)) + 10.0
+            _ := controls.button(mut c, ui, Small, "undoaccept", x + w - uw, y, "Undo", controls.Look.Bordered)
+        y += nh.max(if undo == NoUndo then 0.0 else controls.bezel_h(Small)) + 10.0
     many := s.builder.suggestions.len() > 1
-    big := wk.bezel_h(Large) + 6.0
+    big := controls.bezel_h(Large) + 6.0
     list_bottom := y0 + h - (if many then big + 10.0 else 0.0)
     c.clip(x, y, w, list_bottom - y)
     mut cy := y - s.scroll_side
@@ -531,7 +536,7 @@ fn draw_sections(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float
         draw_empty(mut c, ui, s, x, cy, w)
     c.unclip()
     if many
-        _ := wk.button(
+        _ := controls.button(
             mut c,
             ui,
             Large,
@@ -539,37 +544,37 @@ fn draw_sections(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float
             x,
             y0 + h - big,
             "Accept all {s.builder.suggestions.len()}",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             w: w,
             h: big,
         )
 
 ## One suggestion card (padding 10, spacing 6); returns its height.
-fn draw_suggestion(mut c wk.Canvas, ui wk.Ui, sg Suggestion, i int, x float, y float, w float) float
+fn draw_suggestion(mut c kit.Canvas, ui kit.Ui, sg Suggestion, i int, x float, y float, w float) float
     p := ui.p
     inner := w - 20.0
     color := theme.section_color(p, sg.section)
-    bw, bh := wk.badge_size(ui, mut c, sg.section, "")
+    bw, bh := panels.badge_size(ui, mut c, sg.section, "")
     xw := 14.0
     qw := inner - bw - 6.0 - xw - 6.0
-    q := wrap(ui, mut c, question(sg), qw, theme.CALLOUT, 600)
-    cl := ui.line(theme.CALLOUT)
-    tl := ui.line(theme.CAPTION)
+    q := wrap(ui, mut c, question(sg), qw, kit.CALLOUT, 600)
+    cl := ui.line(kit.CALLOUT)
+    tl := ui.line(kit.CAPTION)
     head := (q.len().to_float() * cl).max(bh)
     reason := if sg.reason == "" then List[str]() else wrap(
         ui,
         mut c,
         sg.reason,
         inner,
-        theme.CAPTION,
+        kit.CAPTION,
         400,
     ).take(2)
-    accept_w, accept_h := wk.button_size(
+    accept_w, accept_h := controls.button_size(
         ui,
         mut c,
         Small,
         "Accept",
-        wk.Look.Filled(color: ui.accent),
+        controls.Look.Filled(color: ui.accent),
     )
     mut h := 10.0 + head + 6.0 + tl
     if sg.end > sg.start
@@ -577,33 +582,33 @@ fn draw_suggestion(mut c wk.Canvas, ui wk.Ui, sg Suggestion, i int, x float, y f
     if not reason.is_empty()
         h += 6.0 + reason.len().to_float() * tl
     h += 6.0 + accept_h + 10.0
-    wk.card(mut c, ui, wk.Rect(x: x, y: y, w: w, h: h), false)
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
     mut cy := y + 10.0
     for k in 0..q.len()
-        ui.text(mut c, x + 10.0, cy + k.to_float() * cl, q[k], theme.CALLOUT, p.text, 600)
-    _ := wk.badge(mut c, ui, x + 10.0 + qw + 6.0, cy, sg.section, color)
-    _ := wk.draw_icon(mut c, "xmark", x + w - 10.0 - xw, cy + 1.0, xw, p.secondary)
+        ui.text(mut c, x + 10.0, cy + k.to_float() * cl, q[k], kit.CALLOUT, p.text, 600)
+    _ := panels.badge(mut c, ui, x + 10.0 + qw + 6.0, cy, sg.section, color)
+    _ := icons.draw_icon(mut c, "xmark", x + w - 10.0 - xw, cy + 1.0, xw, p.secondary)
     c.hit("dismiss:{i}", x + w - 10.0 - xw - 3.0, cy - 2.0, xw + 6.0, xw + 6.0)
     cy += head + 6.0
     ui.text(
         mut c,
         x + 10.0,
         cy,
-        truncate(ui, mut c, "“{sg.first_line}”", inner, theme.CAPTION, 400),
-        theme.CAPTION,
+        truncate(ui, mut c, "“{sg.first_line}”", inner, kit.CAPTION, 400),
+        kit.CAPTION,
         p.secondary,
         400,
     )
     cy += tl
     if sg.end > sg.start
-        ui.text(mut c, x + 10.0, cy + 6.0, "…", theme.CAPTION, p.tertiary, 400)
+        ui.text(mut c, x + 10.0, cy + 6.0, "…", kit.CAPTION, p.tertiary, 400)
         cy += 6.0 + tl
         ui.text(
             mut c,
             x + 10.0,
             cy + 6.0,
-            truncate(ui, mut c, "“{sg.last_line}”", inner, theme.CAPTION, 400),
-            theme.CAPTION,
+            truncate(ui, mut c, "“{sg.last_line}”", inner, kit.CAPTION, 400),
+            kit.CAPTION,
             p.secondary,
             400,
         )
@@ -616,13 +621,13 @@ fn draw_suggestion(mut c wk.Canvas, ui wk.Ui, sg Suggestion, i int, x float, y f
                 x + 10.0,
                 cy + k.to_float() * tl,
                 reason[k],
-                theme.CAPTION,
+                kit.CAPTION,
                 p.tertiary,
                 400,
             )
         cy += reason.len().to_float() * tl
     # Accept: `.frame(minWidth: 56)`; Return accepts the top card.
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
         Small,
@@ -630,24 +635,24 @@ fn draw_suggestion(mut c wk.Canvas, ui wk.Ui, sg Suggestion, i int, x float, y f
         x + 10.0,
         cy + 6.0,
         "Accept",
-        wk.Look.Filled(color: ui.accent),
+        controls.Look.Filled(color: ui.accent),
         w: accept_w.max(56.0 + 14.0),
     )
     h
 
 ## Nothing to suggest: a soft gradient tile and one plain sentence (SuggestionsEmptyState).
-fn draw_empty(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float)
+fn draw_empty(mut c kit.Canvas, ui kit.Ui, s Screen, x float, y float, w float)
     p := ui.p
     text, icon := empty_state(s)
     tx := x + (w - 64.0) / 2.0
     ty := y + 18.0
-    a := theme.blend(ui.accent, p.window, 0.85)
-    pink := theme.blend(p.pink, p.window, 0.7)
-    purple := theme.blend(p.purple, p.window, 0.7)
+    a := kit.blend(ui.accent, p.window, 0.85)
+    pink := kit.blend(p.pink, p.window, 0.7)
+    purple := kit.blend(p.purple, p.window, 0.7)
     c.clip_round(tx, ty, 64.0, 64.0, 16.0)
     for i in 0..32
         t := i.to_float() / 31.0
-        col := if t < 0.5 then theme.blend(pink, a, t * 2.0) else theme.blend(
+        col := if t < 0.5 then kit.blend(pink, a, t * 2.0) else kit.blend(
             purple,
             pink,
             (t - 0.5) * 2.0,
@@ -658,7 +663,7 @@ fn draw_empty(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float)
             col,
         )
     c.unclip()
-    _ := wk.draw_icon(
+    _ := icons.draw_icon(
         mut c,
         if icon == "text.append" then "text.append" else "checkmark.seal",
         tx + 18.0,
@@ -666,47 +671,47 @@ fn draw_empty(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float)
         28.0,
         0xffffff,
     )
-    lines := wrap(ui, mut c, text, w - 20.0, theme.CALLOUT, 400)
+    lines := wrap(ui, mut c, text, w - 20.0, kit.CALLOUT, 400)
     for k in 0..lines.len()
-        lw := ui.text_w(mut c, lines[k], theme.CALLOUT, 400)
+        lw := ui.text_w(mut c, lines[k], kit.CALLOUT, 400)
         ui.text(
             mut c,
             x + (w - lw) / 2.0,
-            ty + 64.0 + 10.0 + k.to_float() * ui.line(theme.CALLOUT),
+            ty + 64.0 + 10.0 + k.to_float() * ui.line(kit.CALLOUT),
             lines[k],
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.secondary,
             400,
         )
 
 # ---- Flow & rhyme ------------------------------------------------------------------
 
-fn draw_flow(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float, h float)
+fn draw_flow(mut c kit.Canvas, ui kit.Ui, s Screen, x float, y0 float, w float, h float)
     p := ui.p
     mut y := y0
-    tl := ui.line(theme.CAPTION)
+    tl := ui.line(kit.CAPTION)
     ui.text(
         mut c,
         x,
         y,
         "Checks how each line fits the flow and rhyme of its section.",
-        theme.CAPTION,
+        kit.CAPTION,
         p.secondary,
         400,
     )
     if s.polish.checking
-        _ := wk.spinner(mut c, ui, Small, x + w - 16.0, y + (tl - 16.0) / 2.0, 0)
+        _ := controls.spinner(mut c, ui, Small, x + w - 16.0, y + (tl - 16.0) / 2.0, 0)
     y += tl + 10.0
     if m := s.polish.message
-        y += para(mut c, ui, x, y, w, m, theme.CAPTION, p.secondary, 400, 0) + 10.0
+        y += para(mut c, ui, x, y, w, m, kit.CAPTION, p.secondary, 400, 0) + 10.0
     c.clip(x, y, w, y0 + h - y)
     mut cy := y - s.scroll_side
     cy += draw_syllables(mut c, ui, s, x, cy, w)
     for i in 0..s.polish.notes.len()
         cy += draw_note(mut c, ui, s, i, x, cy, w) + 8.0
     if s.polish.notes.is_empty() and not s.polish.checking and s.polish.checked != none
-        cl := ui.line(theme.CALLOUT)
-        _ := wk.draw_icon(
+        cl := ui.line(kit.CALLOUT)
+        _ := icons.draw_icon(
             mut c,
             "checkmark.circle",
             x,
@@ -719,28 +724,28 @@ fn draw_flow(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y0 float, w float, h 
             x + 19.0,
             cy + 4.0,
             "Every line sits well with its neighbours.",
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.secondary,
             400,
         )
     c.unclip()
 
 ## "Syllables per line" (a DisclosureGroup in a card); returns its height and gap.
-fn draw_syllables(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float) float
+fn draw_syllables(mut c kit.Canvas, ui kit.Ui, s Screen, x float, y float, w float) float
     p := ui.p
     rows := syllable_rows(s.file.lyrics)
     if rows.is_empty()
         return 0.0
-    pad := theme.CARD_PADDING
+    pad := kit.CARD_PADDING
     inner := w - 2.0 * pad
     sub := "A rough count, to spot lines that run long or short."
-    hl := ui.line(theme.HEADLINE)
-    sub_h := para_h(ui, mut c, inner - 18.0, sub, theme.CALLOUT, 400, 0)
+    hl := ui.line(kit.HEADLINE)
+    sub_h := para_h(ui, mut c, inner - 18.0, sub, kit.CALLOUT, 400, 0)
     head := hl + 2.0 + sub_h
     rh := 17.0
     body := if s.polish.syllables_open then 6.0 + rows.len().to_float() * rh else 0.0
     h := pad + head + body + pad
-    wk.card(mut c, ui, wk.Rect(x: x, y: y, w: w, h: h), false)
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
     # DisclosureGroup's chevron: right when closed, down when open.
     cx := x + pad
     cy0 := y + pad + (hl - 10.0) / 2.0
@@ -753,7 +758,7 @@ fn draw_syllables(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float
         cy0 + 3.2,
     ] else [cx + 3.2, cy0 + 1.5, cx + 6.8, cy0 + 5.0, cx + 3.2, cy0 + 8.5]
     c.line(pts, p.secondary, 1.4)
-    ui.text(mut c, x + pad + 18.0, y + pad, "Syllables per line", theme.HEADLINE, p.text, 700)
+    ui.text(mut c, x + pad + 18.0, y + pad, "Syllables per line", kit.HEADLINE, p.text, 700)
     _ := para(
         mut c,
         ui,
@@ -761,7 +766,7 @@ fn draw_syllables(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float
         y + pad + hl + 2.0,
         inner - 18.0,
         sub,
-        theme.CALLOUT,
+        kit.CALLOUT,
         p.secondary,
         400,
         0,
@@ -771,7 +776,7 @@ fn draw_syllables(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float
         mut ry := y + pad + head + 6.0
         for i in 0..rows.len()
             r := rows[i]
-            bar := if sec := r.section then theme.section_color(p, sec) else theme.blend(
+            bar := if sec := r.section then theme.section_color(p, sec) else kit.blend(
                 p.secondary,
                 p.card,
                 0.3,
@@ -780,22 +785,22 @@ fn draw_syllables(mut c wk.Canvas, ui wk.Ui, s Screen, x float, y float, w float
             num := "{i + 1}"
             ui.text(
                 mut c,
-                x + pad + 9.0 + 24.0 - ui.text_w(mut c, num, theme.CAPTION2, 400),
+                x + pad + 9.0 + 24.0 - ui.text_w(mut c, num, kit.CAPTION2, 400),
                 ry + 2.0,
                 num,
-                theme.CAPTION2,
+                kit.CAPTION2,
                 p.tertiary,
                 400,
             )
             count := "{r.count}"
-            cw := ui.text_w(mut c, count, theme.CAPTION, 600)
-            ui.text(mut c, x + pad + inner - cw, ry + 1.0, count, theme.CAPTION, p.text, 600)
+            cw := ui.text_w(mut c, count, kit.CAPTION, 600)
+            ui.text(mut c, x + pad + inner - cw, ry + 1.0, count, kit.CAPTION, p.text, 600)
             ui.text(
                 mut c,
                 x + pad + 39.0,
                 ry + 1.0,
-                truncate(ui, mut c, r.text, inner - 39.0 - cw - 4.0, theme.CAPTION, 400),
-                theme.CAPTION,
+                truncate(ui, mut c, r.text, inner - 39.0 - cw - 4.0, kit.CAPTION, 400),
+                kit.CAPTION,
                 p.text,
                 400,
             )
@@ -808,22 +813,22 @@ fn note_word(s Screen, n Note) str?
     last_word(s.lyric_line(n.line) else "")
 
 ## One note card; returns its height.
-fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w float) float
+fn draw_note(mut c kit.Canvas, ui kit.Ui, s Screen, i int, x float, y float, w float) float
     p := ui.p
     n := s.polish.notes[i]
     inner := w - 20.0
     busy := s.polish.thinking != none
     line := s.lyric_line(n.line) else ""
     label := "L{n.line + 1}"
-    bw, bh := wk.badge_size(ui, mut c, label, "")
-    cl := ui.line(theme.CALLOUT)
-    tl := ui.line(theme.CAPTION)
-    quote := wrap(ui, mut c, "“{line}”", inner - bw - 6.0, theme.CALLOUT, 600).take(2)
-    msg := wrap(ui, mut c, n.message, inner, theme.CAPTION, 400)
+    bw, bh := panels.badge_size(ui, mut c, label, "")
+    cl := ui.line(kit.CALLOUT)
+    tl := ui.line(kit.CAPTION)
+    quote := wrap(ui, mut c, "“{line}”", inner - bw - 6.0, kit.CALLOUT, 600).take(2)
+    msg := wrap(ui, mut c, n.message, inner, kit.CAPTION, 400)
     fixes := s.polish.fixes.get(n.line)
     rhymes := s.polish.rhymes.get(n.line)
-    sb := wk.bezel_h(Small)
-    uw, _ := wk.button_size(ui, mut c, Small, "Use", wk.Look.Bordered)
+    sb := controls.bezel_h(Small)
+    uw, _ := controls.button_size(ui, mut c, Small, "Use", controls.Look.Bordered)
     # Measure first: the card is drawn behind its contents.
     mut h := 10.0
         + (quote.len().to_float() * cl).max(bh)
@@ -840,7 +845,7 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
                 mut c,
                 inner - uw - 8.0 - 40.0,
                 o.text,
-                theme.CALLOUT,
+                kit.CALLOUT,
                 400,
                 0,
             ).max(sb)
@@ -848,26 +853,26 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
     if r := rhymes
         h += 6.0 + rhymes_h(mut c, ui, r, inner)
     h += 10.0
-    wk.card(mut c, ui, wk.Rect(x: x, y: y, w: w, h: h), false)
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
     mut cy := y + 10.0
-    _ := wk.badge(mut c, ui, x + 10.0, cy, label, ui.accent)
+    _ := panels.badge(mut c, ui, x + 10.0, cy, label, ui.accent)
     for k in 0..quote.len()
         ui.text(
             mut c,
             x + 10.0 + bw + 6.0,
             cy + k.to_float() * cl,
             quote[k],
-            theme.CALLOUT,
+            kit.CALLOUT,
             p.text,
             600,
         )
     cy += (quote.len().to_float() * cl).max(bh) + 6.0
     for k in 0..msg.len()
-        ui.text(mut c, x + 10.0, cy + k.to_float() * tl, msg[k], theme.CAPTION, p.secondary, 400)
+        ui.text(mut c, x + 10.0, cy + k.to_float() * tl, msg[k], kit.CAPTION, p.secondary, 400)
     cy += msg.len().to_float() * tl + 6.0
     mut bx := x + 10.0
     fix := if n.kind == "rhyme" then "Suggest a rhyming line" else "Suggest a better fit"
-    bx += wk.button(
+    bx += controls.button(
         mut c,
         ui,
         Small,
@@ -875,11 +880,11 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
         bx,
         cy,
         fix,
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         enabled: not busy,
     ).w + 6.0
     if word := note_word(s, n)
-        bx += wk.button(
+        bx += controls.button(
             mut c,
             ui,
             Small,
@@ -887,17 +892,17 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
             bx,
             cy,
             "Rhymes for “{word}”",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             enabled: not busy,
         ).w + 6.0
     if s.polish.thinking == note_id(n)
-        _ := wk.spinner(mut c, ui, Small, bx, cy + (sb - 16.0) / 2.0, 0)
+        _ := controls.spinner(mut c, ui, Small, bx, cy + (sb - 16.0) / 2.0, 0)
         ui.text(
             mut c,
             bx + 20.0,
-            ui.text_top(cy, sb, theme.CAPTION2),
+            ui.text_top(cy, sb, kit.CAPTION2),
             "Thinking (about 25 s)…",
-            theme.CAPTION2,
+            kit.CAPTION2,
             p.secondary,
             400,
         )
@@ -909,7 +914,7 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
                 x + 10.0,
                 cy + 6.0,
                 "No ideas this time. Try again, or keep yours.",
-                theme.CAPTION,
+                kit.CAPTION,
                 p.secondary,
                 400,
             )
@@ -917,7 +922,7 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
         for k in 0..opts.len()
             o := opts[k]
             cy += 6.0
-            _ := wk.button(mut c, ui, Small, "use:{i}:{k}", x + 10.0, cy, "Use", wk.Look.Bordered)
+            _ := controls.button(mut c, ui, Small, "use:{i}:{k}", x + 10.0, cy, "Use", controls.Look.Bordered)
             th := para(
                 mut c,
                 ui,
@@ -925,7 +930,7 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
                 cy + (sb - cl) / 2.0,
                 inner - uw - 8.0 - 40.0,
                 o.text,
-                theme.CALLOUT,
+                kit.CALLOUT,
                 p.text,
                 400,
                 0,
@@ -933,17 +938,17 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
             syl := "{o.syllables} syl."
             ui.text(
                 mut c,
-                x + w - 10.0 - ui.text_w(mut c, syl, theme.CAPTION2, 400),
-                ui.text_top(cy, sb, theme.CAPTION2),
+                x + w - 10.0 - ui.text_w(mut c, syl, kit.CAPTION2, 400),
+                ui.text_top(cy, sb, kit.CAPTION2),
                 syl,
-                theme.CAPTION2,
+                kit.CAPTION2,
                 p.tertiary,
                 400,
             )
             cy += th.max(sb)
         cy += 6.0
-        _, kh := wk.button_size(ui, mut c, Small, "Keep mine", wk.Look.Link)
-        _ := wk.button(
+        _, kh := controls.button_size(ui, mut c, Small, "Keep mine", controls.Look.Link)
+        _ := controls.button(
             mut c,
             ui,
             Small,
@@ -951,37 +956,37 @@ fn draw_note(mut c wk.Canvas, ui wk.Ui, s Screen, i int, x float, y float, w flo
             x + 10.0,
             cy + (tl - kh) / 2.0,
             "Keep mine",
-            wk.Look.Link,
+            controls.Look.Link,
         )
         cy += tl
     if r := rhymes
         draw_rhymes(mut c, ui, r, x + 10.0, cy + 6.0, inner)
     h
 
-fn rhymes_h(mut c wk.Canvas, ui wk.Ui, r Rhymes, w float) float
+fn rhymes_h(mut c kit.Canvas, ui kit.Ui, r Rhymes, w float) float
     if r.in_song.is_empty() and r.ideas.is_empty()
-        return ui.line(theme.CAPTION)
+        return ui.line(kit.CAPTION)
     mut h := 0.0
     for words in [r.in_song, r.ideas]
         if not words.is_empty()
             if h > 0.0
                 h += 4.0
-            h += ui.line(theme.CAPTION2) + 3.0 + para_h(
+            h += ui.line(kit.CAPTION2) + 3.0 + para_h(
                 ui,
                 mut c,
                 w,
                 words.join(" · "),
-                theme.CALLOUT,
+                kit.CALLOUT,
                 400,
                 0,
             )
     h
 
 ## Rhymes: the song's own words first, then the AI's ideas (RhymeReplyView).
-fn draw_rhymes(mut c wk.Canvas, ui wk.Ui, r Rhymes, x float, y float, w float)
+fn draw_rhymes(mut c kit.Canvas, ui kit.Ui, r Rhymes, x float, y float, w float)
     p := ui.p
     if r.in_song.is_empty() and r.ideas.is_empty()
-        ui.text(mut c, x, y, "No rhymes found for “{r.word}”.", theme.CAPTION, p.secondary, 400)
+        ui.text(mut c, x, y, "No rhymes found for “{r.word}”.", kit.CAPTION, p.secondary, 400)
         return
     mut cy := y
     for pair in [("Already in your song", r.in_song), ("Ideas", r.ideas)]
@@ -989,6 +994,6 @@ fn draw_rhymes(mut c wk.Canvas, ui wk.Ui, r Rhymes, x float, y float, w float)
             continue
         if cy > y
             cy += 4.0
-        ui.text(mut c, x, cy, pair.0, theme.CAPTION2, p.secondary, 600)
-        cy += ui.line(theme.CAPTION2) + 3.0
-        cy += para(mut c, ui, x, cy, w, pair.1.join(" · "), theme.CALLOUT, p.text, 400, 0)
+        ui.text(mut c, x, cy, pair.0, kit.CAPTION2, p.secondary, 600)
+        cy += ui.line(kit.CAPTION2) + 3.0
+        cy += para(mut c, ui, x, cy, w, pair.1.join(" · "), kit.CALLOUT, p.text, 400, 0)

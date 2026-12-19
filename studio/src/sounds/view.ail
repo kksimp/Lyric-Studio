@@ -4,11 +4,13 @@
 # `addToTakeLayers`, `copyPlan`) at claude/project-thread-iqdd3z 8461078 (2026-12-19). The
 # settings are sounds.Editor; engine calls and playback go out as `Action`s (lane 12).
 use std.app
-use theme
 use layers
 use engine
 use forms
-use ui as wk
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
 
 PAD := 20.0
 LABEL_W := 82.0
@@ -58,13 +60,13 @@ pub struct View
     pub error str? = none
     pub job engine.Job? = none
     pub playing bool = false
-    pub kit wk.Ui
+    pub ui kit.Ui
     pub focus str = ""
     ## The tempo box while typed.
     pub bpm_text str = ""
     pub w float = 680.0
     pub h float = 640.0
-    cv wk.Canvas
+    cv kit.Canvas
     out List[Action] = []
 
 pub fn view_of(ed Editor, take str, out_folder str, style str, layer_mode bool, dark bool) View
@@ -75,8 +77,8 @@ pub fn view_of(ed Editor, take str, out_folder str, style str, layer_mode bool, 
         style: style,
         layer_mode: layer_mode,
         work: path.join(fs.temp_dir(), "LyricStudio-sound-{time.mono_ns()}"),
-        kit: wk.Ui.new(dark),
-        cv: wk.Canvas.new(),
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
     )
     v.bpm_text = bpm_text(ed.bpm)
     v.cv = v.render()
@@ -114,31 +116,31 @@ fn View.blocked(self) bool
 
 # ---- Drawing ---------------------------------------------------------------------
 
-pub fn View.render(mut self) wk.Canvas
-    mut c := wk.Canvas.new()
-    c.fill(0.0, 0.0, self.w, self.h, self.kit.p.window)
+pub fn View.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
     hgt := self.draw(mut c, PAD, PAD, self.w - 2.0 * PAD)
     self.h = hgt + 2.0 * PAD
-    c.ops[0] = app.Op.Fill(x: 0.0, y: 0.0, w: self.w, h: self.h, color: self.kit.p.window)
+    c.ops[0] = app.Op.Fill(x: 0.0, y: 0.0, w: self.w, h: self.h, color: self.ui.p.window)
     c
 
-fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     p := ui.p
     e := self.ed
-    rs := wk.ControlSize.Regular
+    rs := kit.ControlSize.Regular
     mut yy := y
     # title and the take's name
-    ui.text(mut c, x, yy, "Add a sound", theme.TITLE2, p.text, 600)
+    ui.text(mut c, x, yy, "Add a sound", kit.TITLE2, p.text, 600)
     name := path.stem(self.take)
-    nw := ui.text_w(mut c, name, theme.CALLOUT, 400).min(w - 200.0)
-    c.clip(x + w - nw, yy, nw, ui.line(theme.TITLE2))
-    ui.text(mut c, x + w - nw, yy + 4.0, name, theme.CALLOUT, p.secondary, 400)
+    nw := ui.text_w(mut c, name, kit.CALLOUT, 400).min(w - 200.0)
+    c.clip(x + w - nw, yy, nw, ui.line(kit.TITLE2))
+    ui.text(mut c, x + w - nw, yy + 4.0, name, kit.CALLOUT, p.secondary, 400)
     c.unclip()
-    yy += ui.line(theme.TITLE2) + 12.0
+    yy += ui.line(kit.TITLE2) + 12.0
     # sound and mode
     kinds := ALL_KINDS
-    kr := wk.popup(
+    kr := controls.popup(
         mut c,
         ui,
         rs,
@@ -150,7 +152,7 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
         label: "Sound",
         w: 200.0,
     )
-    _ := wk.segmented(
+    _ := controls.segmented(
         mut c,
         ui,
         rs,
@@ -165,15 +167,15 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
     yy += kr.h + 12.0
     yy += forms.caption(mut c, ui, x, yy, kind_help(e.kind), w) + 12.0
     # the group box
-    mut probe := wk.Canvas.new()
+    mut probe := kit.Canvas.new()
     probe.miss = c.miss
     gh := self.settings(mut probe, 0.0, 0.0, w - 24.0)
     c.miss = probe.miss
-    inner := wk.group_box(mut c, ui, wk.Rect(x: x, y: yy, w: w, h: gh + 24.0), "")
+    inner := panels.group_box(mut c, ui, kit.Rect(x: x, y: yy, w: w, h: gh + 24.0), "")
     _ := self.settings(mut c, inner.x + 4.0, inner.y + 4.0, inner.w - 8.0)
     yy += gh + 24.0 + 12.0
     # previews
-    pr := wk.button(
+    pr := controls.button(
         mut c,
         ui,
         rs,
@@ -181,11 +183,11 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
         x,
         yy,
         if e.mode == Pattern then "Pattern only" else "Sound only",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "speaker.wave.2",
         enabled: self.busy == none,
     )
-    sr := wk.button(
+    sr := controls.button(
         mut c,
         ui,
         rs,
@@ -193,38 +195,38 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
         pr.right() + 8.0,
         yy,
         "Preview in song",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "play.fill",
         enabled: self.busy == none,
     )
     if self.playing
-        _ := wk.button(mut c, ui, rs, "stop", sr.right() + 8.0, yy, "Stop", wk.Look.Bordered)
+        _ := controls.button(mut c, ui, rs, "stop", sr.right() + 8.0, yy, "Stop", controls.Look.Bordered)
     if b := self.busy
-        bw := ui.text_w(mut c, b, theme.CAPTION, 400)
-        sd := wk.spinner_d(wk.ControlSize.Small)
+        bw := ui.text_w(mut c, b, kit.CAPTION, 400)
+        sd := controls.spinner_d(kit.ControlSize.Small)
         ui.text(
             mut c,
             x + w - bw,
-            ui.text_top(yy, pr.h, theme.CAPTION),
+            ui.text_top(yy, pr.h, kit.CAPTION),
             b,
-            theme.CAPTION,
+            kit.CAPTION,
             p.secondary,
             400,
         )
-        _ := wk.spinner(
+        _ := controls.spinner(
             mut c,
             ui,
-            wk.ControlSize.Small,
+            kit.ControlSize.Small,
             x + w - bw - 6.0 - sd,
             yy + (pr.h - sd) / 2.0,
             0,
         )
     yy += pr.h + 12.0
-    wk.divider(mut c, ui, x, yy, w)
+    controls.divider(mut c, ui, x, yy, w)
     yy += 1.0 + 12.0
     # AI blend strength
-    ui.text(mut c, x, ui.text_top(yy, 22.0, theme.BODY), "AI blend", theme.BODY, p.text, 400)
-    gr := wk.segmented(
+    ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "AI blend", kit.BODY, p.text, 400)
+    gr := controls.segmented(
         mut c,
         ui,
         rs,
@@ -240,16 +242,16 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
         mut c,
         ui,
         hx,
-        ui.text_top(yy, gr.h, theme.CAPTION),
+        ui.text_top(yy, gr.h, kit.CAPTION),
         "How much the AI may reshape the music around it.",
-        theme.CAPTION,
+        kit.CAPTION,
         p.secondary,
         400,
         x + w - hx,
     )
     yy += gr.h + 12.0
     if j := self.job
-        _ := wk.progress_bar(mut c, ui, rs, x, yy, w, j.overall)
+        _ := controls.progress_bar(mut c, ui, rs, x, yy, w, j.overall)
         yy += 6.0 + 4.0
         msg := j.error_text else j.message
         ui.text(
@@ -257,29 +259,29 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
             x,
             yy,
             msg,
-            theme.CAPTION,
+            kit.CAPTION,
             if j.error_text == none then p.secondary else p.red,
             400,
         )
-        yy += ui.line(theme.CAPTION) + 12.0
+        yy += ui.line(kit.CAPTION) + 12.0
     if err := self.error
         yy += forms.status(mut c, ui, x, yy, err, true, w) + 12.0
     # the buttons at the bottom
-    cr := wk.button(mut c, ui, rs, "cancel", x, yy, "Cancel", wk.Look.Bordered)
-    filled := wk.Look.Filled(color: ui.accent)
+    cr := controls.button(mut c, ui, rs, "cancel", x, yy, "Cancel", controls.Look.Bordered)
+    filled := controls.Look.Filled(color: ui.accent)
     if self.layer_mode
         t := if e.layer == none then "Add as layer" else "Update layer"
-        bw, _ := wk.button_size(ui, mut c, rs, t, filled)
-        _ := wk.button(mut c, ui, rs, "layer", x + w - bw, yy, t, filled)
+        bw, _ := controls.button_size(ui, mut c, rs, t, filled)
+        _ := controls.button(mut c, ui, rs, "layer", x + w - bw, yy, t, filled)
     else
         ok := not self.blocked()
         bt := "Blend with AI (about {e.blend_estimate()})"
-        bw, _ := wk.button_size(ui, mut c, rs, bt, filled)
-        sw, _ := wk.button_size(ui, mut c, rs, "Save without AI", wk.Look.Bordered)
-        aw, _ := wk.button_size(ui, mut c, rs, "Add as layer", wk.Look.Bordered)
+        bw, _ := controls.button_size(ui, mut c, rs, bt, filled)
+        sw, _ := controls.button_size(ui, mut c, rs, "Save without AI", controls.Look.Bordered)
+        aw, _ := controls.button_size(ui, mut c, rs, "Add as layer", controls.Look.Bordered)
         bx := x + w - bw
-        _ := wk.button(mut c, ui, rs, "blend", bx, yy, bt, filled, enabled: ok)
-        _ := wk.button(
+        _ := controls.button(mut c, ui, rs, "blend", bx, yy, bt, filled, enabled: ok)
+        _ := controls.button(
             mut c,
             ui,
             rs,
@@ -287,10 +289,10 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
             bx - 8.0 - sw,
             yy,
             "Save without AI",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             enabled: ok,
         )
-        _ := wk.button(
+        _ := controls.button(
             mut c,
             ui,
             rs,
@@ -298,22 +300,22 @@ fn View.draw(self, mut c wk.Canvas, x float, y float, w float) float
             bx - 16.0 - sw - aw,
             yy,
             "Add as layer",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
             enabled: ok,
         )
     yy + cr.h - y
 
 ## Where it goes, the pattern, then the tone knobs (the GroupBox's contents).
-fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.settings(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     p := ui.p
     e := self.ed
-    sm := wk.ControlSize.Small
-    rs := wk.ControlSize.Regular
+    sm := kit.ControlSize.Small
+    rs := kit.ControlSize.Regular
     mut yy := y
     # where
-    ui.text(mut c, x, ui.text_top(yy, 20.0, theme.BODY), e.at_label(), theme.BODY, p.text, 400)
-    ar := wk.slider(
+    ui.text(mut c, x, ui.text_top(yy, 20.0, kit.BODY), e.at_label(), kit.BODY, p.text, 400)
+    ar := controls.slider(
         mut c,
         ui,
         rs,
@@ -334,12 +336,12 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
         nudges.extend([("beat-", "−1 beat"), ("beat+", "+1 beat")])
     nudges.extend([("tenth-", "−0.1s"), ("tenth+", "+0.1s")])
     for n in nudges
-        r := wk.button(mut c, ui, sm, n.0, bx, yy, n.1, wk.Look.Bordered)
+        r := controls.button(mut c, ui, sm, n.0, bx, yy, n.1, controls.Look.Bordered)
         bx = r.right() + 6.0
         bh = r.h
     snap := "Snap to the beat"
-    sw := ui.text_w(mut c, snap, wk.font_of(sm), 400) + 18.0
-    _ := wk.checkbox(
+    sw := ui.text_w(mut c, snap, controls.font_of(sm), 400) + 18.0
+    _ := controls.checkbox(
         mut c,
         ui,
         sm,
@@ -353,8 +355,8 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
     yy += bh + 9.0
     # pattern
     if e.is_pattern()
-        ui.text(mut c, x, ui.text_top(yy, 22.0, theme.BODY), "Rhythm", theme.BODY, p.text, 400)
-        rr := wk.popup(
+        ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "Rhythm", kit.BODY, p.text, 400)
+        rr := controls.popup(
             mut c,
             ui,
             rs,
@@ -365,7 +367,7 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
             RHYTHMS.index_of(e.rhythm) else 0,
             w: 150.0,
         )
-        st := wk.stepper(
+        st := controls.stepper(
             mut c,
             ui,
             rs,
@@ -380,21 +382,21 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
         ui.text(
             mut c,
             nx,
-            ui.text_top(yy, rr.h, theme.CAPTION),
+            ui.text_top(yy, rr.h, kit.CAPTION),
             e.pattern_note(),
-            theme.CAPTION,
+            kit.CAPTION,
             p.secondary,
             400,
         )
         yy += rr.h.max(st.h) + 9.0
-        ui.text(mut c, x, ui.text_top(yy, 20.0, theme.BODY), "Fade out", theme.BODY, p.text, 400)
-        fr := wk.slider(mut c, ui, rs, "fade", x + LABEL_W, yy, 220.0, e.fade_out, 0.0, 6.0)
+        ui.text(mut c, x, ui.text_top(yy, 20.0, kit.BODY), "Fade out", kit.BODY, p.text, 400)
+        fr := controls.slider(mut c, ui, rs, "fade", x + LABEL_W, yy, 220.0, e.fade_out, 0.0, 6.0)
         ui.text(
             mut c,
             fr.right() + 8.0,
-            ui.text_top(yy, fr.h, theme.BODY),
+            ui.text_top(yy, fr.h, kit.BODY),
             e.fade_label(),
-            theme.BODY,
+            kit.BODY,
             p.secondary,
             400,
         )
@@ -402,9 +404,9 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
         ui.text(
             mut c,
             x,
-            ui.text_top(yy, forms.FIELD_H, theme.BODY),
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
             "Tempo",
-            theme.BODY,
+            kit.BODY,
             p.text,
             400,
         )
@@ -423,34 +425,34 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
         ui.text(
             mut c,
             tx,
-            ui.text_top(yy, forms.FIELD_H, theme.BODY),
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
             "BPM",
-            theme.BODY,
+            kit.BODY,
             p.secondary,
             400,
         )
-        swx := tx + ui.text_w(mut c, "BPM", theme.BODY, 400) + 20.0
+        swx := tx + ui.text_w(mut c, "BPM", kit.BODY, 400) + 20.0
         ui.text(
             mut c,
             swx,
-            ui.text_top(yy, forms.FIELD_H, theme.BODY),
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
             "Swing",
-            theme.BODY,
+            kit.BODY,
             p.text,
             400,
         )
-        sr := wk.slider(mut c, ui, rs, "swing", swx + 50.0, yy + 1.0, 140.0, e.swing, 0.0, 0.5)
+        sr := controls.slider(mut c, ui, rs, "swing", swx + 50.0, yy + 1.0, 140.0, e.swing, 0.0, 0.5)
         ui.text(
             mut c,
             sr.right() + 8.0,
-            ui.text_top(yy, forms.FIELD_H, theme.BODY),
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
             e.swing_label(),
-            theme.BODY,
+            kit.BODY,
             p.secondary,
             400,
         )
         yy += forms.FIELD_H + 9.0
-    wk.divider(mut c, ui, x, yy, w)
+    controls.divider(mut c, ui, x, yy, w)
     yy += 1.0 + 9.0
     # tone
     plo, phi := pitch_range(e.kind)
@@ -490,7 +492,7 @@ fn View.settings(self, mut c wk.Canvas, x float, y float, w float) float
 
 fn View.knob(
     self,
-    mut c wk.Canvas,
+    mut c kit.Canvas,
     x float,
     y float,
     w float,
@@ -502,12 +504,12 @@ fn View.knob(
     unit str,
     digits int,
 ) float
-    ui := self.kit
-    ui.text(mut c, x, ui.text_top(y, 20.0, theme.BODY), title, theme.BODY, ui.p.text, 400)
-    r := wk.slider(
+    ui := self.ui
+    ui.text(mut c, x, ui.text_top(y, 20.0, kit.BODY), title, kit.BODY, ui.p.text, 400)
+    r := controls.slider(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         id,
         x + LABEL_W,
         y,
@@ -521,7 +523,7 @@ fn View.knob(
 
 fn View.right_text(
     self,
-    mut c wk.Canvas,
+    mut c kit.Canvas,
     right float,
     y float,
     h float,
@@ -529,9 +531,9 @@ fn View.right_text(
     color int,
     box float,
 )
-    ui := self.kit
-    tw := ui.text_w(mut c, t, theme.BODY, 400).min(box)
-    ui.text(mut c, right - tw, ui.text_top(y, h, theme.BODY), t, theme.BODY, color, 400)
+    ui := self.ui
+    tw := ui.text_w(mut c, t, kit.BODY, 400).min(box)
+    ui.text(mut c, right - tw, ui.text_top(y, h, kit.BODY), t, kit.BODY, color, 400)
 
 # ---- Acting -----------------------------------------------------------------------
 
@@ -687,7 +689,7 @@ pub fn View.key(mut self, k str, cmd bool)
     elif k == "escape"
         self.press("cancel")
 
-fn View.act(mut self, a wk.Act)
+fn View.act(mut self, a kit.Act)
     match a
         Press(id) => self.press(id)
         Toggle(id, on) =>
@@ -733,7 +735,7 @@ impl app.App for View
                     self.bpm_text = "{self.bpm_text}{ev.text.trim()}"
             Close => remove_work(self.work)
             Press | Edit | Submit | Toggle | Click | Down | Up | Move | Leave | KeyUp | Scroll | External | Popup | Appearance | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Compose | Other => self.focus = self.focus
-        for a in self.kit.handle(ev, self.cv.hits)
+        for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
         self.cv = self.render()
 
@@ -744,17 +746,17 @@ impl app.App for View
         "Add a sound"
 
     fn measures(self) List[app.Measure]
-        self.kit.measures(self.cv)
+        self.ui.measures(self.cv)
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
-        self.kit.measured(runs, widths)
+        self.ui.measured(runs, widths)
         self.cv = self.render()
 
     fn hover(self) bool
         true
 
     fn popup(self) app.Popup?
-        self.kit.popup
+        self.ui.popup
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: 680, h: self.h.to_int())

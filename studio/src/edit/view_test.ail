@@ -1,17 +1,18 @@
 # Tests for view.ail and app.ail: the Edit screen draws, and its hits and keys
 # reach the screen's actions.
 
-use ui as wk
+use std.kit
+use theme
 
-fn area() wk.Rect
-    wk.Rect(x: 0.0, y: 0.0, w: 1600.0, h: 860.0)
+fn area() kit.Rect
+    kit.Rect(x: 0.0, y: 0.0, w: 1600.0, h: 860.0)
 
-fn hit_of(c wk.Canvas, id str) wk.Hit?
+fn hit_of(c kit.Canvas, id str) kit.Hit?
     c.hits.find(|h| h.id == id)
 
 @test fn the_timeline_draws_every_part()
     sc := demo_screen("timeline")
-    c := paint(sc, new_view(), wk.Ui.new(true), area())
+    c := paint(sc, new_view(), theme.new_ui(true), area())
     assert(c.ops.len() > 300)
     for id in [
         "take",
@@ -32,14 +33,14 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 @test fn the_lines_page_leaves_room_for_the_line_editor()
     mut sc := demo_screen("timeline")
     sc.model.layout = Layout.Lines
-    c := paint(sc, new_view(), wk.Ui.new(false), area())
+    c := paint(sc, new_view(), theme.new_ui(false), area())
     assert(hit_of(c, "lines-page") != none)
     assert(hit_of(c, "word:0") == none)
 
 @test fn a_song_without_words_offers_to_find_them()
     mut sc := demo_screen("timeline")
     sc.model.word_timing = none
-    c := paint(sc, new_view(), wk.Ui.new(true), area())
+    c := paint(sc, new_view(), theme.new_ui(true), area())
     assert(hit_of(c, "find-words") != none)
 
 @test fn clicking_a_word_or_a_line_selects_it()
@@ -55,7 +56,7 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 @test fn dragging_a_word_edge_stretches_it_and_undo_puts_it_back()
     mut sc := demo_screen("select")
     mut v := new_view()
-    c := paint(sc, v, wk.Ui.new(true), area())
+    c := paint(sc, v, theme.new_ui(true), area())
     edges := c.hits.filter(|h| h.id == "edge:1")
     assert_eq(edges.len(), 2)
     e := sc.model.edits?
@@ -87,7 +88,7 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
     key(mut sc, mut v, " ", false, false, [], [])
     assert_eq(kinds(sc.take_effects()), ["resume"])
     v.chat.set_text("add reverb on the hook")
-    c := paint(sc, v, wk.Ui.new(true), area())
+    c := paint(sc, v, theme.new_ui(true), area())
     assert(c.hits.any(|h| h.id == "chat-send"))
     assert(c.hits.any(|h| h.id == "chat"))
     press(mut sc, mut v, "chat-send", [], [])

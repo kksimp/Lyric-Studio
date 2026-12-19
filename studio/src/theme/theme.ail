@@ -1,103 +1,25 @@
-# Lyric Studio's look, ported from the Swift app's Theme.swift
+# Lyric Studio's own look on top of std.kit (its palette, fonts and sizes
+# are std.kit's): the accent, section colors and cover gradients. Ported from the Swift app's Theme.swift
 # (claude/project-thread-iqdd3z, 2026-12-19). Colors are 0xRRGGBB for
 # std.app's canvas ops, sizes in points. The system colors are macOS's own, in
 # light and dark, so screens match the SwiftUI app; the widget lanes refine
 # them against the Swift app's screenshots.
+use std.kit
+use std.kit.panels
+
 
 ## Lyric Studio's accent: a warm amber that reads well on light and dark
 ## (SwiftUI Color(red: 0.98, green: 0.62, blue: 0.22)).
 pub ACCENT := 0xfa9e38
-pub CARD_RADIUS := 12.0
-pub CARD_PADDING := 14.0
 
-## Fonts, as CSS family lists (std.app.28): SF Pro on the Mac, like SwiftUI.
-pub SANS := "\"SF Pro Text\", system-ui, Inter, \"Segoe UI\", sans-serif"
-pub ROUNDED := "\"SF Pro Rounded\", \"SF Pro Text\", system-ui, sans-serif"
-pub MONO := "\"SF Mono\", Menlo, \"JetBrains Mono\", Consolas, monospace"
-
-## SwiftUI text styles on macOS, in points.
-pub BODY := 13.0
-pub HEADLINE := 13.0
-pub CALLOUT := 12.0
-pub CAPTION := 10.0
-pub CAPTION2 := 10.0
-pub TITLE := 22.0
-pub TITLE2 := 17.0
-pub TITLE3 := 15.0
-
-## The colors of one appearance.
-pub struct Palette
-    pub dark bool
-    pub window int
-    pub sidebar int
-    pub text int
-    pub secondary int
-    pub tertiary int
-    pub separator int
-    ## The card fill: `.quaternary` at 35% over the window.
-    pub card int
-    ## The card border: primary at 6%.
-    pub card_line int
-    pub blue int
-    pub orange int
-    pub purple int
-    pub teal int
-    pub gray int
-    pub pink int
-    pub mint int
-    pub red int
-    pub green int
-
-pub fn light() Palette
-    Palette(
-        dark: false,
-        window: 0xececec,
-        sidebar: 0xe3e3e3,
-        text: 0x1d1d1f,
-        secondary: 0x737373,
-        tertiary: 0xa6a6a6,
-        separator: 0xd4d4d4,
-        card: 0xe3e3e3,
-        card_line: 0xdedede,
-        blue: 0x007aff,
-        orange: 0xff9500,
-        purple: 0xaf52de,
-        teal: 0x30b0c7,
-        gray: 0x8e8e93,
-        pink: 0xff2d55,
-        mint: 0x00c7be,
-        red: 0xff3b30,
-        green: 0x28cd41,
-    )
-
-pub fn dark() Palette
-    Palette(
-        dark: true,
-        window: 0x1e1e1e,
-        sidebar: 0x262626,
-        text: 0xf5f5f7,
-        secondary: 0x9a9a9a,
-        tertiary: 0x6b6b6b,
-        separator: 0x3a3a3a,
-        card: 0x2a2a2a,
-        card_line: 0x2e2e2e,
-        blue: 0x0a84ff,
-        orange: 0xff9f0a,
-        purple: 0xbf5af2,
-        teal: 0x40c8e0,
-        gray: 0x98989d,
-        pink: 0xff375f,
-        mint: 0x63e6e2,
-        red: 0xff453a,
-        green: 0x32d74b,
-    )
-
-## The palette for std.app's `appearance` event text ("dark" or "light").
-pub fn for_appearance(name str) Palette
-    if name == "dark" then dark() else light()
+## A kit `Ui` in the app's tint (`.tint(Theme.accent)` on every window).
+pub fn new_ui(dark bool) kit.Ui
+    mut ui := kit.Ui.new(dark)
+    ui.accent = ACCENT
+    ui
 
 ## Section colors for [Verse], [Chorus] and friends, stable per section name.
-pub fn section_color(p Palette, name str) int
+pub fn section_color(p kit.Palette, name str) int
     n := name.to_lower()
     if n.contains("chorus") or n.contains("hook")
         return p.orange
@@ -112,16 +34,6 @@ pub fn section_color(p Palette, name str) int
     if n.contains("pre")
         return p.pink
     p.mint
-
-## `c` over `bg` at `alpha` (0..1): SwiftUI's `.opacity` on a solid background.
-pub fn blend(c int, bg int, alpha float) int
-    mut out := 0
-    for shift in [16, 8, 0]
-        a := ((c >> shift) & 0xff).to_float()
-        b := ((bg >> shift) & 0xff).to_float()
-        v := (b + (a - b) * alpha).round().to_int()
-        out = out | (v << shift)
-    out
 
 ## HSB (each 0..1) to 0xRRGGBB, as SwiftUI's Color(hue:saturation:brightness:).
 pub fn hsb(h float, s float, v float) int
@@ -152,8 +64,14 @@ pub fn placeholder_gradient(title str) (int, int)
     b := hsb(hue2 - hue2.floor(), 0.65, 0.55)
     (a, b)
 
+## A song's cover thumbnail with no artwork: the gradient its title seeds
+## and a music note (CoverThumb).
+pub fn cover(mut c kit.Canvas, x float, y float, size float, title str)
+    a, b := placeholder_gradient(title)
+    panels.cover_thumb(mut c, x, y, size, a, b)
+
 @test fn sections_get_their_colors()
-    p := dark()
+    p := kit.Palette.dark()
     assert_eq(section_color(p, "Chorus 2"), p.orange)
     assert_eq(section_color(p, "Pre-Chorus"), p.orange)
     assert_eq(section_color(p, "Verse 1"), p.blue)
@@ -161,7 +79,7 @@ pub fn placeholder_gradient(title str) (int, int)
     assert_eq(section_color(p, "Tag"), p.mint)
 
 @test fn blend_and_hsb()
-    assert_eq(blend(0xffffff, 0x000000, 0.5), 0x808080)
+    assert_eq(kit.blend(0xffffff, 0x000000, 0.5), 0x808080)
     assert_eq(hsb(0.0, 1.0, 1.0), 0xff0000)
     assert_eq(hsb(1.0 / 3.0, 1.0, 1.0), 0x00ff00)
 

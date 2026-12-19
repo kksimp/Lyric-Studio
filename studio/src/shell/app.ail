@@ -12,19 +12,19 @@ use std.fs
 use std.path
 use std.proc
 use std.time
-use theme
 use song
 use library
 use disk
-use ui as wk
+use std.kit
+use theme
 
 ## How long typing must pause before the song is saved (the Swift app's 800 ms).
 pub SAVE_DELAY_MS := 800
 
 pub struct Shell
     pub lib library.Library
-    ## The widget kit: palette, measured text widths, hover and press.
-    pub ui wk.Ui
+    ## The widget ui: palette, measured text widths, hover and press.
+    pub ui kit.Ui
     pub w float = 1280.0
     pub h float = 820.0
     pub sidebar_w float = 260.0
@@ -69,11 +69,11 @@ pub struct Shell
     sent Set[str] = Set[str]()
     live bool = false
     out List[str] = []
-    pub cv wk.Canvas
+    pub cv kit.Canvas
     pub now_ms int = 0
 
 pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
-    mut s := Shell(lib: lib, ui: wk.Ui.new(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: wk.Canvas.new())
+    mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: kit.Canvas.new())
     s.render()
     s
 
@@ -175,7 +175,7 @@ pub fn Shell.context(mut self, x float, y float)
     p := id.slice(5, id.len())
     e := self.lib.song_at(p) else return
     self.menu_song = p
-    self.menu = wk.popup_of("song", x, y, [m.1 for m in context_menu(self.lib, e)])
+    self.menu = kit.popup_of("song", x, y, [m.1 for m in context_menu(self.lib, e)])
 
 ## A press on a widget or region, by its hit id, at (x, y).
 pub fn Shell.press(mut self, id str, x float, y float)
@@ -309,7 +309,7 @@ fn Shell.on_external(mut self, source str, text str)
 ## Draws the frame into `cv`.
 pub fn Shell.render(mut self)
     self.now_ms = time.now_ms()
-    mut c := wk.Canvas.new()
+    mut c := kit.Canvas.new()
     c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
     # covers: looked at again only when the library's file facts change, decoded
     # once per file change, kept small

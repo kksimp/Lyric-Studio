@@ -4,7 +4,7 @@
 #
 # Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "confirm",
 # "shift:-1" / "shift:1" (10 ms earlier or later), "sing_word", "word_effect", "pick:TAKE ID".
-use ui as wk
+use std.kit
 use theme
 use tracks
 
@@ -72,8 +72,8 @@ pub fn Draw.inspector(
     scroll float,
 ) float
     p := self.p
-    self.round(x, y, w, h, theme.CARD_RADIUS, p.text, 0.035)
-    self.border(x, y, w, h, theme.CARD_RADIUS, p.text, 0.06, 1.0)
+    self.round(x, y, w, h, kit.CARD_RADIUS, p.text, 0.035)
+    self.border(x, y, w, h, kit.CARD_RADIUS, p.text, 0.06, 1.0)
     self.clip(x, y, w, h)
     inner := w - 2.0 * PAD
     mut cy := y + PAD - scroll
@@ -104,9 +104,9 @@ fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y floa
     mut cy := y
     self.text(x, cy, "SELECTED WORD · L{word.line + 1}", CAPTION_SIZE, p.secondary, 600)
     cy += lh(ui, CAPTION_SIZE) + 10.0
-    for l in wrap(ui, word.text, theme.TITLE, 700, w, 2)
-        self.text(x, cy, l, theme.TITLE, p.text, 700)
-        cy += lh(ui, theme.TITLE)
+    for l in wrap(ui, word.text, kit.TITLE, 700, w, 2)
+        self.text(x, cy, l, kit.TITLE, p.text, 700)
+        cy += lh(ui, kit.TITLE)
     cy += 10.0
     self.step_row("nudge_start", "Starts", bar_beat_label(word.start, st.grid), x, cy, w)
     cy += small_h() + 10.0
@@ -258,7 +258,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
     )
     entry := tracks.Entry(active: "t1", takes: [tracks.Take(id: "t1", score: 0.9)])
     st := InspectorState(word: word, line: 1, entry: entry, grid: none)
-    mut d := new_draw(wk.Ui.new(false))
+    mut d := new_draw(theme.new_ui(false))
     total := d.inspector(st, 0.0, 0.0, 280.0, 900.0, 0.0)
     assert(total > 300.0)
     ids := [hh.id for hh in d.c.hits]
@@ -289,7 +289,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         locked: true,
         changed: false,
     )
-    mut d := new_draw(wk.Ui.new(true))
+    mut d := new_draw(theme.new_ui(true))
     _ := d.inspector(
         InspectorState(word: word, line: 0, entry: none, grid: none, busy: true),
         0.0,

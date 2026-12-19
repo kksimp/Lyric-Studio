@@ -2,7 +2,8 @@
 # with the host's AIL_APP_SHOT) to compare side by side with the Swift app's
 # screen in the same state, and for the view tests.
 
-use ui as wk
+use std.kit
+use theme
 
 pub DEMOS := ["setup", "bluetooth", "record", "recording", "voice", "song"]
 
@@ -87,12 +88,12 @@ pub fn demo(name str) Screen
 @test fn every_demo_draws()
     for n in DEMOS
         for dark in [false, true]
-            c := draw(demo(n), wk.Ui.new(dark))
+            c := draw(demo(n), theme.new_ui(dark))
             assert(c.height > 400.0)
             assert(c.c.ops.len() > 20)
 
 @test fn the_record_demo_offers_cant_do()
-    c := draw(demo("record"), wk.Ui.new(false))
+    c := draw(demo("record"), theme.new_ui(false))
     ids := c.ids()
     assert(ids.contains("cant_do"))
     assert(ids.contains("redo"))
@@ -100,7 +101,7 @@ pub fn demo(name str) Screen
     assert(not ids.contains("done"))
 
 @test fn recording_locks_the_steps_and_next()
-    c := draw(demo("recording"), wk.Ui.new(false))
+    c := draw(demo("recording"), theme.new_ui(false))
     ids := c.ids()
     assert(ids.contains("record"))
     assert(not ids.contains("step:0"))
@@ -108,14 +109,14 @@ pub fn demo(name str) Screen
     assert(not ids.contains("back"))
 
 @test fn the_song_demo_shows_the_job_and_cancel()
-    c := draw(demo("song"), wk.Ui.new(true))
+    c := draw(demo("song"), theme.new_ui(true))
     ids := c.ids()
     assert(ids.contains("cancel"))
     assert(ids.contains("play_preview"))
     assert(not ids.contains("quick_test"))
 
 @test fn buttons_stay_inside_once_measured()
-    mut ui := wk.Ui.new(false)
+    mut ui := theme.new_ui(false)
     first := draw(demo("record"), ui)
     for k in first.c.miss
         parts := k.split("|", 3)

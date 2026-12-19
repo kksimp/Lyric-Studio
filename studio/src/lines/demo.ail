@@ -1,9 +1,9 @@
 # Demo states of the line page, for tests, screenshots (AIL_APP_SHOT) and the side-by-side
 # look check against the Swift app. A made-up take: 92 BPM, two sections, unsure words, an
 # ad-lib, an added word, a left-out word, a locked word, drums, bass, melody and music.
-use ui as wk
-use song
+use std.kit
 use theme
+use song
 use timing
 use tracks
 
@@ -173,7 +173,7 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     f := demo_frame(page, inp, none, none, false)
     assert_eq(f.sections.len(), 2)
     assert_eq([s.label for s in f.sections], ["Verse 1", "Chorus"])
-    ui := wk.Ui.new(true)
+    ui := theme.new_ui(true)
     placed, content := page.layout(ui, f)
     assert_eq(placed.len(), 6)
     assert(content > 300.0)
@@ -187,9 +187,9 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_w = 1100.0
     page.view_h = 700.0
     f := demo_frame(page, inp, none, none, false)
-    d := page.draw(f, wk.Ui.new(false))
+    d := page.draw(f, theme.new_ui(false))
     h := d.c.hits.find(|x| x.id.starts_with("word:")) else unreachable("no word")
-    reqs := page.act(f, wk.Act.Press(h.id))
+    reqs := page.act(f, kit.Act.Press(h.id))
     assert_eq(reqs, [Request.Select(word: id_num(h.id, "word:") else -1)])
     assert_eq(page.open_line, 0)
     assert_eq(page.inspected_line, 0)
@@ -204,7 +204,7 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     mut page := new_page("")
     page.view_w = 1100.0
     page.view_h = 700.0
-    p := wk.Ui.new(false)
+    p := theme.new_ui(false)
     f := demo_frame(page, inp, none, none, false)
     d := page.draw(f, p)
     h := d.c.hits.find(|x| x.id == "word:4") else unreachable("no word 4")
@@ -216,7 +216,7 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     assert_eq(word, 4)
     assert(near(snap(t, demo_grid(), 4), t))
     page.up()
-    assert_eq(page.act(f, wk.Act.Press("word:4")), []) # a drag is not a click
+    assert_eq(page.act(f, kit.Act.Press("word:4")), []) # a drag is not a click
 
 @test fn following_the_playhead_scrolls_unless_you_just_scrolled()
     inp := demo_input()
@@ -225,7 +225,7 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_h = 300.0
     late := inp.timing.words[inp.timing.words.len() - 2].start
     f := demo_frame(page, inp, none, late, true)
-    ui := wk.Ui.new(true)
+    ui := theme.new_ui(true)
     page.follow(ui, f, 10000)
     assert(page.tick(10100))
     assert(not page.tick(10400))
@@ -242,14 +242,14 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_w = 1100.0
     page.view_h = 700.0
     f := demo_frame(page, demo_input(), none, none, false)
-    d := page.draw(f, wk.Ui.new(true))
+    d := page.draw(f, theme.new_ui(true))
     h := d.c.hits.find(|x| x.id == "tracks_menu") else unreachable("no Tracks menu")
     assert_eq(h.part, "popup")
     assert_eq(h.items[0], "✓ Words")
     assert_eq(h.items[3], "    Bass")
-    assert_eq(page.act(f, wk.Act.Pick(id: "tracks_menu", index: 0)), [])
+    assert_eq(page.act(f, kit.Act.Pick(id: "tracks_menu", index: 0)), [])
     assert_eq(
-        page.act(f, wk.Act.Pick(id: "tracks_menu", index: 3)),
+        page.act(f, kit.Act.Pick(id: "tracks_menu", index: 3)),
         [Request.SetRows(rows: parse_rows("words,melody,drums,bass"))],
     )
     assert_eq(tracks_items(page.rows)[3], "✓ Bass")
@@ -260,8 +260,8 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_w = 1100.0
     page.view_h = 900.0
     f := demo_frame(page, inp, 4, none, false)
-    d := page.draw(f, wk.Ui.new(false))
+    d := page.draw(f, theme.new_ui(false))
     h := d.c.hits.find(|x| x.id == "nudge_start:1") else unreachable("no nudge")
-    reqs := page.act(f, wk.Act.Press(h.id))
+    reqs := page.act(f, kit.Act.Press(h.id))
     assert_eq(reqs.len(), 1)
     assert_eq(reqs[0], Request.NudgeStart(d: nudge_step(demo_grid())))
