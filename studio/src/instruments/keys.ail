@@ -36,7 +36,12 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         # width: pull both sides toward their middle
         if width < 1.0
             mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
-            bus.add2(at, [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()], [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()], 1.0)
+            bus.add2(
+                at,
+                [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()],
+                [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()],
+                1.0,
+            )
         else
             bus.add2(at, l, r, 1.0)
 
@@ -47,7 +52,7 @@ fn frames_for(seconds float, rate int) int
 fn vel(v float) float
     clampf(v, 0.0, 1.0).pow(1.3)
 
-fn pluck(n Note, idx int, rate int, tone float, release float) (List[float], List[float])
+fn pluck(n Note, idx int, rate int, tone float, release float)(List[float], List[float])
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
@@ -82,7 +87,7 @@ fn pluck(n Note, idx int, rate int, tone float, release float) (List[float], Lis
         r.push(e * fr.low(0.3 * s1 + 0.7 * s2 + body))
     (l, r)
 
-fn bell(n Note, rate int, tone float, release float) (List[float], List[float])
+fn bell(n Note, rate int, tone float, release float)(List[float], List[float])
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
@@ -120,7 +125,7 @@ fn bell(n Note, rate int, tone float, release float) (List[float], List[float])
         r.push(e * fr.low(c2 + oct))
     (l, r)
 
-fn pad(n Note, idx int, rate int, tone float, release float) (List[float], List[float])
+fn pad(n Note, idx int, rate int, tone float, release float)(List[float], List[float])
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.1)
@@ -155,7 +160,8 @@ fn pad(n Note, idx int, rate int, tone float, release float) (List[float], List[
             pl[j] = wrap(pl[j] + dl[j])
             pr[j] = wrap(pr[j] + dr[j])
         a := rise((tau / attack.max(1e-3)).min(1.0))
-        e := g * (if tau < hold then a * (0.85 + 0.15 * (-tau / 3.0).exp()) else adsr_release(hold, attack) * fall((tau - hold) / release))
+        e := g
+            * (if tau < hold then a * (0.85 + 0.15 * (-tau / 3.0).exp()) else adsr_release(hold, attack) * fall((tau - hold) / release))
         l.push(e * fl.low(sl / 3.0))
         r.push(e * fr.low(sr2 / 3.0))
     (l, r)

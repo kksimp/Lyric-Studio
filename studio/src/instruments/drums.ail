@@ -33,7 +33,15 @@ fn synth_kit(rate int) Kit ! Fail
 
 # Levels after each sound is scaled to a peak of 1 (the kick carries the hit,
 # hats sit back), and where each sits left to right.
-DRUM_LEVEL := {"kick": 0.72, "snare": 0.62, "clap": 0.55, "hat": 0.22, "openhat": 0.2, "crash": 0.28}
+DRUM_LEVEL := {
+    "kick": 0.72,
+    "snare": 0.62,
+    "clap": 0.55,
+    "hat": 0.22,
+    "openhat": 0.2,
+    "crash": 0.28,
+}
+
 DRUM_PAN := {"hat": 0.18, "openhat": 0.24, "crash": -0.12}
 
 fn synth_drum(name str, rate int) List[float] ! Fail
@@ -44,18 +52,42 @@ fn synth_drum(name str, rate int) List[float] ! Fail
 
 fn make_drum(name str, rate int) List[float] ! str
     match name
-        "kick" => synth.one("kick", synth.Knobs(pitch: 52.0, length: 0.38, punch: 0.85, drive: 0.45), sr: rate)?
+        "kick" => synth.one(
+            "kick",
+            synth.Knobs(pitch: 52.0, length: 0.38, punch: 0.85, drive: 0.45),
+            sr: rate,
+        )?
         # a hard trap snare: the snare's body with a clap's hands on top
         "snare" => trap_snare(rate)?
-        "clap" => synth.one("clap", synth.Knobs(pitch: 1250.0, length: 0.3, punch: 0.7, drive: 0.2), sr: rate)?
-        "hat" => synth.one("hihat", synth.Knobs(pitch: 9500.0, length: 0.045, punch: 0.5, drive: 0.0), sr: rate)?
-        "openhat" => synth.one("openhat", synth.Knobs(pitch: 8200.0, length: 0.32, punch: 0.4, drive: 0.0), sr: rate)?
+        "clap" => synth.one(
+            "clap",
+            synth.Knobs(pitch: 1250.0, length: 0.3, punch: 0.7, drive: 0.2),
+            sr: rate,
+        )?
+        "hat" => synth.one(
+            "hihat",
+            synth.Knobs(pitch: 9500.0, length: 0.045, punch: 0.5, drive: 0.0),
+            sr: rate,
+        )?
+        "openhat" => synth.one(
+            "openhat",
+            synth.Knobs(pitch: 8200.0, length: 0.32, punch: 0.4, drive: 0.0),
+            sr: rate,
+        )?
         "crash" => synth.one("crash", synth.Knobs(length: 2.0), sr: rate)?
         _ => return "no drum {name}"
 
 fn trap_snare(rate int) List[float] ! str
-    a := synth.one("snare", synth.Knobs(pitch: 205.0, length: 0.24, punch: 0.8, drive: 0.35), sr: rate)?
-    b := synth.one("clap", synth.Knobs(pitch: 1350.0, length: 0.22, punch: 0.7, drive: 0.15), sr: rate)?
+    a := synth.one(
+        "snare",
+        synth.Knobs(pitch: 205.0, length: 0.24, punch: 0.8, drive: 0.35),
+        sr: rate,
+    )?
+    b := synth.one(
+        "clap",
+        synth.Knobs(pitch: 1350.0, length: 0.22, punch: 0.7, drive: 0.15),
+        sr: rate,
+    )?
     layer(a, b, 0.5)
 
 ## `a` plus `b` times `k`, scaled back to a peak of 1.
