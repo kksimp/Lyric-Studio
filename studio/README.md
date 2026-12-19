@@ -37,6 +37,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/sounds/` | the Add-a-sound editor: kinds, patterns, knob defaults, snapping, layer and engine arguments | `SoundEditorView.swift` (logic) |
 | `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets | `VocalFXEditorView.swift` (logic) |
 | `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json` | `ExportView.swift` (logic) |
+| `src/beat/` | the Beat step: style chips, song settings, tempo control and the Double time switch, Draft and Final cards, takes, now-playing bar, the render queue (Queue.json in the Swift app's format) and its sheet; `studio --beat-demo empty\|takes\|job\|queue` opens a demo state. Drawn on stub widgets (`widgets.ail`) until lanes 2 to 4 land | `BeatView.swift`, `BeatPieces.swift`, `TempoControl.swift`, `RenderQueue.swift` |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.

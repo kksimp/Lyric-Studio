@@ -1,4 +1,6 @@
-## Lyric Studio, written in AIL. For now: prints a .lyric file's summary.
+use std.ui
+## Lyric Studio, written in AIL. For now: prints a .lyric file's summary, or
+## opens one screen on a demo state.
 ##   studio FILE.lyric
 ##   studio --gallery [--light]   the widget kit, for comparing with the Swift app
 use song
@@ -6,6 +8,8 @@ use gallery
 ##   studio --demo editor [dark]    a window with one lane's widgets
 use textedit
 use std.app
+##   studio --beat-demo [empty|takes|job|queue]
+use beat
 
 fn main() !
     args := env.args()
@@ -22,6 +26,11 @@ fn main() !
                 mut d := textedit.demo(args.len() > 2 and args[2] == "dark")
                 app.run(mut d)?
             _ => print("demos: editor")
+        print("usage: studio FILE.lyric | --beat-demo [empty|takes|job|queue]")
+        return
+    if args[0] == "--beat-demo"
+        mut b := beat.demo_state(if args.len() > 1 then args[1] else "takes", time.now_ms())
+        app.run(mut b)?
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
