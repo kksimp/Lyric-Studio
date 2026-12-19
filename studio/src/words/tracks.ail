@@ -1,0 +1,421 @@
+# A finished take as four tracks (vocals, drums, bass, music) and the
+# ready-to-draw rows for the editor. Ported from engine/tracks.py
+# (claude/project-thread-iqdd3z at 8461078, 2026-12-19): the waveform
+# envelope, drum hit picking and classing, notes from a pitch track, the
+# bass pitch tracker, the leftover fold and the residual check.
+#
+# The band-pass filters that feed drum_hits and bass_f0 are FFT filters
+# (tracks._bands); they come with std.audio.fft (lane 13). Until then
+# `studio words tracks` hands those two steps to the Python engine.
+
+## rows.json time step for the waveforms.
+pub HOP := 0.02
+## A track whose loud parts stay under -60 dBFS is drawn flat.
+pub ENV_SILENT_DB := -60.0
+
+fn db(x float) float
+    20.0 * x.max(1e-12).log10()
+
+## Peak of |a| over consecutive blocks of n samples (the last block short).
+pub fn block_peak(a List[float], n int) List[float]
+    k := (a.len() + n - 1) / n
+    mut out := List[float]()
+    out.reserve(k)
+    for b in 0..k
+        mut p := 0.0
+        for i in b * n..((b + 1) * n).min(a.len())
+            p = p.max(a[i].abs())
+        out.push(p)
+    out
+
+## Mean square over consecutive blocks of n samples (the last padded with zeros).
+pub fn block_power(a List[float], n int) List[float]
+    k := (a.len() + n - 1) / n
+    mut out := List[float]()
+    out.reserve(k)
+    for b in 0..k
+        mut s := 0.0
+        for i in b * n..((b + 1) * n).min(a.len())
+            s += a[i] * a[i]
+        out.push(s / n.to_float())
+    out
+
+## Centred running maximum over w frames (the window is a[i - w/2 .. i - w/2 + w], edges repeated).
+pub fn slide_max(a List[float], w int) List[float]
+    if w <= 1
+        return a
+    n := a.len()
+    left := w / 2
+    [window_max(a, i - left, i - left + w) for i in 0..n]
+
+## Running maximum over the last w frames (never looks ahead).
+pub fn trail_max(a List[float], w int) List[float]
+    if w <= 1
+        return a
+    [window_max(a, i - w + 1, i + 1) for i in 0..a.len()]
+
+# max of a[lo..hi] with indexes outside clamped to the edges (np.pad mode="edge").
+fn window_max(a List[float], lo int, hi int) float
+    n := a.len()
+    mut m := a[lo.max(0).min(n - 1)]
+    for i in lo..hi
+        m = m.max(a[i.max(0).min(n - 1)])
+    m
+
+## Peak level per hop, 0..1, scaled to the track's own loud level (99.5th
+## percentile of the hop peaks = 1.0). `x` is the track's samples with every
+## channel's |sample| maxed into one. tracks.envelope.
+pub fn envelope(x List[float], sr int, hop float = 0.02) List[float]
+    pk := block_peak(x, 1.max((hop * sr.to_float()).round().to_int()))
+    r := if pk.is_empty() then 0.0 else percentile(pk, 99.5)
+    if r <= (10.0).pow(ENV_SILENT_DB / 20.0)
+        return [0.0 for _ in pk]
+    [(v / r).min(1.0).max(0.0) for v in pk]
+
+## A note: steady pitch from start to end, as a MIDI number.
+pub struct Note
+    pub start float
+    pub end float
+    pub midi float
+
+## Groups a pitch track (Hz per frame, 0 = none) into notes of steady pitch. A
+## note ends when the pitch leaves the note's average by more than `tol`
+## semitones or stops; notes under min_len are dropped. digits < 0 rounds midi
+## to a whole number, else to that many decimals. Frame k is at t0 + k * hop.
+## `voiced` (may be empty) gates frames. tracks.notes_from_f0.
+pub fn notes_from_f0(f0 List[float], hop float, t0 float, tol float, min_len float, digits int, voiced List[bool]) List[Note]
+    n := f0.len()
+    mut midi := List[float?]()
+    for i in 0..n
+        ok := f0[i] > 0.0 and (voiced.is_empty() or (i < voiced.len() and voiced[i]))
+        midi.push(if ok then 69.0 + 12.0 * (f0[i] / 440.0).log2() else none)
+    if n >= 3
+        # a 3-frame median drops one-frame glitches (nanmedian; ends see two frames)
+        mut med := List[float?]()
+        for i in 0..n
+            m := midi[i] else
+                med.push(none)
+                continue
+            mut vals := [m]
+            if i > 0
+                if p := midi[i - 1]
+                    vals.push(p)
+            if i + 1 < n
+                if q := midi[i + 1]
+                    vals.push(q)
+            med.push(median(vals))
+        midi = med
+    mut notes := List[Note]()
+    mut cur := List[(int, float)]()
+    mut total := 0.0
+    for i in 0..n + 1
+        m := if i < n then midi[i] else none
+        mut close := m == none
+        if v := m
+            if cur.len() > 0 and (v - total / cur.len().to_float()).abs() > tol
+                close = true
+        if close
+            if cur.len() > 0 and cur.len().to_float() * hop >= min_len - 1e-9
+                md := median([c.1 for c in cur])
+                value := if digits < 0 then md.round() else round_to(md, digits)
+                notes.push(Note(start: r3(t0 + cur[0].0.to_float() * hop), end: r3(t0 + (cur[cur.len() - 1].0 + 1).to_float() * hop),
+                    midi: value))
+            cur.clear()
+            total = 0.0
+        if v := m
+            cur.push((i, v))
+            total += v
+    notes
+
+fn round_to(x float, digits int) float
+    s := (10.0).pow(digits.to_float())
+    (x * s).round() / s
+
+## Per pitch frame: is the track within `below_db` of its loud level (so
+## leakage in quiet parts doesn't become notes)? Frame k covers [k*hop,
+## k*hop + win_s]. tracks._gate on a mono signal.
+pub fn gate(mono List[float], sr int, hop float, n int, below_db float, win_s float = 0.064) List[bool]
+    h := (hop * sr.to_float()).round().to_int()
+    p := block_power(mono, h)
+    win := 1.max((win_s / hop).round().to_int())
+    # forward window: mean of p[i .. i + win], zeros past the end
+    mut rms := List[float]()
+    mut s := 0.0
+    for i in 0..win.min(p.len())
+        s += p[i]
+    for i in 0..p.len()
+        rms.push((s / win.to_float()).max(0.0).sqrt())
+        s -= p[i]
+        if i + win < p.len()
+            s += p[i + win]
+    r := if rms.is_empty() then 0.0 else percentile(rms, 99.0)
+    cut := r.max(1e-4) * (10.0).pow(below_db / 20.0)
+    [i < rms.len() and rms[i] >= cut for i in 0..n]
+
+## Bass notes are analysed at 4 kHz (after a 400 Hz low-pass), every 20 ms.
+pub BASS_HOP := 0.02
+pub BASS_SR := 4000
+## 100 ms comparison window: three periods of a 30 Hz note.
+pub BASS_WIN := 0.1
+
+## YIN pitch (Hz per frame, 0 = none) for low notes (30-250 Hz), from the bass
+## already low-passed at 400 Hz (`low`, at `sr`). Frame k starts at k*hop.
+## tracks.bass_f0 after its _bands step.
+pub fn bass_f0(low List[float], sr int, hop float = 0.02, fmin float = 30.0, fmax float = 250.0, thresh float = 0.15) List[float]
+    # np.interp(np.arange(0, len - 1, sr / BASS_SR), arange(len), low)
+    step := sr.to_float() / BASS_SR.to_float()
+    mut m := List[float]()
+    mut t := 0.0
+    mut k := 0
+    while t < (low.len() - 1).to_float()
+        i := t.floor().to_int()
+        m.push(low[i] + (low[(i + 1).min(low.len() - 1)] - low[i]) * (t - i.to_float()))
+        k += 1
+        t = k.to_float() * step
+    w := (BASS_WIN * BASS_SR.to_float()).to_int()
+    tmin := (BASS_SR.to_float() / fmax).to_int()
+    tmax := (BASS_SR.to_float() / fmin).ceil().to_int() + 1
+    h := (hop * BASS_SR.to_float()).round().to_int()
+    n := (m.len() - w - tmax) / h + 1
+    if m.len() - w - tmax < 0 or n <= 0
+        return []
+    mut f0 := List[float]()
+    mut d := [0.0 for _ in 0..tmax]
+    mut cm := [1.0 for _ in 0..tmax]
+    for fr in 0..n
+        base := fr * h
+        for tau in 1..tmax
+            mut s := 0.0
+            for j in 0..w
+                diff := m[base + j] - m[base + j + tau]
+                s += diff * diff
+            d[tau] = s
+        mut cum := 0.0
+        for tau in 1..tmax
+            cum += d[tau]
+            cm[tau] = d[tau] * tau.to_float() / cum.max(1e-12)
+        # the first dip under thresh from tmin, walked down to its bottom
+        mut first := -1
+        for tau in tmin..tmax
+            if cm[tau] < thresh
+                first = tau
+                break
+        if first < 0
+            f0.push(0.0)
+            continue
+        mut best := first
+        mut tau := first
+        while tau < tmax and cm[tau] < thresh
+            if cm[tau] < cm[best]
+                best = tau
+            tau += 1
+        tc := best.max(1).min(tmax - 2)
+        a := cm[tc - 1]
+        b := cm[tc]
+        c := cm[tc + 1]
+        den := a - 2.0 * b + c
+        tf := tc.to_float() + (if den.abs() > 1e-9 then 0.5 * (a - c) / den else 0.0)
+        f0.push(BASS_SR.to_float() / tf)
+    f0
+
+## Held bass notes (whole MIDI numbers) from bass_f0 and the bass track.
+pub fn bass_notes(f0 List[float], mono List[float], sr int) List[Note]
+    notes_from_f0(f0, BASS_HOP, BASS_WIN / 2.0, 0.6, 0.08, -1, gate(mono, sr, BASS_HOP, f0.len(), -30.0, win_s: BASS_WIN))
+
+## Sung pitch in pieces of steady pitch (midi to 0.1), from the vocal's pitch
+## track (Hz per 10 ms, vocalfx.track_f0) and the vocal.
+pub fn melody_notes(f0 List[float], mono List[float], sr int) List[Note]
+    notes_from_f0(f0, 0.01, 0.032, 0.7, 0.06, 1, gate(mono, sr, 0.01, f0.len(), -35.0))
+
+## How far the tracks' sum is from the take, in dB relative to the take
+## (-120 = identical). Channels are compared sample by sample.
+pub fn residual_db(take Track, stems List[Track]) float
+    mut err := 0.0
+    mut r := 0.0
+    mut cnt := 0
+    for c in 0..take.ch.len()
+        for i in 0..take.frames()
+            mut sum := 0.0
+            for s in stems
+                if i < s.frames()
+                    sum += s.ch[c][i]
+            e := take.ch[c][i] - sum
+            err += e * e
+            r += take.ch[c][i] * take.ch[c][i]
+            cnt += 1
+    if cnt == 0
+        return -120.0
+    e := (err / cnt.to_float()).sqrt()
+    rr := (r / cnt.to_float()).sqrt()
+    if e <= 0.0 or rr <= 0.0
+        return -120.0
+    r1((-120.0).max(20.0 * (e / rr).log10()))
+
+## Makes vocals + drums + bass + other add back up to the take: what the split
+## left out goes into other ("music"). Stems are cut or zero-padded to the take.
+## Order: vocals, drums, bass, other. tracks.fold_leftover.
+pub fn fold_leftover(take Track, stems List[Track]) List[Track]
+    n := take.frames()
+    mut fit := List[Track]()
+    for s in stems
+        mut chs := List[List[float]]()
+        for c in 0..take.ch.len()
+            src := s.ch[c.min(s.ch.len() - 1)]
+            mut one := if src.len() >= n then src[..n] else src
+            while one.len() < n
+                one.push(0.0)
+            chs.push(one)
+        fit.push(Track(ch: chs))
+    for c in 0..take.ch.len()
+        for i in 0..n
+            rest := take.ch[c][i] - fit[0].ch[c][i] - fit[1].ch[c][i] - fit[2].ch[c][i] - fit[3].ch[c][i]
+            fit[3].ch[c][i] += rest
+    fit
+
+@test fn notes_group_steady_pitch()
+    mut f0 := [0.0 for _ in 0..30]
+    for i in 5..20
+        f0[i] = 220.0
+    ns := notes_from_f0(f0, 0.01, 0.0, 0.6, 0.08, -1, [])
+    assert_eq(ns.len(), 1)
+    assert_eq(ns[0].midi, 57.0)
+    assert_eq(ns[0].start, 0.05)
+    assert_eq(ns[0].end, 0.2)
+
+@test fn fold_makes_the_tracks_add_up()
+    take := Track(ch: [[0.5, 0.25, -0.5]])
+    stems := [Track(ch: [[0.1, 0.1, 0.1]]), Track(ch: [[0.1]]), Track(ch: [[0.0, 0.0, 0.0]]), Track(ch: [[0.0, 0.0, 0.0]])]
+    fit := fold_leftover(take, stems)
+    assert_eq(residual_db(take, fit), -120.0)
+
+## A drum hit: time, kick | snare | hat, and level 0..1 on that kind's band scale.
+pub struct Hit
+    pub t float
+    pub kind str
+    pub level float
+
+# Frames where the band's level (dB) jumps by >= rise_db versus `lag` frames
+# earlier, picked as local maxima at least `gap` apart, loud enough on the band's
+# own scale. tracks._band_onsets.
+fn band_onsets(env List[float], lag int, rise_db float, gap int, loud_floor float, floor float) List[int]
+    n := env.len()
+    l := [db(v + floor) for v in env]
+    mut rise := [0.0 for _ in 0..n]
+    for i in lag..n
+        rise[i] = l[i] - l[i - lag]
+    loud := slide_max(l, 2 * lag)
+    rmax := slide_max(rise, 2 * gap + 1)
+    mut picks := List[int]()
+    mut last := -1000000000
+    for f in 0..n
+        loud_after := loud[(f + lag).min(n - 1)]
+        if rise[f] >= rise_db and rise[f] >= rmax[f] and loud_after >= loud_floor and f - last >= gap
+            picks.push(f)
+            last = f
+    picks
+
+# Moves an onset back to where the level first climbed a quarter of the way from
+# the quiet just before to the hit's peak (1 ms steps). tracks._refine.
+fn refine_hit(env List[float], f int, lag int) int
+    n := env.len()
+    a := (f - lag - 20).max(0)
+    pre_hi := (a + 1).max(f - lag + 1).min(n)
+    mut pre := env[a]
+    for i in a..pre_hi
+        pre = pre.min(env[i])
+    mut peak := if f < n then env[f] else env[n - 1]
+    if f < n
+        for i in f..(f + 15).min(n)
+            peak = peak.max(env[i])
+    thr := pre + 0.25 * (peak - pre)
+    mut below := -1
+    for i in a..(f + 1).min(n)
+        if env[i] < thr
+            below = i - a
+    a + (if below >= 0 then below + 1 else 0)
+
+## Drum hits from the drum track's four band signals (Hz: low 30-150, mid
+## 150-5000, upper 1000-5000, high 6000-16000), sorted by time. A kick and a hat
+## at once give two hits; a faint ghost note is missed rather than noise drawn.
+## tracks.drum_hits after its _bands step.
+pub fn drum_hits(low List[float], mid List[float], upper List[float], high List[float], sr int) List[Hit]
+    n := 1.max((0.001 * sr.to_float()).round().to_int())
+    sig := [low, mid, upper, high]
+    pk := [block_peak(s, n) for s in sig]
+    pw := [block_power(s, n) for s in sig]
+    smooth := [12, 4, 3, 3]
+    lag := [15, 8, 8, 8]
+    rise_db := [9.0, 8.0, 8.0, 8.0]
+    gap := [60, 40, 40, 40]
+    env := [slide_max(pk[k], smooth[k]) for k in 0..4]
+    trail := [trail_max(pk[k], smooth[k]) for k in 0..4]
+    rf := [percentile(env[k], 99.5) for k in 0..4]
+    top := rf[0].max(rf[1]).max(rf[3])
+    if top < 1e-3
+        return []
+    eff := [rf[k].max(top * (10.0).pow(-30.0 / 20.0)) for k in 0..4]
+    t_len := pk[0].len()
+    mean := |k int, a int, b int| band_mean(pw[k], a, b, t_len)
+    rise := |k int, t int| (0.0).max(band_mean(pw[k], t, t + 30, t_len) - band_mean(pw[k], t - 35, t - 5, t_len))
+    level := |k int, t int| band_level(env[k], t, eff[k])
+    mut found := List[List[int]]()
+    for k in [0, 1, 3]
+        floor := eff[k] * (10.0).pow(-45.0 / 20.0)
+        loud := db(eff[k]) - 30.0
+        mut set := Set[int]()
+        for f in band_onsets(env[k], lag[k], rise_db[k], gap[k], loud, floor)
+            _ := set.add(refine_hit(trail[k], f, lag[k]))
+        found.push(set.sorted())
+    mut hits := List[(int, int, float)]()
+    mut kicks := List[int]()
+    for t in found[0]
+        rl := rise(0, t)
+        if rl >= 0.5 * (rl + rise(1, t) + rise(3, t) + 1e-12)
+            kicks.push(t)
+            hits.push((t, 0, level(0, t)))
+    mut ups := [(t, 1) for t in found[1]]
+    ups.extend([(t, 3) for t in found[2]])
+    ups.sort()
+    mut events := List[int]()
+    for u in ups
+        if events.len() > 0 and u.0 - events[events.len() - 1] <= 25
+            continue
+        events.push(u.0)
+    for t in events
+        hh := rise(3, t)
+        uu := rise(2, t)
+        with_kick := kicks.any(|kt| (kt - t).abs() <= 25)
+        if with_kick
+            own := level(2, t).max(level(3, t))
+            band := if hh >= uu then 3 else 2
+            sustain := mean(band, t + 10, t + 30) / (mean(band, t, t + 8) + 1e-12)
+            if own < (10.0).pow(-24.0 / 20.0) or sustain < 0.1
+                continue
+        late := mean(3, t + 50, t + 100) / (mean(3, t, t + 30) + 1e-12)
+        if hh >= 1.5 * uu and (late < 0.15 or hh >= 6.0 * uu)
+            hits.push((t, 2, level(3, t)))
+        elif not with_kick or uu > 0.1 * hh
+            hits.push((t, 1, level(1, t)))
+    names := ["kick", "snare", "hat"]
+    # Python sorts (t, kind name, level)
+    hits.sort(by: |h| (h.0, names[h.1], h.2))
+    step := n.to_float() / sr.to_float()
+    [Hit(t: r3(h.0.to_float() * step), kind: names[h.1], level: r2(h.2)) for h in hits]
+
+fn band_mean(p List[float], a int, b int, t_len int) float
+    lo := a.max(0)
+    hi := b.min(t_len)
+    if hi <= lo
+        return 0.0
+    mut s := 0.0
+    for i in lo..hi
+        s += p[i]
+    s / (hi - lo).to_float()
+
+fn band_level(env List[float], t int, eff float) float
+    if t >= env.len()
+        return 0.0
+    mut m := env[t]
+    for i in t..(t + 30).min(env.len())
+        m = m.max(env[i])
+    (m / eff).max(0.0).min(1.0)

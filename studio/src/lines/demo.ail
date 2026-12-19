@@ -1,6 +1,7 @@
 # Demo states of the line page, for tests, screenshots (AIL_APP_SHOT) and the side-by-side
 # look check against the Swift app. A made-up take: 92 BPM, two sections, unsure words, an
 # ad-lib, an added word, a left-out word, a locked word, drums, bass, melody and music.
+use ui as wk
 use song
 use theme
 use timing
@@ -172,11 +173,12 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     f := demo_frame(page, inp, none, none, false)
     assert_eq(f.sections.len(), 2)
     assert_eq([s.label for s in f.sections], ["Verse 1", "Chorus"])
-    placed, content := page.layout(f)
+    ui := wk.Ui.new(true)
+    placed, content := page.layout(ui, f)
     assert_eq(placed.len(), 6)
     assert(content > 300.0)
-    d := page.draw(f, theme.dark())
-    assert(d.ops.len() > 200)
+    d := page.draw(f, ui)
+    assert(d.c.ops.len() > 200)
     assert_eq(d.hit_at(5.0, TOP_BAR_H + placed[1].y + 4.0), "open:0")
 
 @test fn clicking_a_word_selects_it_and_opens_its_line()
@@ -185,9 +187,9 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_w = 1100.0
     page.view_h = 700.0
     f := demo_frame(page, inp, none, none, false)
-    d := page.draw(f, theme.light())
-    h := d.hits.find(|x| x.id.starts_with("word:")) else unreachable("no word")
-    reqs := page.click(f, theme.light(), h.x + 3.0, h.y + 3.0)
+    d := page.draw(f, wk.Ui.new(false))
+    h := d.c.hits.find(|x| x.id.starts_with("word:")) else unreachable("no word")
+    reqs := page.act(f, wk.Act.Press(h.id))
     assert_eq(reqs, [Request.Select(word: id_num(h.id, "word:") else -1)])
     assert_eq(page.open_line, 0)
     assert_eq(page.inspected_line, 0)
@@ -202,10 +204,10 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     mut page := new_page("")
     page.view_w = 1100.0
     page.view_h = 700.0
-    p := theme.light()
+    p := wk.Ui.new(false)
     f := demo_frame(page, inp, none, none, false)
     d := page.draw(f, p)
-    h := d.hits.find(|x| x.id == "word:4") else unreachable("no word 4")
+    h := d.c.hits.find(|x| x.id == "word:4") else unreachable("no word 4")
     assert_eq(page.down(f, p, h.x + 3.0, h.y + 3.0), [])
     assert_eq(page.drag_to(f, h.x + 4.0, false), []) # under 3 points: not a drag yet
     reqs := page.drag_to(f, h.x + 43.0, false)
@@ -213,7 +215,8 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     word, t := move_of(reqs[0]) else unreachable("expected a move")
     assert_eq(word, 4)
     assert(near(snap(t, demo_grid(), 4), t))
-    assert_eq(page.up(f, p, h.x + 43.0, h.y + 3.0), []) # a drag is not a click
+    page.up()
+    assert_eq(page.act(f, wk.Act.Press("word:4")), []) # a drag is not a click
 
 @test fn following_the_playhead_scrolls_unless_you_just_scrolled()
     inp := demo_input()
@@ -222,33 +225,43 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     page.view_h = 300.0
     late := inp.timing.words[inp.timing.words.len() - 2].start
     f := demo_frame(page, inp, none, late, true)
-    page.follow(f, 10000)
+    ui := wk.Ui.new(true)
+    page.follow(ui, f, 10000)
     assert(page.tick(10100))
     assert(not page.tick(10400))
     assert(page.scroll > 0.0)
     mut quiet := new_page("")
     quiet.view_w = 1100.0
     quiet.view_h = 300.0
-    quiet.scrolled(f, 10.0, -1.0, 9000)
-    quiet.follow(f, 10000)
+    quiet.scrolled(ui, f, 10.0, -1.0, 9000)
+    quiet.follow(ui, f, 10000)
     assert(not quiet.tick(10100))
 
 @test fn the_tracks_menu_switches_rows()
     mut page := new_page("")
-    assert_eq(page.tracks_menu().items[0], "✓ Words")
-    assert_eq(page.tracks_picked(0), [])
-    assert_eq(page.tracks_picked(3), [Request.SetRows(rows: parse_rows("words,melody,drums,bass"))])
-    assert_eq(page.tracks_menu().items[3], "✓ Bass")
+    page.view_w = 1100.0
+    page.view_h = 700.0
+    f := demo_frame(page, demo_input(), none, none, false)
+    d := page.draw(f, wk.Ui.new(true))
+    h := d.c.hits.find(|x| x.id == "tracks_menu") else unreachable("no Tracks menu")
+    assert_eq(h.part, "popup")
+    assert_eq(h.items[0], "✓ Words")
+    assert_eq(h.items[3], "    Bass")
+    assert_eq(page.act(f, wk.Act.Pick(id: "tracks_menu", index: 0)), [])
+    assert_eq(
+        page.act(f, wk.Act.Pick(id: "tracks_menu", index: 3)),
+        [Request.SetRows(rows: parse_rows("words,melody,drums,bass"))],
+    )
+    assert_eq(tracks_items(page.rows)[3], "✓ Bass")
 
 @test fn panel_buttons_become_requests()
     inp := demo_input()
     mut page := new_page("")
     page.view_w = 1100.0
     page.view_h = 900.0
-    p := theme.light()
     f := demo_frame(page, inp, 4, none, false)
-    d := page.draw(f, p)
-    h := d.hits.find(|x| x.id == "nudge_start:1") else unreachable("no nudge")
-    reqs := page.click(f, p, h.x + 2.0, h.y + 2.0)
+    d := page.draw(f, wk.Ui.new(false))
+    h := d.c.hits.find(|x| x.id == "nudge_start:1") else unreachable("no nudge")
+    reqs := page.act(f, wk.Act.Press(h.id))
     assert_eq(reqs.len(), 1)
     assert_eq(reqs[0], Request.NudgeStart(d: nudge_step(demo_grid())))

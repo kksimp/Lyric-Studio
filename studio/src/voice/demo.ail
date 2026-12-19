@@ -2,7 +2,7 @@
 # with the host's AIL_APP_SHOT) to compare side by side with the Swift app's
 # screen in the same state, and for the view tests.
 
-use theme
+use ui as wk
 
 pub DEMOS := ["setup", "bluetooth", "record", "recording", "voice", "song"]
 
@@ -87,30 +87,41 @@ pub fn demo(name str) Screen
 @test fn every_demo_draws()
     for n in DEMOS
         for dark in [false, true]
-            p := if dark then theme.dark() else theme.light()
-            c := draw(demo(n), p, "")
+            c := draw(demo(n), wk.Ui.new(dark))
             assert(c.height > 400.0)
-            assert(c.ops.len() > 20)
+            assert(c.c.ops.len() > 20)
 
 @test fn the_record_demo_offers_cant_do()
-    c := draw(demo("record"), theme.light(), "")
-    ids := [h.id for h in c.hits]
+    c := draw(demo("record"), wk.Ui.new(false))
+    ids := c.ids()
     assert(ids.contains("cant_do"))
     assert(ids.contains("redo"))
     assert(ids.contains("next"))
     assert(not ids.contains("done"))
 
 @test fn recording_locks_the_steps_and_next()
-    c := draw(demo("recording"), theme.light(), "")
-    ids := [h.id for h in c.hits]
+    c := draw(demo("recording"), wk.Ui.new(false))
+    ids := c.ids()
     assert(ids.contains("record"))
     assert(not ids.contains("step:0"))
     assert(not ids.contains("next"))
     assert(not ids.contains("back"))
 
 @test fn the_song_demo_shows_the_job_and_cancel()
-    c := draw(demo("song"), theme.dark(), "")
-    ids := [h.id for h in c.hits]
+    c := draw(demo("song"), wk.Ui.new(true))
+    ids := c.ids()
     assert(ids.contains("cancel"))
     assert(ids.contains("play_preview"))
     assert(not ids.contains("quick_test"))
+
+@test fn buttons_stay_inside_once_measured()
+    mut ui := wk.Ui.new(false)
+    first := draw(demo("record"), ui)
+    for k in first.c.miss
+        parts := k.split("|", 3)
+        ui.widths[k] = parts[2].chars().len().to_float() * 9.0
+    c := draw(demo("record"), ui)
+    for id in ["next", "redo", "cant_do"]
+        h := c.c.hits.find(|h| h.id == id)?
+        print("{id} {h.x} {h.w}")
+        assert(h.x + h.w <= 660.5)

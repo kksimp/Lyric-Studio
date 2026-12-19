@@ -1,0 +1,512 @@
+# Make a voice-copied vocal sound like a person, not a model (voice conversion uses all of this).
+# Ported from engine/vocalpolish.py at app commit 84610786 (claude/project-thread-iqdd3z).
+#
+# Before conversion
+#   dereverb(x)              take the AI singer's baked-in reverb off: converting reverb sounds metallic
+# After conversion (src = the dry AI vocal it was made from)
+#   follow_dynamics(y, src)  keep the performance's moment-to-moment swells (not one level per piece)
+#   protect(y, src)          let the original through on breaths and S/T/K sounds
+#   add_breaths(y, ...)      your own breaths, cut from your recordings, 50-200 ms before phrases
+#   polish(y, amounts)       de-ess 5-8 kHz, small 2-5 kHz harshness dip, 2.5:1 slow compression, tape warmth
+#   watchdog(...)            measures each change and backs a step off when it starts to sound processed
+# Mono at any sample rate (voice conversion runs it at 44.1 kHz).
+#
+# Not ported here: neural_dereverb (the dereverb_room ONNX model); it moves with the models
+# (lane 20). Callers use dereverb() when the model is missing, as the Python does.
+use dsp
+use vocalfx
+
+# ---------------------------------------------------------------- STFT helpers
+
+## Frames of a Hann-windowed STFT (n, hop), with the window (NumPy's hanning).
+pub struct Stft
+    pub frames List[dsp.Spec]
+    pub win List[float]
+    pub n int
+    pub hop int
+
+pub fn stft(x List[float], n int = 2048, hop int = 512) Stft
+    w := dsp.hanning(n)
+    p := dsp.plan(n)
+    half := n / 2
+    total := half + x.len() + n
+    count := 1 + (total - n) / hop
+    mut frames := List[dsp.Spec]()
+    for f in 0..count
+        mut seg := dsp.zeros(n)
+        for i in 0..n
+            j := f * hop + i - half          # padded index -> x index
+            if j >= 0 and j < x.len()
+                seg[i] = x[j] * w[i]
+        frames.push(dsp.rfft_with(p, seg))
+    Stft(frames: frames, win: w, n: n, hop: hop)
+
+## Overlap-add back to `length` samples (normalised by the window squared).
+pub fn istft(s Stft, length int) List[float]
+    n := s.n
+    hop := s.hop
+    total := hop * (s.frames.len() - 1) + n
+    mut out := dsp.zeros(total)
+    mut norm := dsp.zeros(total)
+    p := dsp.plan(n)
+    for f in 0..s.frames.len()
+        y := dsp.irfft_with(p, s.frames[f])
+        o := f * hop
+        for i in 0..n
+            out[o + i] += y[i] * s.win[i]
+            norm[o + i] += s.win[i] * s.win[i]
+    half := n / 2
+    [out[half + i] / norm[half + i].max(0.000001) for i in 0..length.min(total - half)]
+
+## Every frame's bins times its row of gains (frames x bins).
+pub fn Stft.gained(self, g List[List[float]]) Stft
+    Stft(frames: [frames[f].scaled(g[f]) for f in 0..frames.len()], win: win, n: n, hop: hop)
+
+## Power |X|^2, frames x bins.
+pub fn Stft.power(self) List[List[float]]
+    [[fr.re[k] * fr.re[k] + fr.im[k] * fr.im[k] for k in 0..fr.re.len()] for fr in frames]
+
+## Loudness in dB per hop of hop_s seconds.
+pub fn env_db(x List[float], sr int, hop_s float = 0.02) List[float]
+    h := 1.max((hop_s * sr.to_float()).to_int())
+    m := x.len() / h
+    [20.0 * (dsp.rms(x[k * h..k * h + h]) + 0.000000001).log10() for k in 0..m]
+
+## A k-point moving average with edge padding (same length).
+pub fn smooth(a List[float], k int) List[float]
+    if k <= 1 or a.is_empty()
+        return a
+    lo := k / 2
+    hi := k - 1 - k / 2
+    mut p := List[float]()
+    for _ in 0..lo
+        p.push(a[0])
+    p.extend(a)
+    for _ in 0..hi
+        p.push(a[a.len() - 1])
+    inv := 1.0 / k.to_float()
+    mut out := dsp.zeros(a.len())
+    for i in 0..a.len()
+        mut s := 0.0
+        for j in 0..k
+            s += p[i + j]
+        out[i] = s * inv
+    out
+
+## Per-hop values spread over n samples (linear between hop centres).
+pub fn per_sample(g List[float], hop int, n int) List[float]
+    t := [(i.to_float() + 0.5) * hop.to_float() for i in 0..g.len()]
+    dsp.interp([i.to_float() for i in 0..n], t, g)
+
+# smooth each bin along time (columns of a frames x bins grid), edges padded as smooth() does
+fn smooth_time(g List[List[float]], k int) List[List[float]]
+    if g.is_empty() or k <= 1
+        return g
+    rows := g.len()
+    bins := g[0].len()
+    lo := k / 2
+    inv := 1.0 / k.to_float()
+    mut out := List[List[float]]()
+    for f in 0..rows
+        mut acc := dsp.zeros(bins)
+        for j in 0..k
+            src := (f + j - lo).max(0).min(rows - 1)
+            row := g[src]
+            for b in 0..bins
+                acc[b] += row[b]
+        out.push([v * inv for v in acc])
+    out
+
+# ---------------------------------------------------------------- dereverb
+
+## Late-reverb suppression (Lebart-style): the reverb tail now is the power from ~50 ms ago,
+## decayed at the room's rate; subtract that (a bit over, strength 1.5), keeping a floor so it
+## never turns watery. ~4-5 dB less tail between phrases, notes keep their body.
+pub fn dereverb(x List[float], sr int, t60 float = 0.6, strength float = 1.5, floor_db float = -14.0) List[float]
+    n := 2048
+    hop := 512
+    X := stft(x, n: n, hop: hop)
+    P := X.power()
+    d := 1.max((0.05 * sr.to_float() / hop.to_float()).round().to_int())
+    decay := (-2.0 * (3.0 * 10.0.ln() / t60) * d.to_float() * hop.to_float() / sr.to_float()).exp()
+    bins := n / 2 + 1
+    mut late := [dsp.zeros(bins) for _ in 0..P.len()]
+    for f in d..P.len()
+        late[f] = [v * decay for v in P[f - d]]
+    late = smooth_time(late, 3)
+    fl := 10.0.pow(floor_db / 10.0)
+    mut g := [[(1.0 - strength * late[f][b] / (P[f][b] + 0.000000000001)).max(fl).sqrt() for b in 0..bins] for f in 0..P.len()]
+    g = smooth_time(g, 3)                     # no musical noise from frame to frame
+    istft(X.gained(g), x.len())
+
+# ---------------------------------------------------------------- dynamics + protect
+
+## Shape y's loudness like src's, 20 ms at a time (follow 0.75 = mostly the performance's own
+## swells). Only where both are sounding.
+pub fn follow_dynamics(y List[float], src List[float], sr int, follow float = 0.75, limit_db float = 9.0) List[float]
+    hop := (0.02 * sr.to_float()).to_int()
+    ey0 := env_db(y, sr)
+    es0 := env_db(src, sr)
+    m := ey0.len().min(es0.len())
+    if m == 0
+        return y
+    ey := ey0[..m]
+    es := es0[..m]
+    ymax := dsp.maxf(ey)
+    smax := dsp.maxf(es)
+    diff0 := [if ey[i] > ymax - 45.0 and es[i] > smax - 45.0 then dsp.clip(es[i] - ey[i], -limit_db, limit_db) * follow else 0.0 for i in 0..m]
+    diff := smooth(diff0, 3)                  # ~60 ms: follows syllables, no zipper
+    g := per_sample(diff, hop, y.len())
+    [y[i] * 10.0.pow(g[i] / 20.0) for i in 0..y.len()]
+
+## Per-sample 0..1: breaths and consonants (sound, but no pitch) in src.
+pub fn unvoiced_mask(src List[float], sr int) List[float]
+    hop_s := 0.01
+    f0 := vocalfx.track_f0(src, sr, hop_s: hop_s)
+    e := env_db(src, sr, hop_s: hop_s)
+    m := f0.len().min(e.len())
+    emax := dsp.maxf(e)
+    on := [if f0[i] <= 0.0 and e[i] > emax - 40.0 then 1.0 else 0.0 for i in 0..m]
+    mask := per_sample(on, (hop_s * sr.to_float()).to_int(), src.len())
+    [dsp.clip(v, 0.0, 1.0) for v in dsp.box_same(mask, (0.015 * sr.to_float()).to_int())]
+
+## On breaths and S/T/K sounds, blend the source back in (level-matched). An empty mask
+## computes one from src.
+pub fn protect(y List[float], src List[float], sr int, mix float = 0.5, mask List[float] = []) List[float]
+    m0 := if mask.is_empty() then unvoiced_mask(src, sr) else mask
+    n := y.len()
+    m := [(if i < m0.len() then m0[i] else 0.0) * mix for i in 0..n]
+    s := [if i < src.len() then src[i] else 0.0 for i in 0..n]
+    # RMS over the whole length of the masked-on samples (zeros elsewhere), as np.mean does
+    mut ey := 0.0
+    mut es := 0.0
+    for i in 0..n
+        if m[i] > 0.0
+            ey += y[i] * y[i]
+            es += s[i] * s[i]
+    a := (ey / n.to_float() + 0.000000000001).sqrt() / ((es / n.to_float()).sqrt() + 0.000000001)
+    k := 2.0.min(a)
+    [y[i] * (1.0 - m[i]) + s[i] * k * m[i] for i in 0..n]
+
+# ---------------------------------------------------------------- breaths
+
+## A breath cut from a recording, and its level relative to the phrase after it (dB).
+pub struct Breath
+    pub audio List[float]
+    pub rel_db float
+
+## Breaths in one recording: 0.15-0.8 s of unpitched, soft-but-present sound right before talking.
+pub fn find_breaths(x List[float], sr int, most int = 8) List[Breath]
+    hop_s := 0.01
+    f00 := vocalfx.track_f0(x, sr, hop_s: hop_s)
+    e0 := env_db(x, sr, hop_s: hop_s)
+    m := f00.len().min(e0.len())
+    f0 := f00[..m]
+    e := e0[..m]
+    hop := (hop_s * sr.to_float()).to_int()
+    floor := dsp.percentile(e, 10.0)
+    pitched := [e[i] for i in 0..m if f0[i] > 0.0]
+    voice := if pitched.len() > 20 then dsp.percentile(pitched, 75.0) else dsp.maxf(e)
+    cand := [f0[i] <= 0.0 and e[i] > floor + 10.0 and e[i] < voice - 8.0 for i in 0..m]
+    mut out := List[Breath]()
+    mut i := 0
+    while i < m and out.len() < most
+        if not cand[i]
+            i += 1
+            continue
+        mut j := i
+        while j < m and cand[j]
+            j += 1
+        dur := (j - i).to_float() * hop_s
+        nxt := (j + (0.3 / hop_s).to_int()).min(m)
+        talk := [k for k in j..nxt if f0[k] > 0.0].len()
+        if dur >= 0.15 and dur <= 0.8 and talk >= 5            # talking starts within 0.3 s
+            mut a := x[(i * hop).min(x.len())..(j * hop).min(x.len())]
+            f := (0.02 * sr.to_float()).to_int()
+            if a.len() >= f
+                up := dsp.linspace(0.0, 1.0, f)
+                for k in 0..f
+                    a[k] *= up[k]
+                    a[a.len() - f + k] *= up[f - 1 - k]
+            p0 := (j * hop).min(x.len())
+            phrase := x[p0..(p0 + (0.4 * sr.to_float()).to_int()).min(x.len())]
+            rel := 20.0 * ((dsp.rms(a) + 0.000000001) / (dsp.rms(phrase) + 0.000000001)).log10()
+            out.push(Breath(audio: a, rel_db: rel))
+        i = j
+    out
+
+## Your breaths, cut from your clips once and kept in <voice>/breaths/ (read(path) gives mono at sr).
+pub fn breath_bank(vdir str, sr int, read fn(str) List[float] ! str) List[Breath] ! str
+    bdir := path.join(vdir, "breaths")
+    idx := path.join(bdir, "breaths.json")
+    clips := fs.glob(path.join(vdir, "clips/*.wav")).sorted()
+    if fs.exists(idx)
+        meta := parse_json(fs.read_text(idx) else "")  else Json.Null
+        if (meta.num("clips") else -1.0) == clips.len().to_float()
+            mut kept := List[Breath]()
+            for b in meta.arr("breaths") else []
+                kept.push(Breath(audio: read(path.join(bdir, b.str("file") else ""))?, rel_db: b.num("rel_db") else -18.0))
+            return kept
+    fs.make_dir(bdir) else return "could not make {bdir}"
+    for f in fs.glob(path.join(bdir, "*.wav"))
+        fs.remove(f) else continue
+    mut found := List[Breath]()
+    for c in clips
+        found.extend(find_breaths(read(c)?, sr, most: 3))
+        if found.len() >= 40
+            break
+    mut entries := List[Json]()
+    for k in 0..found.len()
+        name := "{k:03}.wav"
+        fs.write_bytes(path.join(bdir, name), dsp.wav32(dsp.Audio(ch: [found[k].audio]), sr)) else return "could not write {name}"
+        rel := (found[k].rel_db * 10.0).round() / 10.0
+        mut entry := obj()
+        entry.set("file", Json.Str(name))
+        entry.set("rel_db", Json.Num(rel))
+        entries.push(entry)
+    mut meta := obj()
+    meta.set("clips", Json.Num(clips.len().to_float()))
+    meta.set("breaths", Json.Arr(entries))
+    fs.write_text(idx, meta.pretty(1)) else return "could not write {idx}"
+    found
+
+fn obj() Json
+    parse_json("\{}") else Json.Null
+
+## A breath of yours before each phrase that starts after >= 0.35 s of quiet: ending 50-200 ms
+## before the first word, quick ones before short gaps, kept 14-24 dB under the phrase. Gaps
+## where the source already breathes are left alone. Returns (audio, count).
+pub fn add_breaths(y List[float], src List[float], sr int, breaths List[Breath], seed int = 7) (List[float], int)
+    if breaths.is_empty()
+        return (y, 0)
+    mut rng := dsp.rng(seed)
+    hop_s := 0.02
+    hop := (hop_s * sr.to_float()).to_int()
+    e := env_db(y, sr, hop_s: hop_s)
+    es := env_db(src[..src.len().min(y.len())], sr, hop_s: hop_s)
+    if e.is_empty()
+        return (y, 0)
+    emax := dsp.maxf(e)
+    esmax := dsp.maxf(es)
+    on := [v > emax - 35.0 for v in e]
+    by_len := breaths.sorted(by: |b| b.audio.len())
+    mut out := y
+    mut n := 0
+    for i in 1..on.len()
+        if not (on[i] and not on[i - 1])
+            continue
+        mut k := i - 1
+        while k >= 0 and not on[k]
+            k -= 1
+        gap := (i - 1 - k).to_float() * hop_s
+        if gap < 0.35 or k < 0
+            continue
+        mut quiet_src := -200.0
+        for q in (k + 1)..i.min(es.len())
+            quiet_src = quiet_src.max(es[q])
+        if quiet_src >= esmax - 30.0
+            continue
+        fits := [b for b in by_len if b.audio.len().to_float() / sr.to_float() <= gap - 0.12]
+        if fits.is_empty()
+            continue
+        b := if gap < 0.7 then fits[0] else fits[rng.below(fits.len())]
+        end := i * hop - (rng.between(0.05, 0.2) * sr.to_float()).to_int()
+        start := end - b.audio.len()
+        if start <= 0
+            continue
+        p0 := (i * hop).min(y.len())
+        phrase := y[p0..(p0 + (0.4 * sr.to_float()).to_int()).min(y.len())]
+        target := 20.0 * (dsp.rms(phrase) + 0.000000001).log10() + dsp.clip(b.rel_db, -24.0, -14.0)
+        cur := 20.0 * (dsp.rms(b.audio) + 0.000000001).log10()
+        g := 10.0.pow((target - cur) / 20.0)
+        for t in 0..b.audio.len()
+            if start + t < out.len()
+                out[start + t] += b.audio[t] * g
+        n += 1
+    (out, n)
+
+# ---------------------------------------------------------------- polish
+
+## One STFT pass: S sounds (5-8 kHz) turned down only when they jump out (up to 8 dB), plus a
+## broad -1.5 dB dip around 3.2 kHz where converted voices get glassy. Amounts 0..1.
+pub fn deess_eq(x List[float], sr int, deess float = 1.0, harsh float = 1.0) List[float]
+    if deess <= 0.0 and harsh <= 0.0
+        return x
+    n := 2048
+    X := stft(x, n: n, hop: 512)
+    f := dsp.rfftfreq(n, sr.to_float())
+    P := X.power()
+    bins := f.len()
+    tot := [10.0 * (dsp.sum(row) + 0.000000000001).log10() for row in P]
+    band := [10.0 * (dsp.sum([row[k] for k in 0..bins if f[k] >= 5000.0 and f[k] <= 8000.0]) + 0.000000000001).log10() for row in P]
+    ratio := [band[i] - tot[i] for i in 0..P.len()]
+    top := 10.0 * (dsp.maxf([dsp.sum(row) for row in P]) + 0.000000000001).log10()
+    loud := [ratio[i] for i in 0..P.len() if tot[i] > top - 45.0]
+    reference := if loud.is_empty() then dsp.median(ratio) else dsp.median(loud)
+    cut := smooth([dsp.clip(r - (reference + 6.0), 0.0, 8.0) * deess for r in ratio], 3)   # dB, only over the usual S level
+    shape := [dsp.clip((v - 4500.0) / 500.0, 0.0, 1.0) * dsp.clip((10000.0 - v) / 2000.0, 0.0, 1.0) for v in f]   # 4.5-10 kHz
+    bell := [-1.5 * harsh * (-0.5 * ((v.max(1.0) / 3200.0).log2() / 0.6).pow(2.0)).exp() for v in f]
+    # 10^((-cut * shape + bell) / 20): the bell's gain is the same every frame, and frames with
+    # no cut (most of them) use it as is
+    bell_g := [10.0.pow(b / 20.0) for b in bell]
+    c := 10.0.ln() / 20.0
+    g := [if cut[i] == 0.0 then bell_g else [bell_g[k] * (-cut[i] * shape[k] * c).exp() for k in 0..bins] for i in 0..P.len()]
+    istft(X.gained(g), x.len())
+
+## Gentle, slow-attack compression of the loud parts (2.5:1 above the vocal's typical level).
+pub fn compress(x List[float], sr int, amount float = 1.0, ratio float = 2.5, attack float = 0.03, release float = 0.15) List[float]
+    if amount <= 0.0
+        return x
+    hop_s := 0.01
+    hop := (hop_s * sr.to_float()).to_int()
+    e := env_db(x, sr, hop_s: hop_s)
+    if e.is_empty()
+        return x
+    emax := dsp.maxf(e)
+    live := [v for v in e if v > emax - 40.0]
+    thr := if live.is_empty() then emax else dsp.median(live) + 3.0
+    r := 1.0 + (ratio - 1.0) * amount
+    want := [if v > thr then -(v - thr) * (1.0 - 1.0 / r) else 0.0 for v in e]
+    aa := (-hop_s / attack).exp()
+    ar := (-hop_s / release).exp()
+    mut g := dsp.zeros(want.len())
+    for i in 1..want.len()
+        c := if want[i] < g[i - 1] then aa else ar
+        g[i] = c * g[i - 1] + (1.0 - c) * want[i]
+    gs := per_sample(g, hop, x.len())
+    y := [x[i] * 10.0.pow(gs[i] / 20.0) for i in 0..x.len()]
+    k := 2.0.min((dsp.rms(x) + 0.000000000001) / (dsp.rms(y) + 0.000000000001))   # same overall level
+    [v * k for v in y]
+
+## Light tape-style warmth: a soft-saturated copy blended in (30 % at amount 1).
+pub fn tape(x List[float], amount float = 1.0, drive float = 1.6) List[float]
+    if amount <= 0.0
+        return x
+    pk := dsp.maxf([v.abs() for v in x]) + 0.000000001
+    td := drive.tanh()
+    mix := 0.3 * amount
+    [(1.0 - mix) * v + mix * ((drive * v / pk).tanh() / td * pk) for v in x]
+
+## How hard each polish step works, 0..1.
+pub struct Amounts
+    pub deess float = 1.0
+    pub harsh float = 1.0
+    pub compress float = 1.0
+    pub tape float = 1.0
+
+pub fn Amounts.halved(self) Amounts
+    Amounts(deess: deess * 0.5, harsh: harsh * 0.5, compress: compress * 0.5, tape: tape * 0.5)
+
+pub fn polish(x List[float], sr int, a Amounts) List[float]
+    y := deess_eq(x, sr, deess: a.deess, harsh: a.harsh)
+    tape(compress(y, sr, amount: a.compress), amount: a.tape)
+
+# ---------------------------------------------------------------- watchdog
+
+## Numbers that move when a vocal gets over-processed.
+pub struct Measures
+    pub air_db float
+    pub fizz_db float
+    pub range_db float
+
+pub fn measures(x List[float], sr int) Measures
+    # band powers of the whole take; a power-of-two FFT of the zero-padded take scales every
+    # band alike, so the ratios are the same as NumPy's full-length rfft
+    mut m := 1
+    while m < x.len()
+        m *= 2
+    X := dsp.rfft(x, m)
+    f := dsp.rfftfreq(m, sr.to_float())
+    fn band(spec dsp.Spec, freqs List[float], a float, b float) float
+        mut s := 0.0
+        for k in 0..freqs.len()
+            if freqs[k] >= a and freqs[k] < b
+                s += spec.re[k] * spec.re[k] + spec.im[k] * spec.im[k]
+        s + 0.000000000001
+    mid := band(X, f, 300.0, 4000.0)
+    # dynamics: spread between loud and soft moments (50 ms) while singing; squashed vocals lose it
+    e := env_db(x, sr, hop_s: 0.05)
+    emax := if e.is_empty() then 0.0 else dsp.maxf(e)
+    live := [v for v in e if v > emax - 40.0]
+    spread := if live.len() > 10 then dsp.percentile(live, 90.0) - dsp.percentile(live, 10.0) else 0.0
+    Measures(air_db: 10.0 * (band(X, f, 6000.0, 12000.0) / mid).log10(), fizz_db: 10.0 * (band(X, f, 10000.0, 16000.0) / mid).log10(), range_db: spread)
+
+## What polish() did, step by step.
+pub struct Polished
+    pub audio List[float]
+    pub amounts Amounts
+    pub notes List[str]
+
+## How alike two takes sound to your voice: check(raw, polished) gives (sim_raw, sim_polished).
+pub struct Similarity
+    pub check fn(List[float], List[float]) (float, float) ! str
+
+## Polish raw, then check it against raw: duller (de-ess/EQ), fizzier (tape), flatter
+## (compression), or just too different overall. Each problem backs its step off by half and
+## polishes again. similarity(raw, polished) -> (sim_raw, sim_polished) to your voice (optional):
+## if polishing makes it sound less like you, everything backs off.
+pub fn watchdog(raw List[float], sr int, amounts Amounts, similarity Similarity? = none, tries int = 3) Polished
+    mut a := amounts
+    base := measures(raw, sr)
+    mut notes := List[str]()
+    mut y := raw
+    for k in 0..(tries + 1)
+        y = polish(raw, sr, a)
+        if k == tries
+            break                                       # last try: keep the eased-off result
+        m := measures(y, sr)
+        mut issues := List[(str, str)]()
+        if base.air_db - m.air_db > 4.0
+            issues.push(("deess", "too dull, de-essing eased off"))
+        if m.fizz_db - base.fizz_db > 3.0
+            issues.push(("tape", "fizzy top end, tape warmth eased off"))
+        if base.range_db - m.range_db > 3.0
+            issues.push(("compress", "squashed, compression eased off"))
+        n := y.len().min(raw.len())
+        mut dot := 0.0
+        mut ny := 0.0
+        mut nr := 0.0
+        for i in 0..n
+            dot += y[i] * raw[i]
+            ny += y[i] * y[i]
+            nr += raw[i] * raw[i]
+        c := dot / (ny.sqrt() * nr.sqrt() + 0.000000000001)
+        if 1.0 - c > 0.25
+            issues.push(("all", "changed too much overall, everything eased off"))
+        if issues.is_empty()
+            break
+        for iss in issues
+            step, why := iss
+            match step
+                "all" => a = a.halved()
+                "deess" =>
+                    a.deess *= 0.5
+                    a.harsh *= 0.5
+                "tape" => a.tape *= 0.5
+                _ => a.compress *= 0.5
+            if not notes.contains(why)
+                notes.push(why)
+    if sim := similarity
+        if s := (sim.check)(raw, y)
+            s_raw, mut s_new := s
+            if s_new < s_raw - 0.02
+                a = a.halved()
+                y = polish(raw, sr, a)
+                notes.push("sounded less like you after polishing, so it's lighter now")
+                s_new = ((sim.check)(raw, y) else (s_raw, s_new)).1
+            notes.push("voice match: {s_new:.2} (before polish {s_raw:.2})")
+        else err
+            notes.push("voice match check skipped ({err})")
+    Polished(audio: y, amounts: a, notes: notes)
+
+@test fn stft_round_trip_is_the_identity()
+    x := [(i.to_float() * 0.01).sin() * 0.3 + (i.to_float() * 0.37).cos() * 0.1 for i in 0..6000]
+    y := istft(stft(x), x.len())
+    for i in 0..x.len()
+        assert((y[i] - x[i]).abs() < 0.000001)
+
+@test fn tape_keeps_silence_and_level()
+    x := [0.0, 0.5, -0.5, 0.25]
+    y := tape(x)
+    assert_eq(y[0], 0.0)
+    assert(y[1] > 0.49 and y[1] < 0.51)

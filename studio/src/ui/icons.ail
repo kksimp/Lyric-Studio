@@ -20,6 +20,53 @@ pub fn draw_icon(mut c Canvas, name str, x float, y float, s float, color int) b
         "arrow.right" => arrow(mut c, g, 1.0)
         "arrow.left" => arrow(mut c, g, -1.0)
         "play.fill" => g.fill(mut c, [0.24, 0.12, 0.86, 0.5, 0.24, 0.88])
+        "pause.fill" =>
+            g.box(mut c, 0.2, 0.14, 0.2, 0.72, 0.04)
+            g.box(mut c, 0.6, 0.14, 0.2, 0.72, 0.04)
+        "chevron.down" => g.path(mut c, [0.14, 0.36, 0.5, 0.68, 0.86, 0.36])
+        "play.circle.fill" =>
+            g.disc(mut c, 0.5, 0.5, 0.45)
+            g.with(knock(color)).fill(mut c, [0.4, 0.3, 0.72, 0.5, 0.4, 0.7])
+        "pause.circle.fill" =>
+            g.disc(mut c, 0.5, 0.5, 0.45)
+            k := g.with(knock(color))
+            k.box(mut c, 0.36, 0.31, 0.09, 0.38, 0.02)
+            k.box(mut c, 0.55, 0.31, 0.09, 0.38, 0.02)
+        "eye" =>
+            g.path(mut c, cat([arc(0.5, 0.92, 0.6, 225.0, 315.0), arc(0.5, 0.08, 0.6, 45.0, 135.0)]))
+            g.disc(mut c, 0.5, 0.5, 0.13)
+        "eye.slash" =>
+            g.path(mut c, cat([arc(0.5, 0.92, 0.6, 225.0, 315.0), arc(0.5, 0.08, 0.6, 45.0, 135.0)]))
+            g.disc(mut c, 0.5, 0.5, 0.13)
+            g.seg(mut c, 0.18, 0.14, 0.82, 0.86)
+        "text.word.spacing" =>
+            g.seg(mut c, 0.12, 0.3, 0.88, 0.3)
+            g.seg(mut c, 0.12, 0.5, 0.42, 0.5)
+            g.seg(mut c, 0.58, 0.5, 0.88, 0.5)
+            g.seg(mut c, 0.12, 0.7, 0.88, 0.7)
+        "music.note.list" =>
+            g.seg(mut c, 0.1, 0.25, 0.55, 0.25)
+            g.seg(mut c, 0.1, 0.45, 0.55, 0.45)
+            g.seg(mut c, 0.1, 0.65, 0.4, 0.65)
+            g.seg(mut c, 0.82, 0.2, 0.82, 0.72)
+            g.seg(mut c, 0.82, 0.2, 0.95, 0.26)
+            g.disc(mut c, 0.72, 0.74, 0.1)
+        "text.alignleft" =>
+            g.seg(mut c, 0.12, 0.25, 0.88, 0.25)
+            g.seg(mut c, 0.12, 0.42, 0.62, 0.42)
+            g.seg(mut c, 0.12, 0.59, 0.88, 0.59)
+            g.seg(mut c, 0.12, 0.76, 0.55, 0.76)
+        "textformat" =>
+            g.text(mut c, 0.5, 0.5, "Aa", 0.62)
+        "drum" =>
+            g.frame(mut c, 0.14, 0.38, 0.72, 0.42, 0.08)
+            g.ring_box(mut c, 0.14, 0.38, 0.72, 0.16)
+            g.seg(mut c, 0.3, 0.12, 0.45, 0.32)
+            g.seg(mut c, 0.7, 0.12, 0.55, 0.32)
+        "music.mic" =>
+            g.frame(mut c, 0.36, 0.1, 0.28, 0.48, 0.14)
+            g.path(mut c, arc(0.5, 0.44, 0.24, 0.0, 180.0))
+            g.seg(mut c, 0.5, 0.68, 0.5, 0.9)
         "checkmark.circle" =>
             g.ring(mut c, 0.5, 0.5, 0.43)
             g.path(mut c, [0.3, 0.52, 0.44, 0.67, 0.7, 0.35])
@@ -233,6 +280,16 @@ pub fn draw_icon(mut c Canvas, name str, x float, y float, s float, color int) b
             for a in [135.0, 180.0, 225.0, 270.0, 315.0, 0.0, 45.0]
                 r := a * float.PI / 180.0
                 g.dot(mut c, 0.5 + 0.44 * r.cos(), 0.5 + 0.44 * r.sin(), 0.03)
+        "checkmark.seal" =>
+            mut ring := seal()
+            ring.extend([ring[0], ring[1]])
+            g.path(mut c, ring)
+            g.path(mut c, [0.32, 0.52, 0.45, 0.65, 0.68, 0.38])
+        "text.append" =>
+            for fy in [0.2, 0.38, 0.56]
+                g.seg(mut c, 0.1, fy, 0.7, fy)
+            g.seg(mut c, 0.1, 0.74, 0.46, 0.74)
+            g.plus(mut c, 0.76, 0.76, 0.15)
         "checkmark.seal.fill" =>
             g.fill(mut c, seal())
             g.with(knock(color)).path(mut c, [0.32, 0.52, 0.45, 0.65, 0.68, 0.38])
@@ -253,6 +310,52 @@ pub fn draw_icon(mut c Canvas, name str, x float, y float, s float, color int) b
                 0.58,
                 0.06,
             ])
+        # The voice copier's (lane 10).
+        "mic.fill" => mic(mut c, g)
+        "mic.badge.plus" =>
+            mic(mut c, g)
+            g.plus(mut c, 0.8, 0.22, 0.14)
+        "record.circle" =>
+            g.ring(mut c, 0.5, 0.5, 0.43)
+            g.disc(mut c, 0.5, 0.5, 0.22)
+        "stop.circle.fill" =>
+            g.disc(mut c, 0.5, 0.5, 0.45)
+            g.with(knock(color)).box(mut c, 0.34, 0.34, 0.32, 0.32, 0.05)
+        "stop.fill" => g.box(mut c, 0.16, 0.16, 0.68, 0.68, 0.1)
+        "door.left.hand.closed" =>
+            g.frame(mut c, 0.24, 0.08, 0.52, 0.84, 0.04)
+            g.dot(mut c, 0.36, 0.52, 0.05)
+        "hand.raised" =>
+            for fx in [0.3, 0.42, 0.54, 0.66]
+                g.seg(mut c, fx, 0.56, fx, if fx == 0.3 then 0.24 else 0.14)
+            g.path(mut c, cat([
+                [0.3, 0.56],
+                arc(0.5, 0.66, 0.24, 180.0, 0.0),
+                [0.74, 0.44, 0.84, 0.36],
+            ]))
+        "fan" =>
+            g.dot(mut c, 0.5, 0.5, 0.07)
+            for a in [90.0, 210.0, 330.0]
+                g.path(mut c, arc(
+                    0.5 + 0.2 * (a * float.PI / 180.0).cos(),
+                    0.5 - 0.2 * (a * float.PI / 180.0).sin(),
+                    0.17,
+                    a - 60.0,
+                    a + 120.0,
+                ))
+        "calendar" =>
+            g.frame(mut c, 0.1, 0.18, 0.8, 0.72, 0.1)
+            g.seg(mut c, 0.1, 0.38, 0.9, 0.38)
+            g.seg(mut c, 0.32, 0.1, 0.32, 0.24)
+            g.seg(mut c, 0.68, 0.1, 0.68, 0.24)
+        "waterbottle" =>
+            g.frame(mut c, 0.3, 0.28, 0.4, 0.66, 0.12)
+            g.frame(mut c, 0.38, 0.06, 0.24, 0.16, 0.04)
+            g.seg(mut c, 0.3, 0.52, 0.7, 0.52)
+        "mouth" =>
+            g.path(mut c, arc(0.5, 0.14, 0.44, 25.0, 155.0))
+            g.path(mut c, arc(0.5, 0.86, 0.44, 205.0, 335.0))
+            g.seg(mut c, 0.18, 0.5, 0.82, 0.5)
         _ => return false
     true
 
@@ -419,6 +522,11 @@ fn glass(mut c Canvas, g Pen)
     g.ring(mut c, 0.42, 0.42, 0.3)
     g.seg(mut c, 0.64, 0.64, 0.88, 0.88)
 
+fn mic(mut c Canvas, g Pen)
+    g.box(mut c, 0.36, 0.06, 0.28, 0.52, 0.14)
+    g.path(mut c, arc(0.5, 0.44, 0.27, 0.0, 180.0))
+    g.seg(mut c, 0.5, 0.71, 0.5, 0.92)
+
 fn small_wave(mut c Canvas, g Pen)
     hs := [0.2, 0.44, 0.64, 0.34, 0.18]
     for i in 0..hs.len()
@@ -442,6 +550,8 @@ pub ICON_NAMES := [
     "arrow.right",
     "arrow.left",
     "play.fill",
+    "pause.fill",
+    "chevron.down",
     "checkmark.circle",
     "checkmark.circle.fill",
     "xmark.circle",
@@ -485,7 +595,20 @@ pub ICON_NAMES := [
     "folder.fill",
     "dial.medium",
     "checkmark.seal.fill",
+    "checkmark.seal",
+    "text.append",
     "bolt",
+    "mic.fill",
+    "mic.badge.plus",
+    "record.circle",
+    "stop.circle.fill",
+    "stop.fill",
+    "door.left.hand.closed",
+    "hand.raised",
+    "fan",
+    "calendar",
+    "waterbottle",
+    "mouth",
 ]
 
 @test fn every_icon_draws()

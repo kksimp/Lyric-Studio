@@ -1,54 +1,34 @@
-# Stub widgets for the line page, until lanes 2 and 3 land the shared widget kit in
-# studio/ui/. Everything the line page draws goes through these few helpers, so moving onto
-# the kit later changes this file and leaves the page alone. Text widths are estimated here
-# (SF Pro averages); the kit measures them in the host's fonts (std.app.13).
+# The line page's drawing helpers, on the shared widget kit (studio/src/ui, lane 2): buttons,
+# badges, icons and text widths come from the kit, so the page looks and behaves like every
+# other screen (hover, press on release, host-measured text). What is left here is what only
+# the line page draws: rounded fills and borders at an alpha, struck-through text, wrapping.
 use std.app
 use theme
+use ui as wk
 
-## A clickable region and the action id it fires; later hits are on top.
-pub struct Hit
-    pub id str
-    pub x float
-    pub y float
-    pub w float
-    pub h float
-
-pub fn Hit.has(self, px float, py float) bool
-    px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h
-
-## The ops and hits of one canvas, built in order.
+## A frame being drawn: the kit's canvas (ops, hits, text to measure) and its `Ui`.
 pub struct Draw
-    pub ops List[app.Op] = []
-    pub hits List[Hit] = []
+    pub c wk.Canvas
+    pub ui wk.Ui
     pub p theme.Palette
+
+pub fn new_draw(ui wk.Ui) Draw
+    Draw(c: wk.Canvas.new(), ui: ui, p: ui.p)
 
 ## The id of the top-most hit at a point.
 pub fn Draw.hit_at(self, x float, y float) str?
-    mut k := self.hits.len() - 1
-    while k >= 0
-        if self.hits[k].has(x, y)
-            return self.hits[k].id
-        k -= 1
-    none
+    h := self.c.hit_at(x, y) else return none
+    h.id
 
 pub fn Draw.hit(mut self, id str, x float, y float, w float, h float)
-    self.hits.push(Hit(id: id, x: x, y: y, w: w, h: h))
+    self.c.hit(id, x, y, w, h)
 
 pub fn Draw.fill(mut self, x float, y float, w float, h float, color int)
-    self.ops.push(app.Op.Fill(x: x, y: y, w: w, h: h, color: color))
+    self.c.fill(x, y, w, h, color)
 
 ## A rounded rectangle filled with `color` at `alpha`.
 pub fn Draw.round(mut self, x float, y float, w float, h float, r float, color int, alpha float)
-    self.ops.push(app.Op.Round(
-        x: x,
-        y: y,
-        w: w,
-        h: h,
-        r: r,
-        color: color,
-        alpha: alpha,
-        stroke: 0.0,
-    ))
+    self.c.round_a(x, y, w, h, r, color, alpha)
 
 ## A rounded rectangle's border inside its edge (SwiftUI `strokeBorder`).
 pub fn Draw.border(
@@ -65,7 +45,7 @@ pub fn Draw.border(
     if width <= 0.0
         return
     half := width / 2.0
-    self.ops.push(app.Op.Round(
+    self.c.ops.push(app.Op.Round(
         x: x + half,
         y: y + half,
         w: w - width,
@@ -77,89 +57,85 @@ pub fn Draw.border(
     ))
 
 pub fn Draw.line(mut self, x1 float, y1 float, x2 float, y2 float, color int, width float)
-    self.ops.push(app.Op.Line(points: [x1, y1, x2, y2], color: color, width: width))
+    self.c.line([x1, y1, x2, y2], color, width)
 
 pub fn Draw.clip(mut self, x float, y float, w float, h float)
-    self.ops.push(app.Op.Clip(x: x, y: y, w: w, h: h))
+    self.c.clip(x, y, w, h)
 
 pub fn Draw.unclip(mut self)
-    self.ops.push(app.Op.Unclip)
+    self.c.unclip()
 
-## Text with its top-left at `x`, `y`, in SF Pro at a CSS weight (400 regular, 500 medium,
-## 600 semibold, 700 bold).
+## Text with its top-left at `x`, `y`, in the system font at a CSS weight (400 regular, 500
+## medium, 600 semibold, 700 bold). Its width is measured by the host for the next frame.
 pub fn Draw.text(mut self, x float, y float, s str, size float, color int, weight int)
-    self.ops.push(app.Op.StrStyled(
-        x: x,
-        y: y,
-        text: s,
-        font: theme.SANS,
-        size: size,
-        fg: color,
-        italic: false,
-        underline: false,
-        spacing: 0.0,
-        weight: weight,
-        variations: "",
-    ))
+    _ := self.ui.text_w(mut self.c, s, size, weight)
+    self.ui.text(mut self.c, x, y, s, size, color, weight)
 
 ## Text crossed out (SwiftUI `.strikethrough`).
 pub fn Draw.struck(mut self, x float, y float, s str, size float, color int, weight int)
     self.text(x, y, s, size, color, weight)
-    mid := y + line_height(size) * 0.55
-    self.line(x, mid, x + text_width(s, size, weight), mid, color, 1.0)
+    mid := y + lh(self.ui, size) * 0.55
+    self.line(x, mid, x + tw(self.ui, s, size, weight), mid, color, 1.0)
 
-## Estimated advance width of `s` in SF Pro (the kit measures it in the host's fonts).
-pub fn text_width(s str, size float, weight int) float
-    mut w := 0.0
-    for c in s.chars()
-        w += glyph_em(c)
-    bold := if weight >= 600 then 1.04 else 1.0
-    w * size * bold
+## An SF Symbol stand-in from the kit in an `s`-point square.
+pub fn Draw.icon(mut self, name str, x float, y float, s float, color int)
+    _ := wk.draw_icon(mut self.c, name, x, y, s, color)
 
-fn glyph_em(c char) float
-    if c == ' '
-        return 0.27
-    if c == 'i'
-        or c == 'l'
-        or c == 'j'
-        or c == '.'
-        or c == ','
-        or c == '\''
-        or c == ':'
-        or c == '|'
-        or c == '·'
-        return 0.25
-    if c == 'm' or c == 'w' or c == 'M' or c == 'W'
-        return 0.85
-    if c.is_digit()
-        return 0.6
-    if c.is_upper()
-        return 0.66
-    0.53
+## The width of `s`: as the host measured it, else the kit's estimate (the same numbers the
+## kit's widgets lay out with, so a frame never disagrees with itself).
+pub fn tw(ui wk.Ui, s str, size float, weight int) float
+    mut scratch := wk.Canvas.new()
+    ui.text_w(mut scratch, s, size, weight)
 
-## The line height SwiftUI gives text of `size` points.
-pub fn line_height(size float) float
-    (size * 1.22).round()
+## The line height SwiftUI gives text of `size` points (the host's, when it says).
+pub fn lh(ui wk.Ui, size float) float
+    ui.line(size)
 
 ## `s` cut with "…" to fit `width` (SwiftUI `lineLimit(1)`).
-pub fn fit(s str, size float, weight int, width float) str
-    if text_width(s, size, weight) <= width
+pub fn fit(ui wk.Ui, s str, size float, weight int, width float) str
+    if tw(ui, s, size, weight) <= width
         return s
     mut n := s.len()
-    while n > 0 and text_width("{s.slice(0, n)}…", size, weight) > width
+    while n > 0 and tw(ui, "{s.slice(0, n)}…", size, weight) > width
         n -= 1
     "{s.slice(0, n)}…"
 
+## `s` broken into lines that fit `width` (at most `max` lines, the last cut with "…").
+pub fn wrap(ui wk.Ui, s str, size float, weight int, width float, max int) List[str]
+    mut out := List[str]()
+    mut cur := ""
+    for word in s.split(" ")
+        next := if cur == "" then word else "{cur} {word}"
+        if cur != "" and tw(ui, next, size, weight) > width
+            out.push(cur)
+            cur = word
+        else
+            cur = next
+    if cur != ""
+        out.push(cur)
+    if out.len() > max
+        rest := out[max - 1..].join(" ")
+        out = out[..max - 1]
+        out.push(fit(ui, rest, size, weight, width))
+    out
+
 # ---- Buttons ----------------------------------------------------------------
 
-## A macOS bordered button at the small control size: 20 points tall, 11-point text.
-pub SMALL_H := 20.0
-## At the regular control size: 24 points tall, 13-point text.
-pub REGULAR_H := 24.0
+## A bordered push button's height: 17 points small, 20 regular (measured on the app).
+pub fn small_h() float
+    wk.bezel_h(wk.ControlSize.Small)
 
-pub fn button_width(caption str, small bool) float
-    size := if small then 11.0 else 13.0
-    text_width(caption, size, 400) + (if small then 16.0 else 20.0)
+pub fn regular_h() float
+    wk.bezel_h(wk.ControlSize.Regular)
+
+fn size_of(small bool) wk.ControlSize
+    if small then wk.ControlSize.Small else wk.ControlSize.Regular
+
+## A bordered button's width for its caption (and icon).
+pub fn button_w(ui wk.Ui, caption str, small bool, icon str = "") float
+    mut scratch := wk.Canvas.new()
+    w, _ := wk.button_size(ui, mut scratch, size_of(small), caption, wk.Look.Bordered, icon: icon)
+    w
 
 ## A bordered button with its top-left at `x`, `y`; returns its width. `width` 0 sizes it to
 ## the caption; `enabled` false dims it and drops its hit.
@@ -172,30 +148,29 @@ pub fn Draw.button(
     small bool,
     width float,
     enabled bool,
+    icon str = "",
 ) float
-    h := if small then SMALL_H else REGULAR_H
-    size := if small then 11.0 else 13.0
-    w := if width > 0.0 then width else button_width(caption, small)
-    bg := button_fill(self.p)
-    self.round(x, y, w, h, 5.0, bg, if self.p.dark then 1.0 else 1.0)
-    self.border(x, y, w, h, 5.0, self.p.text, 0.12, 0.5)
-    fg := if enabled then self.p.text else self.p.tertiary
-    tw := text_width(caption, size, 400)
-    self.text(x + (w - tw) / 2.0, y + (h - line_height(size)) / 2.0, caption, size, fg, 400)
-    if enabled
-        self.hit(id, x, y, w, h)
-    w
-
-## The fill of a bordered button (macOS controlColor).
-pub fn button_fill(p theme.Palette) int
-    if p.dark then 0x4a4a4a else 0xffffff
+    r := wk.button(
+        mut self.c,
+        self.ui,
+        size_of(small),
+        id,
+        x,
+        y,
+        caption,
+        wk.Look.Bordered,
+        icon: icon,
+        enabled: enabled,
+        w: width,
+    )
+    r.w
 
 ## SwiftUI's `.yellow`.
 pub fn yellow(p theme.Palette) int
     if p.dark then 0xffd60a else 0xffcc00
 
 @test fn hits_on_top_win()
-    mut d := Draw(p: theme.light())
+    mut d := new_draw(wk.Ui.new(false))
     d.hit("a", 0.0, 0.0, 10.0, 10.0)
     d.hit("b", 5.0, 5.0, 10.0, 10.0)
     assert_eq(d.hit_at(6.0, 6.0), "b")
@@ -203,67 +178,25 @@ pub fn yellow(p theme.Palette) int
     assert(d.hit_at(20.0, 20.0) == none)
 
 @test fn fit_cuts_with_an_ellipsis()
-    assert_eq(fit("short", 11.0, 400, 200.0), "short")
-    cut := fit("a much longer line of lyrics", 11.0, 400, 60.0)
+    ui := wk.Ui.new(false)
+    assert_eq(fit(ui, "short", 11.0, 400, 200.0), "short")
+    cut := fit(ui, "a much longer line of lyrics", 11.0, 400, 60.0)
     assert(cut.ends_with("…"))
-    assert(text_width(cut, 11.0, 400) <= 60.0)
+    assert(tw(ui, cut, 11.0, 400) <= 60.0)
 
-## `s` broken into lines that fit `width` (at most `max` lines, the last cut with "…").
-pub fn wrap(s str, size float, weight int, width float, max int) List[str]
-    mut out := List[str]()
-    mut cur := ""
-    for word in s.split(" ")
-        next := if cur == "" then word else "{cur} {word}"
-        if cur != "" and text_width(next, size, weight) > width
-            out.push(cur)
-            cur = word
-        else
-            cur = next
-    if cur != ""
-        out.push(cur)
-    if out.len() > max
-        rest := out[max - 1..].join(" ")
-        out = out[..max - 1]
-        out.push(fit(rest, size, weight, width))
-    out
-
-## A circled mark (an SF Symbol stand-in): "✓", "?" or a padlock when `mark` is "lock".
-pub fn Draw.symbol(mut self, x float, y float, size float, mark str, color int)
-    if mark == "lock"
-        self.ops.push(app.Op.Round(
-            x: x + size * 0.22,
-            y: y,
-            w: size * 0.56,
-            h: size * 0.6,
-            r: size * 0.28,
-            color: color,
-            alpha: 1.0,
-            stroke: size * 0.12,
-        ))
-        self.round(x + size * 0.1, y + size * 0.4, size * 0.8, size * 0.6, size * 0.12, color, 1.0)
-        return
-    self.ops.push(app.Op.Round(
-        x: x,
-        y: y,
-        w: size,
-        h: size,
-        r: size / 2.0,
-        color: color,
-        alpha: 1.0,
-        stroke: 1.2,
-    ))
-    mw := text_width(mark, size * 0.7, 700)
-    self.text(
-        x + (size - mw) / 2.0,
-        y + (size - line_height(size * 0.7)) / 2.0,
-        mark,
-        size * 0.7,
-        color,
-        700,
-    )
+@test fn text_widths_come_from_the_host_when_measured()
+    mut ui := wk.Ui.new(true)
+    mut d := new_draw(ui)
+    d.text(0.0, 0.0, "Sing again", 11.0, 0xffffff, 400)
+    ms := ui.measures(d.c)
+    assert_eq(ms.len(), 1)
+    ui.measured(ms, [55.5])
+    assert_eq(tw(ui, "Sing again", 11.0, 400), 55.5)
 
 @test fn wrap_breaks_at_spaces()
+    ui := wk.Ui.new(false)
     lines := wrap(
+        ui,
         "Click a word to see and change it here. Click a line to open it.",
         12.0,
         400,
@@ -271,6 +204,6 @@ pub fn Draw.symbol(mut self, x float, y float, size float, mark str, color int)
         9,
     )
     assert(lines.len() > 1)
-    assert(lines.all(|l| text_width(l, 12.0, 400) <= 150.0))
+    assert(lines.all(|l| tw(ui, l, 12.0, 400) <= 150.0))
     assert_eq(lines.join(" "), "Click a word to see and change it here. Click a line to open it.")
-    assert_eq(wrap("a b c d", 12.0, 400, 10.0, 2).len(), 2)
+    assert_eq(wrap(ui, "a b c d", 12.0, 400, 10.0, 2).len(), 2)
