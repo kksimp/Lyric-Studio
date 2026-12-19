@@ -74,7 +74,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
 | `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
 | `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
-| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (Rubber Band), YIN pitch, sung word ends | `engine/vocalfx.py` |
+| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (Rubber Band), YIN pitch, sung word ends; `world.ail` is WORLD's DIO + StoneMask pitch tracker (modified BSD, notice in the file) for autotune | `engine/vocalfx.py`, pyworld |
 | `src/vocalpolish/` | voice-copy polish: dereverb, dynamics, protect, breaths, de-ess, compress, tape, watchdog (not the ONNX dereverb model, lane 20) | `engine/vocalpolish.py` |
 | `src/mixing/` | takes as the engine reads and writes them (16-bit stereo), mixing a layer in under the limiter | `_wav_read`, `_wav_write`, `_mix_add` in `engine/common.py` |
 | `src/blend/`, `src/harmony/` | AI blends and backing vocals: windows, ace-synth requests, the splice filter graph, word groups and kept slices (the commands are wired once lanes 15, 16 and 18 land) | `engine/blend.py`, `engine/harmony.py` |

@@ -154,6 +154,14 @@ def main():
         ({"kind": "echo", "start": 1.0, "end": 1.6, "bpm": 92, "wash": 0.6}, True),
         ({"kind": "swell", "start": 3.0, "end": 3.5}, True),
     ]
+    # auto-tune needs Rubber Band (both sides look for it); without it both leave the vocal as is
+    if vocalfx.RUBBERBAND:
+        vocal_cases += [
+            ({"kind": "autotune", "start": 0.0, "end": 6.0, "key": "A minor", "strength": 0.8}, False),
+            ({"kind": "autotune", "start": 0.0, "end": 6.0, "key": "C major", "strength": 1.0}, False),
+        ]
+    else:
+        print("note: no Rubber Band in /opt/homebrew/bin or /usr/local/bin, auto-tune not compared")
     for fx, noisy in vocal_cases:
         ref = vocalfx.wet_track(vocal, sr, dict(fx))
         ail("vocal", vp, out, json.dumps(fx))
@@ -169,6 +177,19 @@ def main():
     good = voiced_same > 0.99 and cents < 1
     ok &= good
     print(f"{'ok  ' if good else 'FAIL'} track_f0: voicing agrees on {voiced_same:.1%} of frames, pitch within {cents:.3f} cents")
+    try:
+        import pyworld as pw
+        m = vocal.mean(1).astype(np.float64)
+        d0, t = pw.dio(m, sr, f0_floor=60.0, f0_ceil=1000.0, frame_period=5.0)
+        ref = pw.stonemask(m, d0, t, sr)
+        got = np.array(json.loads(ail("dio", vp)))
+        both = (ref > 0) & (got > 0)
+        rel = np.abs(got[both] - ref[both]).max() / ref[both].min() if both.any() else 0
+        good = len(ref) == len(got) and np.array_equal(ref > 0, got > 0) and rel < 1e-9
+        ok &= good
+        print(f"{'ok  ' if good else 'FAIL'} WORLD dio + stonemask: same voiced frames, max error {rel:.1e}")
+    except ImportError:
+        print("note: no pyworld, WORLD dio + stonemask not compared")
     for s, e in ((0.3, 0.5), (1.0, 1.2), (3.2, 3.3)):
         ref = vocalfx.sung_end(vocal, sr, s, e)
         got = float(ail("sung-end", vp, str(s), str(e)))
