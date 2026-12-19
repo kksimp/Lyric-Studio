@@ -1,11 +1,22 @@
 ## Lyric Studio, written in AIL. For now: prints a .lyric file's summary.
 ##   studio FILE.lyric
+##   studio --demo editor [dark]    a window with one lane's widgets
 use song
+use textedit
+use std.app
 
 fn main() !
     args := env.args()
     if args.is_empty()
         print("usage: studio FILE.lyric")
+        return
+    if args[0] == "--demo"
+        what := if args.len() > 1 then args[1] else ""
+        match what
+            "editor" =>
+                mut d := textedit.demo(args.len() > 2 and args[2] == "dark")
+                app.run(mut d)?
+            _ => print("demos: editor")
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
