@@ -4,13 +4,14 @@
 # (claude/project-thread-iqdd3z). The logic lives in the blend, harmony and mixing modules;
 # this file runs ffmpeg, ace-synth (under the memory guard) and the vocal splitter.
 #
-# Artist names are still taken out of captions by the Python engine's safety.py, as the
-# render does, until lane 18 ports it. `sound` and `beatgrid` (sounds.py) come with lane 18 too.
+# Artist names come out of captions through the safety module; `sound` and `beatgrid` live in
+# src/release (lane 18).
 use std.fs
 use std.path
 use std.proc
 use std.time
 use std.io
+use std.env
 use dsp
 use blend
 use harmony
@@ -19,6 +20,8 @@ use vocalfx
 use words
 use glue.py
 use glue.common
+use safety
+use listen
 
 # ---- arguments -------------------------------------------------------------------------
 
@@ -130,13 +133,13 @@ fn to_sr(p str, sr int, work str) str ! Fail
     common.ff(["-i", p, "-ar", "{sr}", "-ac", "2", "-c:a", "pcm_s16le", out])?
     out
 
-## `safety.clean_caption` from the Python engine (lane 18 ports it); the text as is on any failure.
+## `text` with artist names taken out (safety.clean_caption over the built-in list, the
+## engine's data/artist_names.txt or LYRIC_STUDIO_NAMES, plus the sound catalog).
 fn clean_caption(text str) str
     if text == ""
         return text
-    code := "import sys\nsys.path.insert(0, sys.argv[1])\nimport safety\nprint(safety.clean_caption(sys.stdin.read()), end='')"
-    r := proc.run(common.python(), ["-c", code, common.engine_dir()], text, none) else return text
-    if r.status != 0 then text else r.out
+    file := env.get("LYRIC_STUDIO_NAMES") else path.join(common.engine_dir(), "data/artist_names.txt")
+    safety.clean_caption(text, safety.all_names(file, safety.catalog_dir(), listen.find_ffprobe()))
 
 fn read_json_file(p str) Json?
     if p == "" or not fs.exists(p)
