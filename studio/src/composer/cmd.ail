@@ -10,6 +10,8 @@
 #       seed; every other track, and this track outside the bars, is untouched.
 #       Then plays only that track again (`score render S --only ID`).
 
+use score
+
 fn ev(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
 
@@ -71,11 +73,6 @@ fn sung_notes(words Json?)(List[float], List[float])
 fn copy_if(src str, dst str) ! fs.IoError
     if fs.exists(src)
         fs.copy(src, dst)?
-
-fn write_atomic(p str, text str) ! fs.IoError
-    tmp := "{p}.tmp"
-    fs.write_text(tmp, text)?
-    fs.rename(tmp, p)?
 
 ## Runs `studio engine score render ARGS` (lane 1) and passes its lines on; the
 ## render's own done line, or `none` when it couldn't run.
@@ -169,7 +166,7 @@ pub fn write_cmd(args List[str]) int
         name,
         mp,
         score_path,
-        score_json(w, r, beat).to_text(),
+        written_score(w, r, beat),
     ) else err
         return error_line("Couldn't write the new beat's files: {err}")
     mut counts := List[JsonMember]()
@@ -199,13 +196,13 @@ fn save_written(
     name str,
     mp str,
     score_path str,
-    text str,
-) ! fs.IoError
+    s score.Score,
+) ! fs.IoError | Fail
     fs.copy(vocal, path.join(out_stems, "vocals.wav"))?
     copy_if(path.join(dir, "{stem}.words.json"), path.join(dir, "{name}.words.json"))?
     copy_if(path.join(dir, "{stem}.plan.json"), path.join(dir, "{name}.plan.json"))?
     fs.copy(mp, path.join(dir, "{name}.lyricmap.json"))?
-    write_atomic(score_path, text)?
+    score.save_score(s, score_path)?
 
 ## One line on the key for the app to show.
 pub fn key_note(kc KeyChoice, asked str) str
@@ -248,12 +245,13 @@ pub fn rewrite_cmd(args List[str]) int
         return 2
     a, b := range else return 2
     sp := pos[0]
-    score := read_json(sp) else return error_line("Couldn't read the score {sp}.")
-    if score.text("mode", "") != "written"
-        return error_line("Only a written beat can be written again over some bars; this score is \"{score.text("mode", "")}\".")
+    sc := score.load_score(sp) else err
+        return error_line("{err}")
+    if sc.mode != "written"
+        return error_line("Only a written beat can be written again over some bars; this score is \"{sc.mode}\".")
     lm0 := read_map(map_beside(sp)) else err
         return error_line("{err}")
-    g := grid_from(score.get("grid") else Json.Null) else lm0.grid
+    g := from_score_grid(sc.grid)
     lm := LyricMap(
         grid: g,
         words: lm0.words,
@@ -262,32 +260,26 @@ pub fn rewrite_cmd(args List[str]) int
         sections: lm0.sections,
     )
     home := path.dir(path.dir(path.dir(sp)))
-    r := load_recipe(score.text("recipe", ""), home) else err
+    r := load_recipe(sc.recipe else "", home) else err
         return error_line("{err}")
-    base_seed := score.int("seed") else 1
-    earlier := overrides_of(score)
-    seed := if s := opt(
-        args,
-        "--seed",
-    ) then (s.to_int() else return error_line("--seed takes a whole number.")) else base_seed
-        + 1000 * (earlier.len() + 1)
-    key := parse_key(score.text("key", "")) else Key(tonic: 2, minor: true)
+    base_seed := sc.seed else 1
+    earlier := overrides_of(sc)
+    # no --seed: a new one each time, so "try again" always gives something else
+    mut seed := base_seed + 1000 * (earlier.len() + 1)
+    if given := opt(args, "--seed")
+        seed = given.to_int() else return error_line("--seed takes a whole number.")
+    key := parse_key(sc.key else "") else Key(tonic: 2, minor: true)
     o := Override(track: id, from_bar: a, to_bar: b, seed: seed)
     mut overrides := earlier
     overrides.push(o)
-    p := Plan(
-        seed: base_seed,
-        aware: score.flag("lyric_aware", true),
-        key: key,
-        overrides: overrides,
-    )
+    p := Plan(seed: base_seed, aware: sc.lyric_aware, key: key, overrides: overrides)
     progress("compose", "Writing {id} again over bars {a}-{b} (seed {seed})")
     beat := compose(lm, r, p)
     fresh := beat.tracks.get(id) else return error_line("The recipe {r.name} doesn't write a track \"{id}\".")
-    out := swap_notes(score, id, g.bar_start(a), g.bar_start(b + 1), fresh, o) else err
+    out := swap_notes(sc, id, g.bar_start(a), g.bar_start(b + 1), fresh, o) else err
         return error_line("{err}")
-    write_atomic(sp, out.to_text()) else err
-        return error_line("Couldn't save the score: {err}")
+    score.save_score(out, sp) else err
+        return error_line("{err}")
     rendered := if args.contains("--no-render") then none else render([sp, "--only", id])
     emit([
         ev("event", Json.Str("done")),

@@ -1,6 +1,8 @@
 # Tests for the composer on a tiny synthetic song (no real lyrics or audio):
 # 8 bars of 2.0 s at 120 bpm: intro (bars 0-1), verse (2-5), chorus (6-7).
 
+use score
+
 fn sbar(b int, section str, density int, stress List[int], starts bool) MapBar
     MapBar(
         bar: b,
@@ -200,18 +202,29 @@ fn near(a float, b float) bool
         recipe: r.name,
         plan: Plan(seed: 1, key: dminor()),
     )
-    score := score_json(w, r, b)
+    s := written_score(w, r, b)
+    assert(score.validate(s).is_empty())
     o := Override(track: "keys", from_bar: 2, to_bar: 3, seed: 5)
     fresh := compose(tiny_map(), r, Plan(seed: 1, key: dminor(), overrides: [o])).tracks["keys"]
-    out := swap_notes(score, "keys", 4.5, 8.5, fresh, o)?
-    old_tracks := score.arr("tracks")?
-    new_tracks := out.arr("tracks")?
-    for i in 0..old_tracks.len()
-        if old_tracks[i].text("id", "") != "keys"
-            assert_eq(old_tracks[i].to_text(), new_tracks[i].to_text())
-    assert_eq(out.get("grid")?.to_text(), score.get("grid")?.to_text())
+    out := swap_notes(s, "keys", 4.5, 8.5, fresh, o)?
+    for i in 0..s.tracks.len()
+        if s.tracks[i].id != "keys"
+            assert(s.tracks[i] == out.tracks[i])
+    old_keys := s.track("keys")?
+    new_keys := out.track("keys")?
+    assert(
+        [
+            n
+            for n in old_keys.notes if n.t < 4.5 or n.t >= 8.5
+        ] == [n for n in new_keys.notes if n.t < 4.5 or n.t >= 8.5],
+    )
+    assert(old_keys.notes != new_keys.notes)
+    assert(out.grid == s.grid)
     assert_eq(overrides_of(out), [o])
-    refused := if _ := swap_notes(score, "vocals", 0.0, 1.0, fresh, o) then false else true
+    # the score survives a trip through its file text
+    back := score.parse_score(out.to_text())?
+    assert_eq(back.to_text(), out.to_text())
+    refused := if _ := swap_notes(s, "vocals", 0.0, 1.0, fresh, o) then false else true
     assert(refused)
 
 @test fn keys_parse()
@@ -305,14 +318,15 @@ fn near(a float, b float) bool
     assert(fs.exists(sp))
     assert(fs.exists(path.join(dir, ".stems/Take (new beat 1)/vocals.wav")))
     assert(fs.exists(path.join(dir, "Take (new beat 1).lyricmap.json")))
-    before := parse_json(fs.read_text(sp)?)?
-    assert_eq(before.int("seed"), 2)
-    assert_eq(before.text("mode", ""), "written")
+    before := score.load_score(sp)?
+    assert_eq(before.seed, 2)
+    assert_eq(before.mode, "written")
+    assert(score.validate(before).is_empty())
     assert_eq(rewrite_cmd([sp, "--track", "bass", "--bars", "2-3", "--no-render"]), 0)
-    after := parse_json(fs.read_text(sp)?)?
-    for i, t in (before.arr("tracks")?).enumerate()
-        if t.text("id", "") != "bass"
-            assert_eq(t.to_text(), (after.arr("tracks")?)[i].to_text())
+    after := score.load_score(sp)?
+    for i, t in before.tracks.enumerate()
+        if t.id != "bass"
+            assert(t == after.tracks[i])
     assert_eq(rewrite_cmd([sp, "--track", "vocals", "--bars", "2-3", "--no-render"]), 1)
     assert_eq(write_cmd([take, "--lyricmap", mp, "--no-render"]), 0)
     assert(fs.exists(path.join(dir, "Take (new beat 2).score.json")))
