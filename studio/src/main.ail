@@ -10,6 +10,8 @@ use textedit
 use std.app
 ##   studio --beat-demo [empty|takes|job|queue]
 use beat
+##   studio demo lyrics NAME [dark]   the lyric builder in a demo state (lyrics.DEMOS)
+use lyrics
 
 fn main() !
     args := env.args()
@@ -31,6 +33,11 @@ fn main() !
     if args[0] == "--beat-demo"
         mut b := beat.demo_state(if args.len() > 1 then args[1] else "takes", time.now_ms())
         app.run(mut b)?
+        return
+    if args[0] == "demo" and args.len() >= 3 and args[1] == "lyrics"
+        mut w := lyrics.window(lyrics.demo(args[2]) else return Fail(msg: "demos: {lyrics.DEMOS.join(", ")}"))
+        w.dark = args.len() > 3 and args[3] == "dark"
+        app.run(mut w)?
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
