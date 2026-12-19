@@ -1,0 +1,77 @@
+# Minimal WAV I/O for handing audio to helper programs (Rubber Band): 32-bit integer PCM out,
+# 16- or 32-bit integer and 32-bit float PCM in. Lane 14 (audio files) brings 24- and 32-bit
+# WAV to std.audio; when it lands, this becomes a call to it.
+
+## Audio as a 32-bit integer PCM WAV file.
+pub fn wav32(x Audio, sr int) bytes
+    chans := x.channels()
+    n := x.frames()
+    data := n * chans * 4
+    mut out := List[u8]()
+    out.push_bytes("RIFF".to_bytes())
+    out.push_u32_le(36 + data)
+    out.push_bytes("WAVEfmt ".to_bytes())
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(chans)
+    out.push_u32_le(sr)
+    out.push_u32_le(sr * chans * 4)
+    out.push_u16_le(chans * 4)
+    out.push_u16_le(32)
+    out.push_bytes("data".to_bytes())
+    out.push_u32_le(data)
+    for i in 0..n
+        for c in 0..chans
+            v := (x.ch[c][i] * 2147483648.0).max(-2147483648.0).min(2147483647.0).to_int()
+            out.push_u32_le(if v < 0 then v + 4294967296 else v)
+    bytes.from_list(out)
+
+## A WAV file's audio and rate (16/32-bit integer or 32-bit float PCM).
+pub fn read_wav(b bytes) (Audio, int) ! str
+    if b.len() < 12 or b[0..4] != "RIFF".to_bytes() or b[8..12] != "WAVE".to_bytes()
+        return "not a WAV file"
+    mut pos := 12
+    mut fmt := 0
+    mut chans := 0
+    mut rate := 0
+    mut bits := 0
+    while pos + 8 <= b.len()
+        id := b[pos..pos + 4]
+        size := b.u32_le(pos + 4)
+        body := pos + 8
+        if id == "fmt ".to_bytes()
+            fmt = b.u16_le(body)
+            chans = b.u16_le(body + 2)
+            rate = b.u32_le(body + 4)
+            bits = b.u16_le(body + 14)
+            if fmt == 65534 and size >= 26
+                fmt = b.u16_le(body + 24)          # WAVE_FORMAT_EXTENSIBLE: the sub-format
+        elif id == "data".to_bytes()
+            if chans < 1
+                return "WAV data before its format"
+            end := (body + size).min(b.len())
+            width := bits / 8
+            if not ((fmt == 1 and (bits == 16 or bits == 32)) or (fmt == 3 and bits == 32))
+                return "unsupported WAV format {fmt}/{bits} bit"
+            n := (end - body) / (width * chans)
+            mut out := silence(chans, n)
+            for i in 0..n
+                for c in 0..chans
+                    at := body + (i * chans + c) * width
+                    out.ch[c][i] = if fmt == 3
+                        b.f32_le(at)
+                    elif bits == 16
+                        b.i16_le(at).to_float() / 32768.0
+                    else
+                        b.i32_le(at).to_float() / 2147483648.0
+            return (out, rate)
+        pos = body + size + size % 2
+    return "no data in the WAV file"
+
+@test fn wav_round_trip()
+    x := Audio(ch: [[0.0, 0.5, -0.25, 0.999], [0.1, -1.0, 0.2, 0.3]])
+    y, sr := read_wav(wav32(x, 44100))?
+    assert_eq(sr, 44100)
+    for c in 0..2
+        for i in 0..4
+            assert((y.ch[c][i] - x.ch[c][i]).abs() < 0.000001)

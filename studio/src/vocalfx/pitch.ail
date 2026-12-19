@@ -1,0 +1,282 @@
+# Pitch tracking and auto-tune. Ported from engine/vocalfx.py at app commit 84610786
+# (claude/project-thread-iqdd3z).
+#
+# Not yet the same as the Python: its auto-tune tracks pitch with WORLD's DIO + StoneMask
+# (pyworld) and falls back to WORLD resynthesis without Rubber Band. Here the YIN tracker
+# below runs at WORLD's 5 ms frame, and without Rubber Band the vocal is left as it is. A
+# port of DIO + StoneMask is the follow-up that makes it identical.
+use dsp
+
+NOTE_NAMES := ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+fn sharp_of(name str) str
+    match name
+        "Db" => "C#"
+        "Eb" => "D#"
+        "Gb" => "F#"
+        "Ab" => "G#"
+        "Bb" => "A#"
+        _ => name
+
+## Pitch classes allowed by a key like "D minor" / "F# major" / "Bb"; all 12 if unknown.
+pub fn scale_notes(key str) List[int]
+    if key == ""
+        return [i for i in 0..12]
+    parts := key.replace("♯", "#").replace("♭", "b").words()
+    if parts.is_empty()
+        return [i for i in 0..12]
+    p0 := parts[0]
+    c := p0.chars()
+    two := p0.slice(0, 2.min(c.len()))
+    first := p0.slice(0, 1.min(c.len()))
+    root0 := if two != sharp_of(two)
+        sharp_of(two)
+    elif c.len() > 1 and (c[1] == '#' or c[1] == 'b')
+        two
+    else
+        first
+    root := sharp_of(root0).to_upper().replace("B#", "C")
+    r := NOTE_NAMES.index_of(root) else return [i for i in 0..12]
+    minor := (parts.len() > 1 and parts[1].to_lower().starts_with("min")) or p0.ends_with("m")
+    steps := if minor then [0, 2, 3, 5, 7, 8, 10] else [0, 2, 4, 5, 7, 9, 11]
+    [(r + i) % 12 for i in steps].sorted()
+
+## YIN pitch per hop (Hz, 0 = unvoiced) on a mono signal, analysed at 16 kHz. Returns the
+## pitch list; frame k is at k * hop_s seconds.
+pub fn track_f0(mono List[float], sr int, hop_s float = 0.01, fmin float = 70.0, fmax float = 900.0) List[float]
+    a_sr := 16000
+    n_out := (mono.len().to_float() * a_sr.to_float() / sr.to_float()).to_int()
+    m := if n_out > 0
+        pos := dsp.linspace(0.0, (mono.len() - 1).to_float(), n_out)
+        [dsp.at(mono, p).to_f32().to_float() for p in pos]
+    else
+        List[float]()
+    W := 1024
+    hop := (hop_s * a_sr.to_float()).to_int()
+    tmin := (a_sr.to_float() / fmax).to_int()
+    tmax := (a_sr.to_float() / fmin).to_int()
+    n := 0.max((m.len() - W) / hop)
+    mut f0 := dsp.zeros(n + 1)
+    if n <= 0
+        return f0
+    energy := [dsp.rms(m[k * hop..k * hop + W]) for k in 0..n]
+    gate := 0.0001.max(dsp.percentile(energy, 60.0) * 0.15)
+    half := W / 2
+    for k in 0..n
+        if energy[k] <= gate
+            continue
+        fr := m[k * hop..k * hop + W]
+        # autocorrelation r(tau), tau < W/2, through a 2W FFT
+        F := dsp.rfft(fr, 2 * W)
+        pw := dsp.Spec(re: [F.re[i] * F.re[i] + F.im[i] * F.im[i] for i in 0..F.re.len()], im: dsp.zeros(F.re.len()))
+        ac := dsp.irfft(pw, 2 * W)
+        # difference function d(tau) = r(0) + r_tau(0) - 2 r(tau), with the window's energy
+        mut e := dsp.zeros(W)
+        mut run := 0.0
+        for i in 0..W
+            run += fr[i] * fr[i]
+            e[i] = run
+        e0 := e[W - 1]
+        mut cm := dsp.ones(half)
+        mut cum := 0.0
+        for tau in 1..half
+            d := e0 + (e0 - e[tau - 1]) - 2.0 * ac[tau]
+            cum += d
+            cm[tau] = d * tau.to_float() / cum.max(0.000000001)
+        mut t := -1
+        for i in tmin..tmax
+            if cm[i] < 0.15
+                t = i - tmin
+                break
+        if t < 0
+            continue
+        while t + 1 < tmax - tmin and cm[tmin + t + 1] < cm[tmin + t]
+            t += 1
+        mut T := (t + tmin).to_float()
+        ti := t + tmin
+        if 1 <= ti and ti < half - 1                        # parabolic refinement
+            a_ := cm[ti - 1]
+            b_ := cm[ti]
+            c_ := cm[ti + 1]
+            den := a_ - 2.0 * b_ + c_
+            if den.abs() > 0.000000001
+                T += 0.5 * (a_ - c_) / den
+        f0[k] = a_sr.to_float() / T
+    f0
+
+## The Rubber Band program (Homebrew's), or none.
+pub fn rubberband() str?
+    for p in ["/opt/homebrew/bin/rubberband", "/usr/local/bin/rubberband"]
+        if fs.exists(p)
+            return p
+    proc.which("rubberband")
+
+# Runs Rubber Band (R3, formants kept) with a pitch map of (frame, semitones) lines.
+fn rubberband_run(rb str, x dsp.Audio, sr int, map List[(int, float)]) dsp.Audio ! str
+    dir := fs.temp_dir()
+    tag := "{proc.pid()}-{time.mono_ns()}"
+    src := path.join(dir, "rb-in-{tag}.wav")
+    dst := path.join(dir, "rb-out-{tag}.wav")
+    mp := path.join(dir, "rb-map-{tag}.txt")
+    defer cleanup([src, dst, mp])
+    fs.write_bytes(src, dsp.wav32(x, sr)) else return "could not write {src}"
+    fs.write_text(mp, ["{pt.0} {pt.1:.4}\n" for pt in map].join("")) else return "could not write {mp}"
+    out := proc.run(rb, ["-3", "-F", "--pitchmap", mp, "-q", src, dst], none, none) else return "Rubber Band did not start"
+    if out.status != 0
+        return "Rubber Band failed: {out.err}"
+    y, _ := dsp.read_wav(fs.read_bytes(dst) else return "Rubber Band wrote nothing")?
+    y
+
+fn cleanup(paths List[str])
+    for p in paths
+        fs.remove(p) else continue
+
+# Rubber Band's real-time-mode delay (samples), measured once per run on a click.
+fn rubberband_latency(rb str, sr int, chans int) int ! str
+    mut x := dsp.silence(chans, sr * 2)
+    for c in 0..chans
+        x.ch[c][sr / 2] = 0.9
+    y := rubberband_run(rb, x, sr, [(0, 0.0)])?
+    mut best := 0
+    mut top := -1.0
+    for i in 0..y.frames()
+        mut v := 0.0
+        for c in y.ch
+            v = v.max(c[i].abs())
+        if v > top
+            top = v
+            best = i
+    0.max(best - sr / 2)
+
+# x pitch-shifted by `semis` (one value per `period` ms frame) with Rubber Band's R3 engine,
+# formants kept (so it still sounds like the same singer), lined up sample-exact with x.
+fn rubberband_map(rb str, x dsp.Audio, sr int, semis List[float], period float) dsp.Audio ! str
+    lat := rubberband_latency(rb, sr, x.channels())?
+    step := 1.max((10.0 / period).round().to_int())       # a map point every ~10 ms
+    mut pts := [(0, semis[0])]
+    mut i := 0
+    while i < semis.len()
+        # map points are scheduled one delay early, so each change lands on the audio meant for it
+        fr := 0.max((i.to_float() * period / 1000.0 * sr.to_float()).to_int() - lat)
+        if fr > 0
+            pts.push((fr, semis[i]))
+        i += step
+    y := rubberband_run(rb, x, sr, pts)?
+    n := x.frames()
+    dsp.Audio(ch: [[if lat + k < c.len() then c[lat + k] else 0.0 for k in 0..n] for c in y.ch])
+
+# NumPy's gradient: central differences inside, one-sided at the ends; nan where a neighbour is.
+fn gradient(v List[float]) List[float]
+    n := v.len()
+    if n < 2
+        return dsp.zeros(n)
+    mut g := dsp.zeros(n)
+    g[0] = v[1] - v[0]
+    g[n - 1] = v[n - 1] - v[n - 2]
+    for i in 1..(n - 1)
+        g[i] = (v[i + 1] - v[i - 1]) / 2.0
+    g
+
+# start..end of each run of true values
+fn runs(flags List[bool]) List[(int, int)]
+    mut out := List[(int, int)]()
+    mut i := 0
+    while i < flags.len()
+        if flags[i]
+            mut j := i
+            while j < flags.len() and flags[j]
+                j += 1
+            out.push((i, j))
+            i = j
+        else
+            i += 1
+    out
+
+## Snap the vocal's pitch to the key's notes. strength 1 = instant (hard, robotic), lower =
+## slower retune (natural pitch fixing). Only the moments that are actually off pitch are
+## changed; everywhere else the original vocal passes through untouched.
+pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
+    rb := rubberband() else return x
+    period := 5.0
+    f0 := track_f0(x.mono(), sr, hop_s: period / 1000.0, fmin: 60.0)
+    allowed := scale_notes(key)
+    nf := f0.len()
+    voiced := [f > 0.0 for f in f0]
+    midi := [69.0 + 12.0 * (f.max(0.001) / 440.0).log2() for f in f0]
+    mut corr := dsp.zeros(nf)
+    for i in 0..nf
+        if voiced[i]
+            pc := midi[i] - (midi[i] / 12.0).floor() * 12.0
+            mut best := 99.0
+            for a in allowed
+                q := a.to_float() - pc + 6.0
+                d := q - (q / 12.0).floor() * 12.0 - 6.0        # distance to each allowed pitch class
+                if d.abs() < best.abs()
+                    best = d
+            corr[i] = best
+    # Held, sung notes only (unless hard): voiced for >= 80 ms with pitch moving slower than
+    # ~8 semitones/s. Rapped syllables slide all over and the stem also carries ad-libs and
+    # doubles; "correcting" those just bends the voice around, which sounded distorted.
+    hard := strength >= 0.95
+    slope := gradient([if voiced[i] then midi[i] else float.NAN for i in 0..nf])
+    steady := [voiced[i] and not slope[i].is_nan() and slope[i].abs() / (period / 1000.0) < 8.0 for i in 0..nf]
+    mut held := [false for _ in 0..nf]
+    for r in runs(steady)
+        i, j := r
+        if (j - i).to_float() * period >= 80.0
+            for k in i..j
+                held[k] = true
+    use_ := if hard then voiced else held
+    # humanize (natural tuning only): each held note scoops in over ~60 ms and drifts off over
+    # its last ~150 ms on its own, the way a singer does; only the middle is pulled in tune
+    mut weight := dsp.ones(nf)
+    if not hard
+        r_in := 1.max((60.0 / period).to_int())
+        r_out := 1.max((150.0 / period).to_int())
+        for r in runs(held)
+            i, j := r
+            L := j - i
+            a_n := r_in.min(L / 3)
+            b_n := r_out.min(L / 3)
+            if a_n > 0
+                up := dsp.linspace(0.0, 1.0, a_n)
+                for k in 0..a_n
+                    weight[i + k] = up[k]
+            if b_n > 0
+                down := dsp.linspace(1.0, 0.2, b_n)
+                for k in 0..b_n
+                    weight[j - b_n + k] = weight[j - b_n + k].min(down[k])
+    tau := 0.005 + (1.0 - strength) * 0.15
+    a := (-period / 1000.0 / tau).exp()
+    mut sm := dsp.zeros(nf)
+    for i in 1..nf
+        sm[i] = a * sm[i - 1] + (1.0 - a) * (if use_[i] then corr[i] * weight[i] else 0.0)
+    need := [sm[i].abs() > 0.04 and (use_[i] or sm[i].abs() > 0.1) for i in 0..nf]   # > 4 cents off on a note
+    if not need.any(|v| v)
+        return x
+    shifted := rubberband_map(rb, x, sr, sm, period) else return x
+    # mask: shifted audio only where a fix is needed (40 ms fades, kept on through short gaps)
+    hop := (period / 1000.0 * sr.to_float()).to_int()
+    n := x.frames()
+    mut mask := dsp.zeros(n)
+    for i in 0..n.min(nf * hop)
+        mask[i] = if need[i / hop] then 1.0 else 0.0
+    k := (0.04 * sr.to_float()).to_int()
+    on := [if v > 0.01 then 1.0 else 0.0 for v in dsp.box_same(mask, k)]
+    m2 := [dsp.clip(v, 0.0, 1.0) for v in dsp.box_same(on, k)]
+    dsp.Audio(ch: [[x.ch[c][i] * (1.0 - m2[i]) + shifted.ch[c][i] * m2[i] for i in 0..n] for c in 0..x.channels()])
+
+@test fn keys_give_their_scales()
+    assert_eq(scale_notes("D minor"), [0, 2, 4, 5, 7, 9, 10])
+    assert_eq(scale_notes("F# major"), [1, 3, 5, 6, 8, 10, 11])
+    assert_eq(scale_notes("Bb"), [0, 2, 3, 5, 7, 9, 10])
+    assert_eq(scale_notes("Am"), [0, 2, 4, 5, 7, 9, 11])
+    assert_eq(scale_notes(""), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    assert_eq(scale_notes("H major").len(), 12)
+
+@test fn yin_hears_a_sine()
+    sr := 44100
+    x := [0.5 * (2.0 * float.PI * 220.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr]
+    f0 := track_f0(x, sr)
+    mid := f0[f0.len() / 2]
+    assert((mid - 220.0).abs() < 1.0)
