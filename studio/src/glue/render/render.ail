@@ -1,0 +1,360 @@
+# `engine render`: a .lyric file to a full song (the planner LM, then the music
+# model and the audio decoder, then WAV, MP3 and the plan). Ported from
+# engine/render.py at app commit 84610786 (claude/project-thread-iqdd3z,
+# 2026-12-19). It prints the same JSON events, one per line:
+#   {"event": "progress", "stage": "plan", "fraction": 0.42, "overall": 0.12, "message": "..."}
+#   {"event": "plan", ...}, {"event": "retry", ...}
+#   {"event": "done", "wav": "...", "mp3": "...", "seconds": 512.3, "peak_gb": 4.55, ...}
+#   {"event": "error", "message": "...", "kind": "...", ...}
+#
+# What changed from the Python engine: the .lyric file becomes a request in this
+# process (no Python child), so a render starts sooner. The artist-name check
+# (safety.clean) still runs the Python engine's safety.py until lane 18 ports it.
+use std.fs
+use std.path
+use std.proc
+use std.time
+use std.task
+use std.regex
+use std.io
+use glue.py
+use glue.common
+use glue.lyric2req as l2r
+
+## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
+pub fn planner_attempts(m common.Mode) List[str]
+    mut lms := [m.lm]
+    if not lms.contains(common.draft().lm)
+        lms.push(common.draft().lm)
+    lms
+
+pub struct Attempt
+    pub synth str
+    pub steps int
+    pub guidance float
+    pub shift float
+    pub vae List[str]
+    ## What changed, for the retry message ("" for the first try).
+    pub note str
+
+## Settings for the music step, best first. A memory-guard kill moves to the
+## next: half-size decode tiles first (same sound, a little slower), then the
+## Draft music model.
+pub fn music_attempts(m common.Mode) List[Attempt]
+    mut out := [
+        Attempt(synth: m.synth, steps: m.steps, guidance: m.guidance, shift: m.shift, vae: common.VAE_ARGS, note: ""),
+        Attempt(synth: m.synth, steps: m.steps, guidance: m.guidance, shift: m.shift, vae: common.LIGHT_VAE_ARGS,
+            note: "smaller audio-decode pieces (same sound, a little slower)"),
+    ]
+    d := common.draft()
+    if d.synth != m.synth
+        out.push(Attempt(synth: d.synth, steps: d.steps, guidance: d.guidance, shift: d.shift, vae: common.LIGHT_VAE_ARGS,
+            note: "the quicker Draft music model (less detailed)"))
+    out
+
+pub struct Args
+    pub song str
+    pub mode str = "draft"
+    pub out str
+    pub style str = ""
+    pub seed int = 42
+    pub limit_gb float = 7.0
+
+## Python's `round(x, n)`: the same digits as formatting with n decimals.
+pub fn round_to(x float, n int) float
+    t := if n == 3 then "{x:.3}" elif n == 2 then "{x:.2}" else "{x:.1}"
+    t.to_float() else x
+
+fn clamp01(x float) float
+    if x < 0.0 then 0.0 elif x > 1.0 then 1.0 else x
+
+struct Progress
+    w common.Weights
+
+fn Progress.base(self, stage str) float
+    match stage
+        "plan" => 0.0
+        "music" => w.plan
+        "decode" => w.plan + w.music
+        _ => w.plan + w.music + w.decode
+
+fn Progress.share(self, stage str) float
+    match stage
+        "plan" => w.plan
+        "music" => w.music
+        "decode" => w.decode
+        _ => w.export
+
+fn Progress.emit(self, stage str, frac0 float, message str)
+    frac := clamp01(frac0)
+    common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_(stage)), py.kv("fraction", py.num(round_to(frac, 3))),
+        py.kv("overall", py.num(round_to(self.base(stage) + self.share(stage) * frac, 3))), py.kv("message", py.str_(message))])
+
+## What a planner log line says about progress: (fraction, message), or none.
+pub fn planner_progress(line str, codes_total int) (float, str)?
+    re := regex.compile(r"\[LM-Phase2\] Step \d+, \d+ active, (\d+) total codes") else return none
+    if c := re.captures(line)
+        n := (c.groups[1] else "0").to_int() else 0
+        return (0.15 + 0.85 * n.to_float() / codes_total.to_float(), "Writing the melody and rhythm")
+    if line.contains("[LM-Phase1] Step") or line.contains("[LM-Phase1] Prefill")
+        return (0.08, "Reading your lyrics")
+    none
+
+pub enum SynthLine
+    Step(n int, of int)
+    Decode(tiles int)
+    Other
+
+## What a music-model log line says: a diffusion step, the start of the tiled decode, or nothing.
+pub fn synth_line(line str) SynthLine
+    step := regex.compile(r"\[DiT\] Step (\d+)/(\d+)") else return Other
+    if c := step.captures(line)
+        return Step(n: (c.groups[1] else "0").to_int() else 0, of: (c.groups[2] else "1").to_int() else 1)
+    dec := regex.compile(r"\[VAE\] Tiled decode: (\d+) tiles") else return Other
+    if c := dec.captures(line)
+        return Decode(tiles: (c.groups[1] else "1").to_int() else 1)
+    Other
+
+## Removes a folder and everything in it.
+pub fn remove_tree(dir str)
+    for name in fs.list_dir(dir) else []
+        p := path.join(dir, name)
+        m := fs.metadata(p) else continue
+        if m.is_dir
+            remove_tree(p)
+        else
+            fs.remove(p) else continue
+    fs.remove(dir) else return
+
+## `safety.clean(caption)` from the Python engine (lane 18 ports it): the caption
+## without artist names, and the names it left out. Any failure keeps the caption.
+fn clean_caption(caption str) (str, List[str])
+    code := "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport safety\nc, r = safety.clean(sys.stdin.read())\nprint(json.dumps([c, list(r)]))"
+    r := proc.run(common.python(), ["-c", code, common.engine_dir()], caption) else return (caption, [])
+    if r.status != 0
+        return (caption, [])
+    v := py.loads(r.out.trim()) else return (caption, [])
+    xs := py.items(v)
+    if xs.len() != 2
+        return (caption, [])
+    c := if xs[0] == py.Val.Null then caption else py.py_str(xs[0])
+    names := [py.py_str(n) for n in py.items(xs[1])]
+    (c, names)
+
+fn write_json(p str, v py.Val) ! Fail
+    fs.write_text(p, py.dumps_indent(v, 1)) else err
+        return Fail(msg: "{err}")
+
+fn retry_event(stage str, message str)
+    common.emit([py.kv("event", py.str_("retry")), py.kv("stage", py.str_(stage)), py.kv("message", py.str_(message))])
+
+fn now_s() float
+    time.mono_ns().to_float() / 1.0e9
+
+fn capitalize(s str) str
+    if s == "" then s else "{s.slice(0, 1).to_upper()}{s.slice(1, s.len()).to_lower()}"
+
+## `engine render`. Returns the exit status.
+pub fn render(a Args) int
+    m := common.mode(a.mode) else return common.fail("Unknown mode {a.mode}.", none, "input")
+    w := common.weights(m)
+    bin := common.bin_dir()
+    mut missing := List[str]()
+    for b in ["ace-lm", "ace-synth"]
+        if not fs.exists(path.join(bin, b))
+            missing.push(b)
+    if missing.len() > 0
+        return common.fail("The music engine isn't built yet (missing {missing.join(", ")}). Run engine/setup.sh.", none, "missing")
+    fs.make_dir(a.out) else err
+        return common.fail("Couldn't make the output folder: {err}", none, "input")
+    work := path.join(a.out, "render-{proc.pid()}-{time.now_ms()}")
+    fs.make_dir(work) else err
+        return common.fail("Couldn't make the work folder: {err}", none, "input")
+    t_start := now_s()
+    limit := (a.limit_gb * 1073741824.0).to_int()
+    log := path.join(work, "engine.log")
+    fs.write_text(log, "") else return common.fail("Couldn't write the log.", none, "crash")
+    pr := Progress(w: w)
+
+    # 1. .lyric -> request
+    req_path := path.join(work, "request.json")
+    text := fs.read_text(a.song) else err
+        return common.fail("Couldn't read the lyric file: {err}", none, "input")
+    r := l2r.request(text, l2r.Options(seed: a.seed, lm: m.lm, synth: m.synth)) else err
+        return common.fail("Couldn't read the lyric file: {err}", none, "input")
+    mut req := r.json
+    lyrics := py.py_str(py.get(req, "lyrics") else py.Val.Null)
+    if a.style != ""
+        # the double-time sentence follows the tags lyric2req wrote (caption and tags must agree)
+        py.set(mut req, "caption", py.str_(l2r.with_note(l2r.tidy_caption(a.style), l2r.double_time_note(lyrics))))
+    # no artist names ever reach the model ("like <artist>" is dropped, the rest of the style stays)
+    caption, removed := clean_caption(py.py_str(py.get(req, "caption") else py.Val.Null))
+    py.set(mut req, "caption", py.str_(caption))
+    if removed.len() > 0
+        if caption.trim() == ""
+            return common.fail("The style was only an artist's name ({removed.join(", ")}). Describe the sound in words instead, like “dark melodic trap, heavy 808s”.", none, "input")
+        common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("plan")), py.kv("fraction", py.int_(0)), py.kv("overall", py.int_(0)),
+            py.kv("message", py.str_("Left out of the style (artist names aren't used): {removed.join(", ")}"))])
+    style := caption
+    py.set(mut req, "inference_steps", py.int_(m.steps))
+    py.set(mut req, "guidance_scale", py.num(m.guidance))
+    py.set(mut req, "shift", py.num(m.shift))
+    write_json(req_path, req) else err
+        return common.fail("Couldn't write the request: {err}", none, "crash")
+    dur_v := py.get(req, "duration") else py.Val.Null
+    duration := match dur_v
+        py.Val.Int(n) => if n != 0 then n.to_float() else 120.0
+        py.Val.Num(x) => if x != 0.0 then x else 120.0
+        py.Val.Null | py.Val.Bool | py.Val.Str | py.Val.Arr | py.Val.Obj => 120.0
+
+    # 2. planner LM (GPU; fp32 activations so the 4B doesn't overflow fp16 on Metal)
+    pr.emit("plan", 0.0, "Planning the song")
+    codes_total := (duration * 5.0).to_int().max(1)
+    plan_path := path.join(work, "request0.json")
+    mut retried := List[str]()   # what was made lighter after a memory-guard kill (told to the app with "done")
+    mut peak := 0
+    mut killed := false
+    mut rc := 0
+    lms := planner_attempts(m)
+    for k in 0..lms.len()
+        if k > 0
+            note := "a smaller planner (the melody may be a bit simpler)"
+            retried.push(note)
+            retry_event("plan", "The planner ran out of memory, so I'm trying again with {note}.")
+            py.set(mut req, "lm_model", py.str_(lms[k]))
+            write_json(req_path, req) else err
+                return common.fail("Couldn't write the request: {err}", none, "crash")
+            pr.emit("plan", 0.0, "Planning the song again (lighter)")
+        lines := Channel[str](4096)
+        t := spawn common.run_guarded(path.join(bin, "ace-lm"), ["--models", common.models_dir(), "--request", req_path, "--device", "MTL0", "--max-seq", "4096"],
+            {"GGML_METAL_F32_ACT": "1"}, none, limit, log, lines)
+        for line in lines
+            if p := planner_progress(line, codes_total)
+                f, msg := p
+                pr.emit("plan", f, msg)
+        run := t.wait() else return common.fail("The planner's runner stopped.", log, "crash")
+        peak = peak.max(run.peak)
+        killed = run.killed_for_memory
+        rc = run.status
+        if not killed
+            break
+    if killed
+        return common.fail("The planner ran out of memory, even with the smaller planner. Close other apps and try again.", log, "memory",
+            extra: [py.kv("retried", py.strs(retried))])
+    plan_text := fs.read_text(plan_path) else ""
+    mut plan := py.loads(plan_text) else py.obj([])
+    has_codes := if c := py.get(plan, "audio_codes") then not (c == py.Val.Null or c == py.Val.Str("") or c == py.Val.Arr([]) or c == py.Val.Bool(false)) else false
+    if rc != 0 or not has_codes
+        return common.fail("The planner stopped without writing a song plan (exit {rc}).", log, if rc == 127 then "missing" else "crash")
+    common.emit([py.kv("event", py.str_("plan")), py.kv("bpm", py.get(plan, "bpm") else py.Val.Null), py.kv("key", py.get(plan, "keyscale") else py.Val.Null),
+        py.kv("duration", py.get(plan, "duration") else py.Val.Null), py.kv("caption", py.get(plan, "caption") else py.Val.Null)])
+
+    # 3. music model + audio decode
+    pr.emit("music", 0.0, "Loading the music model")
+    mut wav_tmp := ""
+    attempts := music_attempts(m)
+    for k in 0..attempts.len()
+        s := attempts[k]
+        if k > 0
+            retried.push(s.note)
+            retry_event("music", "The music step ran out of memory, so I'm trying again with {s.note}.")
+            py.set(mut plan, "synth_model", py.str_(s.synth))
+            py.set(mut plan, "inference_steps", py.int_(s.steps))
+            py.set(mut plan, "guidance_scale", py.num(s.guidance))
+            py.set(mut plan, "shift", py.num(s.shift))
+            write_json(plan_path, plan) else err
+                return common.fail("Couldn't write the plan: {err}", none, "crash")
+            pr.emit("music", 0.0, "Making the music again (lighter)")
+        mut args := ["--models", common.models_dir(), "--request", plan_path]
+        args.extend(s.vae)
+        lines := Channel[str](4096)
+        t := spawn common.run_guarded(path.join(bin, "ace-synth"), args, Map[str, str](), none, limit, log, lines)
+        # the decoder doesn't report per tile: estimate from the measured speed, every 2 s
+        mut decode_start := -1.0
+        mut tiles := 1
+        mut last_tick := now_s()
+        mut open := true
+        while open
+            wait_ms := ((last_tick + 2.0 - now_s()) * 1000.0).to_int().max(0)
+            select
+                line := lines.recv() =>
+                    match synth_line(line)
+                        Step(n, of) => pr.emit("music", n.to_float() / of.to_float(), "Making the music (step {n} of {of})")
+                        Decode(nt) =>
+                            tiles = nt
+                            decode_start = now_s()
+                            pr.emit("decode", 0.0, "Turning it into audio")
+                        Other => continue
+                after wait_ms =>
+                    last_tick = now_s()
+                    if decode_start >= 0.0
+                        frac := (now_s() - decode_start) / (tiles.to_float() * common.DECODE_SEC_PER_TILE)
+                        pr.emit("decode", frac.min(0.97), "Turning it into audio")
+                closed => open = false
+        run := t.wait() else return common.fail("The music step's runner stopped.", log, "crash")
+        peak = peak.max(run.peak)
+        killed = run.killed_for_memory
+        rc = run.status
+        wav_tmp = path.join(work, "request00.wav")
+        if not fs.exists(wav_tmp)
+            cand := (fs.list_dir(work) else []).filter(|f| f.ends_with(".wav"))
+            wav_tmp = if cand.is_empty() then "" else path.join(work, cand[0])
+        if not killed
+            break
+    if killed
+        return common.fail("The music step ran out of memory, even with lighter settings. Close other apps and try again.", log, "memory",
+            extra: [py.kv("retried", py.strs(retried))])
+    if rc != 0 or wav_tmp == ""
+        return common.fail("The music step stopped before the song was finished (exit {rc}).", log, "crash")
+
+    # 4. export
+    pr.emit("export", 0.0, "Saving")
+    name := "{capitalize(a.mode)} {common.stamp()}"
+    wav := path.join(a.out, "{name}.wav")
+    fs.rename(wav_tmp, wav) else err
+        return common.fail("Couldn't save the song: {err}", log, "crash")
+    py.set(mut plan, "style", py.str_(style))   # the words you typed (the planner may rewrite "caption"); the taste index reads it
+    write_json(path.join(a.out, "{name}.plan.json"), plan) else err
+        return common.fail("Couldn't save the plan: {err}", log, "crash")
+    fs.remove(plan_path) else err
+        io.eprint("{err}")
+    mut mp3 := py.Val.Null
+    if ff := common.find_ffmpeg()
+        mp3_path := path.join(a.out, "{name}.mp3")
+        mp3 = py.str_(mp3_path)
+        _ := proc.run(ff, ["-y", "-loglevel", "error", "-i", wav, "-b:a", "192k", mp3_path]) else proc.Output(status: 1, out: "", err: "")
+    fs.rename(log, path.join(a.out, "{name}.log")) else err
+        io.eprint("{err}")
+    remove_tree(work)
+    pr.emit("export", 1.0, "Done")
+    common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("mp3", mp3),
+        py.kv("seconds", py.num(round_to(now_s() - t_start, 1))), py.kv("peak_gb", py.num(round_to(peak.to_float() / 1073741824.0, 2))),
+        py.kv("mode", py.str_(a.mode)), py.kv("retried", py.strs(retried)), py.kv("removed_names", py.strs(removed))])
+    0
+
+# ---- Goldens -----------------------------------------------------------------------
+
+@test fn attempts_match_python()
+    g := py.golden("misc")
+    for m in [common.draft(), common.final()]
+        assert_eq(planner_attempts(m), py.str_list(g.get("planner_attempts")?.get(m.name)))
+        want := g.get("music_attempts")?.get(m.name)?.as_arr() else []
+        got := music_attempts(m)
+        assert_eq(got.len(), want.len())
+        for k in 0..got.len()
+            s := want[k].at(0)?
+            assert_eq(got[k].synth, s.str("synth") else "")
+            assert_eq(got[k].steps, py.int_of(s.get("steps")))
+            assert_eq(got[k].guidance, s.num("guidance") else -1.0)
+            assert_eq(got[k].shift, s.num("shift") else -1.0)
+            assert_eq(got[k].vae, py.str_list(s.get("vae")))
+            assert_eq(got[k].note, want[k].at(1)?.as_str() else "")
+
+@test fn reads_engine_lines()
+    assert_eq(planner_progress("[LM-Phase2] Step 12, 1 active, 300 total codes", 600), (0.575, "Writing the melody and rhythm"))
+    assert_eq(planner_progress("[LM-Phase1] Prefill 512 tokens", 600), (0.08, "Reading your lyrics"))
+    assert_eq(planner_progress("loading model", 600), none)
+    assert_eq(synth_line("[DiT] Step 3/8"), Step(n: 3, of: 8))
+    assert_eq(synth_line("[VAE] Tiled decode: 26 tiles of 256"), Decode(tiles: 26))
+    assert_eq(round_to(0.15 + 0.85 * 0.5, 3), 0.575)
+    assert_eq(round_to(2.675, 2), 2.67)
