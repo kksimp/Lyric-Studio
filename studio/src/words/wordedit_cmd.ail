@@ -1,0 +1,182 @@
+# `studio words wordedit`: engine.py wordedit / wordedit.main
+# (claude/project-thread-iqdd3z at 8461078, 2026-12-19).
+#
+#   studio words wordedit T.words.json --edits E.json --out new.wav [--vocal-out V.wav] [--engine DIR]
+#
+# E.json is [{"i": word, "start": s, "end": e}, ...]. Writes the edited take, its
+# timing file (new.words.json: same words, new times) and prints
+# {"event": "done", "wav", "timing", "start", "end", "changed", "regions"}.
+
+use std.audio
+
+## Demucs stems are 44.1 kHz.
+WE_SR := 44100
+
+## A 16- or 32-bit PCM WAV file as one list per channel (wordedit._read).
+pub fn read_track(p str) Mono2 ! Fail | fs.IoError
+    b := fs.read_bytes(p)?
+    if b.len() < 12 or b[0..4] != b"RIFF" or b[8..12] != b"WAVE"
+        return Fail(msg: "{p} is not a WAV file")
+    mut pos := 12
+    mut ch := 0
+    mut sr := 0
+    mut bits := 0
+    while pos + 8 <= b.len()
+        size := b.u32_le(pos + 4)
+        body := pos + 8
+        if b[pos..pos + 4] == b"fmt "
+            ch = b.u16_le(body + 2)
+            sr = b.u32_le(body + 4)
+            bits = b.u16_le(body + 14)
+        elif b[pos..pos + 4] == b"data"
+            end := (body + size).min(b.len())
+            if ch < 1 or not (bits == 16 or bits == 32)
+                return Fail(msg: "{p}: unsupported sample width {bits}")
+            width := bits / 8
+            n := (end - body) / (width * ch)
+            mut chs := [List[float]() for _ in 0..ch]
+            for c in 0..ch
+                chs[c].reserve(n)
+            if bits == 16
+                for i in 0..n
+                    for c in 0..ch
+                        chs[c].push(b.i16_le(body + 2 * (i * ch + c)).to_float() / 32768.0)
+            else
+                vals := b.i32s_le(body, n * ch)
+                for i in 0..n
+                    for c in 0..ch
+                        chs[c].push(vals[i * ch + c].to_float() / 2147483648.0)
+            return Mono2(t: Track(ch: chs), sr: sr)
+        pos = body + size + size % 2
+    Fail(msg: "{p}: no audio data")
+
+## Audio and its sample rate.
+pub struct Mono2
+    pub t Track
+    pub sr int
+
+## Writes 16-bit PCM as wordedit._write does: clipped, times 32767, cut toward zero.
+pub fn write_track(p str, t Track, sr int) ! fs.IoError
+    nc := t.ch.len()
+    n := t.frames()
+    mut out := List[u8]()
+    out.reserve(44 + n * nc * 2)
+    out.push_bytes(b"RIFF")
+    out.push_u32_le(36 + n * nc * 2)
+    out.push_bytes(b"WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(nc)
+    out.push_u32_le(sr)
+    out.push_u32_le(sr * nc * 2)
+    out.push_u16_le(nc * 2)
+    out.push_u16_le(16)
+    out.push_bytes(b"data")
+    out.push_u32_le(n * nc * 2)
+    for i in 0..n
+        for c in 0..nc
+            v := (-1.0).max((1.0).min(t.ch[c][i])) * 32767.0
+            out.push_i16_le(v.to_int())
+    fs.write_bytes(p, bytes.from_list(out))?
+
+fn ffmpeg() str
+    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+        if fs.exists(p)
+            return p
+    "ffmpeg"
+
+# Time-stretches a piece so it lasts `want` frames, pitch kept (wordedit._stretch).
+fn ffmpeg_stretch(seg List[List[float]], want int, sr int, tmp str) List[List[float]]
+    n := seg[0].len()
+    ratio := want.to_float() / n.to_float()
+    if (ratio - 1.0).abs() < 1e-3 or n < 64
+        return stretch_linear(seg, want)
+    src := path.join(tmp, "s.wav")
+    dst := path.join(tmp, "d.wav")
+    write_track(src, Track(ch: seg), sr) else return stretch_linear(seg, want)
+    out := proc.run(ffmpeg(), ["-y", "-loglevel", "error", "-i", src, "-af", atempo_chain(ratio), dst], none, none) else
+        return stretch_linear(seg, want)
+    if out.status != 0
+        return stretch_linear(seg, want)
+    got := read_track(dst) else return stretch_linear(seg, want)
+    [ch[..ch.len().min(want)] for ch in got.t.ch]
+
+## Runs the wordedit command; returns the exit code.
+pub fn wordedit_cmd(args List[str]) int
+    if args.is_empty()
+        io.eprint("usage: studio words wordedit T.words.json --edits E.json --out new.wav [--vocal-out V.wav]")
+        return 2
+    run_wordedit(args) else err
+        emit([ev("event", Json.Str("error")), ev("message", Json.Str("The word edit hit a problem: {err}"))])
+        return 1
+
+fn run_wordedit(args List[str]) !int
+    t := load_timing(args[0])?
+    edits_path := opt(args, "--edits") else return Fail(msg: "--edits is needed")
+    out_wav := opt(args, "--out") else return Fail(msg: "--out is needed")
+    mut edits := List[WordEdit]()
+    ej := parse_json(fs.read_text(edits_path)?)?
+    for e in ej.as_arr() else []
+        edits.push(WordEdit(i: e.int("i") else -1, start: e.num("start") else 0.0, end: e.num("end") else 0.0))
+    take := t.doc.str("take") else return Fail(msg: "the timing file names no take")
+    mut vocals_path := ""
+    if st := t.doc.get("stems")
+        vocals_path = st.str("vocals") else ""
+    if vocals_path == "" or not fs.exists(vocals_path)
+        stems := find_engine(args).separate(take, path.join(path.dir(take), ".stems"))?
+        vocals_path = stems["vocals"]
+    vr := read_track(vocals_path)?
+    vocals := vr.t
+    sr := vr.sr
+    total := vocals.frames().to_float() / sr.to_float()
+    words := t.words
+    new := new_times(words, edits)
+    changed := changed_words(words, new)
+    if changed.is_empty()
+        emit([ev("event", Json.Str("error")), ev("message", Json.Str("No word was changed."))])
+        return 1
+    anchors := edit_anchors(words, edits, total) else
+        emit([ev("event", Json.Str("error")), ev("message", Json.Str("The edit pushes words past the end of the song."))])
+        return 1
+    tmp := fs.make_temp_dir("wordedit-")?
+    defer remove_tree(tmp)
+    v2 := warp(vocals, sr, anchors, |seg, want| ffmpeg_stretch(seg, want, sr, tmp))
+    mut orig := Track(ch: [])
+    mut have := false
+    if take.ends_with(".wav")
+        if o := read_track(take)
+            if o.sr == sr
+                orig = o.t
+                have = true
+        else
+            have = false
+    if not have
+        conv := path.join(tmp, "orig.wav")
+        r := proc.run(ffmpeg(), ["-y", "-loglevel", "error", "-i", take, "-ar", "{sr}", "-ac", "2", conv], none, none)?
+        if r.status != 0
+            return Fail(msg: "ffmpeg couldn't read the take ({r.err.trim()})")
+        orig = read_track(conv)?.t
+    n := v2.frames().min(vocals.frames()).min(orig.frames())
+    windows := edit_windows(words, new, changed, n.to_float() / sr.to_float())
+    edited := edit_mix(orig, vocals, v2, windows, sr)
+    write_track(out_wav, edited, sr)?
+    if vo := opt(args, "--vocal-out")
+        write_track(vo, Track(ch: [ch[..n] for ch in v2.ch]), sr)?
+    # timing for the new take: same words, new times
+    mut t2 := t
+    for i in 0..t2.words.len()
+        t2.words[i].start = r3(new[i].start)
+        t2.words[i].end = r3(new[i].end)
+    t2.set("take", Json.Str(path.abs(out_wav)))
+    mut ms := List[JsonMember]()
+    for m in t2.doc.as_obj() else []
+        if m.key != "stems"
+            ms.push(m)
+    t2.doc = Json.Obj(ms)
+    timing_out := path.join(path.dir(out_wav), "{path.stem(out_wav)}.words.json")
+    save_timing(t2, timing_out)?
+    emit([ev("event", Json.Str("done")), ev("wav", Json.Str(out_wav)), ev("timing", Json.Str(timing_out)),
+        ev("start", Json.Num(r3(windows[0].start))), ev("end", Json.Num(r3(windows[windows.len() - 1].end))),
+        ev("changed", Json.Num(changed.len().to_float())),
+        ev("regions", Json.Arr([Json.Arr([Json.Num(r3(w.start)), Json.Num(r3(w.end))]) for w in windows]))])
+    0

@@ -1,0 +1,273 @@
+# The fine pass: forced alignment of the known lyrics, line by line (the
+# WhisperX approach). Ported from engine/fa.py (claude/project-thread-iqdd3z
+# at 8461078, 2026-12-19).
+#
+# The CTC speech model (wav2vec2 base 960h) still runs in Python
+# (bridge/fa_server.py) until lane 20 moves it onto ail-llm. Everything else is
+# here: which window each line or ad-lib group is aligned in, which results are
+# taken, trimming silent edges, the first-word cap and the ordering. Windows
+# are asked for one at a time because each depends on the lines placed before:
+#
+#     mut fp := fine_pass(t.words, total)
+#     while win := fp.next_window()
+#         fp.give(server.align(win))
+#     fp.finish(voiced)
+
+## Seconds of context around each line.
+pub FA_PAD := 0.6
+
+## A stretch of the vocal to align `idx` (word numbers, in order) in.
+pub struct Window
+    pub ws float
+    pub we float
+    pub idx List[int]
+    ## The words' letters as the model knows them (A-Z and '), one per idx.
+    pub letters List[str]
+
+## Where the aligner put word i, and how clearly it heard the letters (0..1).
+pub struct Placed
+    pub i int
+    pub start float
+    pub end float
+    pub ctc float?
+
+## The letters the model knows, digits spelled out first ("808" -> "EIGHTOHEIGHT")
+## so numbers get aligned too. fa._clean.
+pub fn fa_letters(word str) str
+    mut spelled := List[str]()
+    cs := word.chars()
+    mut i := 0
+    while i < cs.len()
+        if cs[i].is_digit()
+            mut j := i
+            while j < cs.len() and cs[j].is_digit()
+                j += 1
+            spelled.push(" {spell_number(cs[i..j].join(""))} ")
+            i = j
+        else
+            spelled.push(cs[i].to_str())
+            i += 1
+    mut out := List[char]()
+    for c in spelled.join("").to_upper().chars()
+        if (c >= 'A' and c <= 'Z') or c == '\''
+            out.push(c)
+    out.join("")
+
+ONES := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+TENS := ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+## A run of digits as sung words, common.spell_number: "21" -> "twenty one",
+## "808" -> "eight oh eight", "007" -> "oh oh seven"; over 4 digits, digit by digit.
+pub fn spell_number(s str) str
+    cs := s.chars()
+    if cs.is_empty() or cs.len() > 4 or not cs.all(|c| c.is_digit())
+        return [ONES[(c.to_digit(10) else 0)] for c in cs if c.is_digit()].join(" ")
+    if (cs.len() == 3 and cs[1] == '0' and cs[2] != '0') or (cs.len() > 1 and cs[0] == '0')
+        return [if c == '0' then "oh" else ONES[(c.to_digit(10) else 0)] for c in cs].join(" ")
+    n := s.to_int() else 0
+    if n < 20
+        return ONES[n]
+    if n < 100
+        return if n % 10 != 0 then "{TENS[n / 10]} {ONES[n % 10]}" else TENS[n / 10]
+    if n < 1000
+        return if n % 100 != 0 then "{ONES[n / 100]} hundred {spell_number("{n % 100}")}" else "{ONES[n / 100]} hundred"
+    if n % 1000 != 0 then "{ONES[n / 1000]} thousand {spell_number("{n % 1000}")}" else "{ONES[n / 1000]} thousand"
+
+## Runs of ad-libs (one per bracketed ad-lib) and of added words, as word
+## numbers, in time order. fa.side_groups.
+pub fn side_groups(words List[Word]) List[List[int]]
+    mut side := [i for i in 0..words.len() if words[i].side() and not words[i].skipped]
+    side.sort(by: |i| words[i].start)
+    mut groups := List[List[int]]()
+    mut cur := List[int]()
+    for i in side
+        w := words[i]
+        if cur.len() > 0
+            p := words[cur[cur.len() - 1]]
+            order := if w.adlib then w.index > p.index else w.index == p.index - 1
+            same := p.adlib == w.adlib and p.line == w.line and order and w.start - p.end < 1.0
+            if not same
+                groups.push(cur)
+                cur = []
+        cur.push(i)
+    if cur.len() > 0
+        groups.push(cur)
+    groups
+
+## The fine pass over a take's words, one window at a time.
+pub struct FinePass
+    pub words List[Word]
+    pub total float
+    lines List[List[int]]
+    groups List[List[int]]
+    main_idx List[int]
+    ## next line, then next side group
+    at int = 0
+    in_side bool = false
+    pending Window? = none
+    pub aligned int = 0
+
+## Starts the fine pass: clears old letter scores of unlocked words.
+pub fn fine_pass(words List[Word], total float) FinePass
+    mut ws := words
+    for mut w in ws
+        if not w.locked
+            w.ctc = none
+    mut by_line := Map[int, List[int]]()
+    for i, w in ws.enumerate()
+        if w.main()
+            by_line.push(w.line, i)
+    lines := [by_line[l] for l in by_line.keys().sorted()]
+    mut main_idx := lines.flatten()
+    main_idx.sort(by: |i| ws[i].start)
+    FinePass(words: ws, total: total, lines: lines, groups: side_groups(ws), main_idx: main_idx)
+
+fn FinePass.window(self, ws float, we float, idx List[int]) Window
+    Window(ws: ws, we: we, idx: idx, letters: [fa_letters(words[i].word) for i in idx])
+
+## The next window to align, or none when every line and group has had one.
+pub fn FinePass.next_window(mut self) Window?
+    while true
+        if not self.in_side
+            if self.at >= self.lines.len()
+                self.in_side = true
+                self.at = 0
+                continue
+            n := self.at
+            idx := self.lines[n]
+            first := self.words[idx[0]]
+            last := self.words[idx[idx.len() - 1]]
+            prev_end := if n > 0 then self.words[self.lines[n - 1][self.lines[n - 1].len() - 1]].end else 0.0
+            next_start := if n + 1 < self.lines.len() then self.words[self.lines[n + 1][0]].start else self.total
+            ws := (0.0).max(first.start - FA_PAD).max((prev_end + first.start) / 2.0 - 0.15)
+            we := self.total.min(last.end + FA_PAD).min((last.end + next_start) / 2.0 + 0.15)
+            win := self.window(ws, we, idx)
+            self.pending = win
+            return win
+        if self.at >= self.groups.len()
+            return none
+        g := self.groups[self.at]
+        mut ws := (0.0).max(self.words[g[0]].start - 0.35)
+        mut top := self.words[g[0]].end
+        for i in g
+            top = top.max(self.words[i].end)
+        mut we := self.total.min(top + 0.35)
+        if self.words[g[0]].extra
+            # sung between lyric words: stay between them
+            s0 := self.words[g[0]].start
+            s1 := self.words[g[g.len() - 1]].start
+            mut before := -1.0
+            mut have_before := false
+            mut after := 0.0
+            mut have_after := false
+            for i in self.main_idx
+                w := self.words[i]
+                if w.start < s0
+                    before = w.end
+                    have_before = true
+                if w.start > s1 and not have_after
+                    after = w.start
+                    have_after = true
+            if have_before
+                ws = ws.max(before - 0.05)
+            if have_after
+                we = we.min(after + 0.05)
+        win := self.window(ws, we, g)
+        self.pending = win
+        return win
+    none
+
+## The aligner's answer for the last window: takes each result unless the word
+## is locked; for a side group only one that stays within 0.4 s of the rough
+## time and was heard at least a little (ctc 0.1).
+pub fn FinePass.give(mut self, got List[Placed])
+    for r in got
+        if self.in_side
+            w := self.words[r.i]
+            if (r.start - w.start).abs() > 0.4 or (r.ctc != none and (r.ctc else 0.0) < 0.1)
+                continue
+        if not self.words[r.i].locked
+            self.words[r.i].start = r.start
+            self.words[r.i].end = r.end
+            if c := r.ctc
+                self.words[r.i].ctc = c
+        self.aligned += 1
+    self.pending = none
+    self.at += 1
+
+## Trims silent edges, caps a line's first word, orders the words and sets
+## minimum lengths. `voiced` is one flag per 5 ms of the vocal (level within
+## 30 dB of its 95th percentile, see voiced_frames). Returns the share of words
+## aligned (the file's "aligned").
+pub fn FinePass.finish(mut self, voiced List[bool]) float
+    # CTC hands leading/trailing silence to the first/last word of a line
+    for mut w in self.words
+        if w.locked
+            continue
+        s0 := (w.start / 0.005).to_int()
+        e0 := (w.end / 0.005).to_int()
+        if e0 - s0 < 4
+            continue
+        mut first := -1
+        mut last := -1
+        for q in s0.max(0).min(voiced.len())..e0.max(0).min(voiced.len())
+            if voiced[q]
+                if first < 0
+                    first = q - s0
+                last = q - s0
+        if first >= 0 and last - first >= 6
+            w.start = r3((s0 + first).to_float() * 0.005)
+            w.end = r3((s0 + last + 1).to_float() * 0.005)
+    # a line's first word can swallow ad-libs right before it: cap it at 2.5x the line's typical word
+    for idx in self.lines
+        if idx.len() < 3
+            continue
+        lens := [self.words[i].end - self.words[i].start for i in idx[1..]].sorted()
+        cap := (0.35).max(2.5 * lens[lens.len() / 2])
+        f := self.words[idx[0]]
+        if f.end - f.start > cap and not f.locked
+            self.words[idx[0]].start = r3(f.end - cap)
+    # order + minimum length
+    main := [i for i in 0..self.words.len() if self.words[i].main()]
+    for k in 1..main.len()
+        p := self.words[main[k - 1]]
+        if self.words[main[k]].start <= p.start and not self.words[main[k]].locked
+            self.words[main[k]].start = r3(p.start + 0.03)
+    sort_words(mut self.words)
+    for mut w in self.words
+        if not w.locked
+            w.end = w.end.max(r3(w.start + 0.05))
+    r3(self.aligned.to_float() / self.words.len().max(1).to_float())
+
+## One flag per 5 ms frame of a vocal at `sr`: is it within 30 dB of the
+## frame level's 95th percentile? (fa.py works on the vocal at 16 kHz.)
+pub fn voiced_frames(x List[float], sr int) List[bool]
+    env := level_db(x, (0.005 * sr.to_float()).to_int(), 1e-6)
+    cut := percentile(env, 95.0) - 30.0
+    [v > cut for v in env]
+
+@test fn letters_spell_numbers()
+    assert_eq(fa_letters("808s"), "EIGHTOHEIGHTS")
+    assert_eq(fa_letters("don't!"), "DON'T")
+
+@test fn fine_pass_walks_lines_then_groups()
+    ws := [
+        Word(line: 0, index: 0, word: "hey", start: 1.0, end: 1.2),
+        Word(line: 0, index: 1, word: "you", start: 1.3, end: 1.5),
+        Word(line: 0, index: 0, word: "yeah", start: 1.6, end: 1.8, adlib: true),
+        Word(line: 1, index: 0, word: "go", start: 3.0, end: 3.4),
+    ]
+    mut fp := fine_pass(ws, 10.0)
+    w1 := fp.next_window() else return
+    assert_eq(w1.idx, [0, 1])
+    fp.give([Placed(i: 0, start: 1.05, end: 1.25, ctc: 0.9)])
+    w2 := fp.next_window() else return
+    assert_eq(w2.idx, [3])
+    fp.give([])
+    w3 := fp.next_window() else return
+    assert_eq(w3.idx, [2])
+    fp.give([Placed(i: 2, start: 2.5, end: 2.7, ctc: 0.9)])
+    assert_eq(fp.next_window(), none)
+    assert_eq(fp.words[0].start, 1.05)
+    assert_eq(fp.words[2].start, 1.6)

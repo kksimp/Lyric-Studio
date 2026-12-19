@@ -1,0 +1,309 @@
+# `studio words align`: when is each lyric word sung? engine.py words /
+# align.main (claude/project-thread-iqdd3z at 8461078, 2026-12-19).
+#
+#   studio words align TAKE --lyrics L --stems-dir D --out T.words.json [--region A B] [--engine DIR]
+#
+# 1. split the take (Demucs) so the listener hears the vocal alone;
+# 2. Whisper with word times on the vocal, listening again to sung gaps it skipped;
+# 3. match its words to the known lyrics; find words left out, added and (ad-libs);
+# 4. the fine pass (CTC aligner), held notes, a second listen for backup vocals,
+#    word starts snapped onto syllable onsets, confidence, notes, and locks kept.
+# Prints progress lines, then {"event": "done", ...} as align.py did.
+
+use song
+use std.audio
+
+## The Whisper options of the first pass (the cache is stale when they change).
+WHISPER_OPTS := r"""{"model":"mlx-community/whisper-large-v3-turbo","language":"en","no_speech_threshold":null,"hallucination_silence_threshold":2.0,"condition_on_previous_text":false}"""
+
+# Whisper's first pass, cached next to the stem.
+fn cached_whisper(eng Engine, vocals str) !List[Heard]
+    meta := fs.metadata(vocals)?
+    key := "{meta.size}|{meta.modified_ms}|{WHISPER_OPTS}"
+    cache := path.join(path.dir(vocals), "whisper.ail.json")
+    text := fs.read_text(cache) else ""
+    c := parse_json(text) else Json.Null
+    if c.str("key") == key
+        return heard_list(c.get("words") else Json.Null)
+    words := eng.whisper(vocals, 0.0, none)?
+    doc := Json.Obj([ev("key", Json.Str(key)), ev("words", Json.Arr([Json.Arr([Json.Str(h.tok), Json.Num(h.start),
+        Json.Num(h.end), Json.Str(h.raw)]) for h in words]))])
+    fs.write_text(cache, doc.to_text()) else
+        return words
+    words
+
+# The first pass, then each sung gap it skipped listened to on its own. align.transcribe.
+fn transcribe(eng Engine, vocals str, x List[float], sr int) !List[Heard]
+    mut words := cached_whisper(eng, vocals)?
+    gaps := sung_gaps(x, sr, words)
+    if gaps.is_empty()
+        return words
+    work := fs.make_temp_dir("words-gap-")?
+    defer remove_tree(work)
+    total := x.len().to_float() / sr.to_float()
+    for g in gaps
+        a0 := (0.0).max(g.start - 0.5)
+        b0 := total.min(g.end + 0.5)
+        p := path.join(work, "gap.wav")
+        write_mono(p, x[(a0 * sr.to_float()).to_int()..(b0 * sr.to_float()).to_int().min(x.len())], sr)?
+        for h in eng.whisper(p, a0, none)?
+            if g.start - 0.2 <= h.start and h.start <= g.end + 0.2
+                words.push(h)
+    words.sort(by: |h| h.start)
+    n := gaps.len()
+    progress("words", 0.6, "Listened again to {n} part{if n > 1 then "s" else ""} it missed")
+    words
+
+## Whisper on a float mono signal (temperature 0: the same take always gives the same words).
+fn hear(eng Engine, y List[float], sr int) !List[Heard]
+    work := fs.make_temp_dir("words-backing-")?
+    defer remove_tree(work)
+    p := path.join(work, "backing.wav")
+    write_mono(p, y, sr)?
+    eng.whisper(p, 0.0, 0.0)?
+
+## Listens again for backup vocals, echoes and missed ad-libs, in the gaps the
+## found words leave and off-centre (left minus right), and adds what is found.
+## Returns how many words were added. align.second_listen.
+pub fn second_listen(eng Engine, mut t Timing, vocals str) int ! JsonError | StepFailed | audio.AudioError | fs.IoError | proc.ProcError
+    mono := load_mono(vocals)?
+    x := mono.x
+    sr := mono.sr
+    hop := (0.01 * sr.to_float()).to_int()
+    if x.len() / hop < 10
+        return 0
+    env := level_db(x, hop, 1e-9)
+    words := t.words.filter(|w| not (w.backing and not w.locked))
+    lines := t.lines()
+    mut info := List[JsonMember]()
+    stretches := uncovered_stretches(env, words)
+    info.push(ev("stretches", Json.Num(stretches.len().to_float())))
+    mut found := List[Word]()
+    if not stretches.is_empty()
+        mut y := [0.0 for _ in x]
+        fade := (0.02 * sr.to_float()).to_int()
+        for s in stretches
+            i := ((s.start - 0.08) * sr.to_float()).to_int().max(0)
+            j := ((s.end + 0.08) * sr.to_float()).to_int().min(x.len())
+            if j <= i
+                continue
+            mut peak := 0.0
+            for q in i..j
+                peak = peak.max(x[q].abs())
+            g := (16.0).min(0.5 / (if peak == 0.0 then 1.0 else peak))
+            f := fade.min((j - i) / 2)
+            for q in i..j
+                mut v := x[q] * g
+                if f > 0
+                    k := q - i
+                    r := j - 1 - q
+                    if k < f
+                        v *= fade_at(k, f)
+                    if r < f
+                        v *= fade_at(r, f)
+                y[q] = v
+        heard := hear(eng, y, sr)?
+        found = drop_faint(label_backing(heard, stretches, words, lines, false), env, words)
+        info.push(ev("heard", Json.Num(heard.len().to_float())))
+    side := load_side(vocals)?
+    sd := side.x
+    mut ms := 0.0
+    mut ss := 0.0
+    for q in 0..x.len()
+        ms += x[q] * x[q]
+    for v in sd
+        ss += v * v
+    mid_rms := (ms / x.len().max(1).to_float()).sqrt()
+    side_rms := (ss / sd.len().max(1).to_float()).sqrt()
+    side_db := r1(20.0 * (side_rms / (if mid_rms == 0.0 then 1e-9 else mid_rms) + 1e-9).log10())
+    info.push(ev("side_db", Json.Num(side_db)))
+    if side_db >= -22.0
+        peak := percentile([v.abs() for v in sd], 99.9)
+        g := (40.0).min(0.5 / (if peak == 0.0 then 1.0 else peak))
+        heard2 := hear(eng, [v * g for v in sd], sr)?
+        senv := level_db(sd, hop, 1e-9)
+        mut both := words
+        both.extend(found)
+        mut wide := label_backing(heard2, [], both, lines, true)
+        top := percentile(senv, 95.0)
+        wide = wide.filter(|w| side_peak(senv, w) >= top - 18.0)
+        info.push(ev("side_heard", Json.Num(heard2.len().to_float())))
+        info.push(ev("side_found", Json.Num(wide.len().to_float())))
+        found.extend(drop_faint(wide, env, words, peak: false))
+    info.push(ev("found", Json.Num(found.len().to_float())))
+    mut all := words
+    all.extend(found)
+    sort_words(mut all)
+    t.words = all
+    t.set("backing", Json.Obj(info))
+    found.len()
+
+fn side_peak(senv List[float], w Word) float
+    a := (w.start / 0.01).to_int().max(0).min(senv.len())
+    b := ((w.end / 0.01).to_int() + 1).max(a).min(senv.len())
+    if b <= a then -120.0 else senv[a..b].max() else -120.0
+
+## Runs the align command; returns the exit code.
+pub fn align_cmd(args List[str]) int
+    if args.is_empty()
+        io.eprint("usage: studio words align TAKE --lyrics L --stems-dir D --out T.json [--region A B]")
+        return 2
+    run_align(args) else err
+        emit([ev("event", Json.Str("error")), ev("message", Json.Str("Finding the word timing hit a problem: {err}"))])
+        return 1
+    0
+
+fn run_align(args List[str]) !
+    take := args[0]
+    lyrics := opt(args, "--lyrics") else return Fail(msg: "--lyrics is needed")
+    stems_dir := opt(args, "--stems-dir") else return Fail(msg: "--stems-dir is needed")
+    out := opt(args, "--out") else return Fail(msg: "--out is needed")
+    mut region := List[float]()
+    for i in 0..args.len() - 2
+        if args[i] == "--region"
+            region = [args[i + 1].to_float() else 0.0, args[i + 2].to_float() else 0.0]
+    eng := find_engine(args)
+    body := song.parse(fs.read_text(lyrics)?).lyrics
+    refs, lines := lyric_words(body)
+
+    progress("stems", 0.05, "Separating the vocals")
+    stems := eng.separate(take, stems_dir)?
+    vocals := stems["vocals"]
+    progress("words", 0.45, "Listening for each word")
+    mono := load_mono(vocals)?
+    duration := mono.x.len().to_float() / mono.sr.to_float()
+    stutters := stutter_prefixes(refs)
+    hyp := split_stutters(transcribe(eng, vocals, mono.x, mono.sr)?, stutters)
+    m := align_words(refs, hyp, duration, stutters)
+    mut words := [Word(line: r.line, index: r.index, word: r.word, start: r3(m.times[k].start), end: r3(m.times[k].end),
+        matched: m.good[k]) for k, r in refs.enumerate()]
+    # what Whisper heard for a lyric word, when it is a near-sounding other word ("Englewood")
+    for p in m.pairs
+        raw := hyp[p.j].raw
+        a := norm(refs[p.i].word)
+        b := norm(raw)
+        if b != "" and b != a and text_ratio(a, b) >= 0.5 and "{a}g" != b and "{b}g" != a
+            words[p.i].heard = strip_punct(raw)
+    ch := creative_changes(refs, hyp, m, lines, level_db(mono.x, (0.01 * mono.sr.to_float()).to_int(), 1e-9))
+    for k in ch.skipped
+        words[k].skipped = true
+        words[k].heard = none
+    adlibs := find_adlibs(lines, words, hyp, duration)
+    extras := ch.extras.filter(|x| not adlibs.any(|a| a.start - 0.1 <= x.start and x.start <= a.end + 0.1))
+    words.extend(adlibs)
+    words.extend(extras)
+    sort_words(mut words)
+    mut old := Timing(words: [], doc: Json.Obj([]))
+    if fs.exists(out)
+        if o := load_timing(out)
+            old = o
+        else
+            old = Timing(words: [], doc: Json.Obj([]))
+    # keep your per-word "my lyric / what was sung" picks
+    mut picks := Map[str, str]()
+    for w in old.words
+        if p := w.pick
+            picks[lock_key(w)] = p
+    for mut w in words
+        if p := picks.get(lock_key(w))
+            w.pick = p
+    words = carry_locks(old.words, words)
+    mut sung := 0
+    mut heard_n := 0
+    for k in 0..refs.len()
+        if not ch.skipped.contains(k)
+            sung += 1
+            if m.good[k]
+                heard_n += 1
+    rate := r3(heard_n.to_float() / sung.max(1).to_float())
+    if not ch.skipped.is_empty() or not extras.is_empty()
+        progress("words", 0.8, "The AI left out {ch.skipped.len()} lyric words and added {extras.len()}")
+    stems_json := Json.Obj([ev(k, Json.Str(v)) for k, v in stems])
+    mut t := Timing(words: words, doc: Json.Obj([ev("words", Json.Arr([])), ev("lines", Json.Arr([Json.Str(l) for l in lines])),
+        ev("match_rate", Json.Num(rate)), ev("duration", Json.Num(r3(duration))), ev("stems", stems_json),
+        ev("take", Json.Str(path.abs(take)))]))
+    save_timing(t, out)?
+
+    # the fine pass: the CTC aligner puts each word on its syllables (needs PyTorch)
+    progress("words", 0.85, "Lining up every word")
+    if py := eng.torch_python()
+        fine(eng, py, mut t, mono) else
+            progress("words", 0.95, "Fine alignment failed; using rough timing")
+        save_timing(t, out)?
+    # held notes: follow each word until it stops (vocalfx.sung_end)
+    if j := eng.bridge_json(eng.python(), ["held", out])
+        if (j.num("changed") else 0.0) > 0.0
+            t = load_timing(out)?
+    else err
+        progress("words", 0.88, "Couldn't follow the held notes ({err})")
+    # backup vocals, echoes and ad-libs the first listen missed
+    progress("words", 0.9, "Listening again for backup and echo vocals")
+    if nb := second_listen(eng, mut t, vocals)
+        if nb > 0
+            progress("words", 0.93, "Found {nb} backup or echo word{if nb != 1 then "s" else ""}")
+    else err
+        progress("words", 0.93, "Couldn't listen again for backup vocals ({err})")
+    # snap every word start onto its syllable onset
+    mut onsets := List[float]()
+    if j := eng.bridge_json(eng.python(), ["onsets", vocals])
+        for v in j.as_arr() else []
+            onsets.push(v.as_num() else 0.0)
+        _ := snap_starts(mut t.words, onsets)
+        sort_words(mut t.words)
+    else err
+        progress("words", 0.96, "Couldn't fine-tune the word starts; using the timing as found ({err})")
+    if region.len() == 2 and not old.words.is_empty()
+        mut resung := List[(float, float)]()
+        for r in old.doc.arr("resung") else []
+            a := r.as_arr() else []
+            if a.len() >= 2
+                resung.push((a[0].as_num() else 0.0, a[1].as_num() else 0.0))
+        merge_region(mut t, old.words, region[0], region[1], resung)
+    # how sure each word is, its note, and the timing score
+    if onsets.is_empty()
+        timing_summary(mut t, [])
+    else
+        finish_confidence(mut t, onsets)
+        save_timing(t, out)?
+        if j := eng.bridge_json(eng.python(), ["notes", vocals, out])
+            notes := j.as_arr() else []
+            for i in 0..t.words.len().min(notes.len())
+                t.words[i].note = notes[i].as_num()
+        else err
+            progress("words", 0.97, "Couldn't read the notes of the words ({err})")
+    save_timing(t, out)?
+    # word numbers changed: move existing word-edit layers over
+    lp := path.with_ext(take, "layers.json")
+    if fs.exists(lp) and not old.words.is_empty()
+        remapped := remap_layers_text(fs.read_text(lp)?, old.words, t.words) else none
+        if text := remapped
+            fs.write_text(lp, text)?
+    detail := t.doc.get("timing_detail") else Json.Null
+    emit([ev("event", Json.Str("done")), ev("timing", Json.Str(out)), ev("match_rate", Json.Num(rate)),
+        ev("words", Json.Num(words.len().to_float())), ev("skipped", Json.Num(ch.skipped.len().to_float())),
+        ev("extra", Json.Num(extras.len().to_float())), ev("timing_score", t.doc.get("timing_score") else Json.Null),
+        ev("sure", detail.get("sure") else Json.Null)])
+
+# The fine pass with the aligner running in the engine's PyTorch Python.
+fn fine(eng Engine, python str, mut t Timing, mono Mono) !
+    stems := t.doc.get("stems") else return Fail(msg: "no stems in the timing file")
+    vocals := stems.str("vocals") else return Fail(msg: "no vocal stem in the timing file")
+    mut child := proc.start(python, [path.join(eng.bridge, "words_models.py"), eng.folder, "fa-serve", vocals], none)?
+    ready := child.out.recv() else
+        child.stdin.close()
+        _ := proc.wait(move child)?
+        return Fail(msg: "the aligner didn't start")
+    hello := parse_json(ready)?
+    total := hello.num("total") else (mono.x.len().to_float() / mono.sr.to_float())
+    server := FaServer(stdin: child.stdin, out: child.out, total: total)
+    mut fp := fine_pass(t.words, total)
+    while win := fp.next_window()
+        if win.we - win.ws < 0.3 or win.letters.all(|l| l == "")
+            fp.give([])
+        else
+            fp.give(server.align(win))
+    child.stdin.close()
+    _ := proc.wait(move child)?
+    aligned := fp.finish(voiced_frames(mono.x, mono.sr))
+    t.words = fp.words
+    t.set("aligned", Json.Num(aligned))
