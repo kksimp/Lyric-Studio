@@ -19,9 +19,8 @@
 # days, not sent to Meta or YouTube Content ID, no imitating real artists.
 #
 # ffmpeg (loudness, encoding), sips (macOS pictures), the image model (FLUX.2
-# klein via mflux), Real-ESRGAN and the cover lettering (Pillow) stay programs
-# for now, as the port plan says: AIL's std.font has no glyph outlines yet, so
-# text can't be drawn on a picture in AIL.
+# klein via mflux) and Real-ESRGAN stay programs for now, as the port plan says.
+# The cover lettering is drawn in AIL (letter.ail, std.font).
 
 use listen
 use safety
@@ -485,50 +484,11 @@ pub fn art_prompt(style str, lyrics str) str
 
 TITLE_FONT := "/System/Library/Fonts/Supplemental/Arial Black.ttf"
 
-LETTER_PY := """
-    import sys
-    from PIL import Image, ImageDraw, ImageFont
-    p, artist, title, font = sys.argv[1:5]
-    im = Image.open(p).convert("RGB")
-    W, H = im.size
-    d = ImageDraw.Draw(im)
-    def fit(text, frac, maxw):
-        size = int(H * frac)
-        while size > 10:
-            f = ImageFont.truetype(font, size)
-            if d.textlength(text, font=f) <= maxw:
-                return f
-            size = int(size * 0.92)
-        return ImageFont.truetype(font, 10)
-    ft = fit(title.upper(), 0.085, W * 0.86)
-    fa = fit(artist.upper(), 0.045, W * 0.7) if artist else None
-    band = Image.new("L", (W, H), 0)
-    bd = ImageDraw.Draw(band)
-    top = int(H * 0.70)
-    for y in range(top, H):
-        bd.line([(0, y), (W, y)], fill=int(170 * (y - top) / (H - top)))
-    im = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), im, band)
-    d = ImageDraw.Draw(im)
-    y = int(H * 0.80)
-    if fa:
-        w = d.textlength(artist.upper(), font=fa)
-        d.text(((W - w) / 2, y - fa.size * 1.25), artist.upper(), font=fa, fill=(235, 235, 235),
-               stroke_width=max(2, fa.size // 18), stroke_fill=(0, 0, 0))
-    w = d.textlength(title.upper(), font=ft)
-    d.text(((W - w) / 2, y), title.upper(), font=ft, fill=(255, 255, 255),
-           stroke_width=max(2, ft.size // 16), stroke_fill=(0, 0, 0))
-    im.save(p, quality=92)
-    """
-
 ## Exact artist/title lettering on a cover (Amuse only allows text that matches
-## the metadata, spelled exactly, so the app writes it instead of the AI).
+## the metadata, spelled exactly, so the app writes it instead of the AI). Drawn in
+## AIL (letter.ail); `e` is kept for the callers.
 pub fn add_title(e Engine, file str, artist str, title str) ! Fail
-    py := if fs.exists(img_python(e)) then img_python(e) else e.python
-    r := proc.run(py, ["-c", LETTER_PY, file, artist, title, TITLE_FONT], none, none) else err
-        return Fail(msg: "Couldn't letter the cover: {err}")
-    if r.status != 0
-        lines := r.err.trim().split("\n")
-        return Fail(msg: "Couldn't letter the cover: {lines.last() else ""}")
+    letter_file(file, env.get("LYRIC_STUDIO_TITLE_FONT") else TITLE_FONT, artist, title)?
 
 # ---------------------------------------------------------------- the checklist
 
