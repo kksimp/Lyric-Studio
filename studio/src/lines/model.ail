@@ -3,6 +3,7 @@
 # timing, the word edits, the beat grid and the track rows; no drawing and no playback state.
 # Ported from the model half of the Swift app's LineEditorView.swift and the model types in
 # LineCard.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+use edit
 use song
 use timing
 use tracks
@@ -92,82 +93,6 @@ pub struct LineSection
     pub detail str
     pub cards List[LineCardModel]
 
-# ---- Lyric lines under their sections ---------------------------------------
-# A private copy of EditLayout.groups (EditPieces.swift); lane 8 owns EditLayout and this
-# switches to theirs once both are in claude/ail-port.
-
-pub struct Line
-    pub id int
-    pub text str
-    ## Indices into WordTiming.words, in order.
-    pub words List[int]
-
-pub struct Group
-    pub id int
-    ## From a [Tag]; none for lines before the first tag.
-    pub name str?
-    ## "Chorus 2" when the name repeats, else "Chorus".
-    pub label str
-    pub lines List[Line]
-
-## Lyric lines grouped under their `[Section]` tags. `word_lines[i]` is the line of word `i`.
-## `fallback_lines` (the timing's own copy of the lines) fills in when the song's text is shorter.
-pub fn groups(lyrics str, fallback_lines List[str], word_lines List[int]) List[Group]
-    mut by_line := Map[int, List[int]]()
-    for i, l in word_lines.enumerate()
-        by_line.push(l, i)
-    mut names := List[str?]()
-    mut texts := List[List[str]]()
-    mut started := false
-    for row in lyrics.split("\n")
-        t := row.trim()
-        if t == ""
-            continue
-        if song.is_tag(t)
-            names.push(t.slice(1, t.len() - 1))
-            texts.push([])
-            started = true
-            continue
-        if not started
-            names.push(none)
-            texts.push([])
-            started = true
-        texts[texts.len() - 1].push(t)
-    mut raw_names := List[str?]()
-    mut raw := List[List[str]]()
-    for k in 0..texts.len()
-        if not texts[k].is_empty()
-            raw_names.push(names[k])
-            raw.push(texts[k])
-    total := raw.fold(0, |acc, r| acc + r.len())
-    needed := total.max(fallback_lines.len()).max((word_lines.max() else -1) + 1)
-    if needed > total
-        # the lyrics text is shorter than the take's lines: keep the rest at the end
-        extra := [if n < fallback_lines.len() then fallback_lines[n] else "" for n in total..needed]
-        if raw.is_empty()
-            raw_names.push(none)
-            raw.push(extra)
-        else
-            raw[raw.len() - 1].extend(extra)
-    mut count := Map[str, int]()
-    for n in raw_names
-        if name := n
-            count[name] += 1
-    mut seen := Map[str, int]()
-    mut next := 0
-    mut out := List[Group]()
-    for gi in 0..raw.len()
-        mut lines := List[Line]()
-        for text in raw[gi]
-            lines.push(Line(id: next, text: text, words: by_line.get(next) else []))
-            next += 1
-        mut label := ""
-        if name := raw_names[gi]
-            seen[name] += 1
-            label = if count[name] > 1 then "{name} {seen[name]}" else name
-        out.push(Group(id: gi, name: raw_names[gi], label: label, lines: lines))
-    out
-
 # ---- Building the page ------------------------------------------------------
 
 ## What the line page is built from.
@@ -181,7 +106,7 @@ pub struct PageInput
     pub layers List[LayerSpan] = []
 
 pub fn sections(inp PageInput) List[LineSection]
-    gs := groups(inp.lyrics, inp.timing.lines, [w.line for w in inp.timing.words])
+    gs := edit.groups(inp.lyrics, inp.timing.lines, [w.line for w in inp.timing.words])
     melody := if r := inp.rows then r.melody else []
     any_note := inp.timing.words.any(|w| w.note != none) or not melody.is_empty()
     mut out := List[LineSection]()
@@ -224,7 +149,7 @@ pub fn section_detail(cards List[LineCardModel], any_note bool) str
 fn valid(inp PageInput, i int) bool
     i >= 0 and i < inp.edits.spans.len() and i < inp.timing.words.len()
 
-pub fn card_model(inp PageInput, l Line, section str?, any_note bool) LineCardModel
+pub fn card_model(inp PageInput, l edit.Line, section str?, any_note bool) LineCardModel
     t := inp.timing
     e := inp.edits
     idx := l.words.filter(|i| valid(inp, i))
@@ -419,21 +344,6 @@ fn input(lyrics str, words List[timing.Word]) PageInput
         rows: none,
         takes: none,
     )
-
-@test fn groups_number_repeated_sections()
-    g := groups(
-        "[Chorus]\na\n\n[Verse]\nb\n[Chorus]\nc\n[Empty]\n",
-        ["a", "b", "c", "d"],
-        [0, 0, 1, 3],
-    )
-    assert_eq([x.label for x in g], ["Chorus 1", "Verse", "Chorus 2"])
-    assert_eq(g[0].lines[0].words, [0, 1])
-    assert_eq(g[2].lines.len(), 2) # "d" from the timing's own lines
-    assert_eq(g[2].lines[1].text, "d")
-    assert_eq(g[2].lines[1].words, [3])
-    plain := groups("x\ny", [], [])
-    assert(plain[0].name == none)
-    assert_eq(plain[0].label, "")
 
 @test fn cards_span_the_lines_own_words()
     mut far := word(0, 2, 30.0, 31.0)

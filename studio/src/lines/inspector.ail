@@ -4,6 +4,7 @@
 #
 # Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "confirm",
 # "shift:-1" / "shift:1" (10 ms earlier or later), "sing_word", "word_effect", "pick:TAKE ID".
+use ui as wk
 use theme
 use tracks
 
@@ -80,6 +81,7 @@ pub fn Draw.inspector(
         cy = self.word_section(st, word, x + PAD, cy, inner)
     else
         for l in wrap(
+            ui,
             "Click a word to see and change it here. Click a line to open it.",
             CALLOUT,
             400,
@@ -87,7 +89,7 @@ pub fn Draw.inspector(
             9,
         )
             self.text(x + PAD, cy, l, CALLOUT, p.secondary, 400)
-            cy += line_height(CALLOUT)
+            cy += lh(ui, CALLOUT)
     if line := st.line
         cy += 14.0
         self.fill(x + PAD, cy, inner, 1.0, p.separator)
@@ -97,24 +99,26 @@ pub fn Draw.inspector(
     cy + PAD + scroll - y
 
 fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y float, w float) float
+    ui := self.ui
     p := self.p
     mut cy := y
     self.text(x, cy, "SELECTED WORD · L{word.line + 1}", CAPTION_SIZE, p.secondary, 600)
-    cy += line_height(CAPTION_SIZE) + 10.0
-    for l in wrap(word.text, theme.TITLE, 700, w, 2)
+    cy += lh(ui, CAPTION_SIZE) + 10.0
+    for l in wrap(ui, word.text, theme.TITLE, 700, w, 2)
         self.text(x, cy, l, theme.TITLE, p.text, 700)
-        cy += line_height(theme.TITLE)
+        cy += lh(ui, theme.TITLE)
     cy += 10.0
     self.step_row("nudge_start", "Starts", bar_beat_label(word.start, st.grid), x, cy, w)
-    cy += SMALL_H + 10.0
+    cy += small_h() + 10.0
     self.step_row("nudge_len", "Length", "{word.end - word.start:.2} s", x, cy, w)
-    cy += SMALL_H + 10.0
+    cy += small_h() + 10.0
     self.text(x, cy, "Note", CALLOUT, p.secondary, 400)
     n := if v := word.note then note_name(v) else "Spoken"
-    self.text(x + w - text_width(n, CALLOUT, 600), cy, n, CALLOUT, p.text, 600)
-    cy += line_height(CALLOUT) + 10.0
+    self.text(x + w - tw(ui, n, CALLOUT, 600), cy, n, CALLOUT, p.text, 600)
+    cy += lh(ui, CALLOUT) + 10.0
     if word.changed
         for l in wrap(
+            ui,
             "You moved or stretched this word. Hear the mix to listen to it.",
             CAPTION_SIZE,
             400,
@@ -122,62 +126,64 @@ fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y floa
             4,
         )
             self.text(x, cy, l, CAPTION_SIZE, p.secondary, 400)
-            cy += line_height(CAPTION_SIZE)
+            cy += lh(ui, CAPTION_SIZE)
         cy += 10.0
     cy = self.timing_status(st, word, x, cy, w)
     _ := self.button("sing_word", x, cy, "Sing this word again", false, w, true)
-    cy += REGULAR_H + 10.0
+    cy += regular_h() + 10.0
     _ := self.button("word_effect", x, cy, "Add an effect to this word", false, w, true)
-    cy + REGULAR_H
+    cy + regular_h()
 
 ## "Starts   [-]  bar 12 · 2.75  [+]"
 fn Draw.step_row(mut self, id str, title str, value str, x float, y float, w float)
+    ui := self.ui
     p := self.p
-    self.text(x, y + (SMALL_H - line_height(CALLOUT)) / 2.0, title, CALLOUT, p.secondary, 400)
-    bw := 30.0
-    vw := text_width(value, CALLOUT, 600).max(78.0)
+    self.text(x, y + (small_h() - lh(ui, CALLOUT)) / 2.0, title, CALLOUT, p.secondary, 400)
+    bw := button_w(ui, "", true, icon: "minus")
+    vw := tw(ui, value, CALLOUT, 600).max(78.0)
     plus_x := x + w - bw
     value_x := plus_x - 8.0 - vw
     minus_x := value_x - 8.0 - bw
-    _ := self.button("{id}:-1", minus_x, y, "−", true, bw, true)
-    tw := text_width(value, CALLOUT, 600)
+    _ := self.button("{id}:-1", minus_x, y, "", true, bw, true, icon: "minus")
+    tw := tw(ui, value, CALLOUT, 600)
     self.text(
         value_x + (vw - tw) / 2.0,
-        y + (SMALL_H - line_height(CALLOUT)) / 2.0,
+        y + (small_h() - lh(ui, CALLOUT)) / 2.0,
         value,
         CALLOUT,
         p.text,
         600,
     )
-    _ := self.button("{id}:1", plus_x, y, "+", true, bw, true)
+    _ := self.button("{id}:1", plus_x, y, "", true, bw, true, icon: "plus")
 
 fn Draw.timing_status(mut self, st InspectorState, word WordInfo, x float, y float, w float) float
+    ui := self.ui
     p := self.p
     mut cy := y
-    lh := line_height(CALLOUT)
+    line := lh(ui, CALLOUT)
     if word.locked
-        self.symbol(x, cy + 2.0, 11.0, "lock", p.green)
+        self.icon("lock.fill", x, cy + 1.0, 13.0, p.green)
         self.text(x + 17.0, cy, "Timing confirmed and locked", CALLOUT, p.green, 400)
     elif word.confirmed
-        self.symbol(x, cy + 2.0, 11.0, "✓", p.green)
+        self.icon("checkmark.circle", x, cy + 1.0, 13.0, p.green)
         self.text(x + 17.0, cy, "Timing looks right", CALLOUT, p.green, 400)
     else
-        self.symbol(x, cy + 2.0, 11.0, "?", yellow(p))
+        self.icon("questionmark.circle", x, cy + 1.0, 13.0, yellow(p))
         self.text(x + 17.0, cy, "Not sure about this word", CALLOUT, yellow(p), 400)
-    cy += lh + 10.0
+    cy += line + 10.0
     if not word.locked
         _ := self.button("confirm", x, cy, "Confirm timing", false, w, not st.busy)
-        cy += REGULAR_H + 10.0
+        cy += regular_h() + 10.0
     self.text(
         x,
-        cy + (SMALL_H - line_height(CAPTION_SIZE)) / 2.0,
+        cy + (small_h() - lh(ui, CAPTION_SIZE)) / 2.0,
         "Lights up",
         CAPTION_SIZE,
         p.secondary,
         400,
     )
-    later := button_width("Later", true)
-    earlier := button_width("Earlier", true)
+    later := button_w(ui, "Later", true)
+    earlier := button_w(ui, "Earlier", true)
     _ := self.button("shift:1", x + w - later, cy, "Later", true, 0.0, not st.busy)
     _ := self.button(
         "shift:-1",
@@ -188,21 +194,23 @@ fn Draw.timing_status(mut self, st InspectorState, word WordInfo, x float, y flo
         0.0,
         not st.busy,
     )
-    cy + SMALL_H + 10.0
+    cy + small_h() + 10.0
 
 fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w float) float
+    ui := self.ui
     p := self.p
     mut cy := y
     self.text(x, cy, "TAKES OF LINE {line + 1}", CAPTION_SIZE, p.secondary, 600)
-    cy += line_height(CAPTION_SIZE) + 8.0
+    cy += lh(ui, CAPTION_SIZE) + 8.0
     entry := st.entry else tracks.Entry()
     for k, t in entry.listed().enumerate()
         in_use := t.id == entry.active
         detail := take_detail(t)
-        lines := if d := detail then wrap(d, CAPTION_SIZE, 400, w - 20.0, 2) else []
-        th := 20.0
-            + line_height(CALLOUT)
-            + (if lines.is_empty() then 0.0 else 2.0 + lines.len().to_float() * line_height(CAPTION_SIZE))
+        lines := if d := detail then wrap(ui, d, CAPTION_SIZE, 400, w - 20.0, 2) else []
+        th := 20.0 + lh(
+            ui,
+            CALLOUT,
+        ) + (if lines.is_empty() then 0.0 else 2.0 + lines.len().to_float() * lh(ui, CAPTION_SIZE))
         self.round(x, cy, w, th, 8.0, p.text, 0.05)
         if in_use
             self.border(x, cy, w, th, 8.0, theme.ACCENT, 1.0, 1.5)
@@ -217,14 +225,15 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
             if dim and not in_use then p.secondary else p.text,
             600,
         )
-        mut ty := cy + 10.0 + line_height(CALLOUT) + 2.0
+        mut ty := cy + 10.0 + lh(ui, CALLOUT) + 2.0
         for l in lines
             self.text(x + 10.0, ty, l, CAPTION_SIZE, p.secondary, 400)
-            ty += line_height(CAPTION_SIZE)
+            ty += lh(ui, CAPTION_SIZE)
         if not dim
             self.hit("pick:{t.id}", x, cy, w, th)
         cy += th + 8.0
     for l in wrap(
+        ui,
         "Only the vocal on this line changes. The beat under it is never touched.",
         CAPTION_SIZE,
         400,
@@ -232,7 +241,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         4,
     )
         self.text(x, cy, l, CAPTION_SIZE, p.secondary, 400)
-        cy += line_height(CAPTION_SIZE)
+        cy += lh(ui, CAPTION_SIZE)
     cy
 
 @test fn the_panel_offers_the_word_and_its_takes()
@@ -249,10 +258,10 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
     )
     entry := tracks.Entry(active: "t1", takes: [tracks.Take(id: "t1", score: 0.9)])
     st := InspectorState(word: word, line: 1, entry: entry, grid: none)
-    mut d := Draw(p: theme.light())
+    mut d := new_draw(wk.Ui.new(false))
     total := d.inspector(st, 0.0, 0.0, 280.0, 900.0, 0.0)
     assert(total > 300.0)
-    ids := [hh.id for hh in d.hits]
+    ids := [hh.id for hh in d.c.hits]
     for want in [
         "nudge_start:-1",
         "nudge_start:1",
@@ -280,7 +289,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         locked: true,
         changed: false,
     )
-    mut d := Draw(p: theme.dark())
+    mut d := new_draw(wk.Ui.new(true))
     _ := d.inspector(
         InspectorState(word: word, line: 0, entry: none, grid: none, busy: true),
         0.0,
@@ -289,7 +298,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         600.0,
         0.0,
     )
-    ids := [hh.id for hh in d.hits]
+    ids := [hh.id for hh in d.c.hits]
     assert(not ids.contains("confirm"))
     assert(not ids.contains("shift:1"))
     assert(not ids.contains("pick:original"))
