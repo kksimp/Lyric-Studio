@@ -6,97 +6,25 @@
 # Everywhere the audio doesn't come near the ceiling the gain is exactly 1, so those samples
 # stay bit-identical.
 #
-# Two deliberate differences: a held reduction stays put instead of rippling (see the release),
-# and peaks in the first 5 ms are limited too (see min_filter).
-# Lane 13 ports this limiter into AIL's std.audio; this module then calls it.
+# Two deliberate differences: a held reduction stays put instead of rippling,
+# and peaks in the first 5 ms are limited too (the Python let them through).
+# The limiter itself is std.audio.limiter (lane 13), which has both differences.
 use dsp
-
-## Running minimum over a centered window of w samples (van Herk / Gil-Werman, O(n)).
-## Near the start the window is cut at sample 0. (The Python read 1, no reduction, for the
-## first w/2 samples, so a peak in the first 5 ms of a song went through unlimited.)
-pub fn min_filter(r List[float], w int) List[float]
-    if w <= 1
-        return r
-    n := r.len()
-    pad := (w - n % w) % w
-    total := n + pad + w
-    mut x := dsp.ones(total)
-    for i in 0..n
-        x[i] = r[i]
-    mut pre := dsp.zeros(total)
-    mut suf := dsp.zeros(total)
-    mut b := 0
-    while b < total
-        pre[b] = x[b]
-        for i in (b + 1)..(b + w)
-            pre[i] = pre[i - 1].min(x[i])
-        suf[b + w - 1] = x[b + w - 1]
-        mut i := b + w - 2
-        while i >= b
-            suf[i] = suf[i + 1].min(x[i])
-            i -= 1
-        b += w
-    # min over [i, i + w - 1] = min(suf[i], pre[i + w - 1])
-    shift := w / 2
-    mut out := dsp.ones(n)
-    for i in shift..n
-        k := i - shift
-        out[i] = suf[k].min(pre[k + w - 1])
-    # the first places: min over r[0 ..= i + shift]
-    mut run := float.INF
-    for j in 0..shift.min(n)
-        run = run.min(r[j])
-    for i in 0..shift.min(n)
-        if i + shift < n
-            run = run.min(r[i + shift])
-        out[i] = run
-    out
+use std.audio.limiter as alim
 
 ## x with peaks held under `ceiling`; untouched (the same values) when nothing comes near it.
+## std.audio.limiter (lane 13) does the work, on the samples interleaved.
 pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0, release_ms float = 80.0) dsp.Audio
     n := x.frames()
-    mut peak := dsp.zeros(n)
-    for c in x.ch
-        for i in 0..n
-            peak[i] = peak[i].max(c[i].abs())
-    if n == 0 or dsp.maxf(peak) <= ceiling
+    k := x.channels()
+    if n == 0 or k == 0
         return x
-    need := [1.0.min(ceiling / p.max(0.000000001)) for p in peak]
-    la := 1.max((lookahead_ms / 1000.0 * sr.to_float()).to_int())
-    g0 := min_filter(need, 2 * la + 1)
-    # smooth the attack: a box average of the min-filtered gain never exceeds what a peak needs
-    mut gp := dsp.ones(n + 2 * la)
-    for i in 0..n
-        gp[la + i] = g0[i]
-    sm := dsp.box_same(gp, la)
-    mut g := [sm[la + i].min(g0[i]) for i in 0..n]
-    # release: back up toward 1 with an exponential curve (on a decimated envelope)
-    hop := 32
-    m := n / hop + 1
-    mut gd := dsp.ones(m)
-    for k in 0..(n / hop)
-        mut lo := g[k * hop]
-        for i in (k * hop)..(k * hop + hop)
-            lo = lo.min(g[i])
-        gd[k] = lo
-    if n % hop != 0
-        mut lo := 1.0e300
-        for i in ((n / hop) * hop)..n
-            lo = lo.min(g[i])
-        gd[m - 1] = lo
-    a := (-hop.to_float() / (release_ms / 1000.0 * sr.to_float())).exp()
-    mut cur := 1.0
-    mut out := dsp.zeros(m)
-    for i in 0..m
-        # `<=`, where the Python has `<`: with `<` a held reduction (the same gain block after
-        # block) alternates between hold and one release step, a small 1.5 kHz gain ripple
-        cur = if gd[i] <= cur then gd[i] else 1.0 - (1.0 - cur) * a
-        out[i] = cur
-    mut env := dsp.zeros(n)
-    for i in 0..n
-        e := out[i / hop].min(g[i])
-        env[i] = if (e - 1.0).abs() < 0.0000001 then 1.0 else e
-    x.times(env)
+    mut il := dsp.zeros(n * k)
+    for c in 0..k
+        for i in 0..n
+            il[i * k + c] = x.ch[c][i]
+    y := alim.limit(il, k, sr, ceiling: ceiling, lookahead_ms: lookahead_ms, release_ms: release_ms)
+    dsp.Audio(ch: [[y[i * k + c] for i in 0..n] for c in 0..k])
 
 @test fn quiet_audio_is_untouched()
     x := dsp.Audio(ch: [[0.1, -0.5, 0.9, 0.0], [0.2, 0.3, -0.93, 0.1]])
@@ -113,8 +41,3 @@ pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0
     # far from the peak, the samples are exactly the input
     assert_eq(y.ch[0][1000], c[1000])
     assert_eq(y.ch[0][190000], c[190000])
-
-@test fn min_filter_is_a_centered_running_minimum()
-    r := [5.0, 3.0, 8.0, 1.0, 9.0, 7.0, 6.0]
-    # w = 3: out[i] = min(r[i-1..=i+1]); past the end reads 1
-    assert_eq(min_filter(r, 3), [3.0, 3.0, 1.0, 1.0, 1.0, 6.0, 1.0])
