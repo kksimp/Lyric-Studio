@@ -1,0 +1,444 @@
+# The lyric map (`<Take>.lyricmap.json`, score-first contract): what the
+# composer needs to know about the words, on the take's bar grid. Built from
+# the take's word timing, the lyric sheet's sections and the measured grid;
+# ported and generalised from the prototype's `lyric_map` (compose.py,
+# /mnt/project-files/score-first/prototype, 2026-12-19), which hard-coded the
+# grid and the section line ranges of one take.
+use timing
+use song
+
+pub struct MapWord
+    ## Position in words.json's `words`.
+    pub i int
+    pub t float
+    pub end float
+    ## Cleaned: lower case, no punctuation around it (`words.clean`).
+    pub word str
+    pub line int
+    pub stress bool
+    pub rhyme bool
+    pub hit bool
+    ## With the pronouncing dictionary: when the stressed syllable starts (long words only).
+    pub stress_t float? = none
+
+## When the word's stress falls: its stressed syllable with the dictionary, else its start.
+pub fn MapWord.stress_time(self) float
+    self.stress_t else self.t
+
+pub struct Gap
+    pub start float
+    pub end float
+
+pub struct Bar
+    pub bar int
+    pub t float
+    ## The section kind ("verse", "chorus", ...).
+    pub section str
+    ## Index into `LyricMap.sections`.
+    pub part int
+    pub density int
+    pub stress_steps List[int]
+    pub starts_section bool
+    ## Steps (0-15) of the hit words in this bar.
+    pub hit_steps List[int] = []
+
+pub struct Section
+    ## The kind: the sheet's tag in lower case without its number ("Verse 1" is "verse").
+    pub name str
+    ## The tag as written in the lyric sheet.
+    pub label str
+    pub bar int
+    pub bars int
+    pub mood str? = none
+    pub energy float? = none
+
+## What the language model added: cached in the map so a rebuild doesn't ask again.
+pub struct ModelNotes
+    ## A hash of what it was asked (`model.key`).
+    pub key str
+    ## Section label -> mood and energy.
+    pub moods Map[str, (str?, float?)] = {}
+    pub hit_words List[str] = []
+
+pub struct LyricMap
+    pub take str
+    pub grid Grid
+    pub words List[MapWord]
+    pub gaps List[Gap]
+    pub bars List[Bar]
+    pub sections List[Section]
+    pub model ModelNotes? = none
+
+## What `build` reads.
+pub struct Input
+    pub take str
+    pub timing timing.WordTiming
+    ## The lyric sheet: a `.lyric` file's text (sections from its `[Tag]` lines). "" = none.
+    pub lyrics str
+    pub grid Grid
+    ## Length of the take in seconds; 0 = words.json's.
+    pub duration float = 0.0
+    ## Hit words to add (the language model's).
+    pub extra_hits List[str] = []
+    ## Pronouncing dictionary entries: cleaned word -> stress per syllable (1 primary, 2 secondary, 0 none).
+    pub dict Map[str, List[int]]? = none
+
+## Silences between words longer than this are gaps.
+pub GAP_MIN := 0.30
+
+## The dictionary only refines words at least this long.
+pub DICT_MIN := 0.25
+
+## Section label of every lyric line (an index into the sheet's lyric lines), "" before the first tag.
+pub fn line_sections(lyrics str) List[str]
+    if lyrics.trim() == ""
+        return []
+    s := song.parse(lyrics)
+    rows := s.lyrics.split("\n")
+    names := song.section_names(rows)
+    mut out := List[str]()
+    for k in 0..rows.len()
+        r := rows[k]
+        if r.trim() == "" or song.is_tag(r)
+            continue
+        out.push(names[k] else "")
+    out
+
+## "Verse 1" -> "verse", "Chorus x2" -> "chorus", "Pre-Chorus" -> "pre-chorus".
+pub fn section_kind(label str) str
+    mut ws := label.trim().to_lower().split(" ")
+    while ws.len() > 1
+        last := ws[ws.len() - 1]
+        if last == ""
+            or last.chars().all(|c| c.is_digit())
+            or (last.starts_with("x") and last.slice(1, last.len()).chars().all(|c| c.is_digit()))
+            ws.pop()
+        else
+            break
+    k := ws.join(" ").trim()
+    if k == "" then "verse" else k
+
+## Builds the map. Deterministic: the same input gives the same map.
+pub fn build(inp Input) LyricMap
+    g := inp.grid
+    dur := if inp.duration > 0.0 then inp.duration else inp.timing.duration
+    # the sung words, in time order (a left-out word has no time of its own)
+    mut order := [
+        i
+        for i in 0..inp.timing.words.len() if not inp.timing.words[i].is_skipped()
+            and inp.timing.words[i].end >= inp.timing.words[i].start
+    ]
+    order.sort(by: |i| (inp.timing.words[i].start, i))
+    mut ws := List[MapWord]()
+    for i in order
+        w := inp.timing.words[i]
+        c := clean(w.word)
+        mut st := none
+        if d := inp.dict
+            if w.end - w.start >= DICT_MIN
+                if pat := d.get(c)
+                    st = stressed_syllable_time(w.start, w.end, pat)
+        ws.push(MapWord(
+            i: i,
+            t: w.start,
+            end: w.end,
+            word: c,
+            line: w.line,
+            stress: is_stressed(c),
+            rhyme: false,
+            hit: is_hit(c, inp.extra_hits),
+            stress_t: st,
+        ))
+    # the rhyme: the last word of each line (by time; an ad-lib only when the line is all ad-libs)
+    mut last := Map[int, int]()
+    mut last_any := Map[int, int]()
+    for k in 0..ws.len()
+        last_any[ws[k].line] = k
+        if not inp.timing.words[ws[k].i].is_adlib()
+            last[ws[k].line] = k
+    for line, k in last_any
+        kk := last.get(line) else k
+        ws[kk].rhyme = true
+        ws[kk].stress = true
+    # gaps: silences over GAP_MIN between consecutive words
+    mut gaps := List[Gap]()
+    for k in 0..ws.len() - 1
+        if ws.len() > 1 and ws[k + 1].t - ws[k].end > GAP_MIN
+            gaps.push(Gap(start: ws[k].end, end: ws[k + 1].t))
+    # sections: each lyric line's tag, numbered by where it starts in the sheet
+    labels := line_sections(inp.lyrics)
+    part_of_line := line_parts(labels)
+    # bars
+    n := if dur > g.bar0 then ((dur - g.bar0) / g.bar).ceil().to_int() else 0
+    mut words_in := [List[int]() for _ in 0..n]
+    for k in 0..ws.len()
+        b, _ := g.split(g.global_step(ws[k].t))
+        if b >= 0 and b < n
+            words_in[b].push(k)
+    # each bar's section: the one most of its words are in (a tie: the earlier one); -1 = no words
+    mut bar_part := List[int]()
+    for b in 0..n
+        mut votes := Map[int, int]()
+        for k in words_in[b]
+            votes[part_of(part_of_line, ws[k].line)] += 1
+        mut best := -1
+        mut best_n := 0
+        for p, c in votes
+            if c > best_n or (c == best_n and p < best)
+                best = p
+                best_n = c
+        bar_part.push(best)
+    # bars without words: the previous bar's section (the first bars: the first one sung)
+    mut prev := bar_part.find(|p| p >= 0) else 0
+    mut parts := List[int]()
+    for b in 0..n
+        p := if bar_part[b] >= 0 then bar_part[b] else prev
+        parts.push(p)
+        prev = p
+    mut bars := List[Bar]()
+    for b in 0..n
+        t0 := g.bar_start(b)
+        mut steps := Set[int]()
+        mut hits := Set[int]()
+        for k in words_in[b]
+            if ws[k].stress
+                sb, s := g.split(g.global_step(ws[k].stress_time()))
+                bar_step := if sb == b then s elif sb > b then g.steps_per_bar - 1 else 0
+                _ := steps.add(bar_step)
+            if ws[k].hit
+                _, s := g.split(g.global_step(ws[k].t))
+                _ := hits.add(s)
+        bars.push(Bar(
+            bar: b,
+            t: t0,
+            section: section_kind(label_of(labels, parts[b])),
+            part: parts[b],
+            density: words_in[b].len(),
+            stress_steps: steps.sorted(),
+            starts_section: b > 0 and parts[b] != parts[b - 1],
+            hit_steps: hits.sorted(),
+        ))
+    # sections: runs of bars of one sheet section
+    mut secs := List[Section]()
+    for b in 0..n
+        if b == 0 or bars[b].starts_section
+            lab := label_of(labels, parts[b])
+            secs.push(Section(
+                name: section_kind(lab),
+                label: if lab == "" then "Verse" else lab,
+                bar: b,
+                bars: 0,
+            ))
+        secs[secs.len() - 1].bars += 1
+        bars[b].part = secs.len() - 1
+    LyricMap(take: inp.take, grid: g, words: ws, gaps: gaps, bars: bars, sections: secs)
+
+## For every line, the index of the sheet section it is in: a new index at every tag.
+fn line_parts(labels List[str]) List[(int, str)]
+    mut out := List[(int, str)]()
+    mut p := 0
+    for k in 0..labels.len()
+        if k > 0 and labels[k] != labels[k - 1]
+            p += 1
+        out.push((p, labels[k]))
+    out
+
+fn part_of(parts List[(int, str)], line int) int
+    if parts.is_empty()
+        return 0
+    if line < 0
+        return parts[0].0
+    if line >= parts.len()
+        return parts[parts.len() - 1].0
+    parts[line].0
+
+fn label_of(labels List[str], part int) str
+    mut p := 0
+    for k in 0..labels.len()
+        if k > 0 and labels[k] != labels[k - 1]
+            p += 1
+        if p == part
+            return labels[k]
+    ""
+
+## When the stressed syllable of a word from `start` to `end` starts, syllables taken as equal
+## shares of the word: the primary stress, else the first secondary. None for one syllable or a
+## first-syllable stress (the word's start already says it).
+pub fn stressed_syllable_time(start float, end float, pattern List[int]) float?
+    if pattern.len() < 2
+        return none
+    k := pattern.index_of(1) else (pattern.index_of(2) else return none)
+    if k == 0
+        return none
+    start + (end - start) * k.to_float() / pattern.len().to_float()
+
+# ---- Model notes ---------------------------------------------------------------
+
+## Fills each section's mood and energy from the model's notes (by label).
+pub fn LyricMap.apply_notes(mut self, notes ModelNotes)
+    for mut s in self.sections
+        if got := notes.moods.get(s.label)
+            s.mood = got.0
+            s.energy = got.1
+    self.model = notes
+
+# ---- JSON ------------------------------------------------------------------------
+
+fn num(x float) Json
+    Json.Num(round_to(x, 3))
+
+fn int_j(n int) Json
+    Json.Num(n.to_float())
+
+fn m(key str, value Json) JsonMember
+    JsonMember(key: key, value: value)
+
+fn opt_str(s str?) Json
+    if v := s then Json.Str(v) else Json.Null
+
+fn opt_num(x float?) Json
+    if v := x then Json.Num(round_to(v, 3)) else Json.Null
+
+pub fn MapWord.to_json(self) Json
+    mut ms := [
+        m("i", int_j(self.i)),
+        m("t", num(self.t)),
+        m("end", num(self.end)),
+        m("word", Json.Str(self.word)),
+        m("line", int_j(self.line)),
+        m("stress", Json.Bool(self.stress)),
+        m("rhyme", Json.Bool(self.rhyme)),
+        m("hit", Json.Bool(self.hit)),
+    ]
+    if st := self.stress_t
+        ms.push(m("stress_t", num(st)))
+    Json.Obj(ms)
+
+pub fn Bar.to_json(self) Json
+    Json.Obj([
+        m("bar", int_j(self.bar)),
+        m("t", num(self.t)),
+        m("section", Json.Str(self.section)),
+        m("part", int_j(self.part)),
+        m("density", int_j(self.density)),
+        m("stress_steps", Json.Arr([int_j(s) for s in self.stress_steps])),
+        m("starts_section", Json.Bool(self.starts_section)),
+        m("hit_steps", Json.Arr([int_j(s) for s in self.hit_steps])),
+    ])
+
+pub fn Section.to_json(self) Json
+    Json.Obj([
+        m("name", Json.Str(self.name)),
+        m("label", Json.Str(self.label)),
+        m("bar", int_j(self.bar)),
+        m("bars", int_j(self.bars)),
+        m("mood", opt_str(self.mood)),
+        m("energy", opt_num(self.energy)),
+    ])
+
+pub fn ModelNotes.to_json(self) Json
+    Json.Obj([
+        m("key", Json.Str(self.key)),
+        m("sections", Json.Arr([
+            Json.Obj([m("label", Json.Str(k)), m("mood", opt_str(v.0)), m("energy", opt_num(v.1))])
+            for k, v in self.moods
+        ])),
+        m("hit_words", Json.Arr([Json.Str(w) for w in self.hit_words])),
+    ])
+
+pub fn LyricMap.to_json(self) Json
+    mut ms := [
+        m("version", int_j(1)),
+        m("take", Json.Str(self.take)),
+        m("grid", self.grid.to_json()),
+        m("words", Json.Arr([w.to_json() for w in self.words])),
+        m("gaps", Json.Arr([
+            Json.Obj([m("start", num(x.start)), m("end", num(x.end))])
+            for x in self.gaps
+        ])),
+        m("bars", Json.Arr([b.to_json() for b in self.bars])),
+        m("sections", Json.Arr([s.to_json() for s in self.sections])),
+    ]
+    if n := self.model
+        ms.push(m("model", n.to_json()))
+    Json.Obj(ms)
+
+## The file's text: one member per line at the top, one word, gap or bar per line.
+pub fn LyricMap.to_text(self) str
+    j := self.to_json()
+    mut out := List[str]()
+    for mem in j.as_obj() else []
+        if items := mem.value.as_arr()
+            if items.is_empty()
+                out.push(" {Json.Str(mem.key).to_text()}: []")
+            else
+                lines := [" {it.to_text()}" for it in items]
+                out.push(" {Json.Str(mem.key).to_text()}: [\n{lines.join(",\n")}]")
+        else
+            out.push(" {Json.Str(mem.key).to_text()}: {mem.value.to_text()}")
+    "\{\n{out.join(",\n")}\n}\n"
+
+## The model notes cached in a map file, if any.
+pub fn notes_from_json(j Json) ModelNotes?
+    mj := j.get("model") else return none
+    key := mj.str("key") else return none
+    mut moods := Map[str, (str?, float?)]()
+    for s in mj.arr("sections") else []
+        lab := s.str("label") else continue
+        moods[lab] = (s.str("mood"), s.num("energy"))
+    ModelNotes(key: key, moods: moods, hit_words: mj.strs("hit_words") else [])
+
+## Reads a map file back (the composer's side). Unknown fields are ignored.
+pub fn from_json(j Json) LyricMap ! Fail
+    g := grid_from_json(j.get("grid") else return Fail(msg: "the lyric map has no grid")) else return Fail(msg: "the lyric map's grid is incomplete")
+    mut ws := List[MapWord]()
+    for w in j.arr("words") else []
+        ws.push(MapWord(
+            i: w.int("i") else -1,
+            t: w.num("t") else 0.0,
+            end: w.num("end") else 0.0,
+            word: w.str("word") else "",
+            line: w.int("line") else -1,
+            stress: w.bool("stress") else false,
+            rhyme: w.bool("rhyme") else false,
+            hit: w.bool("hit") else false,
+            stress_t: w.num("stress_t"),
+        ))
+    gaps := [
+        Gap(start: x.num("start") else 0.0, end: x.num("end") else 0.0)
+        for x in (j.arr("gaps") else [])
+    ]
+    mut bars := List[Bar]()
+    for b in j.arr("bars") else []
+        bars.push(Bar(
+            bar: b.int("bar") else 0,
+            t: b.num("t") else 0.0,
+            section: b.str("section") else "verse",
+            part: b.int("part") else 0,
+            density: b.int("density") else 0,
+            stress_steps: ints(b.arr("stress_steps") else []),
+            starts_section: b.bool("starts_section") else false,
+            hit_steps: ints(b.arr("hit_steps") else []),
+        ))
+    mut secs := List[Section]()
+    for s in j.arr("sections") else []
+        secs.push(Section(
+            name: s.str("name") else "verse",
+            label: s.str("label") else (s.str("name") else ""),
+            bar: s.int("bar") else 0,
+            bars: s.int("bars") else 0,
+            mood: s.str("mood"),
+            energy: s.num("energy"),
+        ))
+    LyricMap(
+        take: j.str("take") else "",
+        grid: g,
+        words: ws,
+        gaps: gaps,
+        bars: bars,
+        sections: secs,
+        model: notes_from_json(j),
+    )
+
+fn ints(xs List[Json]) List[int]
+    [(x.as_num() else 0.0).round().to_int() for x in xs]
