@@ -27,6 +27,13 @@ pinned commit ([kksimp/ail#2758](https://github.com/kksimp/ail/issues/2758)). A 
 one `wk.Ui`, passes every event to `Ui.handle` with its frame's hits, acts on the `Act`s it
 returns, and answers `measures`, `measured` and `popup` from it (see `src/gallery/`).
 | `src/textedit/` | the lyrics editor (text, caret, selection, undo, wrapping, numbered gutter with section bars, macOS keys and mouse), text widths from the host, style and word chips with their flow layout | `LyricTextView.swift`, `BeatPieces.swift` (FlowLayout, StyleChip, style helpers), `Profiles.swift` (chips) |
+| `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
+| `src/layers/` | a take's layers (sounds, vocal and song effects, word edits; `<take>.layers.json`, engine spec) and effect presets | `Layers.swift`, `Presets.swift` (data) |
+| `src/profiles/` | sound profiles: model, store (`Profiles/*.json`), merged style, tempo range and keys synced into the song | `Profiles.swift` (model, store) |
+| `src/taste/` | the taste index (`Taste.json`): ratings, liked and skipped phrases, usual tempo | `Taste.swift` |
+| `src/sounds/` | the Add-a-sound editor: kinds, patterns, knob defaults, snapping, layer and engine arguments | `SoundEditorView.swift` (logic) |
+| `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets | `VocalFXEditorView.swift` (logic) |
+| `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json` | `ExportView.swift` (logic) |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
