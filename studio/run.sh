@@ -4,6 +4,7 @@
 #   ./run.sh test            every @test
 #   ./run.sh build           build/studio
 #   ./run.sh FILE.lyric      the song's summary (for now)
+#   ./run.sh demo NAME       a window with one lane's widgets (editor)
 # Set AIL=/path/to/ail to use an AIL you already have.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -28,6 +29,7 @@ ail_bin() {
 case "${1:-}" in
     test) "$(ail_bin)" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
-    "") echo "usage: ./run.sh test | build | FILE.lyric" >&2; exit 2 ;;
+    demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" build/studio --demo "$@" ;;
+    "") echo "usage: ./run.sh test | build | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *) mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && build/studio "$@" ;;
 esac

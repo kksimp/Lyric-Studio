@@ -8,6 +8,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh build       build/studio
     ./run.sh FILE.lyric  a song's summary (for now)
     ./run.sh --gallery   every widget in a window (--light for light mode)
+    ./run.sh demo editor a window with the lyric editor and style chips
 
 AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds it into
 `.ail-src` (a few minutes).
@@ -25,6 +26,7 @@ Import the kit as `use ui as wk` (any alias): a plain `use ui` gets AIL's `std.u
 pinned commit ([kksimp/ail#2758](https://github.com/kksimp/ail/issues/2758)). A screen keeps
 one `wk.Ui`, passes every event to `Ui.handle` with its frame's hits, acts on the `Act`s it
 returns, and answers `measures`, `measured` and `popup` from it (see `src/gallery/`).
+| `src/textedit/` | the lyrics editor (text, caret, selection, undo, wrapping, numbered gutter with section bars, macOS keys and mouse), text widths from the host, style and word chips with their flow layout | `LyricTextView.swift`, `BeatPieces.swift` (FlowLayout, StyleChip, style helpers), `Profiles.swift` (chips) |
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.

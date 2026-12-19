@@ -3,6 +3,9 @@
 ##   studio --gallery [--light]   the widget kit, for comparing with the Swift app
 use song
 use gallery
+##   studio --demo editor [dark]    a window with one lane's widgets
+use textedit
+use std.app
 
 fn main() !
     args := env.args()
@@ -11,6 +14,14 @@ fn main() !
         return
     if args[0] == "--gallery"
         gallery.run(not args.contains("--light"))?
+        return
+    if args[0] == "--demo"
+        what := if args.len() > 1 then args[1] else ""
+        match what
+            "editor" =>
+                mut d := textedit.demo(args.len() > 2 and args[2] == "dark")
+                app.run(mut d)?
+            _ => print("demos: editor")
         return
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")

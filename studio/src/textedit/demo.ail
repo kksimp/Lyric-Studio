@@ -1,0 +1,86 @@
+# A window with the lyric editor and the style chips, for looking at them
+# beside the Swift app (`./run.sh demo editor`; `AIL_APP_SHOT=FILE.png` makes
+# the host save a screenshot). Not part of the app's screens.
+use std.app
+use theme
+
+DEMO_LYRICS := "[Verse 1]\nRolled up to the light with the windows down\nEvery corner of this city know my sound\nI been working through the night, never sleeping\n\n[Chorus]\nWe don't stop, no we don't stop\nRunning it up till we reach the top\nAnd if they doubt, let 'em watch\n\n[Verse 2]\nCafé on the corner where it started 👀\nA very long line that keeps on going past the edge of the editor so it has to wrap onto a second row"
+
+pub struct Demo
+    pub editor Editor
+    style str = ""
+    chips_w float = 600.0
+    sans_line float = 0.0
+    flows List[ChipFlow] = []
+    chip_ops List[app.Op] = []
+
+pub fn demo(dark bool) Demo
+    p := if dark then theme.dark() else theme.light()
+    mut e := new_editor("lyrics", DEMO_LYRICS, p)
+    e.focused = true
+    e.doc.move_to(Pos(line: 2, col: 9), false)
+    mut d := Demo(editor: e)
+    d.lay_chips()
+    d
+
+fn Demo.lay_chips(mut self)
+    p := self.editor.palette
+    mut flows := List[ChipFlow]()
+    mut ops := [app.Op.Fill(x: 0.0, y: 0.0, w: self.chips_w, h: 100.0, color: p.window)]
+    mut y := 6.0
+    for title, items in CHIP_GROUPS
+        f := lay_out(style_chips(items, self.style), 60.0, y, self.chips_w - 70.0, 5.0, mut self.editor.widths, self.sans_line)
+        ops.push(app.Op.Str(x: 8.0, y: y + 4.0, text: title, font: theme.SANS, size: theme.CAPTION, fg: p.tertiary, bold: false, italic: false, underline: false))
+        ops.extend(f.ops(p, self.sans_line))
+        y += f.h + 6.0
+        flows.push(f)
+    self.flows = flows
+    self.chip_ops = ops
+
+impl app.App for Demo
+    fn update(mut self, ev app.Event)
+        if ev.kind == app.EventKind.Appearance
+            self.editor.set_palette(theme.for_appearance(ev.text))
+        elif ev.kind == app.EventKind.Resize
+            if ev.id == "chips"
+                self.chips_w = ev.dx
+            if ev.sans_line > 0.0
+                self.sans_line = ev.sans_line
+        elif ev.kind == app.EventKind.Down and ev.id == "chips"
+            for f in self.flows
+                if i := f.hit(ev.x, ev.y)
+                    self.style = toggle_style(self.style, f.chips[i].text)
+        self.editor.handle(ev)
+        self.lay_chips()
+
+    fn view(self) app.Node
+        app.column([self.editor.node(0.0, 0.0), app.canvas("chips", 0.0, 100.0, self.chip_ops)])
+
+    fn title(self) str
+        "Lyric editor"
+
+    fn focus(self) str
+        "lyrics"
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 640, h: 520)
+
+    fn measures(self) List[app.Measure]
+        self.editor.wants()
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.editor.measured(runs, widths)
+        self.lay_chips()
+
+    fn lines(mut self) List[str]
+        self.editor.take_lines()
+
+    fn popup(self) app.Popup?
+        self.editor.popup()
+
+@test fn demo_draws_headless()
+    mut d := demo(false)
+    screens := app.script(mut d, [app.key("x")])
+    assert_eq(screens.len(), 1)
+    assert(screens[0].contains("canvas #lyrics"))
+    assert(screens[0].contains("canvas #chips"))
