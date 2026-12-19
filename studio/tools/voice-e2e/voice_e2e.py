@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Runs the voice copier and line re-sing through the Python engine and through studio with the
+same stand-in models, and compares what they print and write. See run.sh."""
+import json, os, shutil, stat, struct, subprocess, sys, wave
+
+import numpy as np
+
+WORK, STUDIO, BRIDGE = sys.argv[1:4]
+ENG = os.path.join(WORK, "engine")
+STUBS = os.path.join(WORK, "stubs")
+DATA = os.path.join(WORK, "data")
+FAILS = []
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        FAILS.append(what)
+
+
+# ---------------------------------------------------------------- stand-in models
+
+WAVIO = r'''
+import numpy as np, struct, wave
+def read(p):
+    b = open(p, "rb").read()
+    pos, fmt, ch, sr, bits = 12, 0, 0, 0, 0
+    while pos + 8 <= len(b):
+        cid, size = b[pos:pos + 4], struct.unpack("<I", b[pos + 4:pos + 8])[0]
+        body = pos + 8
+        if cid == b"fmt ":
+            fmt, ch, sr = struct.unpack("<HHI", b[body:body + 8])
+            bits = struct.unpack("<H", b[body + 14:body + 16])[0]
+        elif cid == b"data":
+            d = b[body:body + size]
+            x = np.frombuffer(d, "<f4").astype(np.float64) if fmt == 3 else \
+                np.frombuffer(d, "<i2") / 32768.0 if bits == 16 else np.frombuffer(d, "<i4") / 2147483648.0
+            return x.reshape(-1, ch), sr
+        pos = body + size + size % 2
+def write16(p, x, sr):
+    x = x[:, None] if x.ndim == 1 else x
+    with wave.open(p, "wb") as w:
+        w.setnchannels(x.shape[1]); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).round().astype("<i2").tobytes())
+def writef32(p, x, sr):
+    x = x[:, None] if x.ndim == 1 else x
+    n, ch = x.shape; d = x.astype("<f4").tobytes()
+    h = b"RIFF" + struct.pack("<I", 36 + len(d)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, ch, sr, sr * ch * 4, ch * 4, 32)
+    open(p, "wb").write(h + b"data" + struct.pack("<I", len(d)) + d)
+'''
+
+HEAR = r'''
+import numpy as np, wavio
+WORDS = "i keep on running through the night".split()
+def words(p, offset=0.0):
+    x, sr = wavio.read(p)
+    n = max(1, min(len(WORDS), int(len(x) / sr)))
+    k = int(np.abs(x).mean() * 1000) % 3          # level-dependent: tries are heard differently
+    ws = WORDS[:n - k] if n - k > 0 else WORDS[:1]
+    return [[w, offset + i * 0.3, offset + i * 0.3 + 0.25, w] for i, w in enumerate(ws)]
+'''
+
+HEAD = "#!/usr/bin/env python3\nimport sys, os, json\nsys.path.insert(0, %r)\nimport wavio, numpy as np\n"
+
+DEMUCS = r'''a = sys.argv; o = a[a.index("-o") + 1]; take = a[-1]
+x, sr = wavio.read(take)
+d = os.path.join(o, os.path.splitext(os.path.basename(take))[0]); os.makedirs(d, exist_ok=True)
+for s, g in (("vocals", 0.6), ("drums", 0.2), ("bass", 0.1), ("other", 0.1)):
+    wavio.write16(os.path.join(d, s + ".wav"), x * g, sr)
+'''
+
+PYTHON = r'''s = os.path.basename(sys.argv[1]); a = sys.argv[2:]
+if s == "vc_run.py":
+    j = json.load(open(a[0])); n = len(j["chunks"])
+    for k, (src, out) in enumerate(j["chunks"]):
+        os.makedirs(out, exist_ok=True); x, sr = wavio.read(src)
+        y = x[:, 0] * 0.9 + 0.05 * np.sin(np.arange(len(x)) * 2 * np.pi * 220 / sr) * (np.abs(x[:, 0]) > 0.01)
+        wavio.writef32(os.path.join(out, "vc_in_ref_1.0_30_0.7.wav"), y, sr)
+        print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
+elif s == "vc_sim.py":
+    print(json.dumps({"sims": [0.8, 0.79]}))
+elif s == "vc_train.py":
+    j = json.load(open(a[0])); os.makedirs(j["out"], exist_ok=True)
+    for st in range(10, j["steps"] + 1, 10):
+        print(f"epoch 0, step {st}, loss: 0.5", flush=True)
+    open(os.path.join(j["out"], "ft_model.pth"), "wb").write(b"x" * 2000000)
+    open(os.path.join(j["out"], "config.yml"), "w").write("a: 1\n")
+elif s == "words_models.py":
+    import hear
+    print(json.dumps(hear.words(a[a.index("whisper") + 1])))
+elif s == "seedvc_convert.py":
+    open(a[0], "wb").write(b"weights")
+else:
+    sys.exit("stand-in python: " + s)
+'''
+
+ACE = r'''a = sys.argv; req = a[a.index("--request") + 1]; src = a[a.index("--src-audio") + 1]
+r = json.load(open(req)); x, sr = wavio.read(src)
+if os.environ.get("REQ_DUMP"):
+    open(os.path.join(os.environ["REQ_DUMP"], "req%d.json" % r["seed"]), "w").write(open(req).read())
+for k in range(1, 6):
+    print(f"[DiT] Step {k * 10}/50", flush=True)
+wavio.write16(os.path.join(os.path.dirname(req), "request0.wav"), x * (0.5 + 0.1 * (r["seed"] % 4)), sr)
+'''
+
+AIL_LLM = r'''a = sys.argv[1:]
+open(os.environ["AIL_LLM_LOG"], "a").write(" ".join(a) + "\n")
+if a[:2] == ["seedvc", "run"]:
+    assert os.path.exists(a[2]), a[2]
+    j = json.load(open(a[3])); n = len(j["chunks"])
+    for k, (src, out) in enumerate(j["chunks"]):
+        os.makedirs(out, exist_ok=True); x, sr = wavio.read(src)
+        wavio.writef32(os.path.join(out, "vc_in_ref_1.0_30_0.7.wav"), x[:, 0] * 0.85, sr)
+        print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
+elif a[:2] == ["seedvc", "sim"]:
+    print(json.dumps({"sims": [0.9, 0.88]}))
+elif a[0] == "dereverb":
+    x, sr = wavio.read(a[2]); wavio.writef32(a[3], x[:, 0] * 0.95, sr)
+else:
+    sys.exit("stand-in ail-llm: " + " ".join(a))
+'''
+
+
+def script(path, body):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(HEAD % STUBS + body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+def stand_ins():
+    os.makedirs(STUBS, exist_ok=True)
+    open(os.path.join(STUBS, "wavio.py"), "w").write(WAVIO)
+    open(os.path.join(STUBS, "hear.py"), "w").write(HEAR)
+    script(os.path.join(ENG, ".venv-llm/bin/demucs-mlx"), DEMUCS)
+    script(os.path.join(ENG, ".venv-vc/bin/python"), PYTHON)
+    script(os.path.join(ENG, ".venv-llm/bin/python"), PYTHON)
+    script(os.path.join(ENG, "acestep.cpp/build/ace-synth"), ACE)
+    script(os.path.join(WORK, "ail-llm/build/ail-llm"), AIL_LLM)
+    os.makedirs(os.path.join(WORK, "ail-llm/tools/media"), exist_ok=True)
+    open(os.path.join(WORK, "ail-llm/tools/media/seedvc_convert.py"), "w").write("")
+    ck = os.path.join(ENG, "seed-vc/checkpoints")
+    for f in ["models--Plachta--Seed-VC/snapshots/a/DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
+              "models--funasr--campplus/snapshots/a/campplus_cn_common.bin",
+              "models--lj1995--VoiceConversionWebUI/snapshots/a/rmvpe.pt",
+              "hf_cache/models--nvidia--bigvgan_v2_44khz_128band_512x/snapshots/a/bigvgan_generator.pt",
+              "hf_cache/models--openai--whisper-small/snapshots/a/config.json"]:
+        os.makedirs(os.path.dirname(os.path.join(ck, f)), exist_ok=True)
+        open(os.path.join(ck, f), "w").write("")
+    os.makedirs(os.path.join(ENG, "models"), exist_ok=True)
+    open(os.path.join(ENG, "models/dereverb-room.fp16.onnx"), "w").write("")
+    # Python's resing hears through align._whisper_words (mlx-whisper): the same stand-in
+    open(os.path.join(STUBS, "pyengine.py"), "w").write(
+        "import sys\nsys.path.insert(0, %r); sys.path.insert(0, %r)\nimport hear, align\n"
+        "align._whisper_words = hear.words\nsys.argv = ['engine.py'] + sys.argv[1:]\nimport engine\nsys.exit(engine.main())\n"
+        % (STUBS, ENG))
+
+
+# ---------------------------------------------------------------- test audio
+
+def write16(p, x, sr):
+    x = x[:, None] if x.ndim == 1 else x
+    with wave.open(p, "wb") as w:
+        w.setnchannels(x.shape[1]); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).round().astype("<i2").tobytes())
+
+
+def talk(sec, sr, f_lo, f_hi, seed, noise=0.0005, gain=0.5):
+    """Voiced phrases with a gliding pitch, gaps between them."""
+    r = np.random.default_rng(seed); n = int(sec * sr); t = np.arange(n) / sr
+    f = f_lo + (f_hi - f_lo) * (0.5 + 0.5 * np.sin(2 * np.pi * 0.7 * t + seed))
+    ph = 2 * np.pi * np.cumsum(f) / sr
+    x = sum(np.sin(k * ph) / k for k in range(1, 8))
+    env = np.zeros(n); pos = 0
+    while pos < n:
+        L, g = int(r.uniform(0.9, 2.2) * sr), int(r.uniform(0.2, 0.6) * sr)
+        e = np.hanning(min(L, n - pos)); env[pos:pos + len(e)] = e; pos += L + g
+    return gain * x * env / 2 + noise * r.standard_normal(n)
+
+
+def make_data(root):
+    rng = np.random.default_rng(1)
+    os.makedirs(os.path.join(root, "voice/clips"))
+    for k in range(6):
+        x = talk(9, 48000, 95 + 5 * k, 170 + 10 * k, k)
+        if k == 2:
+            x = np.clip(x * 3, -1, 1)                          # distorted
+        if k == 4:
+            x = x + 0.03 * rng.standard_normal(len(x))         # noisy
+        write16(os.path.join(root, f"voice/clips/{k:03d}.wav"), x, 48000)
+    os.makedirs(os.path.join(root, "songs"))
+    sr = 48000; t = np.arange(40 * sr) / sr
+    voc = talk(40, sr, 200, 330, 9, noise=0.0, gain=0.4)
+    beat = 0.2 * np.sin(2 * np.pi * 55 * t) * (np.mod(t, 0.5) < 0.1)
+    write16(os.path.join(root, "songs/take.wav"), np.stack([voc + beat, voc * 0.9 + beat], 1), sr)
+    lines = ["i keep on running", "through the night", "and i won't stop now", "till the morning light"]
+    words, tt = [], 2.0
+    for li, l in enumerate(lines):
+        for wi, w in enumerate(l.split()):
+            words.append({"line": li, "index": wi, "word": w, "start": round(tt, 3), "end": round(tt + 0.4, 3)}); tt += 0.5
+        tt += 1.5
+    json.dump({"take": "take.wav", "lines": lines, "words": words}, open(os.path.join(root, "songs/take.words.json"), "w"))
+    json.dump({"caption": "dark trap, 808s", "bpm": 120, "keyscale": "C minor", "timesignature": "4", "vocal_language": ""},
+              open(os.path.join(root, "songs/take.plan.json"), "w"))
+
+
+# ---------------------------------------------------------------- running both sides
+
+def env_for(side):
+    e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG, LYRIC_STUDIO_BRIDGE=BRIDGE,
+             REQ_DUMP=os.path.join(DATA, side, "req"), AIL_LLM_LOG=os.path.join(WORK, "ail-llm.log"))
+    e.pop("AIL_LLM", None)
+    return e
+
+
+def run(side, args, env=None):
+    """The done (or error) line of `voice.py ...` / `engine.py resing ...` or `studio engine ...`."""
+    root = os.path.join(DATA, side)
+    args = [a.replace("@", root) for a in args]
+    if side == "py":
+        cmd = ["python3", os.path.join(ENG, "voice.py")] + args[1:] if args[0] == "voice" else \
+            ["python3", os.path.join(STUBS, "pyengine.py")] + args
+    else:
+        cmd = [STUDIO, "engine"] + args
+    out = subprocess.run(cmd, cwd=ENG, env=env or env_for(side), capture_output=True, text=True, timeout=900).stdout
+    last = [l for l in out.splitlines() if l.startswith("{")][-1]
+    return json.loads(last.replace(root, "@")), out
+
+
+def read(p):
+    sys.path.insert(0, STUBS)
+    import wavio
+    return wavio.read(p)
+
+
+def snr(a, b):
+    n = min(len(a), len(b)); d = a[:n] - b[:n]
+    return 10 * np.log10((b[:n] ** 2).sum() / ((d ** 2).sum() + 1e-30)), len(a) == len(b)
+
+
+def same_audio(f, min_db, what):
+    a, sa = read(os.path.join(DATA, "ail", f)); b, sb = read(os.path.join(DATA, "py", f))
+    s, same_len = snr(a, b)
+    check(sa == sb and same_len and s >= min_db, f"{what}: {f} {s:.1f} dB (want >= {min_db})")
+
+
+def main():
+    stand_ins()
+    make_data(os.path.join(DATA, "base"))
+    for side in ("py", "ail"):
+        shutil.copytree(os.path.join(DATA, "base"), os.path.join(DATA, side))
+        os.makedirs(os.path.join(DATA, side, "req"))
+
+    def both(args, what, drop=()):
+        p, _ = run("py", args); a, _ = run("ail", args)
+        for k in drop:
+            p.pop(k, None); a.pop(k, None)
+        check(p == a, f"{what}: same done line" + ("" if p == a else f"\n  py  {p}\n  ail {a}"))
+        return a
+
+    both(["voice", "prepare", "@/voice"], "prepare")
+    same_audio("voice/ref.wav", 90, "prepare")
+    both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/np", "--name", "t", "--no-polish"],
+         "convert, no polish")
+    same_audio("np/t.wav", 90, "convert, no polish")
+    same_audio("np/t.voice.wav", 90, "convert, no polish")
+    both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/out", "--name", "t"], "convert")
+    same_audio("out/t.voice.wav", 90, "convert")
+    # the clean room added back is reverb on a noise impulse response: AIL draws other noise (fx_parity.py)
+    same_audio("out/t.wav", 12, "convert (reverb noise differs)")
+    for side in ("py", "ail"):
+        w = json.load(open(os.path.join(DATA, side, "out/t.words.json")))
+        check(w["take"].endswith("out/t.wav") and "stems" not in w, f"convert: {side} words.json")
+    check(open(os.path.join(DATA, "py/out/t.words.json")).read().replace(DATA + "/py", "")
+          == open(os.path.join(DATA, "ail/out/t.words.json")).read().replace(DATA + "/ail", ""), "convert: same words.json")
+    both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/pv", "--name", "p", "--preview"], "preview")
+    both(["voice", "train", "@/voice", "--steps", "30"], "train", drop=("trained",))
+    both(["voice", "list", "@"], "list", drop=("voices",))
+    both(["resing", "@/songs/take.wav", "--line", "1", "--timing", "@/songs/take.words.json", "--out", "@/rs", "--name", "r",
+          "--plan", "@/songs/take.plan.json", "--seed", "5"], "resing, kept original", drop=("seconds",))
+    both(["resing", "@/songs/take.wav", "--line", "2", "--timing", "@/songs/take.words.json", "--out", "@/rs", "--name", "r",
+          "--plan", "@/songs/take.plan.json", "--seed", "5", "--force", "--style", "like Drake, dark"], "resing, forced",
+         drop=("seconds",))
+    same_audio("rs/r.wav", 90, "resing")
+    reqs = sorted(os.listdir(os.path.join(DATA, "py/req")))
+    check(reqs and all(open(os.path.join(DATA, "py/req", r)).read() == open(os.path.join(DATA, "ail/req", r)).read() for r in reqs),
+          f"resing: {len(reqs)} identical ace-synth requests")
+    # the ail-llm route: same jobs, through `ail-llm seedvc run`, `seedvc sim` and `dereverb`
+    e = dict(env_for("ail"), AIL_LLM=os.path.join(WORK, "ail-llm/build/ail-llm"))
+    d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
+    log = open(os.path.join(WORK, "ail-llm.log")).read()
+    check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log
+          and os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.pth.ail.safetensors")),
+          "ail-llm route: dereverb, seedvc run on the trained voice's converted weights, seedvc sim")
+    print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
+    sys.exit(1 if FAILS else 0)
+
+
+main()

@@ -8,6 +8,8 @@
 # cue such as "like", "style of" or "type beat", so "future bass" stays fine.
 # The allow list lives in <library>/Safety/allowed-names.txt, one name per line.
 
+use afile
+
 ## Audio files the catalog folder may hold.
 pub AUDIO_EXT := [".mp3", ".m4a", ".wav", ".flac", ".aif", ".aiff", ".aac", ".ogg", ".opus"]
 
@@ -191,24 +193,10 @@ pub fn audio_files(folder str) List[str]
     entries := fs.list_dir(folder) else return []
     [e for e in entries if is_audio(e)].sorted()
 
-## Artist names in a song file's tags (ffprobe), if any.
-fn tag_artists(ffprobe str, file str) List[str]
-    r := proc.run(ffprobe, ["-v", "error", "-show_entries", "format_tags=artist,album_artist", "-of", "json", file], none, 20000) else return []
-    doc := parse_json(r.out) else return []
-    tags := doc.get("format")?.get("tags")?.as_obj() else return []
-    mut out := List[str]()
-    for m in tags
-        low := m.key.to_lower()
-        if low == "artist" or low == "album_artist"
-            if s := m.value.as_str()
-                if s != ""
-                    out.push(s)
-    out
-
-## Artist names found in a catalog folder: file tags (when `ffprobe` is given)
+## Artist names found in a catalog folder: file tags (when `tags`; afile.tags)
 ## plus "Artist - Title" file names. Tag reads are cached next to the allow list
-## (by file name, size and date), so ffprobe runs once per song.
-pub fn catalog_names(folder str, ffprobe str?) Map[str, Name]
+## (by file name, size and date), so each song is read once.
+pub fn catalog_names(folder str, tags bool) Map[str, Name]
     dir := fs.metadata(folder) else return {}
     if not dir.is_dir
         return {}
@@ -226,8 +214,8 @@ pub fn catalog_names(folder str, ffprobe str?) Map[str, Name]
         mut tagged := List[str]()
         if old := cache.arr(key)
             tagged = [x.as_str() else "" for x in old]
-        elif probe := ffprobe
-            for a in tag_artists(probe, p)
+        elif tags
+            for a in afile.artists(p)
                 tagged.extend(split_artists(a))
         fresh.set(key, Json.Arr([Json.Str(t) for t in tagged]))
         mut found := by_name[path.stem(f)]
@@ -250,9 +238,9 @@ fn save_cache(file str, j Json) bool ! fs.IoError
 
 ## The built-in list plus the catalog's artists (catalog artists always count,
 ## cue or not).
-pub fn all_names(names_file str, catalog str, ffprobe str?) Map[str, Name]
+pub fn all_names(names_file str, catalog str, tags bool) Map[str, Name]
     mut n := load_names(names_file)
-    for k, v in catalog_names(catalog, ffprobe)
+    for k, v in catalog_names(catalog, tags)
         n[k] = v
     n
 

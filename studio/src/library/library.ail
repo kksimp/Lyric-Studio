@@ -14,7 +14,6 @@ use std.path
 use std.env
 use std.time
 use std.textwrap
-use std.proc
 use song
 
 # ---- Settings --------------------------------------------------------------
@@ -78,21 +77,15 @@ pub fn Prefs.adopt_swift(mut self, swift List[str]) bool
         changed = true
     changed
 
-## The Swift app's `externalSongs` (UserDefaults of com.kksimp.lyricstudio on
-## macOS); empty where there is none.
+## The Swift app's `externalSongs` now (its UserDefaults, macOS); empty where
+## there is none.
 pub fn swift_external() List[str]
     if not fs.exists("/usr/bin/defaults")
         return []
-    cmd := "/usr/bin/defaults export com.kksimp.lyricstudio - | /usr/bin/plutil -extract externalSongs json -o - -"
-    r := proc.run("/bin/sh", ["-c", cmd], none, none) else return []
+    r := proc.run("/usr/bin/defaults", ["export", SWIFT_DOMAIN, "-"], none, 5000) else return []
     if r.status != 0
         return []
-    j := parse_json(r.out) else return []
-    mut out := List[str]()
-    for v in j.as_arr() else []
-        if t := v.as_str()
-            out.push(t)
-    out
+    from_plist(r.out).external
 
 ## Where everything lives: $LYRIC_STUDIO_HOME (a test sandbox, as the engine
 ## and the Swift app read it), else ~/Music/Lyric Studio.

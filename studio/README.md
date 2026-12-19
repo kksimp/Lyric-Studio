@@ -32,7 +32,9 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | folder | what | ported from |
 |---|---|---|
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
-| `src/engine/` | the engine bridge: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit. Ported commands run as `studio engine CMD` (the program in `LYRIC_STUDIO_BIN`, which `run.sh` sets; on Linux studio finds itself); voice, resing, tracks split and the deep listen still start engine.py, and `Config.python_only` sends everything there for side-by-side checks | `Engine.swift` |
+| `src/engine/` | the engine bridge: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit. Ported commands run as `studio engine CMD` (the program in `LYRIC_STUDIO_BIN`, which `run.sh` sets; on Linux studio finds itself); tracks split, the deep listen and clicktest still start engine.py, and `Config.python_only` sends everything there for side-by-side checks | `Engine.swift` |
+| `src/voicecopy/` | the voice copier, `studio engine voice prepare\|convert\|train\|list` (the same arguments and JSON lines as `engine.py voice`): picking the ~10 s reference from the recordings, the octave shift, the vocal cut into pieces, the converted pieces put back with the vocal polish (`src/vocalpolish/`), the vocal swapped into the take, training clips (`prep.ail`, `voice.ail`). The singing model, the dereverb model and the voice match run through ail-llm when `AIL_LLM` names it (`seedvc run`, `dereverb`, `seedvc sim`; a checkpoint is turned into ail-llm's weights once), else through the engine's PyTorch workers; training is still PyTorch (`models.ail`). `tools/voice-e2e/run.sh` runs it and re-sing against the Python engine with stand-in models | `engine/voice.py`, `vc_run.py`, `vc_sim.py` (callers) |
+| `src/resing/` | `studio engine resing`: one lyric line sung again (ace-synth repaint under the memory guard, best of a few tries heard by Whisper, only the new voice kept, never worse than before); the region, request words, scoring and swap are `src/words/resing.ail` | `engine/resing.py` |
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
 | `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`; commands not ported yet go to engine.py): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`, `compose` and `bake` (a take's layers: word edits, vocal effects, harmony stems, sound layers, song effects, the beat grid; then AI blends of the changed spots); `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`); `tools/compose-e2e/run.sh` runs compose and bake against engine/compose.py on a synthetic take | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `compose.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
@@ -66,7 +68,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/history/` | the History sheet: a song's earlier versions newest first ("Today, 9:12 PM", first line, line count), Restore with its confirmation, Show in Finder; restore, reveal and close go to the window as `Action`s (the window saves the song before opening it); demo states (`sheet-demo history NAME`) | `HistoryView.swift` |
 | `src/settings/` | the Settings window: library folder, engine folder with the engine check, notifications, as a grouped form; folder choosers through std.app's picker; `Window` saves choices to the prefs file (`engineFolder` joins `libraryFolder`); `studio settings`, demo states (`sheet-demo settings NAME`). Allow Notifications stays disabled until std.app can post notifications | `SettingsView.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
-| `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
+| `src/listen/` | audio for the engine ports: afile decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
 | `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |
 | `src/synth/` | made sounds (kick to riser), rhythm patterns, the beat and bar grid of a take, snapping, the bass note under a point | `engine/sounds.py` |
 | `src/release/` | streaming masters, instrumentals, album art, the release folder and checklist (Amuse), swears, TikTok hook clips and captions; `cli.ail` is the `studio release\|safety\|tiktok\|reference\|sound\|beatgrid\|bassnote` commands, with engine.py's arguments and JSON lines | `engine/release.py`, `engine/tiktok.py`, `sound`/`beatgrid` in `engine/blend.py`, `bassnote` in `engine/tools.py` |
@@ -92,7 +94,7 @@ at the top of each file.
 
 - Each module's tests check it against the Python engine on the same inputs
   (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
-- Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
+- Still programs, as the port plan says: sips, the image model (mflux),
   Real-ESRGAN, Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
   and the deep reference listen (`--deep`, CLAP).
 - Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
@@ -107,10 +109,24 @@ at the top of each file.
 - The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
   blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 
+## No ffmpeg (afile)
+
+- `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV and FLAC decode, WAV/FLAC/MP3
+  encode, band-limited resampling, cuts, fades, the blend splice (`acrossfade`), header
+  info and durations, artist tags (ID3, FLAC, M4A), loudness normalising and a WSOLA time
+  stretch (`atempo`).
+- `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
+  true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
+  the gain is raised until the loudness is on target.
+- Reading MP3 and M4A waits on AIL's decoders (std.audio.37 and .38); until the studio pin
+  has them those files give a plain "needs the decoder" message. The stretch goes to AIL as
+  std.audio.pitch.stretch (std.audio.39).
+
 ## Lane 12 notes (engine bridge and playback)
 
 - The player plays a take's WAV (the render writes it beside the MP3): lossless. An MP3
-  with no WAV beside it is decoded once to a cached WAV by ffmpeg.
+  with no WAV beside it is decoded once to a cached WAV (afile).
 - `./run.sh test` builds AIL's audio host once and plays through its silent device.
 - Waiting on AIL (pull requests to kksimp/ail): the output delay from the audio host (the
   measured delay is 0 until then; the Settings fine-tune works) and an MP3 decoder.

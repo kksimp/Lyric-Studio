@@ -1,0 +1,36 @@
+# `studio master TAKE --out F [--lufs -14]`: a streaming master of any audio
+# file, loudness-normalised to --lufs (true peak -1 dB), at 48 kHz, written as
+# 320k MP3 when F ends in .mp3 and 16-bit WAV otherwise. Prints one line:
+#   {"event": "done", "wav": F, "lufs_before": X, "lufs_after": Y}
+# Ported from engine/tools.py master_cmd (8461078, 2026-12-19); its two ffmpeg
+# loudnorm passes are afile.loudnorm now (std.audio loudness and limiter).
+
+use std.audio
+use afile
+use listen
+
+## `studio master ...`
+pub fn master_cli(args List[str]) int
+    a := parse_args(args, [])
+    take := a.arg(0) else return fail_line("master TAKE --out F [--lufs -14]")
+    out := a.get("--out") else return fail_line("--out is needed")
+    r := master(take, out, a.float("--lufs", -14.0)) else err
+        return fail_line(err.msg)
+    say(done([("wav", Json.Str(out)), ("lufs_before", Json.Num(r.lufs_before)), ("lufs_after", num_or_null(r.lufs_after))]))
+    0
+
+pub struct Mastered
+    pub lufs_before float
+    pub lufs_after float?
+
+pub fn master(take str, out str, lufs float) Mastered ! Fail
+    src := afile.read(take)?
+    if audio.frames(src) < src.rate / 2
+        return Fail(msg: "Couldn't measure the loudness.")
+    before := afile.level(src).lufs
+    done := afile.convert(afile.loudnorm(src, lufs, -1.0), 48000, src.channels.min(2))
+    if out.ends_with(".mp3")
+        afile.write(out, done, 16, kbps: 320)?
+    else
+        afile.write16(out, done)?
+    Mastered(lufs_before: listen.round_to(before, 2), lufs_after: level(done).lufs)

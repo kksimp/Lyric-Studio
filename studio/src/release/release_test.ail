@@ -70,13 +70,7 @@ fn lyric() str
     ]
     assert_eq(release_text(info, checks), d.str("release_text")?)
 
-@test fn ffmpeg_reports_are_read()
-    l := parse_ebur128("  I:         -20.1 LUFS\n  Peak:      -3.2 dBFS\nSummary:\n  I:         -14.0 LUFS\n    Peak:      -1.0 dBFS\n")
-    assert_eq(l.lufs, -14.0)
-    assert_eq(l.true_peak, -1.0)
-    assert_eq(parse_ebur128("Peak: -inf dBFS").true_peak, none)
-    j := loudnorm_json("[Parsed_loudnorm_0 @ 0x1]\n\{\n\t\"input_i\" : \"-14.62\",\n\t\"target_offset\" : \"0.1\"\n}\n") else unreachable("json")
-    assert_eq(j.str("input_i"), "-14.62")
+@test fn sips_reports_are_read()
     s := parse_sips("/x/cover.jpg\n  pixelWidth: 3000\n  pixelHeight: 3000\n  format: jpeg\n  space: RGB\n")
     assert_eq(s, ImageInfo(width: 3000, height: 3000, format: "jpeg", space: "RGB"))
 
@@ -94,8 +88,6 @@ fn take_wav() bytes
     listen.wav16(l, r, sr, true)
 
 @test @needs(fs) @needs(proc) fn export_masters_like_the_engine() !
-    if listen.find_ffmpeg() == none
-        return
     d := doc()?
     want := d.get("export")?
     dir := test.temp_dir()
