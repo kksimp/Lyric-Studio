@@ -9,6 +9,7 @@
 ##   studio voice [demo:NAME]                       the voice copier (voice.DEMOS)
 ##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
 ##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
+##   studio release|safety|tiktok|reference|sound|beatgrid|bassnote ...   engine commands, JSON lines (release/cli.ail)
 use std.ui
 use std.app
 use song
@@ -23,8 +24,9 @@ use engine
 use playback
 use library
 use shell
+use release
 
-USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD"
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
 
 fn main() !
     args := env.args()
@@ -60,6 +62,13 @@ fn main() !
             app.run(mut a)?
         "lines-demo" => lines.run_demo(args[1..])?
         "guard" => io.exit(guard.cli(args[1..]))
+        "release" => io.exit(release.release_cli(args[1..]))
+        "safety" => io.exit(release.safety_cli(args[1..]))
+        "tiktok" => io.exit(release.tiktok_cli(args[1..]))
+        "reference" => io.exit(release.reference_cli(args[1..]))
+        "sound" => io.exit(release.sound_cli(args[1..]))
+        "beatgrid" => io.exit(release.beatgrid_cli(args[1..]))
+        "bassnote" => io.exit(release.bassnote_cli(args[1..]))
         _ =>
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")

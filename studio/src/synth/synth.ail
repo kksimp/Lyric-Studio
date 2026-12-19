@@ -87,10 +87,12 @@ fn uniform(n int, seed int) List[float]
 ## A smooth band-pass through the FFT (4th-order shelves at `lo` and `hi`; 0 =
 ## no edge), as sounds._band does.
 pub fn band(x List[float], lo float, hi float) List[float]
-    n := x.len()
-    if n == 0
+    if x.len() == 0
         return []
-    s := listen.rfft(x, n)
+    band_of(listen.rfft(x, x.len()), x.len(), lo, hi)
+
+## `band` of a signal of length `n` whose rfft is `s` (one FFT for many bands).
+fn band_of(s listen.Spectrum, n int, lo float, hi float) List[float]
     f := listen.rfftfreq(n, 1.0 / SR.to_float())
     mut re := s.re
     mut im := s.im
@@ -284,7 +286,8 @@ pub fn riser(k Knobs) List[float]
     # sweep the noise brightness upward by crossfading a stack of fixed bands
     nz := noise(n, 3)
     edges := [pitch * (9000.0 / pitch).pow(i.to_float() / 6.0) for i in 0..7]
-    bands := [band(nz, edges[i], edges[i + 1]) par for i in 0..6]
+    spec := listen.rfft(nz, n)
+    bands := [band_of(spec, n, edges[i], edges[i + 1]) par for i in 0..6]
     mut y := [0.0 for _ in 0..n]
     for i, b in bands.enumerate()
         for j in 0..n
@@ -470,25 +473,30 @@ pub fn beat_phase(mono List[float], sr int, bpm float) float
             best_score = score
     best * hop.to_float() / sr.to_float()
 
-## Low-passes a long signal in 30 s blocks (an FFT per block keeps memory small).
+## Low-passes a long signal (gain 1 / (1 + (f / hi)^8), no phase change), as
+## sounds._band_long does. numpy filters 30 s blocks with one odd-sized FFT
+## each; here the blocks are 65536 samples (fast power-of-two FFTs, run in
+## parallel) overlapping by `PAD` on each side, longer than the filter's ring,
+## so the result is the same filter. Only the first and last few milliseconds
+## differ (numpy's block FFT wraps the song's end round to its start there).
 fn band_long(x List[float], sr int, hi float) List[float]
-    mut out := [0.0 for _ in 0..x.len()]
-    blk := 30 * sr
-    pad := sr / 2
-    mut i := 0
-    while i < x.len()
-        a := (i - pad).max(0)
-        b := x.len().min(i + blk + pad)
-        n := b - a
-        s := listen.rfft(x.slice(a, b), n)
-        f := listen.rfftfreq(n, 1.0 / sr.to_float())
-        g := [1.0 / (1.0 + (fk / hi).pow(8.0)) for fk in f]
-        y := listen.irfft(listen.Spectrum(re: [s.re[k] * g[k] for k in 0..g.len()], im: [s.im[k] * g[k] for k in 0..g.len()]), n)
-        m := blk.min(x.len() - i)
-        for j in 0..m
-            out[i + j] = y[i - a + j]
-        i += blk
+    n := 65536
+    pad := 4096
+    hop := n - 2 * pad
+    f := listen.rfftfreq(n, 1.0 / sr.to_float())
+    g := [1.0 / (1.0 + (fk / hi).pow(8.0)) for fk in f]
+    blocks := (x.len() + hop - 1) / hop
+    parts := [low_block(x, i * hop - pad, n, g) par for i in 0..blocks]
+    mut out := List[float]()
+    for i, y in parts.enumerate()
+        m := hop.min(x.len() - i * hop)
+        out.extend(y.slice(pad, pad + m))
     out
+
+fn low_block(x List[float], from int, n int, g List[float]) List[float]
+    seg := [if from + k >= 0 and from + k < x.len() then x[from + k] else 0.0 for k in 0..n]
+    s := listen.rfft(seg, n)
+    listen.irfft(listen.Spectrum(re: [s.re[k] * g[k] for k in 0..g.len()], im: [s.im[k] * g[k] for k in 0..g.len()]), n)
 
 ## Where bars start (the downbeat): of the 4 beats, the one where low-end hits
 ## (kick/808/bass, under 150 Hz) are strongest across the song. The time of the

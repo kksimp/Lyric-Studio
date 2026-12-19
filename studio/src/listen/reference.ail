@@ -43,8 +43,7 @@ pub fn load(file str, seconds float) List[float] ! str
 ## The onset strength per 128-sample frame (spectral flux on log magnitudes, with
 ## the slow swell removed).
 pub fn onset_flux(x List[float]) List[float]
-    mag := stft_mag(x, 1024, 128, false)
-    logs := [[(100.0 * v).log1p() for v in row] par for row in mag]
+    logs := stft_logmag(x, 1024, 128)
     n := logs.len()
     mut flux := List[float]()
     for t in 0..(n - 1)
@@ -126,14 +125,14 @@ fn pitch_class(f float) int
 pub fn key(x List[float]) Key?
     pow := stft_mag(x, 8192, 2048, true)
     freqs := rfftfreq(8192, 1.0 / SR.to_float())
+    ks := [k for k in 0..freqs.len() if freqs[k] > 55.0 and freqs[k] < 4000.0]
+    mut energy := [0.0 for _ in 0..ks.len()]
+    for row in pow
+        for i, k in ks.enumerate()
+            energy[i] += row[k]
     mut chroma := [0.0 for _ in 0..12]
-    for k in 0..freqs.len()
-        f := freqs[k]
-        if f > 55.0 and f < 4000.0
-            mut e := 0.0
-            for row in pow
-                e += row[k]
-            chroma[pitch_class(f)] += e
+    for i, k in ks.enumerate()
+        chroma[pitch_class(freqs[k])] += energy[i]
     total := chroma.sum()
     if total <= 0.0
         return none
