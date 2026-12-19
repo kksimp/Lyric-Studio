@@ -46,6 +46,13 @@ USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light
 
 fn main() !
     args := env.args()
+    # The engine bridge runs the ported engine commands as `studio engine CMD`
+    # (src/engine): tell it where studio is. run.sh sets it on macOS; on Linux
+    # /proc says (std has no "this program's path" yet).
+    if (env.get("LYRIC_STUDIO_BIN") else "") == "" and fs.exists("/proc/self/exe")
+        r := proc.run("readlink", ["/proc/{proc.pid()}/exe"], none, 2000) else proc.Output(status: 1, out: "", err: "")
+        if r.status == 0 and r.out.trim() != ""
+            env.set("LYRIC_STUDIO_BIN", r.out.trim())
     if args.is_empty()
         print(USAGE)
         return

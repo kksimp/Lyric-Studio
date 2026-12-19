@@ -120,7 +120,7 @@ fn wait_turn(g Gate, order Channel[str])
     assert_eq(order.recv(), "acquired")
 
 @test fn default_paths()
-    c := Config(folder: "/e", home: "/h")
+    c := Config(folder: "/e", home: "/h", python_only: true)
     assert_eq(c.python(), "/e/.venv-llm/bin/python")
     assert_eq(c.script(), "/e/engine.py")
     l := c.launch(["render", "x"])
@@ -129,7 +129,31 @@ fn wait_turn(g Gate, order Channel[str])
     assert_eq(l.opts.cwd, "/e")
     assert_eq(l.opts.env["PYTHONUNBUFFERED"], "1")
     assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
+    assert_eq(l.opts.env["LYRIC_STUDIO_ENGINE"], "/e")
+    assert_eq(l.opts.env["LYRIC_ENGINE"], "/e")
     assert(l.opts.env["PATH"].starts_with("/opt/homebrew/bin:"))
+
+@test fn ported_commands_run_in_studio()
+    c := Config(folder: "/e", home: "/h", studio: "/b/studio")
+    for args in [["render", "s.lyric", "--mode", "draft", "--out", "/o"], ["suggest", "-", "--fast"], ["chat"], ["polish", "-"],
+            ["compose", "spec.json", "--out", "m.wav"], ["bake", "spec.json"], ["layer", "t.wav"], ["blend", "t.wav"],
+            ["harmonize", "t.wav"], ["release", "art"], ["safety", "names"], ["tiktok", "clip"], ["sound", "kick"],
+            ["beatgrid", "t.wav"], ["bassnote", "t.wav"], ["reference", "a.mp3"], ["words", "t.wav"], ["words-lock", "t.json"],
+            ["wordedit", "t.json"], ["tracks", "rows", "t.wav"], ["check"]]
+        l := c.launch(args)
+        assert_eq(l.cmd, "/b/studio")
+        assert_eq(l.args, ["engine"].concat(args))
+        assert_eq(l.opts.cwd, "/e")
+        assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
+    # the models and scripts not ported yet stay in Python
+    for args in [["voice", "prepare", "/v"], ["resing", "t.wav"], ["tracks", "split", "t.wav"], ["reference", "a.mp3", "--deep"],
+            ["master", "t.wav"], ["clicktest", "t.json"], []]
+        l := c.launch(args)
+        assert_eq(l.cmd, "/e/.venv-llm/bin/python")
+        assert_eq(l.args, ["/e/engine.py"].concat(args))
+    # no studio program known, or the Python switch: engine.py
+    assert_eq(Config(folder: "/e", studio: "/b/studio", python_only: true).launch(["render"]).cmd, "/e/.venv-llm/bin/python")
+    assert(Config(folder: "/e", studio: "/b/studio").cant_start(["render"], "no such file").contains("/b/studio"))
 
 ## A fake engine folder: `python` is sh, and engine.py a shell script that
 ## answers each command the way engine.py does.
@@ -140,7 +164,56 @@ fn fake_engine() Config ! fs.IoError | proc.ProcError
     fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
     _ := proc.run("chmod", ["+x", py])?
     fs.write_text(path.join(dir, "engine.py"), FAKE)?
-    Config(folder: dir, home: dir)
+    Config(folder: dir, home: dir, python_only: true)
+
+## A fake studio program (a shell script) for `studio engine CMD`: it answers
+## like the ported commands and says what it was started with.
+fn fake_studio() Config ! fs.IoError | proc.ProcError
+    dir := test.temp_dir()
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{FAKE_STUDIO}")?
+    _ := proc.run("chmod", ["+x", bin])?
+    Config(folder: dir, home: path.join(dir, "home"), studio: bin)
+
+FAKE_STUDIO := """
+[ "$1" = engine ] || exit 9
+shift
+case "$1" in
+  check) echo '\{"ok": true, "engine": "'"$LYRIC_STUDIO_ENGINE"'", "words": "'"$LYRIC_ENGINE"'", "home": "'"$LYRIC_STUDIO_HOME"'", "cwd": "'"$(pwd)"'"}' ;;
+  suggest) cat >/dev/null; echo '\{"source": "pattern", "suggestions": [\{"start": 0, "end": 1, "section": "Chorus", "reason": "r", "first_line": "a", "last_line": "b"}]}' ;;
+  render)
+    echo '\{"event": "progress", "overall": 0.4, "message": "Planning"}'
+    echo '\{"event": "done", "wav": "/o/a.wav", "mp3": "/o/a.mp3"}' ;;
+esac
+"""
+
+@test @needs(fs) @needs(proc) fn the_bridge_runs_studio_engine()
+    e := Engine.new(fake_studio()?)
+    r := e.quick(["check"])?
+    assert_eq(r.text("engine", ""), e.cfg.folder)
+    assert_eq(r.text("words", ""), e.cfg.folder)
+    assert_eq(r.text("home", ""), e.cfg.home)
+    s := e.suggest("a\nb\n", true)?
+    assert_eq(s.items.len(), 1)
+    assert_eq(s.items[0].section, "Chorus")
+    job := Mutex(Job.new("n1", Draft))
+    e.run_job(job, ["render", "x.lyric", "--mode", "draft", "--out", "/o"], Watcher())
+    assert_eq(job.get().finished_file, "/o/a.mp3")
+    assert(e.running().is_empty())
+
+## With LYRIC_STUDIO_BIN pointing at a built studio (`./run.sh build`), runs
+## the real `studio engine suggest --fast` (no model, no Python) through the
+## bridge; skipped otherwise.
+@test @needs(fs) @needs(proc) fn the_real_studio_suggests()
+    bin := env.get("LYRIC_STUDIO_BIN") else return
+    if bin == "" or not fs.exists(bin)
+        return
+    dir := test.temp_dir()
+    e := Engine.new(Config(folder: dir, home: dir))
+    assert(e.cfg.runs_native(["suggest", "-", "--fast"]))
+    lyrics := "I keep on running\nnever look back\nI keep on running\nnever look back\n\nthe city is sleeping\nthe lights are on\n"
+    s := e.suggest(lyrics, true)?
+    assert_eq(s.source, "pattern")
 
 FAKE := """
 case "$1" in

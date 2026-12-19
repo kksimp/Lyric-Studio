@@ -1,6 +1,8 @@
-# Talks to the music engine, `engine/engine.py` (see engine/README.md). Every
-# model run happens in that separate process, under its memory guard, so the
-# app itself stays small. Ported from the Swift app's Engine.swift
+# Talks to the music engine. Every engine command runs in a separate process,
+# under its memory guard, so the app itself stays small. The commands ported to
+# AIL run as `studio engine CMD ...` (src/glue/cli: the same arguments and JSON
+# lines as `engine.py CMD ...`); the rest (the voice copier, re-sing, track
+# split, the deep listen) still start `engine/engine.py`. Ported from the Swift app's Engine.swift
 # (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
 #
 # The Swift app's async calls are plain blocking calls here: the window runs
@@ -15,6 +17,10 @@ pub struct Config
     ## Where Songs, Profiles and My Catalog live: the folder above Songs
     ## ("~/Music/Lyric Studio"). The artist-name and "too close" checks read it.
     pub home str = ""
+    ## The studio program that runs the ported commands; "" is the default (see `studio_bin`).
+    pub studio str = ""
+    ## Every command to engine.py, as before the port (for side-by-side checks).
+    pub python_only bool = false
 
 ## The engine folder: Settings' choice, else ~/Documents/Projects/music/engine.
 pub fn Config.dir(self) str
@@ -45,8 +51,36 @@ pub struct Launch
     pub args List[str]
     pub opts proc.RunOptions
 
-## `engine.py ARGS` in the engine folder, with Homebrew on the PATH, unbuffered
-## output and LYRIC_STUDIO_HOME set.
+## The studio program for `studio engine CMD`: the setting, else
+## $LYRIC_STUDIO_BIN (run.sh and studio's main set it); "" when none is known,
+## and then every command goes to engine.py.
+pub fn Config.studio_bin(self) str
+    if studio != ""
+        return studio
+    env.get("LYRIC_STUDIO_BIN") else ""
+
+## The commands `studio engine` runs natively (src/glue/cli). Everything else
+## (voice, resing, tracks split, reference --deep, master, clicktest) is still
+## engine.py's.
+pub fn is_native(args List[str]) bool
+    if args.is_empty()
+        return false
+    match args[0]
+        "reference" => not args.contains("--deep")
+        "tracks" => args.len() > 1 and args[1] == "rows"
+        _ => NATIVE.contains(args[0])
+
+NATIVE := ["render", "suggest", "polish", "chat", "check", "compose", "bake", "lyric2req", "layer", "blend", "harmonize",
+    "release", "safety", "tiktok", "sound", "beatgrid", "bassnote", "words", "words-lock", "wordedit"]
+
+## Runs in AIL (`studio engine ARGS`) rather than engine.py.
+pub fn Config.runs_native(self, args List[str]) bool
+    not python_only and is_native(args) and studio_bin() != ""
+
+## How to run engine command ARGS: `studio engine ARGS` when it is ported, else
+## `engine.py ARGS`; in the engine folder, with Homebrew on the PATH,
+## unbuffered output and LYRIC_STUDIO_HOME, the engine folder
+## (LYRIC_STUDIO_ENGINE for glue, LYRIC_ENGINE for words) set.
 pub fn Config.launch(self, args List[str]) Launch
     mut opts := proc.options()
     opts.cwd = dir()
@@ -54,6 +88,10 @@ pub fn Config.launch(self, args List[str]) Launch
     opts.env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{inherited}"
     opts.env["PYTHONUNBUFFERED"] = "1"
     opts.env["LYRIC_STUDIO_HOME"] = home_dir()
+    opts.env["LYRIC_STUDIO_ENGINE"] = dir()
+    opts.env["LYRIC_ENGINE"] = dir()
+    if runs_native(args)
+        return Launch(cmd: studio_bin(), args: ["engine"].concat(args), opts: opts)
     Launch(cmd: python(), args: [script()].concat(args), opts: opts)
 
 ## Why an engine command failed, in plain words.
@@ -62,8 +100,10 @@ pub error struct EngineError "{message}"
     ## memory, missing, crash, input, cancelled or busy.
     pub kind str = "crash"
 
-## The engine's Python couldn't even start.
-pub fn Config.cant_start(self, why str) str
+## An engine command couldn't even start.
+pub fn Config.cant_start(self, args List[str], why str) str
+    if runs_native(args)
+        return "Couldn't start the engine ({studio_bin()}): {why}"
     if is_installed()
         return "Couldn't start the engine: {why}"
     "The music engine isn't set up at {dir()}. Run engine/setup.sh, or pick its folder in Settings."
@@ -160,7 +200,7 @@ pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
     mut opts := l.opts
     opts.input = input
     c := proc.start_with(l.cmd, l.args, opts) else err
-        return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
+        return EngineError(message: cfg.cant_start(args, "{err}"), kind: "missing")
     pid := c.pid
     remember(pid)
     mut tail := Tail()
@@ -250,11 +290,12 @@ pub fn Engine.suggest(self, lyrics str, fast bool) Suggestions ! EngineError
 BUSY := "The engine is busy with a render."
 
 fn Engine.run_suggest(self, lyrics str, fast bool) Suggestions ! EngineError
-    l := cfg.launch(if fast then ["suggest", "-", "--fast"] else ["suggest", "-"])
+    args := if fast then ["suggest", "-", "--fast"] else ["suggest", "-"]
+    l := cfg.launch(args)
     mut opts := l.opts
     opts.input = lyrics
     r := proc.run_with(l.cmd, l.args, opts) else err
-        return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
+        return EngineError(message: cfg.cant_start(args, "{err}"), kind: "missing")
     if r.status != 0
         return EngineError(message: "Suggestions failed (exit {r.status}).")
     parse_suggestions(r.out) else return EngineError(message: "Suggestions failed (exit {r.status}).")
