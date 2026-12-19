@@ -8,6 +8,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh build       build/studio
     ./run.sh FILE.lyric  a song's summary (for now)
     ./run.sh --gallery   every widget in a window (--light for light mode)
+    ./run.sh --kit-b [--light] [sheet|alert]   lists, menus, sheets and alerts in a window
     ./run.sh demo editor a window with the lyric editor and style chips
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
     ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
@@ -33,6 +34,7 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/edit/` | the Edit step: sections and sung position, karaoke focus, word stepping, timeline geometry (`layout.ail`); the take's state, undo and redo, word layers, Layers panel rows, mix, bake and re-sing notes (`state.ail`); the chat: song map for the model, actions to steps, do it, undo, explain (`chat.ail`, `resolve.ail`) | `EditView.swift` and its extensions, `EditPieces.swift`, `TimelinePieces.swift`, `EditShortcuts.swift`, `LayersPanel.swift`, `Chat.swift` |
 | `src/ui/` | widget kit A: drawing base (`draw.ail`, shared with lane 3), `Ui` state and events (`style.ail`), buttons in six looks and four sizes, checkbox, switch, toggle button, slider, stepper, segmented and pop-up pickers, progress bar and spinner (`controls.ail`), card, section title, badge, cover thumb, empty hero, group box (`panels.ail`), the 53 icons the app uses (`icons.ail`) | `Theme.swift` and the AppKit controls SwiftUI draws |
 | `src/ui/` (widget kit B) | `scroll.ail` scroll views, scrollTo, lazy stacks, overlay scroller; `list.ail` sidebar and inset lists, sections, selection, DisclosureGroup; `menu.ail` menus and context menus (native, std.app.18); `sheet.ail` sheets, alerts, confirmation dialogs; `drag.ail` drags and row reordering | SwiftUI's `ScrollView`, `List`, `Menu`, `.contextMenu`, `.sheet`, `.alert`, `.confirmationDialog`, `DragGesture` as used across the app |
+| `src/kitb/` | widget kit B's demo window (`./run.sh --kit-b`): song sidebar, long list with drag, speed and row menus, history sheet, trash alert | new |
 | `src/gallery/` | the widget gallery (`./run.sh --gallery`), for comparing with the Swift app | new |
 
 Import the kit as `use ui as wk` (any alias): a plain `use ui` gets AIL's `std.ui` at the
