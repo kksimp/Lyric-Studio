@@ -1,0 +1,186 @@
+# How a recording sounds: distortion, loudness of the talking, background
+# noise; and whether today's takes still sound like the first clean one.
+# Ported from the Swift app's VoiceView.swift (ClipCheck, consistency)
+# (claude/project-thread-iqdd3z at 84610786, 2026-12-19). Same measures and
+# limits as engine/voice.py's clip_quality: 20 ms windows, talking = the
+# loudest 5 %, room = the quietest 10 %.
+
+use std.audio
+
+pub struct ClipCheck
+    pub seconds float
+    pub peak float
+    pub clipped int
+    pub voice_db float
+    pub noise_db float
+
+## What to fix, empty for a good take.
+pub fn ClipCheck.problems(self) List[str]
+    if self.seconds < 1.0
+        return ["That was very short. Press Record, read the whole line, then Stop."]
+    mut p := List[str]()
+    if self.clipped > 20 or self.peak >= 0.999
+        p.push("Too loud: it distorted. Lean back a little, or lower Input volume in Sound settings.")
+    elif self.voice_db < -38.0
+        p.push("Too quiet. Move closer (a hand-span away) or raise Input volume in Sound settings.")
+    if self.voice_db - self.noise_db < 25.0 or self.noise_db > -50.0
+        p.push("Background noise is loud. Turn off fans, music or the TV, or move to a softer, quieter room.")
+    p
+
+## The check of mono samples `x` at `sr` Hz, or `none` for an empty clip.
+## `quiet_lead` > 0: the first seconds are meant to be silence (the mic check),
+## so the room is measured there and the talking after it.
+pub fn analyze(x List[float], sr float, quiet_lead float = 0.0) ClipCheck?
+    n := x.len()
+    if n == 0 or sr <= 0.0
+        return none
+    mut peak := 0.0
+    mut clipped := 0
+    for v in x
+        a := v.abs()
+        if a > peak
+            peak = a
+        if a >= 0.985
+            clipped += 1
+    hop := 1.max((0.02 * sr).to_int())
+    mut db := List[float]()
+    mut i := 0
+    while i + hop <= n
+        mut s := 0.0
+        for k in i..i + hop
+            s += x[k] * x[k]
+        db.push(10.0 * (s / hop.to_float() + 1e-18).log10())
+        i += hop
+    if db.is_empty()
+        return none
+    mut noise := pct(db, 0.10)
+    mut talk := db
+    if quiet_lead > 0.0
+        a := (0.3 / 0.02).to_int() # skip the button click
+        b := (quiet_lead / 0.02).to_int()
+        if b > a + 5 and b < db.len()
+            noise = pct(db[a..b], 0.5)
+            talk = db[b..]
+    ClipCheck(
+        seconds: n.to_float() / sr,
+        peak: peak,
+        clipped: clipped,
+        voice_db: pct(talk, 0.95),
+        noise_db: noise,
+    )
+
+## The check of a WAV file's first channel.
+pub fn analyze_file(path str, quiet_lead float = 0.0) ClipCheck?
+    data := fs.read_bytes(path) else return none
+    c := audio.decode_wav(data) else return none
+    analyze(first_channel(c), c.rate.to_float(), quiet_lead: quiet_lead)
+
+## A WAV file's length in seconds (0 when it can't be read).
+pub fn wav_seconds(path str) float
+    data := fs.read_bytes(path) else return 0.0
+    c := audio.decode_wav(data) else return 0.0
+    if c.rate <= 0 or c.channels <= 0
+        return 0.0
+    (c.samples.len() / c.channels).to_float() / c.rate.to_float()
+
+fn first_channel(c audio.Clip) List[float]
+    if c.channels <= 1
+        return c.samples
+    [c.samples[i] for i in 0..c.samples.len() / c.channels * c.channels if i % c.channels == 0]
+
+fn pct(a List[float], q float) float
+    s := a.sorted()
+    s[(s.len() - 1).min(0.max((q * (s.len() - 1).to_float()).to_int()))]
+
+## Today's reference: the first clean normal-voice take of the day.
+pub struct Baseline
+    pub voice_db float
+    pub noise_db float
+    pub day str
+
+## The baseline file (`baseline.json` in the voice's folder), as the Swift app
+## writes it.
+pub fn Baseline.json(self) str
+    j := Json.Obj([
+        JsonMember(key: "voice_db", value: Json.Num(self.voice_db)),
+        JsonMember(key: "noise_db", value: Json.Num(self.noise_db)),
+        JsonMember(key: "day", value: Json.Str(self.day)),
+    ])
+    j.to_text()
+
+## The baseline in `text` if it was set on `today`.
+pub fn parse_baseline(text str, today str) Baseline?
+    j := parse_json(text) else return none
+    v := j.num("voice_db") else return none
+    n := j.num("noise_db") else return none
+    day := j.str("day") else return none
+    if day == today then Baseline(voice_db: v, noise_db: n, day: day) else none
+
+## Drift from today's first takes: the mic got closer or further, or the room
+## got noisier.
+pub fn consistency(c ClipCheck, b Baseline) List[str]
+    mut p := List[str]()
+    dv := c.voice_db - b.voice_db
+    if dv < -6.0
+        p.push("Quieter than your first takes ({dv:.0} dB). Move back to a hand-span from the mic and use your normal voice.")
+    if dv > 6.0
+        p.push("Louder than your first takes (+{dv:.0} dB). Ease back to a hand-span and your normal voice.")
+    if c.noise_db - b.noise_db > 8.0
+        p.push("The room is noisier than when you started. Check for a fan, TV or traffic.")
+    p
+
+fn tone(hz float, sr float, seconds float, amp float) List[float]
+    [amp * (float.TAU * hz * i.to_float() / sr).sin() for i in 0..(sr * seconds).to_int()]
+
+fn hiss(n int, amp float) List[float]
+    # a fixed pseudo-random hiss, so the tests don't depend on a seed
+    mut x := 12345
+    mut out := List[float]()
+    for _ in 0..n
+        x = (x * 1103515245 + 12345) % 2147483648
+        out.push(amp * (x.to_float() / 1073741824.0 - 1.0))
+    out
+
+@test fn a_clean_take_passes()
+    mut x := hiss(48000, 0.0001)
+    x.extend(tone(200.0, 48000.0, 2.0, 0.3))
+    c := analyze(x, 48000.0)?
+    assert_eq(c.seconds, 3.0)
+    assert_eq(c.problems(), [])
+
+@test fn short_loud_and_quiet_takes()
+    short := analyze(tone(200.0, 48000.0, 0.5, 0.3), 48000.0)?
+    assert_eq(short.problems().len(), 1)
+    assert(short.problems()[0].starts_with("That was very short."))
+    mut loud := hiss(48000, 0.0001)
+    loud.extend(tone(200.0, 48000.0, 1.0, 1.0))
+    assert(analyze(loud, 48000.0)?.problems()[0].starts_with("Too loud"))
+    mut quiet := hiss(48000, 0.00001)
+    quiet.extend(tone(200.0, 48000.0, 1.0, 0.005))
+    assert(analyze(quiet, 48000.0)?.problems()[0].starts_with("Too quiet"))
+
+@test fn noise_is_caught()
+    x := [v + w for v, w in zip(tone(200.0, 48000.0, 2.0, 0.3), hiss(96000, 0.05))]
+    assert(analyze(x, 48000.0)?.problems().any(|p| p.starts_with("Background noise")))
+
+@test fn mic_check_measures_the_room_in_the_quiet_lead()
+    mut x := hiss(96000, 0.0001)
+    x.extend(tone(200.0, 48000.0, 3.0, 0.3))
+    c := analyze(x, 48000.0, quiet_lead: 1.8)?
+    assert(c.noise_db < -70.0)
+    assert(c.voice_db > -15.0)
+
+@test fn empty_clips_have_no_check()
+    assert_eq(analyze([], 48000.0), none)
+
+@test fn baseline_is_for_today_only()
+    b := Baseline(voice_db: -20.0, noise_db: -70.0, day: "2026-12-19")
+    assert_eq(parse_baseline(b.json(), "2026-12-19"), b)
+    assert_eq(parse_baseline(b.json(), "2026-12-20"), none)
+    c := ClipCheck(seconds: 3.0, peak: 0.5, clipped: 0, voice_db: -28.0, noise_db: -60.0)
+    p := consistency(c, b)
+    assert_eq(p.len(), 2)
+    assert_eq(
+        p[0],
+        "Quieter than your first takes (-8 dB). Move back to a hand-span from the mic and use your normal voice.",
+    )

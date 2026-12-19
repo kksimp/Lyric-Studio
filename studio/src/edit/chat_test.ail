@@ -1,0 +1,204 @@
+# Tests for chat.ail and resolve.ail: turning the model's actions into steps,
+# carrying them out, and undoing and explaining them.
+
+use layers
+use timing
+
+LYR := "[Verse]\nhey you there\nhold on\n[Chorus]\nhey hey now"
+
+fn w(i int, line int, word str, a float) timing.Word
+    timing.Word(line: line, index: i, word: word, start: a, end: a + 0.3, matched: true)
+
+fn song_model() EditModel
+    t := timing.WordTiming(
+        words: [
+            w(0, 0, "hey", 1.0), w(1, 0, "you", 1.5), w(2, 0, "there", 2.0),
+            w(3, 1, "hold", 4.0), w(4, 1, "on", 4.5),
+            w(5, 2, "Hey", 8.0), w(6, 2, "hey", 8.5), w(7, 2, "now", 9.0),
+        ],
+        lines: ["hey you there", "hold on", "hey hey now"],
+        match_rate: 1.0,
+        duration: 20.0,
+        take: "/tmp/t.wav",
+    )
+    mut m := new_model()
+    m.open("/tmp/t.wav", layers.LayerStack(), t)
+    m
+
+fn view() SongView
+    SongView(lyrics: LYR, playhead: 5.0, duration: 20.0, bpm: 120.0, take_name: "t")
+
+fn act(text str) Json
+    parse_json(text) else Json.Null
+
+@test fn undo_and_explain_are_answered_locally()
+    assert(local_intent("Undo that!") == Intent.Undo)
+    assert(local_intent("what did you do just now?") == Intent.Explain)
+    assert(local_intent("add reverb") == none)
+
+@test fn the_models_last_line_is_its_answer()
+    mut c := ChatModel()
+    r := c.take_reply("add reverb", "loading…\n\{\"reply\": \"Sure\", \"actions\": [\{\"type\": \"hear_mix\"}]}\n")?
+    assert_eq(r.text, "Sure")
+    assert_eq(r.actions.len(), 1)
+    assert_eq(c.history.len(), 1)
+    assert(c.take_reply("x", "not json") == none)
+
+@test fn sections_get_times_and_occurrences()
+    m := song_model()
+    s := sections(m, LYR)
+    assert_eq([x.name for x in s], ["Verse", "Chorus"])
+    assert_eq(s[0].first, 1)
+    assert_eq(s[0].last, 2)
+    assert_eq(s[1].start, 8.0)
+    assert_eq(s[0].end, 4.8)
+
+@test fn where_finds_lines_sections_and_words()
+    m := song_model()
+    v := view()
+    assert_eq(where_time(m, v, none)?.0, 5.0)
+    assert_eq(where_time(m, v, act("\{\"line\": 2}"))?.1, "at the start of L2 (0:04.0)")
+    assert_eq(where_time(m, v, act("\{\"section\": \"choruses\"}"))?.0, 8.0)
+    assert_eq(where_time(m, v, act("\{\"word\": \"hey\", \"occurrence\": 2}"))?.0, 8.0)
+
+@test fn every_word_and_phrase_spots()
+    m := song_model()
+    v := view()
+    s := word_spots(m, v, act("\{\"word\": \"hey\", \"occurrence\": \"all\"}"))?
+    assert_eq(s.spots.len(), 3)
+    assert_eq(s.label, "every “hey”")
+    assert_eq(s.spots[0], [1.0, 1.3, 1.5])
+    p := phrase_spots(m, v, "hold on", "on", none)?
+    assert_eq(p.spots, [[4.5, 4.8, 8.0]])
+    assert_eq(p.label, "“on” in “hold on” (0:04.5)")
+
+@test fn ranges_from_lines_and_sections()
+    m := song_model()
+    v := view()
+    r := range_times(m, v, act("\{\"line\": 1}"))?
+    assert_eq(r.2, "L1")
+    assert_eq(r.0, 0.85)
+    assert_eq(range_times(m, v, act("\{\"whole_song\": true}"))?.1, 20.0)
+    assert_eq(range_times(m, v, act("\{\"section\": \"Chorus\"}"))?.2, "Chorus #1")
+    assert_eq(range_times(m, v, act("\{\"here_seconds\": 4}"))?.2, "the next 4 s from the playhead")
+
+@test fn snapping_follows_the_songs_grid()
+    mut m := song_model()
+    v := view()
+    assert_eq(snap(m, v, 1.13, Grid.Beat), 1.13) # no grid yet
+    m.grid_phase = 0.1
+    assert_eq(snap(m, v, 1.13, Grid.Beat), 1.1)
+    assert_eq(snap(m, v, 1.13, Grid.Bar), 2.1)
+    assert_eq(phase_in_bar(m, v, 1.6), 3.0)
+
+@test fn times_in_layer_names()
+    assert_eq(mentioned_time("the kick at 1:16"), 76.0)
+    assert_eq(mentioned_time("riser 0:04.5"), 4.5)
+    assert(mentioned_time("kick") == none)
+
+@test @allow("expr.match.3") fn a_sound_at_a_line_is_one_hit_on_the_beat()
+    mut m := song_model()
+    m.grid_phase = 0.0
+    st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"bassdrop\", \"where\": \{\"line\": 2}}"))?
+    assert_eq(st.text, "Add Bass drop at the start of L2 (0:04.0)")
+    match st.op
+        AddSounds(ls, focus) =>
+            assert_eq(ls.len(), 1)
+            assert_eq(ls[0].kind, "bassdrop")
+            assert_eq(ls[0].gain, -4.0)
+            assert_eq(ls[0].drop, 12.0)
+            assert_eq(focus, 4.0)
+        _ => assert(false)
+
+@test @allow("expr.match.3") fn a_pattern_over_a_section_fills_it()
+    mut m := song_model()
+    m.grid_phase = 0.0
+    st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"hihat\", \"pattern\": \"8ths\", \"range\": \{\"section\": \"Verse\"}}"))?
+    assert_eq(st.text, "Add Hi-hat 8ths from Verse #1")
+    match st.op
+        AddSounds(ls, _) =>
+            assert_eq(ls[0].rhythm, "8ths")
+            assert_eq(ls[0].span?, 4.0)
+            assert_eq(ls[0].bars, 2)
+        _ => assert(false)
+
+@test fn a_crash_on_every_word()
+    m := song_model()
+    st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"crash\", \"where\": \{\"word\": \"hey\"}}"))?
+    assert_eq(st.text, "Add Crash on every “hey” (3×)")
+
+@test @allow("expr.match.3") fn effects_on_words_and_ranges()
+    m := song_model()
+    v := view()
+    st := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"echo\", \"wash\": 0.5, \"range\": \{\"word\": \"hey\"}}"))?
+    assert_eq(st.text, "Add echo (washed: reverb on the repeats) on every “hey” (3×)")
+    at := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"autotune\", \"style\": \"hard\", \"range\": \{\"line\": 1}}"))?
+    match at.op
+        AddEffects(fx, _) => assert_eq(fx[0].strength?, 1.0)
+        _ => assert(false)
+    h := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"harmonies\", \"range\": \{\"section\": \"Chorus\"}}"))?
+    assert_eq(h.text, "Have the AI sing backing vocals on Chorus #1 (about 1 min)")
+    assert(resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"flange\", \"range\": \{\"line\": 1}}")) == none)
+
+@test fn do_it_adds_layers_undo_takes_back_only_the_chats()
+    mut m := song_model()
+    mut c := ChatModel(request: "bass drop at line 2")
+    st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"bassdrop\", \"where\": \{\"line\": 2}}"))?
+    follow := c.perform(mut m, [st], 1000)
+    assert_eq(m.stack.sounds.len(), 1)
+    assert_eq(follow.len(), 1)
+    assert_eq(c.made_ids().len(), 1)
+    assert_eq(c.messages.last()?.text,
+        "Done: added “Bass drop” at 0:04.0. They're in Layers, marked with ✨. Say “undo” to take this back.")
+    assert_eq(c.last_change_line()?, "Last chat change: added “Bass drop” at 0:04.0")
+    # a hand-made layer after it stays when the chat's change is undone
+    before := m.stack
+    m.stack.vocal_fx.push(layers.new_fx(layers.FxKind.Reverb, 1.0, 2.0))
+    m.commit(before, 5000)
+    assert(c.undo(mut m))
+    assert(m.stack.sounds.is_empty())
+    assert_eq(m.stack.vocal_fx.len(), 1)
+    assert(c.made_ids().is_empty())
+    assert(not c.undo(mut m))
+    c.explain()
+    assert(c.messages.last()?.text.starts_with("You asked “bass drop at line 2”: I added"))
+
+@test fn adjusting_and_hiding_named_layers()
+    mut m := song_model()
+    mut c := ChatModel()
+    add := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"kick\", \"where\": \{\"time\": 76}}"))?
+    _ := c.perform(mut m, [add], 1000)
+    adj := resolve(m, view(), act("\{\"type\": \"adjust_layer\", \"layer\": \"kick at 1:16\", \"volume_change_db\": 3}"))?
+    assert_eq(adj.text, "Change Kick at 1:16.0: up 3 dB")
+    _ := c.perform(mut m, [adj], 5000)
+    assert_eq(m.stack.sounds[0].gain, -3.0)
+    hide := resolve(m, view(), act("\{\"type\": \"hide_layer\", \"layer\": \"kick\"}"))?
+    _ := c.perform(mut m, [hide], 9000)
+    assert(not m.stack.sounds[0].enabled)
+    assert_eq(c.changes.last()?.made, ["hid “Kick” at 1:16.0"])
+    v := view()
+    assert_eq(why_not(m, v, act("\{\"type\": \"remove_layer\", \"layer\": \"snare\"}")),
+        "There's no “snare” layer on this take, so I can't change it. I can add a new layer on top instead.")
+
+@test fn stretching_a_word_from_the_chat()
+    mut m := song_model()
+    mut c := ChatModel()
+    st := resolve(m, view(), act("\{\"type\": \"stretch_word\", \"word\": \"on\", \"seconds\": 0.5}"))?
+    assert_eq(st.text, "Make “on” (L2) 0.50 s longer")
+    _ := c.perform(mut m, [st], 1000)
+    assert_eq(m.edits?.spans[4].end, 5.3)
+    assert_eq(c.changes[0].made, ["changed the timing of “on”"])
+
+@test fn the_song_map_for_the_model()
+    m := song_model()
+    j := song_context(m, view())
+    assert_eq(j.num("playhead_line"), 3.0)
+    assert_eq(j.arr("sections")?.len(), 2)
+    assert_eq(j.arr("lines")?.len(), 3)
+    assert_eq(j.str("take"), "t")
+
+@test fn lines_sung_and_line_range()
+    m := song_model()
+    assert_eq(lines_sung(m, 1.2, 4.2), "hey you there\nhold on")
+    r := line_range(m, 3.0)?
+    assert_eq(r.0, 3.85)

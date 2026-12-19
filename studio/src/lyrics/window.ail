@@ -1,0 +1,275 @@
+# The lyric builder in a std.app window, and its demo states: the look check
+# compares these, drawn by the host (`AIL_APP_SHOT`), with the Swift app's
+# screenshots of the same states. Until lane 5's ContentView hosts the step and
+# lane 12 runs the engine, effects wait in `pending` and typing is the stand-in
+# editor's: keys and pastes add at the end, Backspace takes the last character.
+
+use song
+use theme
+
+pub struct Window
+    pub screen Screen
+    pub dark bool = false
+    pub w float = 1000.0
+    pub h float = 680.0
+    ## Effects for the shell (lane 12), oldest first.
+    pub pending List[Effect] = []
+
+pub fn window(s Screen) Window
+    Window(screen: s)
+
+pub fn Window.palette(self) theme.Palette
+    if self.dark then theme.dark() else theme.light()
+
+pub fn Window.send(mut self, m Msg)
+    self.pending.extend(self.screen.update(m))
+
+fn is_key(ev app.Event, names List[str]) bool
+    names.contains(ev.text.to_lower())
+
+fn Window.typed(mut self, ev app.Event)
+    if ev.meta or ev.ctrl
+        return
+    chat := not self.screen.editing
+    text := if chat then self.screen.chat.input else self.screen.file.lyrics
+    mut next := text
+    if is_key(ev, ["enter", "return"])
+        if chat
+            self.send(ChatSend)
+            return
+        next = "{text}\n"
+    elif is_key(ev, ["backspace", "delete"])
+        if text != ""
+            next = text.slice(0, text.len() - 1)
+    elif ev.text.len() == 1
+        next = "{text}{ev.text}"
+    elif ev.kind == Paste
+        next = "{text}{ev.text}"
+    if next != text
+        self.send(if chat then ChatInput(next) else Edited(next))
+
+## A host event: events the screen doesn't use are ignored.
+@allow("expr.match.3") fn Window.handle(mut self, ev app.Event)
+    match ev.kind
+        Start => self.send(Appear)
+        Resize =>
+            if ev.dx > 0.0 and ev.dy > 0.0
+                self.w = ev.dx
+                self.h = ev.dy
+        Appearance => self.dark = ev.text == "dark"
+        Click =>
+            pen := draw(self.screen, self.palette(), self.w, self.h)
+            if m := hit_at(pen.hits, ev.x, ev.y)
+                self.send(m)
+        Scroll =>
+            if ev.x < self.w - SIDE
+                self.screen.scroll_lyrics = (self.screen.scroll_lyrics + ev.dy).max(0.0)
+            else
+                self.screen.scroll_side = (self.screen.scroll_side + ev.dy).max(0.0)
+        Key | Paste => self.typed(ev)
+        Close => self.send(Disappear)
+        _ => return
+
+impl app.App for Window
+    fn update(mut self, ev app.Event)
+        self.handle(ev)
+
+    fn view(self) app.Node
+        pen := draw(self.screen, self.palette(), self.w, self.h)
+        app.canvas("lyrics", self.w, self.h, pen.ops)
+
+    fn title(self) str
+        self.screen.file.title
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: self.w.to_int(), h: self.h.to_int())
+
+# ---- Demo states ---------------------------------------------------------------
+
+DEMO_LYRICS := """
+    I been up all night, (yeah)
+    Chasing every light
+    Nothing in my pocket but a dream
+    Running down the street
+    Midnight on the highway, we don't stop
+    Turn it up and let the speakers drop
+    Midnight on the highway, we don't stop
+    Turn it up and let the speakers drop
+    Woke up with the sun in my eyes
+    Told my mama I'd be fine
+    """
+
+DEMO_SUGGEST := """
+    \{"source": "ai", "suggestions": [
+    \{"start": 0, "end": 3, "section": "Verse 1", "reason": "Sets the scene before the hook.", "first_line": "I been up all night, (yeah)", "last_line": "Running down the street"},
+    \{"start": 4, "end": 7, "section": "Chorus", "reason": "These four lines repeat, so they read as the hook.", "first_line": "Midnight on the highway, we don't stop", "last_line": "Turn it up and let the speakers drop"},
+    \{"start": 8, "end": 9, "section": "Verse 2", "reason": "", "first_line": "Woke up with the sun in my eyes", "last_line": "Told my mama I'd be fine"}]}
+    """
+
+DEMO_NOTES := """
+    \{"notes": [\{"line": 2, "kind": "long", "message": "This line has 9 syllables where its neighbours have about 5, so it may rush.", "word": null},
+    \{"line": 9, "kind": "rhyme", "message": "“fine” doesn't rhyme with “eyes” above it.", "word": "fine"}]}
+    """
+
+fn answer(text str) Outcome
+    j := parse_json(text) else unreachable("demo JSON")
+    Outcome.Ok(j, text)
+
+## Runs the effects `fx` asked for, answering engine runs with `replies` by job.
+fn settle(mut s Screen, fx List[Effect], fast str, ai str)
+    mut queue := fx
+    while not queue.is_empty()
+        e := queue.remove_at(0)
+        match e
+            Wait(job, g, _) => queue.extend(s.update(Due(job, g)))
+            Run(job, g, _) =>
+                reply := match job
+                    SuggestFast => answer(fast)
+                    SuggestAi => answer(ai)
+                    PolishCheck => answer(DEMO_NOTES)
+                    PolishFix | PolishRhymes | ChatAsk => Outcome.Failed("demo")
+                queue.extend(s.update(Done(job, g, reply)))
+            Next => continue
+
+fn demo_song(lyrics str) Screen
+    mut f := song.new_song()
+    f.title = "Midnight Highway"
+    f.style = "rap"
+    mut s := screen(f)
+    _ := s.update(Edited(lyrics))
+    s
+
+## The demo states, by name: empty, suggestions, accepted, flow, fixes, chat.
+pub fn demo(name str) Screen?
+    match name
+        "empty" => screen(song.new_song())
+        "suggestions" =>
+            mut s := demo_song(DEMO_LYRICS)
+            fx := s.update(SuggestAgain)
+            settle(mut s, fx, """\{"source": "repeats", "suggestions": []}""", DEMO_SUGGEST)
+            s
+        "thinking" =>
+            mut s := demo_song(DEMO_LYRICS)
+            g := s.builder.generation
+            _ := s.update(Due(SuggestFast, g))
+            _ := s.update(Done(
+                SuggestFast,
+                g,
+                answer("""\{"source": "repeats", "suggestions": []}"""),
+            ))
+            s
+        "accepted" =>
+            mut s := demo("suggestions") else return none
+            _ := s.update(Accept(1))
+            s
+        "flow" =>
+            mut s := demo("accepted") else return none
+            fx := s.update(ShowTab(Flow))
+            settle(mut s, fx, "\{}", "\{}")
+            _ := s.update(ToggleSyllables)
+            s
+        "fixes" =>
+            mut s := demo("flow") else return none
+            _ := s.update(ToggleSyllables)
+            _ := s.update(SuggestFix(0))
+            _ := s.update(Done(
+                PolishFix(2),
+                0,
+                answer("""\{"original": "", "options": [\{"text": "Empty pockets, big dream", "syllables": 6}, \{"text": "Nothing but a dream", "syllables": 5}]}"""),
+            ))
+            _ := s.update(FindRhymes(note: 1, word: "fine"))
+            _ := s.update(Done(
+                PolishRhymes(9, "fine"),
+                0,
+                answer("""\{"in_song": ["night", "light"], "ideas": ["shine", "line", "mine", "sign"]}"""),
+            ))
+            s
+        "chat" =>
+            mut s := demo("accepted") else return none
+            _ := s.update(ChatInput("give me two harder options for line 2"))
+            fx := s.update(ChatSend)
+            match fx[0]
+                Run(_, g, _) =>
+                    _ := s.update(Done(
+                        ChatAsk,
+                        g,
+                        answer("""\{"reply": "Two harder takes on line 2, and a tag for the outro.", "actions": [\{"type": "replace_line", "line": 2, "text": "Chasing every neon light"}, \{"type": "replace_line", "line": 2, "text": "Hunting down the city lights"}, \{"type": "add_section", "before_line": 9, "section": "Verse 2"}]}"""),
+                    ))
+                Wait | Next => return none
+            s
+        _ => none
+
+pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat"]
+
+## The text runs drawn.
+@allow("expr.match.3") fn texts(pen Pen) List[str]
+    mut out := List[str]()
+    for op in pen.ops
+        match op
+            Str(_, _, t, _, _, _, _, _, _) => out.push(t)
+            _ => continue
+    out
+
+fn shows(pen Pen, want str) bool
+    texts(pen).any(|t| t.contains(want))
+
+@test fn every_demo_draws_in_light_and_dark()
+    for name in DEMOS
+        s := demo(name) else unreachable("no demo {name}")
+        for p in [theme.light(), theme.dark()]
+            pen := draw(s, p, 1000.0, 680.0)
+            assert(pen.ops.len() > 20)
+            assert(shows(pen, "Lyrics"))
+            assert(shows(pen, "Next: make the beat"))
+
+@test fn demo_states_show_what_they_should()
+    s := demo("suggestions") else unreachable("demo")
+    assert_eq(s.builder.suggestions.len(), 3)
+    pen := draw(s, theme.light(), 1000.0, 680.0)
+    assert(shows(pen, "Make lines 5–8 the chorus?"))
+    assert(shows(pen, "Accept all 3"))
+    assert(shows(pen, "3 lines") == false)
+    empty := draw(demo("empty") else unreachable("demo"), theme.light(), 1000.0, 680.0)
+    assert(shows(empty, "Paste lyrics here…"))
+    assert(shows(empty, "No lyrics yet"))
+    chat := draw(demo("chat") else unreachable("demo"), theme.dark(), 1000.0, 680.0)
+    assert(shows(chat, "Two harder takes"))
+    assert(not shows(chat, "Use all"))
+    fixes := draw(demo("fixes") else unreachable("demo"), theme.light(), 1000.0, 680.0)
+    assert(shows(fixes, "Empty pockets, big dream"))
+    assert(shows(fixes, "shine · line · mine · sign"))
+
+@test fn clicks_reach_the_right_message()
+    mut w := window(demo("suggestions") else unreachable("demo"))
+    pen := draw(w.screen, w.palette(), w.w, w.h)
+    accept := pen.hits.find(|h| h.msg == Accept(0)) else unreachable("no Accept hit")
+    mut click := app.event(Click)
+    click.x = accept.x + 2.0
+    click.y = accept.y + 2.0
+    w.update(click)
+    assert(w.screen.file.lyrics.starts_with("[Verse 1]\n"))
+    tab := pen.hits.find(|h| h.msg == ShowTab(Flow)) else unreachable("no tab hit")
+    click.x = tab.x + 2.0
+    click.y = tab.y + 2.0
+    w.update(click)
+    assert_eq(w.screen.tab, Flow)
+    assert(w.pending.any(|e| e == Wait(
+        job: PolishCheck,
+        generation: w.screen.polish.generation,
+        ms: 0,
+    )))
+
+@test fn typing_goes_to_the_editor_or_the_chat()
+    mut w := window(screen(song.new_song()))
+    w.update(app.key("h"))
+    w.update(app.key("i"))
+    w.update(app.key("Enter"))
+    w.update(app.key("x"))
+    w.update(app.key("Backspace"))
+    assert_eq(w.screen.file.lyrics, "hi\n")
+    w.update(app.key("Enter"))
+    _ := w.screen.update(ChatFocus(true))
+    w.update(app.key("y"))
+    assert_eq(w.screen.chat.input, "y")
+    w.update(app.key("Enter"))
+    assert(w.screen.chat.thinking)

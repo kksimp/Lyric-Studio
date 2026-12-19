@@ -1,4 +1,4 @@
-"""Writes src/sounds/testdata/sounds.json: the app's engine/sounds.py on everything that has no
+"""Writes src/synth/testdata/sounds.json: the app's engine/sounds.py on everything that has no
 noise in it (kick, 808, bass drop and impact at punch 0, the band filter, patterns without
 humanize, the beat grid and the bass note), so the AIL port is checked sample for sample.
   python3 tools/parity/gen_sounds.py APP_CHECKOUT      (from studio/)"""
@@ -47,6 +47,6 @@ ph = sounds.beat_phase(p, 100.0)
 out["grid"] = {"period": period, "phase": ph, "bar": sounds.bar_phase(p, 100.0, ph),
                "snap": [sounds.snap(t, 100.0, ph, 4) for t in (0.0, 1.234, 5.5, 9.99)],
                "bass": sounds.bass_note(p, 1.8)}
-os.makedirs("src/sounds/testdata", exist_ok=True)
+os.makedirs("src/synth/testdata", exist_ok=True)
 json.dump(out, open("src/sounds/testdata/sounds.json", "w"), indent=1)
 print(json.dumps(out["grid"]), {k: v["len"] for k, v in out["one"].items()})

@@ -1,0 +1,104 @@
+# How late the sound reaches your ears after the app plays it. Bluetooth
+# headphones are often 0.1 to 0.25 s late, wired output a few thousandths. The
+# karaoke highlight and playheads are shifted by this so words light up when you
+# hear them, not when the app plays them. Ported from the pure arithmetic of the
+# Swift app's OutputDelay.swift (claude/project-thread-iqdd3z @ 8461078,
+# 2026-12-19). Measuring the device's own delay needs the audio host to report
+# it (see the README's list of AIL gaps); until then the measured delay is 0
+# and the fine-tune from Settings applies.
+
+## Settings key for the manual fine-tune, in milliseconds (positive = words light up later).
+pub MANUAL_OFFSET_KEY := "soundDelayOffsetMs"
+## Range of the manual fine-tune slider, in milliseconds.
+pub MANUAL_MIN_MS := -150.0
+pub MANUAL_MAX_MS := 250.0
+## The measured delay is never trusted beyond this (seconds).
+pub MAX_DELAY := 0.5
+
+## Frames at a sample rate, in seconds. 0 for a missing or bad rate.
+pub fn seconds(frames int, sample_rate float) float
+    if not sample_rate.is_finite() or sample_rate <= 0.0 or frames <= 0
+        return 0.0
+    frames.to_float() / sample_rate
+
+## Keeps a delay inside 0...MAX_DELAY (anything odd, such as NaN, counts as 0).
+pub fn clamp(s float) float
+    if not s.is_finite()
+        return 0.0
+    s.max(0.0).min(MAX_DELAY)
+
+fn finite_or_zero(x float) float
+    if x.is_finite() then x.max(0.0) else 0.0
+
+## The delay for the whole path. The device's own count (`device_frames` at
+## `sample_rate`) and the engine's presentation latency describe the same
+## hardware stretch, so the larger one is used, not both. `pipeline` (effects
+## such as the speed changer) comes on top. `node_output` is the engine's own
+## total downstream of the player; if it reports more, it wins.
+pub fn combine(device_frames int, sample_rate float, presentation float, pipeline float, node_output float) float
+    device := seconds(device_frames, sample_rate)
+    present := finite_or_zero(presentation)
+    clamp(device.max(present) + finite_or_zero(pipeline)).max(clamp(finite_or_zero(node_output)))
+
+## Where in the song the listener is right now. `current` is the player's song
+## clock, `delay` the measured delay and `manual_offset` the fine-tune, both in
+## real seconds. Song time runs at `rate` times real time, so a real delay of d
+## seconds is d * rate seconds of song. Never earlier than `floor` (where
+## playback last started: nothing before it is still on its way) and never below 0.
+pub fn heard_time_at(current float, delay float, manual_offset float, rate float, floor float) float
+    manual := if manual_offset.is_finite() then manual_offset.max(MANUAL_MIN_MS / 1000.0).min(MANUAL_MAX_MS / 1000.0) else 0.0
+    speed := if rate.is_finite() and rate > 0.0 then rate else 1.0
+    shift := (clamp(delay) + manual) * speed
+    start := floor.min(current)
+    0.0.max(start.max(current - shift))
+
+fn near(a float, b float) bool
+    (a - b).abs() < 0.000000001
+
+@test fn frames_at_a_rate_become_seconds()
+    assert(near(seconds(48000, 48000.0), 1.0))
+    assert(near(seconds(512, 44100.0), 512.0 / 44100.0))
+    assert_eq(seconds(512, 0.0), 0.0)
+    assert_eq(seconds(512, float.NAN), 0.0)
+    assert_eq(seconds(0, 48000.0), 0.0)
+
+@test fn delay_is_clamped_to_half_a_second()
+    assert_eq(clamp(-0.1), 0.0)
+    assert(near(clamp(0.2), 0.2))
+    assert_eq(clamp(3.0), 0.5)
+    assert_eq(clamp(float.NAN), 0.0)
+    assert_eq(clamp(float.INF), 0.0)
+
+@test fn device_and_engine_hardware_counts_are_not_added_twice()
+    # Bluetooth-like device: 9600 frames at 48 kHz = 0.2 s; engine says 0.15 s for the same path.
+    assert(near(combine(9600, 48000.0, 0.15, 0.02, 0.0), 0.22))
+    # The engine reports more than the device: it wins.
+    assert(near(combine(480, 48000.0, 0.03, 0.0, 0.0), 0.03))
+    # The player's own downstream total wins when it is larger.
+    assert(near(combine(480, 48000.0, 0.0, 0.0, 0.1), 0.1))
+    # Never beyond the clamp.
+    assert_eq(combine(480000, 48000.0, 0.0, 0.0, 0.0), 0.5)
+
+@test fn heard_time_trails_the_clock_by_the_delay_and_the_fine_tune()
+    assert(near(heard_time_at(10.0, 0.2, 0.0, 1.0, 0.0), 9.8))
+    assert(near(heard_time_at(10.0, 0.2, 0.05, 1.0, 0.0), 9.75))
+    # A negative fine-tune can light words up earlier than the clock.
+    assert(near(heard_time_at(10.0, 0.0, -0.1, 1.0, 0.0), 10.1))
+
+@test fn fine_tune_is_kept_inside_the_slider_range()
+    assert(near(heard_time_at(10.0, 0.0, 2.0, 1.0, 0.0), 9.75))
+    assert(near(heard_time_at(10.0, 0.0, -2.0, 1.0, 0.0), 10.15))
+
+@test fn speed_scales_the_delay_in_song_time()
+    # 0.2 real seconds late at half speed is 0.1 s of song; at double speed it is 0.4 s.
+    assert(near(heard_time_at(10.0, 0.2, 0.0, 0.5, 0.0), 9.9))
+    assert(near(heard_time_at(10.0, 0.2, 0.0, 2.0, 0.0), 9.6))
+    # A bad rate counts as normal speed.
+    assert(near(heard_time_at(10.0, 0.2, 0.0, 0.0, 0.0), 9.8))
+
+@test fn never_before_where_playback_started_nor_below_zero()
+    # Just pressed play at 5 s: the highlight waits at 5 s instead of jumping back.
+    assert(near(heard_time_at(5.05, 0.2, 0.0, 1.0, 5.0), 5.0))
+    assert_eq(heard_time_at(0.1, 0.2, 0.0, 1.0, 0.0), 0.0)
+    # A floor ahead of the clock never pushes the highlight past the clock.
+    assert(near(heard_time_at(3.0, 0.2, 0.0, 1.0, 8.0), 3.0))

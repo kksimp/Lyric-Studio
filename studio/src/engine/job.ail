@@ -1,0 +1,217 @@
+# One render job's live state, and the runner that drives it. The engine streams
+# JSON lines (see engine.py). Ported from RenderMode and RenderJob in the Swift
+# app's Engine.swift (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+use std.app
+use procx
+
+pub enum Mode
+    Draft
+    Final
+
+pub fn mode_name(m Mode) str
+    match m
+        Draft => "draft"
+        Final => "final"
+
+pub fn mode_title(m Mode) str
+    match m
+        Draft => "Draft"
+        Final => "Final"
+
+pub fn mode_detail(m Mode) str
+    match m
+        Draft => "Quick listen · about 3 min"
+        Final => "Best quality · about 10 min"
+
+## A render (or any streaming engine command) as the window shows it.
+pub struct Job
+    pub id str
+    pub mode Mode
+    ## 0 to 1, never backwards.
+    pub overall float = 0.0
+    pub message str = "Starting…"
+    ## "120 BPM · C minor"
+    pub plan_summary str? = none
+    pub finished_file str? = none
+    ## What went wrong, for people (Swift: `error`, a keyword here).
+    pub error_text str? = none
+    ## memory, missing, crash, input or cancelled (none while all is well).
+    pub error_kind str? = none
+    ## The engine's last log lines when it failed, and where its whole log is.
+    pub error_detail List[str] = []
+    pub log_path str? = none
+    ## What was made lighter after the memory guard stopped a step.
+    pub retry_notes List[str] = []
+    pub is_running bool = true
+    ## When it started and when the engine last said anything (ms since 1970):
+    ## a long silence shows as "no progress for N min".
+    pub started_ms int = 0
+    pub last_activity_ms int = 0
+    ## The engine's whole "done" line (checklists, video lists...).
+    pub result Json = Json.Null
+    ## false: no big model (ffmpeg work), so it doesn't wait for or block the AI.
+    pub heavy bool = true
+    pub cancelled bool = false
+    ## The engine process while it runs (0 before it starts and after it ends).
+    pub pid int = 0
+
+pub fn Job.new(id str, mode Mode) Job
+    now := time.now_ms()
+    Job(id: id, mode: mode, started_ms: now, last_activity_ms: now)
+
+## A Final render that failed for a reason a lighter Draft might get past.
+pub fn Job.can_try_draft(self) bool
+    if mode != Final or error_text == none
+        return false
+    k := error_kind else ""
+    k != "cancelled" and k != "missing"
+
+## Takes in one JSON line from the engine.
+pub fn Job.handle(mut self, obj Json)
+    last_activity_ms = time.now_ms()
+    match obj.text("event", "")
+        "progress" =>
+            # Never move the bar backwards (a lighter retry restarts its steps), and keep it in 0...1.
+            if o := obj.num("overall")
+                overall = overall.max(o).min(1.0)
+            message = obj.text("message", message)
+        "plan" =>
+            mut parts := List[str]()
+            if bpm := (obj.get("bpm") else Json.Null).as_int()
+                parts.push("{bpm} BPM")
+            key := obj.text("key", "")
+            if key != ""
+                parts.push(key)
+            plan_summary = parts.join(" · ")
+        "done" =>
+            overall = 1.0
+            message = "Done"
+            finished_file = done_path(obj)
+            result = obj
+            if notes := obj.arr("retried")
+                retry_notes = [n.as_str() else "" for n in notes]
+        "retry" =>
+            if m := obj.str("message")
+                message = m
+                retry_notes.push(m)
+        "error" =>
+            error_text = obj.text("message", "Something went wrong.")
+            error_kind = obj.text("kind", "crash")
+            details := obj.arr("detail") else []
+            error_detail = [d.as_str() else "" for d in details]
+            log_path = obj.str("log")
+        _ => message = message
+
+## The file a "done" line names, first of mp3, wav, timing, folder, file,
+## rows_json, tracks_json and tracks.
+fn done_path(obj Json) str?
+    for k in ["mp3", "wav", "timing", "folder", "file", "rows_json", "tracks_json", "tracks"]
+        if p := obj.str(k)
+            return p
+    none
+
+## How the window learns a job changed: its id is posted to `inbox` as an
+## `external("engine-job", ID)` event.
+pub struct Watcher
+    pub inbox app.Inbox? = none
+
+fn Watcher.changed(self, id str)
+    if i := inbox
+        i.post(app.external("engine-job", id))
+
+## Starts a render of `song` with `style` into the folder `out`.
+pub fn Engine.render(self, job Mutex[Job], song str, style str, out str, w Watcher)
+    fs.make_dir(out) else _
+        w.changed(job.get().id)
+    m := mode_name(job.get().mode)
+    run_job(job, ["render", song, "--mode", m, "--out", out, "--style", style], w)
+
+## Asks a job to stop. It ends as "Cancelled." even if it hasn't started yet.
+pub fn Engine.cancel(self, job Mutex[Job])
+    mut pid := 0
+    with job as mut j
+        if not j.is_running
+            return
+        j.cancelled = true
+        j.message = "Cancelling…"
+        pid = j.pid
+    if pid > 0
+        _ := procx.terminate(pid)
+
+## Runs any streaming engine command (render, blend) for `job`, waiting its turn
+## when the job is heavy: one model job at a time. Blocks until the command
+## ends, so the window calls it in a task of its own. The gate is always
+## released, even if nobody is watching any more.
+pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher)
+    j0 := job.get()
+    if not j0.heavy
+        launch(job, args, w)
+        return
+    if gate.busy()
+        with job as mut j
+            j.message = "Waiting for the AI to finish…"
+        w.changed(j0.id)
+    gate.acquire()
+    defer gate.release()
+    if job.get().cancelled
+        # cancelled while waiting its turn: never start
+        with job as mut j
+            j.is_running = false
+            j.error_text = "Cancelled."
+            j.error_kind = "cancelled"
+        w.changed(j0.id)
+        return
+    launch(job, args, w)
+
+fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)
+    id := job.get().id
+    with job as mut j
+        j.message = "Starting…"
+    w.changed(id)
+    l := cfg.launch(args)
+    c := proc.start_with(l.cmd, l.args, l.opts) else err
+        with job as mut j
+            j.error_text = cfg.cant_start("{err}")
+            j.error_kind = "missing"
+            j.is_running = false
+        w.changed(id)
+        return
+    pid := c.pid
+    remember(pid)
+    mut stop_now := false
+    with job as mut j
+        j.pid = pid
+        stop_now = j.cancelled
+    if stop_now
+        _ := procx.terminate(pid)
+    mut tail := Tail()
+    while true
+        select
+            line := c.out.recv() =>
+                obj := parse_json(line) else continue
+                with job as mut j
+                    j.handle(obj)
+                w.changed(id)
+            line := c.err.recv() => tail.add(line)
+            closed => break
+    status := proc.wait(move c) else 1
+    forget(pid)
+    with job as mut j
+        j.finish(status, tail)
+    w.changed(id)
+
+## The process ended with `status`: say why, unless the engine already did.
+fn Job.finish(mut self, status int, tail Tail)
+    is_running = false
+    pid = 0
+    if cancelled and finished_file == none
+        # You pressed Cancel: say so, whatever the stopped engine printed on its way out.
+        error_text = "Cancelled."
+        error_kind = "cancelled"
+        error_detail = []
+    elif finished_file == none and error_text == none
+        why := explain_exit(status, cancelled or status == 130, tail.lines)
+        error_text = why.message
+        error_kind = why.kind
+        if error_detail.is_empty()
+            error_detail = tail.last(8)
