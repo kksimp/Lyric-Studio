@@ -96,3 +96,11 @@ fn crossings(x List[float], ch int) int
     assert_eq(s.samples[650], 0.0)
     assert_eq(s.samples[699], 49.0 / 50.0)
     assert_eq(s.samples[700], 1.0)
+
+@test fn channels_mix_as_ffmpeg()
+    st := audio.Clip(rate: 10, channels: 2, samples: [0.4, 0.2])
+    assert((remix(st, 1).samples[0] - 0.3).abs() < 1e-12)
+    assert((remix(st, 1, float_mix: true).samples[0] - 0.6 * 0.7071067811865476).abs() < 1e-12)
+    up := remix(audio.Clip(rate: 10, channels: 1, samples: [0.5]), 2)
+    assert_eq(up.samples[0], up.samples[1])
+    assert((up.samples[0] - 0.5 * 0.7071067811865476).abs() < 1e-12)
