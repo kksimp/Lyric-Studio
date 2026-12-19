@@ -1,0 +1,142 @@
+# A short hard-808-rap phrase on every instrument, to hear them:
+#   studio instruments demo OUT_DIR [--rate 44100]
+# writes one WAV per track and demo-mix.wav (a plain sum, levelled; the real
+# mix is src/score's). The phrase is also what the golden tests play.
+
+use std.fs
+use std.path
+use listen
+use dsp
+
+## Seconds per 16th at `bpm`.
+fn step_s(bpm float) float
+    60.0 / bpm / 4.0
+
+## The demo's tracks: (id, instrument, notes), 8 bars at 140 BPM in D minor.
+pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
+    bpm := 140.0
+    s := step_s(bpm)
+    bar := 16.0 * s
+    # i - VI - III - iv: Dm, Bb, F, Gm (the 808 roots, MIDI 26 34 29 31)
+    roots := [26.0, 34.0, 29.0, 31.0]
+    chords := [[62.0, 65.0, 69.0], [58.0, 62.0, 65.0], [60.0, 65.0, 69.0], [62.0, 67.0, 70.0]]
+    mut drums := List[Note]()
+    mut bass := List[Note]()
+    mut pluck := List[Note]()
+    mut pad := List[Note]()
+    mut bell := List[Note]()
+    mut fx := List[Note]()
+    for b in 0..bars
+        t0 := b.to_float() * bar
+        last := b == bars - 1
+        # kicks: the downbeat, a push before beat 3 on odd bars, a pickup at the end
+        kicks := if b % 2 == 0 then [0, 10] else [0, 3, 11]
+        for k in kicks
+            drums.push(Note(t: t0 + k.to_float() * s, name: "kick", v: if k == 0 then 1.0 else 0.85))
+        # half-time snare on beat 3, a ghost before it on bar 4
+        drums.push(Note(t: t0 + 8.0 * s, name: "snare", v: 1.0))
+        if b % 4 == 3
+            drums.push(Note(t: t0 + 15.0 * s, name: "clap", v: 0.6))
+        # hats: 8ths, a 16th roll into beat 4, a 32nd roll at the end of every 2nd bar
+        for st in 0..16
+            if st % 2 == 0 and st < 12
+                drums.push(Note(t: t0 + st.to_float() * s, name: "hat", v: if st % 4 == 0 then 0.9 else 0.65))
+        for r in 0..4
+            drums.push(Note(t: t0 + (12.0 + r.to_float()) * s, name: "hat", v: 0.55 + 0.1 * r.to_float()))
+        if b % 2 == 1
+            for r in 0..6
+                drums.push(Note(t: t0 + (14.0 + r.to_float() / 3.0) * s, name: "hat", v: 0.45 + 0.08 * r.to_float()))
+        if b % 4 == 1
+            drums.push(Note(t: t0 + 6.0 * s, name: "openhat", v: 0.6))
+        # 808: on the kicks, the chord's root; a slide up an octave into the last kick of bar 2 of 4
+        root := roots[b % 4]
+        for i, k in kicks.enumerate()
+            nxt := if i + 1 < kicks.len() then kicks[i + 1] else 16
+            len := (nxt - k).to_float() * s * 0.95
+            slide := b % 4 == 1 and i == kicks.len() - 1
+            bass.push(Note(t: t0 + k.to_float() * s, d: len, pitch: if slide then root + 12.0 else root, v: 1.0, slide: slide))
+        # keys: a dark pluck arpeggio, the pad holding the chord, a bell on bar 1 of 4
+        ch := chords[b % 4]
+        for st in [0, 3, 6, 10, 12]
+            pluck.push(Note(t: t0 + st.to_float() * s, d: 2.0 * s, pitch: ch[(st / 3) % 3] + (if st == 12 then 12.0 else 0.0), v: if st == 0 then 0.8 else 0.6))
+        for p in ch
+            pad.push(Note(t: t0, d: bar * 0.98, pitch: p - 12.0, v: 0.6))
+        if b % 4 == 0
+            bell.push(Note(t: t0, d: 4.0 * s, pitch: ch[2] + 12.0, v: 0.7))
+            bell.push(Note(t: t0 + 6.0 * s, d: 4.0 * s, pitch: ch[1] + 12.0, v: 0.55))
+        if b == 3
+            fx.push(Note(t: t0, d: bar, name: "riser", v: 0.8))
+        if b == 4
+            fx.push(Note(t: t0, name: "crash", v: 0.8))
+            fx.push(Note(t: t0, name: "impact", v: 0.6))
+        if last
+            fx.push(Note(t: t0 + 8.0 * s, d: 8.0 * s, name: "bassdrop", v: 0.5))
+    [
+        ("drums", Opts(kind: "sampler", texts: {"kit": "synth:default"}), drums),
+        ("808", Opts(kind: "808", nums: {"drive": 0.4}), bass),
+        ("pluck", Opts(kind: "synth", texts: {"patch": "pluck"}), pluck),
+        ("pad", Opts(kind: "synth", texts: {"patch": "pad"}), pad),
+        ("bell", Opts(kind: "synth", texts: {"patch": "bell"}), bell),
+        ("fx", Opts(kind: "fx"), fx),
+    ]
+
+## The demo's length in frames for `bars` bars at `rate`, plus 2 s of tail.
+pub fn demo_frames(bars int, rate int) int
+    ((bars.to_float() * 16.0 * step_s(140.0) + 2.0) * rate.to_float()).to_int()
+
+fn write_wav(file str, x dsp.Audio, rate int) ! Fail
+    fs.write_bytes(file, listen.wav16(x.ch[0], x.ch[1], rate, true)) else err
+        return Fail(msg: "can't write {file}: {err}")
+
+# How loud each demo track sits in the demo mix (the 808 leads).
+DEMO_GAIN := {"drums": 1.25, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
+
+## `studio instruments demo OUT_DIR [--rate N] [--bars N]`: exit code.
+pub fn cli(args List[str]) int
+    if args.len() < 2 or args[0] != "demo"
+        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8]")
+        return 2
+    out := args[1]
+    mut rate := 44100
+    mut bars := 8
+    for i, a in args.enumerate()
+        if a == "--rate" and i + 1 < args.len()
+            rate = args[i + 1].to_int() else 44100
+        if a == "--bars" and i + 1 < args.len()
+            bars = args[i + 1].to_int() else 8
+    fs.make_dir(out) else err
+        io.eprint("can't make {out}: {err}")
+        return 1
+    frames := demo_frames(bars, rate)
+    mut mix_l := [0.0 for _ in 0..frames]
+    mut mix_r := [0.0 for _ in 0..frames]
+    for id, o, notes in demo_tracks(bars)
+        a := play(o, notes, rate, frames) else err
+            io.eprint("{id}: {err.msg}")
+            return 1
+        g := DEMO_GAIN.get(id) else 0.5
+        for i in 0..frames
+            mix_l[i] += g * a.ch[0][i]
+            mix_r[i] += g * a.ch[1][i]
+        write_wav(path.join(out, "{id}.wav"), a, rate) else err
+            io.eprint(err.msg)
+            return 1
+        print("\{\"event\": \"track\", \"id\": \"{id}\", \"peak\": {peak_of(a)}}")
+    mut pk := 0.0
+    for i in 0..frames
+        pk = pk.max(mix_l[i].abs()).max(mix_r[i].abs())
+    k := if pk > 0.89 then 0.89 / pk else 1.0
+    mix := dsp.Audio(ch: [[v * k for v in mix_l], [v * k for v in mix_r]])
+    write_wav(path.join(out, "demo-mix.wav"), mix, rate) else err
+        io.eprint(err.msg)
+        return 1
+    print("\{\"event\": \"done\", \"dir\": {Json.Str(out).to_text()}, \"mix_peak\": {pk}}")
+    0
+
+## The largest absolute sample on either side.
+pub fn peak_of(a dsp.Audio) float
+    mut p := 0.0
+    for c in a.ch
+        for v in c
+            p = p.max(v.abs())
+    p

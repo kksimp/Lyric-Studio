@@ -1,0 +1,165 @@
+# The synth patches: polyphonic, synthesized (no samples), dark. The reference
+# songs keep their melodic parts far back (brightness centre ~1.6 kHz, ~3% of
+# the beat's energy), so these are made to sit quietly behind an 808 rather
+# than to impress alone. Each note is its own voice; voices add up.
+#
+#   pluck  two detuned saws through a resonant low-pass that closes fast:
+#          a soft, dark pluck that dies away even when held
+#   bell   a two-operator FM bell (ratio 3.5) with a quiet octave partial,
+#          ringing past the note's end
+#   pad    three detuned saws a side through a slowly moving low-pass, slow
+#          attack and release
+#
+# Settings: `patch`; `tone` (cutoff scale, default 1.0: 0.5 darker, 2 brighter),
+# `release` (seconds, the patch's own by default), `width` (0 mono .. 1 wide,
+# default 1).
+
+pub PATCHES := ["pluck", "bell", "pad"]
+
+fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
+    patch := o.text("patch", "pluck")
+    if not PATCHES.contains(patch)
+        return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
+    tone := clampf(o.num("tone", 1.0), 0.25, 4.0)
+    width := clampf(o.num("width", 1.0), 0.0, 1.0)
+    rel := o.num("release", -1.0)
+    for i, n in notes.enumerate()
+        if n.t < 0.0 or n.v <= 0.0
+            continue
+        at := frame_of(n.t, rate)
+        if at >= bus.frames()
+            continue
+        l, r := match patch
+            "pluck" => pluck(n, i, rate, tone, if rel > 0.0 then rel else 0.12)
+            "bell" => bell(n, rate, tone, if rel > 0.0 then rel else 0.45)
+            _ => pad(n, i, rate, tone, if rel > 0.0 then rel else 0.9)
+        # width: pull both sides toward their middle
+        if width < 1.0
+            mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
+            bus.add2(at, [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()], [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()], 1.0)
+        else
+            bus.add2(at, l, r, 1.0)
+
+fn frames_for(seconds float, rate int) int
+    (seconds * rate.to_float()).ceil().to_int().max(1)
+
+## Velocity to loudness: a gentle curve so soft notes stay audible.
+fn vel(v float) float
+    clampf(v, 0.0, 1.0).pow(1.3)
+
+fn pluck(n Note, idx int, rate int, tone float, release float) (List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.05)
+    len := frames_for(hold + release, rate)
+    dt1 := f * 2.0.pow(-6.0 / 1200.0) / sr
+    dt2 := f * 2.0.pow(6.0 / 1200.0) / sr
+    mut p1 := seed_phase(n.pitch, idx)
+    mut p2 := seed_phase(n.pitch + 0.5, idx)
+    mut p3 := 0.0
+    mut fl := Svf()
+    mut fr := Svf()
+    g := 0.22 * vel(n.v)
+    bright := (700.0 + 1500.0 * n.v) * tone
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    for i in 0..len
+        tau := i.to_float() / sr
+        if i % 8 == 0
+            cut := f * 1.5 + bright * (-tau / 0.11).exp()
+            fl.tune(cut, 0.35, rate)
+            fr.tune(cut * 1.04, 0.35, rate)
+        s1 := saw(p1, dt1)
+        s2 := saw(p2, dt2)
+        body := 0.45 * (2.0 * float.PI * p3).sin()
+        p1 = wrap(p1 + dt1)
+        p2 = wrap(p2 + dt2)
+        p3 = wrap(p3 + f / sr)
+        e := g * adsr(tau, 0.002, 0.35, 0.0, hold, release)
+        l.push(e * fl.low(0.7 * s1 + 0.3 * s2 + body))
+        r.push(e * fr.low(0.3 * s1 + 0.7 * s2 + body))
+    (l, r)
+
+fn bell(n Note, rate int, tone float, release float) (List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.05)
+    len := frames_for(hold + release, rate)
+    g := 0.2 * vel(n.v)
+    detune := 2.0.pow(3.0 / 1200.0)
+    mut pc := 0.0
+    mut pm := 0.0
+    mut pc2 := 0.0
+    mut pm2 := 0.0
+    mut po := 0.0
+    mut fl := Svf()
+    mut fr := Svf()
+    fl.tune(2600.0 * tone, 0.0, rate)
+    fr.tune(2600.0 * tone, 0.0, rate)
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    for i in 0..len
+        tau := i.to_float() / sr
+        index := (0.4 + 1.6 * n.v) * tone.min(1.5) * (-tau / 0.22).exp() + 0.18
+        mod1 := (2.0 * float.PI * pm).sin()
+        mod2 := (2.0 * float.PI * pm2).sin()
+        c1 := (2.0 * float.PI * pc + index * mod1).sin()
+        c2 := (2.0 * float.PI * pc2 + index * mod2).sin()
+        oct := 0.22 * (2.0 * float.PI * po).sin() * (-tau / 0.5).exp()
+        pc = wrap(pc + f / sr)
+        pm = wrap(pm + 3.5 * f / sr)
+        pc2 = wrap(pc2 + f * detune / sr)
+        pm2 = wrap(pm2 + 3.5 * f * detune / sr)
+        po = wrap(po + 2.0 * f / sr)
+        e := g * adsr(tau, 0.003, 1.4, 0.0, hold, release)
+        l.push(e * fl.low(c1 + oct))
+        r.push(e * fr.low(c2 + oct))
+    (l, r)
+
+fn pad(n Note, idx int, rate int, tone float, release float) (List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.1)
+    len := frames_for(hold + release, rate)
+    g := 0.15 * vel(n.v)
+    cents_l := [-11.0, 0.0, 7.0]
+    cents_r := [-7.0, 2.0, 11.0]
+    dl := [f * 2.0.pow(c / 1200.0) / sr for c in cents_l]
+    dr := [f * 2.0.pow(c / 1200.0) / sr for c in cents_r]
+    mut pl := [seed_phase(n.pitch + j.to_float(), idx) for j in 0..3]
+    mut pr := [seed_phase(n.pitch - j.to_float() - 1.0, idx) for j in 0..3]
+    mut fl := Svf()
+    mut fr := Svf()
+    base := (420.0 + 520.0 * n.v) * tone
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    attack := 0.35.min(hold * 0.6)
+    for i in 0..len
+        tau := i.to_float() / sr
+        if i % 16 == 0
+            wob := 1.0 + 0.15 * (2.0 * float.PI * 0.23 * tau).sin()
+            cut := f + base * wob
+            fl.tune(cut, 0.2, rate)
+            fr.tune(cut * 1.03, 0.2, rate)
+        mut sl := 0.0
+        mut sr2 := 0.0
+        for j in 0..3
+            sl += saw(pl[j], dl[j])
+            sr2 += saw(pr[j], dr[j])
+            pl[j] = wrap(pl[j] + dl[j])
+            pr[j] = wrap(pr[j] + dr[j])
+        a := rise((tau / attack.max(1e-3)).min(1.0))
+        e := g * (if tau < hold then a * (0.85 + 0.15 * (-tau / 3.0).exp()) else adsr_release(hold, attack) * fall((tau - hold) / release))
+        l.push(e * fl.low(sl / 3.0))
+        r.push(e * fr.low(sr2 / 3.0))
+    (l, r)
+
+## The pad's level at the moment it is let go.
+fn adsr_release(hold float, attack float) float
+    rise((hold / attack.max(1e-3)).min(1.0)) * (0.85 + 0.15 * (-hold / 3.0).exp())

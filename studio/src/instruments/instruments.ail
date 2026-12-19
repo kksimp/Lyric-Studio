@@ -1,0 +1,157 @@
+# The score's instruments (score-first v1, lane 2; contract:
+# music-plan score-first/contract.md). One call per instrument type: notes,
+# the instrument's settings, a sample rate and a length in, stereo samples out.
+#
+#   sampler  drums from a kit folder (kit.json + one WAV per sound) or
+#            `synth:default`, the app's synthesized kit made at the asked rate
+#   808      the sub bass: holds for the note's length, slides, drive/decay/punch
+#   synth    patches `pluck`, `bell`, `pad`: polyphonic, synthesized, dark
+#   fx       riser, impact, crash, bassdrop (the app's synth sounds)
+#
+# Everything is deterministic: the same notes and settings give the same
+# samples. Noise comes from synth.noise (seeded). Every voice starts and ends
+# on a fade, so nothing clicks; a typical phrase peaks well under 1.0, and the
+# mixer (src/score) sets the levels between tracks.
+
+use dsp
+
+## A note as the instruments read it: the score's note (`t`, `d`, `p`, `v`,
+## `slide`). `p` is `pitch` (a MIDI number) on pitched tracks and `name` on
+## drums and fx.
+pub struct Note
+    pub t float
+    pub d float = 0.0
+    pub pitch float = 0.0
+    pub name str = ""
+    pub v float = 1.0
+    pub slide bool = false
+
+## A score note from its JSON (`{"t": 11.9, "d": 0.6, "p": 26, "v": 1.0}`).
+pub fn note_of(j Json) Note
+    Note(
+        t: j.num("t") else 0.0,
+        d: j.num("d") else 0.0,
+        pitch: j.num("p") else 0.0,
+        name: j.str("p") else "",
+        v: j.num("v") else 1.0,
+        slide: j.bool("slide") else false)
+
+## The notes of a score track's JSON `notes` array.
+pub fn notes_of(track Json) List[Note]
+    items := track.arr("notes") else List[Json]()
+    [note_of(n) for n in items]
+
+## An instrument's settings: its `type` and the numbers and words it was
+## given (unknown ones are ignored here and kept by the score).
+pub struct Opts
+    pub kind str
+    pub nums Map[str, float] = {}
+    pub texts Map[str, str] = {}
+
+fn Opts.num(self, key str, dflt float) float
+    self.nums.get(key) else dflt
+
+fn Opts.text(self, key str, dflt str) str
+    self.texts.get(key) else dflt
+
+## The settings in a score track's `instrument` object.
+pub fn opts_of(instrument Json) Opts
+    mut o := Opts(kind: instrument.str("type") else "")
+    for key in KNOWN_NUMS
+        if v := instrument.num(key)
+            o.nums[key] = v
+    for key in KNOWN_TEXTS
+        if v := instrument.str(key)
+            o.texts[key] = v
+    o
+
+## The settings the instruments read (see each instrument).
+pub KNOWN_NUMS := ["drive", "decay", "punch", "glide", "tone", "release", "attack", "width", "pan"]
+pub KNOWN_TEXTS := ["kit", "patch"]
+
+## The instrument types `play` knows.
+pub TYPES := ["sampler", "808", "synth", "fx"]
+
+## Plays `notes` on the instrument `o` at `rate` Hz: planar stereo (ch[0]
+## left, ch[1] right), exactly `frames` long, silent where no note sounds.
+## Notes past the end are cut on a short fade. Fails only on a setting it
+## can't use (an unknown type, patch or sound, a kit folder that isn't there).
+pub fn play(o Opts, notes List[Note], rate int, frames int) dsp.Audio ! Fail
+    mut bus := Bus.new(frames.max(0))
+    sorted := notes.sorted(by: |n| n.t)
+    if o.kind == "sampler"
+        play_drums(o, sorted, rate, mut bus)?
+    elif o.kind == "808"
+        play_808(o, sorted, rate, mut bus)
+    elif o.kind == "synth"
+        play_synth(o, sorted, rate, mut bus)?
+    elif o.kind == "fx"
+        play_fx(o, sorted, rate, mut bus)?
+    else
+        return Fail(msg: "The instrument \"{o.kind}\" isn't one the app has (it has {TYPES.join(", ")}).")
+    bus.end_fade(rate)
+    dsp.Audio(ch: [bus.l, bus.r])
+
+## `play` for a score track's JSON (its `instrument` and `notes`).
+pub fn play_track(track Json, rate int, frames int) dsp.Audio ! Fail
+    inst := track.get("instrument") else return Fail(msg: "The track \"{track.str("id") else "?"}\" has no instrument.")
+    play(opts_of(inst), notes_of(track), rate, frames)?
+
+# --- the stereo bus ---------------------------------------------------------
+
+## Stereo samples being built, one list per side.
+struct Bus
+    l List[float]
+    r List[float]
+
+fn Bus.new(frames int) Bus
+    Bus(l: [0.0 for _ in 0..frames], r: [0.0 for _ in 0..frames])
+
+fn Bus.frames(self) int
+    self.l.len()
+
+## Adds mono `x` from frame `at` with left and right gains.
+fn Bus.add(mut self, at int, x List[float], gl float, gr float)
+    n := self.l.len()
+    for i in 0..x.len()
+        j := at + i
+        if j >= n
+            break
+        if j >= 0
+            self.l[j] += x[i] * gl
+            self.r[j] += x[i] * gr
+
+## Adds stereo `xl`/`xr` from frame `at`, times `g`.
+fn Bus.add2(mut self, at int, xl List[float], xr List[float], g float)
+    n := self.l.len()
+    for i in 0..xl.len()
+        j := at + i
+        if j >= n
+            break
+        if j >= 0
+            self.l[j] += xl[i] * g
+            self.r[j] += xr[i] * g
+
+## A note cut by the end of the take still ends on a fade (5 ms).
+fn Bus.end_fade(mut self, rate int)
+    n := self.l.len()
+    k := n.min((0.005 * rate.to_float()).to_int())
+    for i in 0..k
+        g := (n - 1 - i).to_float() / k.to_float()
+        g2 := if g > 1.0 then 1.0 else g
+        self.l[n - 1 - i] = self.l[n - 1 - i] * g2
+        self.r[n - 1 - i] = self.r[n - 1 - i] * g2
+
+## Left and right gains for `pan` (-1 left .. 1 right; 0 = both at 1).
+fn pan_gains(pan float) (float, float)
+    p := clampf(pan, -1.0, 1.0)
+    ((1.0 - p).min(1.0), (1.0 + p).min(1.0))
+
+fn clampf(x float, lo float, hi float) float
+    if x < lo then lo elif x > hi then hi else x
+
+fn frame_of(t float, rate int) int
+    (t * rate.to_float()).round().to_int()
+
+fn midi_hz(m float) float
+    440.0 * 2.0.pow((m - 69.0) / 12.0)
