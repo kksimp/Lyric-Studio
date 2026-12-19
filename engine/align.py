@@ -266,13 +266,13 @@ def separate(take, out_dir):
     return {s: os.path.join(stem_dir, f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
 
 
-def _whisper_words(path, offset=0.0):
+def _whisper_words(path, offset=0.0, **opts):
     import mlx_whisper
     # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and
     # logprob<=-1); hallucination_silence_threshold skips real silence instead (needs word_timestamps)
     res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
                                  word_timestamps=True, condition_on_previous_text=False,
-                                 no_speech_threshold=None, hallucination_silence_threshold=2.0)
+                                 no_speech_threshold=None, hallucination_silence_threshold=2.0, **opts)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
@@ -613,7 +613,8 @@ def _hear(y, sr):
             w.setsampwidth(2)
             w.setframerate(sr)
             w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes())
-        return _whisper_words(p)
+        # temperature 0 only: no random retries, so the same take always gives the same backup words
+        return _whisper_words(p, temperature=0.0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
