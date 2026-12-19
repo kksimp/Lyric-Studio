@@ -12,6 +12,9 @@
 # wrote BT.601 values with no tag, which players show a little off).
 
 use std.audio.aac
+use std.env
+use std.io
+use std.time
 use std.font
 use std.image
 use std.image.jpeg
@@ -831,7 +834,10 @@ fn draw_frames(d Drawer, out Channel[Frame])
     fw := d.fw
     fh := d.fh
     n := d.n
+    mut draw_ns := 0
+    mut send_ns := 0
     for f in 0..n
+        t0 := time.mono_ns()
         tm := d.start + (f.to_float() + 0.5) / FPS.to_float()
         z := 1.0 + 0.10 * f.to_float() / (n - 1).max(1).to_float()
         ch := fh.to_float() * 1.12 / z
@@ -893,8 +899,20 @@ fn draw_frames(d Drawer, out Channel[Frame])
             2,
             k,
         )
+        t1 := time.mono_ns()
         out.send(Frame(y: y, u: u, v: v))
+        draw_ns += t1 - t0
+        send_ns += time.mono_ns() - t1
     out.close()
+    if timed()
+        io.eprint("clip draw: {draw_ns / 1000000} ms drawing, {send_ns / 1000000} ms waiting for the encoder\n")
+
+## STUDIO_TIMES=1 prints where a clip render's time goes to stderr.
+fn timed() bool
+    (env.get("STUDIO_TIMES") else "") == "1"
+
+fn ms_since(t int) int
+    (time.mono_ns() - t) / 1000000
 
 ## Draws one clip over the picture `bg` and writes it to `out` with the clip's
 ## audio (`audio`, a WAV): 1080x1920, 30 fps, H.264 High, AAC 192k.
@@ -927,6 +945,7 @@ fn render_sized(
     fw int,
     fh int,
 ) ! Fail
+    t_start := time.mono_ns()
     dur := c.end - c.start
     n := (dur * FPS.to_float()).round().to_int()
     base := background(bg, fw, fh)?
@@ -965,6 +984,8 @@ fn render_sized(
         fade_out: (c.fade_out * FPS.to_float()).to_int().max(1),
     )
     # frames are drawn in a task while the encoder codes the ones before them
+    setup_ms := ms_since(t_start)
+    t_video := time.mono_ns()
     frames_ch := Channel[Frame](2)
     drawing := spawn draw_frames(d, frames_ch)
     mut enc := h264.encoder(fw, fh, FPS)
@@ -973,16 +994,23 @@ fn render_sized(
     enc.qp = QP
     mut mw := mp4.writer(fw, fh, FPS)
     mut f := 0
+    mut code_ns := 0
     for fr in frames_ch
+        t0 := time.mono_ns()
         for cd in enc.encode(fr.y, fr.u, fr.v)
             mw.add_video(cd.data, cd.index, cd.key)
+        code_ns += time.mono_ns() - t0
         if f % 60 == 0
             progress(f.to_float() / n.to_float(), "Drawing {c.name}")
         f += 1
     drawing.wait() else err
         return Fail(msg: "drawing the video failed: {err}")
+    t_flush := time.mono_ns()
     for cd in enc.flush()
         mw.add_video(cd.data, cd.index, cd.key)
+    flush_ms := ms_since(t_flush)
+    video_ms := ms_since(t_video)
+    t_audio := time.mono_ns()
 
     # the audio: as long as the video at most (ffmpeg's -shortest)
     wav := listen.read_wav(audio) else err
@@ -1002,8 +1030,14 @@ fn render_sized(
         mw.add_audio(au)
     for au in ae.flush()
         mw.add_audio(au)
+    audio_ms := ms_since(t_audio)
+    t_write := time.mono_ns()
     fs.write_bytes(out, bytes.from_list(mw.finish())) else err
         return Fail(msg: "can't write {out}: {err}")
+    if timed()
+        io.eprint(
+            "clip render: setup {setup_ms} ms, video {video_ms} ms (encode {code_ns / 1000000} ms, flush {flush_ms} ms, {n} frames), audio {audio_ms} ms, write {ms_since(t_write)} ms\n",
+        )
 
 ## `render_clip` with the timing and vocal stem read from the take's words.json.
 pub fn render_file(

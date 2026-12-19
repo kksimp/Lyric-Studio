@@ -32,3 +32,9 @@ done
 for f in "$work"/py1/*.mp4 "$work"/ail1/*.mp4; do
     printf "%s: %s bytes\n" "$(basename "$(dirname "$f")")" "$(wc -c <"$f" | tr -d ' ')"
 done
+# where AIL's time goes, from one more run
+s=$(date +%s.%N)
+STUDIO_TIMES=1 build/studio-race tiktok "$take" --out-dir "$work/ailt" "${args[@]}" >"$work/ailt.log" 2>&1 || { cat "$work/ailt.log"; exit 1; }
+e=$(date +%s.%N)
+printf "timed AIL run: %.1f s total\n" "$(echo "$e - $s" | bc)"
+grep '^clip ' "$work/ailt.log" || true
