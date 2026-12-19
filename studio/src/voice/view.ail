@@ -3,6 +3,7 @@
 # CheckResult, LevelMeter, PitchBar, RangeCoverage)
 # (claude/project-thread-iqdd3z at 84610786, 2026-12-19). Same layout as the
 # SwiftUI sheet: 680 points wide, 20 points of padding, 14 between blocks.
+use ui as wk
 use theme
 
 pub WIDTH := 680.0
@@ -24,17 +25,18 @@ fn tone_color(p theme.Palette, t Tone) int
         Yellow => yellow(p)
         Red => p.red
 
-## The screen in `p`'s colors with `hover` under the pointer: its ops, hits
-## and height.
-pub fn draw(v Screen, p theme.Palette, hover str) Canvas
-    mut c := Canvas(p: p, hover: hover)
+## The screen drawn with the kit's state `ui` (colors, hover, measured widths):
+## its ops, hits and height.
+pub fn draw(v Screen, ui wk.Ui) Frame
+    mut c := new_frame(ui)
+    p := ui.p
     c.fill(0.0, 0.0, WIDTH, 2000.0, p.window)
     mut y := PAD
     x := PAD
     # header
     c.text(x, y, "Voice copier", theme.TITLE2, p.text, weight: 600)
     if not v.embedded
-        w := text_width("Done", theme.BODY) + 20.0
+        w := c.button_w("Done", Look.Bordered, Icon.None)
         _ := c.button("done", x + INNER - w, y - 1.0, "Done", Look.Bordered, true, Icon.None)
     y += 22.0 + 14.0
     y += step_bar(mut c, v, x, y) + 14.0
@@ -66,7 +68,7 @@ pub fn draw(v Screen, p theme.Palette, hover str) Canvas
     if v.message != ""
         y += c.para(x, y, INNER, v.message, theme.CALLOUT, p.text) + 14.0
     if v.busy()
-        w := text_width("Cancel", theme.CALLOUT) + 20.0
+        w := c.button_w("Cancel", Look.Bordered, Icon.None, small: true)
         _ := c.button(
             "cancel",
             x + INNER - w,
@@ -86,7 +88,7 @@ pub fn draw(v Screen, p theme.Palette, hover str) Canvas
     i := step_index(v.step)
     if i + 1 < STEPS.len()
         cap := "Next: {step_title(STEPS[i + 1])}"
-        w := text_width(cap, theme.BODY) + theme.BODY + 24.0
+        w := c.button_w(cap, Look.Filled(theme.ACCENT), Icon.ChevronRight)
         _ := c.button(
             "next",
             x + INNER - w,
@@ -101,7 +103,7 @@ pub fn draw(v Screen, p theme.Palette, hover str) Canvas
     c
 
 ## The numbered steps across the top; finished steps get a check mark.
-fn step_bar(mut c Canvas, v Screen, x0 float, y float) float
+fn step_bar(mut c Frame, v Screen, x0 float, y float) float
     mut x := x0
     p := c.p
     for i, s in STEPS.enumerate()
@@ -118,7 +120,7 @@ fn step_bar(mut c Canvas, v Screen, x0 float, y float) float
         else
             n := "{i + 1}"
             c.text(
-                x + (22.0 - text_width(n, theme.CAPTION)) / 2.0,
+                x + (22.0 - c.tw(n, theme.CAPTION)) / 2.0,
                 y + 4.0,
                 n,
                 theme.CAPTION,
@@ -134,9 +136,9 @@ fn step_bar(mut c Canvas, v Screen, x0 float, y float) float
             if on then p.text else p.secondary,
             weight: if on then 600 else 400,
         )
-        w := 28.0 + text_width(t, theme.CALLOUT)
+        w := 28.0 + c.tw(t, theme.CALLOUT)
         if not v.locked()
-            c.hit("step:{i}", x, y, w, 22.0)
+            c.c.hit("step:{i}", x, y, w, 22.0)
         x += w + 6.0
         if i + 1 < STEPS.len()
             c.fill(x, y + 11.0, 30.0, 1.0, p.separator)
@@ -144,7 +146,7 @@ fn step_bar(mut c Canvas, v Screen, x0 float, y float) float
     22.0
 
 ## A recording check: a green tick, or what to fix.
-fn check_result(mut c Canvas, check ClipCheck, good str, x float, y0 float) float
+fn check_result(mut c Frame, check ClipCheck, good str, x float, y0 float) float
     mut y := y0
     p := c.p
     probs := check.problems()
@@ -155,7 +157,7 @@ fn check_result(mut c Canvas, check ClipCheck, good str, x float, y0 float) floa
     y - y0 - 4.0
 
 ## A horizontal note bar: the range in green, a dot for the note now.
-fn pitch_bar(mut c Canvas, note float?, range Range?, zone Zone, x float, y float, w float)
+fn pitch_bar(mut c Frame, note float?, range Range?, zone Zone, x float, y float, w float)
     p := c.p
     lo := (if r := range then r.low else 40.0) - 6.0
     hi := (if r := range then r.high else 76.0) + 6.0
@@ -172,7 +174,7 @@ fn pitch_bar(mut c Canvas, note float?, range Range?, zone Zone, x float, y floa
     c.text(x + bw + 8.0, y - 1.0, label, theme.CALLOUT, p.text)
 
 ## Seconds recorded on each note of the range, and where to record more.
-fn range_coverage(mut c Canvas, r Range, seconds Map[int, float], x float, y float) float
+fn range_coverage(mut c Frame, r Range, seconds Map[int, float], x float, y float) float
     p := c.p
     notes := r.notes()
     gap := 2.0
@@ -185,10 +187,12 @@ fn range_coverage(mut c Canvas, r Range, seconds Map[int, float], x float, y flo
         col := fit_color(p, f)
         c.round(bx, y + 34.0 - h, bw, h, 2.0, col, alpha: if f == Red then 0.7 else 1.0)
         n := name(m.to_float())
-        c.text(bx + (bw - text_width(n, 8.0)) / 2.0, y + 36.0, n, 8.0, p.secondary)
+        c.text(bx + (bw - c.tw(n, 8.0)) / 2.0, y + 36.0, n, 8.0, p.secondary)
     52.0 + c.para(x, y + 52.0, INNER, coverage_advice(r, seconds), theme.CAPTION, p.secondary)
 
 # 1. Set up
+
+TIP_ICONS := [Icon.Door, Icon.Hand, Icon.Fan, Icon.Sliders, Icon.Calendar, Icon.Bottle, Icon.Mouth]
 
 TIPS := [
     "A quiet, soft room. A closet full of clothes or a bedroom beats a kitchen or bathroom (hard walls echo).",
@@ -200,7 +204,7 @@ TIPS := [
     "Hard P and S sounds popping or hissing? Turn your head a little to the side of the mic.",
 ]
 
-fn setup_step(mut c Canvas, v Screen, x float, y0 float) float
+fn setup_step(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     y += c.para(
@@ -220,9 +224,9 @@ fn setup_step(mut c Canvas, v Screen, x float, y0 float) float
         if v.mic.bluetooth then p.orange else p.green,
     )
     c.text(x + 22.0, y + 3.0, "Mic: ", theme.BODY, p.text, weight: 700)
-    c.text(x + 22.0 + text_width("Mic: ", theme.BODY), y + 3.0, v.mic.name, theme.BODY, p.text)
-    w2 := text_width("Change mic…", theme.CALLOUT) + 20.0
-    w1 := text_width("Check again", theme.CALLOUT) + 20.0
+    c.text(x + 22.0 + c.tw("Mic: ", theme.BODY), y + 3.0, v.mic.name, theme.BODY, p.text)
+    w2 := c.button_w("Change mic…", Look.Bordered, Icon.None, small: true)
+    w1 := c.button_w("Check again", Look.Bordered, Icon.None, small: true)
     _ := c.button(
         "change_mic",
         x + INNER - w2,
@@ -254,8 +258,8 @@ fn setup_step(mut c Canvas, v Screen, x float, y0 float) float
             p.orange,
         )
             + 12.0
-    for t in TIPS
-        y += c.label(x, y, INNER, Icon.Dot, t, theme.CALLOUT, p.text, p.secondary) + 5.0
+    for i, t in TIPS.enumerate()
+        y += c.label(x, y, INNER, TIP_ICONS[i], t, theme.CALLOUT, p.text, p.secondary) + 5.0
     y += 7.0
     # mic check
     mut box_mic_check_box := scratch(c)
@@ -268,18 +272,12 @@ fn setup_step(mut c Canvas, v Screen, x float, y0 float) float
     y += h_range_box
     y - y0
 
-## An empty canvas in `c`'s colors: a box's contents are drawn there first,
-## so the box can go behind them once their height is known.
-fn scratch(c Canvas) Canvas
-    Canvas(p: c.p, hover: c.hover)
-
 ## A GroupBox of height `h` behind what `inner` holds.
-fn Canvas.boxed(mut self, x float, y float, h float, inner Canvas)
+fn Frame.boxed(mut self, x float, y float, h float, inner Frame)
     self.group_box(x, y, INNER, h)
-    self.ops.extend(inner.ops)
-    self.hits.extend(inner.hits)
+    self.take(inner)
 
-fn mic_check_box(mut c Canvas, v Screen, x float, y0 float) float
+fn mic_check_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     w := INNER - 24.0
@@ -302,7 +300,7 @@ fn mic_check_box(mut c Canvas, v Screen, x float, y0 float) float
         cap,
         Look.Filled(if v.checking then p.red else theme.ACCENT),
         true,
-        if v.checking then Icon.Dot else Icon.Mic,
+        if v.checking then Icon.Waveform else Icon.MicPlus,
         min_w: 150.0,
     )
     c.level_meter(x + bw + 12.0, y + 7.0, 160.0, 8.0, if v.checking then v.level else 0.0)
@@ -320,7 +318,7 @@ fn mic_check_box(mut c Canvas, v Screen, x float, y0 float) float
             )
     y - y0
 
-fn range_box(mut c Canvas, v Screen, x float, y0 float) float
+fn range_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     w := INNER - 24.0
@@ -365,20 +363,20 @@ fn range_box(mut c Canvas, v Screen, x float, y0 float) float
 
 # 2. Record
 
-fn record_step(mut c Canvas, v Screen, x float, y0 float) float
+fn record_step(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     c.text(x, y + 3.0, "Voice name", theme.BODY, p.text)
     c.field(
         "voice_name",
-        x + text_width("Voice name", theme.BODY) + 8.0,
+        x + c.tw("Voice name", theme.BODY) + 8.0,
         y,
         180.0,
         v.voice_name,
         not v.recording and not v.busy(),
     )
     pt := progress_text(v.total_seconds, v.clips.len())
-    c.text(x + INNER - text_width(pt, theme.CALLOUT), y + 4.0, pt, theme.CALLOUT, p.secondary)
+    c.text(x + INNER - c.tw(pt, theme.CALLOUT), y + 4.0, pt, theme.CALLOUT, p.secondary)
     y += 22.0 + 12.0
     c.progress(x, y, INNER, v.total_seconds / (20.0 * 60.0))
     y += 9.0
@@ -388,8 +386,7 @@ fn record_step(mut c Canvas, v Screen, x float, y0 float) float
     mut inner := scratch(c)
     h := line_card(mut inner, v, x + 12.0, y + 12.0) + 24.0
     c.round(x, card_top, INNER, h, 8.0, p.card)
-    c.ops.extend(inner.ops)
-    c.hits.extend(inner.hits)
+    c.take(inner)
     y += h + 12.0
     if r := v.range
         y += range_coverage(mut c, r, v.coverage, x, y) + 12.0
@@ -413,7 +410,7 @@ fn record_step(mut c Canvas, v Screen, x float, y0 float) float
     )
     y - y0
 
-fn line_card(mut c Canvas, v Screen, x float, y0 float) float
+fn line_card(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     w := INNER - 24.0
     mut y := y0
@@ -445,14 +442,14 @@ fn line_card(mut c Canvas, v Screen, x float, y0 float) float
         if v.recording then "Stop" else "Record",
         Look.Filled(if v.recording then p.red else theme.ACCENT),
         true,
-        if v.recording then Icon.Stop else Icon.Record,
+        if v.recording then Icon.StopCircle else Icon.Record,
         min_w: 130.0,
     ) + 10.0
     bx += c.button("skip_line", bx, y, "", Look.Bordered, not v.recording, Icon.ChevronRight) + 10.0
     c.level_meter(bx, y + 7.0, 140.0, 8.0, if v.recording then v.level else 0.0)
     if not v.clips.is_empty()
-        rw := text_width("Redo", theme.BODY) + theme.BODY + 24.0
-        hw := text_width("Hear last", theme.BODY) + theme.BODY + 24.0
+        rw := c.button_w("Redo", Look.Bordered, Icon.Undo)
+        hw := c.button_w("Hear last", Look.Bordered, Icon.Play)
         _ := c.button("redo", x + w - rw, y, "Redo", Look.Bordered, not v.recording, Icon.Undo)
         _ := c.button(
             "hear_last",
@@ -486,7 +483,7 @@ fn line_card(mut c Canvas, v Screen, x float, y0 float) float
                     p.text,
                     weight: 500,
                 )
-                cw := text_width("Can't do this one", theme.BODY) + 20.0
+                cw := c.button_w("Can't do this one", Look.Bordered, Icon.None)
                 _ := c.button(
                     "cant_do",
                     x + w - cw,
@@ -501,7 +498,7 @@ fn line_card(mut c Canvas, v Screen, x float, y0 float) float
 
 # 3. Make the voice
 
-fn voice_step(mut c Canvas, v Screen, x float, y0 float) float
+fn voice_step(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     y += c.para(
@@ -576,14 +573,14 @@ pub fn choice_label(choices List[(int, str)], value int) str
             return t
     choices[0].1
 
-fn train_box(mut c Canvas, v Screen, x float, y0 float) float
+fn train_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     w := INNER - 24.0
     mut y := y0
     c.text(x, y, "Teach it your voice (makes it convincing)", theme.HEADLINE, p.text, weight: 700)
     if v.is_trained()
-        tw := text_width("Trained", theme.BODY) + 20.0
-        _ := c.label(x + w - tw, y, tw, Icon.CheckCircle, "Trained", theme.BODY, p.green, p.green)
+        tw := c.tw("Trained", theme.BODY) + theme.BODY + 5.0
+        _ := c.label(x + w - tw, y, tw + 2.0, Icon.Seal, "Trained", theme.BODY, p.green, p.green)
     y += 16.0 + 8.0
     y += c.para(
         x,
@@ -594,14 +591,7 @@ fn train_box(mut c Canvas, v Screen, x float, y0 float) float
         p.secondary,
     )
         + 8.0
-    pw := c.picker(
-        "train_steps",
-        x,
-        y,
-        "Practice",
-        choice_label(TRAIN_CHOICES, v.train_steps),
-        true,
-    )
+    pw := c.choice("train_steps", x, y, "Practice", TRAIN_CHOICES, v.train_steps)
     can := v.total_seconds >= 60.0 and not v.recording and not v.busy()
     _ := c.button(
         "train",
@@ -620,12 +610,11 @@ fn train_box(mut c Canvas, v Screen, x float, y0 float) float
 
 # 4. Try it on a song
 
-fn song_step(mut c Canvas, v Screen, x float, y0 float) float
+fn song_step(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
     if v.take == ""
-        shown := if v.picked_take == "" then "Pick a take…" else take_label(v, v.picked_take)
-        _ := c.picker("pick_take", x, y, "Song take", shown, true)
+        _ := c.picker("pick_take", x, y, "Song take", take_items(v), take_index(v), true)
         y += 22.0 + 12.0
     t := v.active_take()
     if t == ""
@@ -658,10 +647,10 @@ fn song_step(mut c Canvas, v Screen, x float, y0 float) float
         p.secondary,
     ) + 12.0
     mut bx := x
-    bx += c.picker("shift", bx, y, "Pitch", choice_label(SHIFT_CHOICES, v.shift), true) + 16.0
+    bx += c.choice("shift", bx, y, "Pitch", SHIFT_CHOICES, v.shift) + 16.0
     if v.is_trained()
         bx += c.toggle("use_trained", bx, y, "Use my trained voice", v.use_trained) + 16.0
-    _ := c.picker("quality", bx, y, "Quality", choice_label(QUALITY_CHOICES, v.steps), true)
+    _ := c.choice("quality", bx, y, "Quality", QUALITY_CHOICES, v.steps)
     y += 22.0 + 12.0
     mut box_quick_test_box := scratch(c)
     h_quick_test_box := quick_test_box(mut box_quick_test_box, v, x + 12.0, y + 12.0) + 24.0
@@ -684,13 +673,39 @@ fn song_step(mut c Canvas, v Screen, x float, y0 float) float
         )
     y - y0
 
-fn take_label(v Screen, file str) str
-    for t in v.all_takes
-        if t.path == file
-            return t.label
-    path.stem(file)
+## A pop-up of `choices` (tag, caption) showing the one tagged `value`.
+fn Frame.choice(
+    mut self,
+    id str,
+    x float,
+    y float,
+    label str,
+    choices List[(int, str)],
+    value int,
+) float
+    items := [t for _, t in choices]
+    sel := [k for k, _ in choices].index_of(value) else 0
+    self.picker(id, x, y, label, items, sel, true)
 
-fn play_button(mut c Canvas, v Screen, id str, x float, y float, file str, caption str) float
+## The value of item `i` of the pop-up `id`, as `Screen.choose` takes it.
+pub fn choice_value(v Screen, id str, i int) str
+    match id
+        "train_steps" => "{TRAIN_CHOICES[i].0}"
+        "shift" => "{SHIFT_CHOICES[i].0}"
+        "quality" => "{QUALITY_CHOICES[i].0}"
+        "pick_take" => if i <= 0 or i > v.all_takes.len() then "" else v.all_takes[i - 1].path
+        _ => ""
+
+## The take picker's items: a prompt, then every take.
+fn take_items(v Screen) List[str]
+    mut out := ["Pick a take…"]
+    out.extend([t.label for t in v.all_takes])
+    out
+
+fn take_index(v Screen) int
+    ([t.path for t in v.all_takes].index_of(v.picked_take) else -1) + 1
+
+fn play_button(mut c Frame, v Screen, id str, x float, y float, file str, caption str) float
     on := v.playing == file
     c.button(
         id,
@@ -702,7 +717,7 @@ fn play_button(mut c Canvas, v Screen, id str, x float, y float, file str, capti
         if on then Icon.Stop else Icon.Play,
     )
 
-fn quick_test_box(mut c Canvas, v Screen, x float, y0 float) float
+fn quick_test_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     w := INNER - 24.0
     mut y := y0
@@ -759,7 +774,7 @@ fn quick_test_box(mut c Canvas, v Screen, x float, y0 float) float
             )
     y - y0
 
-fn whole_song_box(mut c Canvas, v Screen, x float, y0 float) float
+fn whole_song_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     w := INNER - 24.0
     mut y := y0
