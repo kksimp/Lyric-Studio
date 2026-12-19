@@ -1,0 +1,37 @@
+# The lane 11 windows on demo data: `studio sheet-demo export|profiles|sound|fx NAME [dark]`.
+# New in the port, 2026-12-19.
+use std.app
+use export
+use profiles
+use sounds
+use fxedit
+
+pub USAGE := "sheet-demo export|profiles|sound|fx NAME [dark]  (export: {export.DEMOS.join(", ")}; profiles: {profiles.DEMOS.join(", ")}; sound: {sounds.DEMOS.join(", ")}; fx: {fxedit.DEMOS.join(", ")})"
+
+## Opens one window on a demo state; prints the names when there is no such state.
+pub fn run_demo(args List[str]) ! app.AppError
+    which := if args.len() > 0 then args[0] else ""
+    name := if args.len() > 1 then args[1] else ""
+    dark := args.contains("dark")
+    match which
+        "export" =>
+            mut v := export.demo(name, dark) else
+                print(USAGE)
+                return
+            app.run(mut v)?
+        "profiles" =>
+            mut p := profiles.demo(name, dark) else
+                print(USAGE)
+                return
+            app.run(mut p)?
+        "sound" =>
+            mut s := sounds.demo(name, dark) else
+                print(USAGE)
+                return
+            app.run(mut s)?
+        "fx" =>
+            mut f := fxedit.demo(name, dark) else
+                print(USAGE)
+                return
+            app.run(mut f)?
+        _ => print(USAGE)

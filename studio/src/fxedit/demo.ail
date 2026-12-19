@@ -1,0 +1,81 @@
+# Demo states of the effect editor, for screenshots and tests (no engine; the presets are the
+# built-ins). New in the port, 2026-12-19.
+use layers
+use engine
+use ui as wk
+
+pub DEMOS := ["reverb", "echo", "spots", "harmonies", "pan", "name"]
+
+## "reverb" on a lyric line, "echo" with free timing, "spots" on every "yeah", "harmonies" while
+## the AI makes them, "pan" sweeping, "name" naming a new preset.
+pub fn demo(name str, dark bool) View?
+    if not DEMOS.contains(name)
+        return none
+    mut ed := open(184.0, 92.0, 42.5, (41.8, 45.9), none, name == "harmonies")
+    match name
+        "echo" =>
+            ed.set_kind(layers.FxKind.Echo)
+            ed.set_echo_choice("free")
+            ed.set_wash(0.4)
+        "spots" =>
+            ed.set_kind(layers.FxKind.Autotune)
+            ed.fx.target = "every “yeah”"
+            ed.fx.ranges = [[12.1, 12.6], [40.2, 40.7], [88.0, 88.5], [120.3, 120.9]]
+            ed.editing = true
+        "harmonies" => ed.set_kind(layers.FxKind.AiBackup)
+        "pan" =>
+            ed.set_kind(layers.FxKind.Pan)
+            ed.set_auto_pan(true)
+        _ => ed.fx.size = 0.8
+    mut v := view_of(
+        ed,
+        (41.8, 45.9),
+        layers.PresetStore(root: "/demo/presets"),
+        "/demo/stems",
+        dark,
+    )
+    if name == "harmonies"
+        v.job = engine.Job(
+            id: "harmonize",
+            mode: engine.Mode.Final,
+            overall: 0.4,
+            message: "Singing the third above",
+        )
+    if name == "name"
+        v.naming = true
+        v.preset_name = "Big hall"
+    v.cv = v.render()
+    v
+
+@needs(fs) @test fn every_fx_demo_draws()
+    for n in DEMOS
+        v := demo(n, false) else unreachable("no demo {n}")
+        assert(v.cv.ops.len() > 30)
+
+@needs(fs) @test fn the_range_never_turns_upside_down()
+    mut v := demo("reverb", false) else unreachable("no demo")
+    v.act(wk.Act.Value(id: "start", v: 50.0, done: false))
+    assert_eq(v.ed.fx.end, 50.5)
+    v.press("whole")
+    assert_eq((v.ed.fx.start, v.ed.fx.end), (0.0, 184.0))
+    v.press("line")
+    assert_eq((v.ed.fx.start, v.ed.fx.end), (41.8, 45.9))
+
+@needs(fs) @test fn a_preset_goes_on_the_range_and_closes()
+    mut v := demo("reverb", false) else unreachable("no demo")
+    v.act(wk.Act.Pick(id: "presets", index: 0))
+    acts := v.actions()
+    assert_eq(acts.len(), 2)
+    assert_eq(acts[1], Action.Close)
+
+@needs(fs) @test fn harmonies_finish_into_the_layer()
+    mut v := demo("harmonies", false) else unreachable("no demo")
+    assert(not v.ed.can_save())
+    v.press("generate")
+    v.job_update(engine.Job(
+        id: "harmonize",
+        mode: engine.Mode.Final,
+        overall: 1.0,
+        is_running: false,
+    ))
+    assert_eq(v.ed.fx.stem_path, "/demo/stems/{v.ed.fx.id}.wav")

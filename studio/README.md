@@ -10,6 +10,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh --gallery   every widget in a window (--light for light mode)
     ./run.sh --kit-b [--light] [sheet|alert]   lists, menus, sheets and alerts in a window
     ./run.sh demo editor a window with the lyric editor and style chips
+    ./run.sh demo fields the kit's text fields (one line, a growing box, a chat box)
     ./run.sh demo lyrics suggestions [dark]   a screen's demo state in a window
     ./run.sh voice [demo:NAME]   the voice copier in a window (NAME: setup, bluetooth,
                                  record, recording, voice, song)
@@ -47,14 +48,17 @@ pinned commit ([kksimp/ail#2758](https://github.com/kksimp/ail/issues/2758)). A 
 one `wk.Ui`, passes every event to `Ui.handle` with its frame's hits, acts on the `Act`s it
 returns, and answers `measures`, `measured` and `popup` from it (see `src/gallery/`).
 | `src/textedit/` | the lyrics editor (text, caret, selection, undo, wrapping, numbered gutter with section bars, macOS keys and mouse), text widths from the host, style and word chips with their flow layout | `LyricTextView.swift`, `BeatPieces.swift` (FlowLayout, StyleChip, style helpers), `Profiles.swift` (chips) |
+| `src/ui/field.ail`, `src/fields/` | the kit's text field: one line (`TextField`) or a short box that grows to `max_lines` rows then scrolls (`TextField(axis: .vertical)`); caret anywhere, selection, word and line clicks, drags, macOS and Emacs keys, undo, Cut/Copy/Select All; `text_field` draws the rounded-border look; demo `./run.sh demo fields [dark]` | SwiftUI `TextField` as the chat boxes, the Beat step and the edit screen use it |
 | `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
 | `src/layers/` | a take's layers (sounds, vocal and song effects, word edits; `<take>.layers.json`, engine spec) and effect presets | `Layers.swift`, `Presets.swift` (data) |
-| `src/profiles/` | sound profiles: model, store (`Profiles/*.json`), merged style, tempo range and keys synced into the song | `Profiles.swift` (model, store) |
+| `src/profiles/` | sound profiles: model, store (`Profiles/*.json`), merged style, tempo range and keys synced into the song; the Sound profiles tab with the learned-taste box and the Beat step's profile picker (`view.ail`); `studio sheet-demo profiles empty\|open\|measured\|bottom [dark]` | `Profiles.swift` |
 | `src/taste/` | the taste index (`Taste.json`): ratings, liked and skipped phrases, usual tempo | `Taste.swift` |
-| `src/sounds/` | the Add-a-sound editor: kinds, patterns, knob defaults, snapping, layer and engine arguments | `SoundEditorView.swift` (logic) |
-| `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets | `VocalFXEditorView.swift` (logic) |
-| `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json` | `ExportView.swift` (logic) |
+| `src/sounds/` | the Add-a-sound sheet: kinds, patterns, knob defaults, snapping, layer and engine arguments; the window (`view.ail`); `studio sheet-demo sound pattern\|hit\|layer\|blending [dark]` | `SoundEditorView.swift` |
+| `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets; the window with the Presets menu (`view.ail`); `studio sheet-demo fx reverb\|echo\|spots\|harmonies\|pan\|name [dark]` | `VocalFXEditorView.swift` |
+| `src/export/` | Export & release: release folder, song file, Amuse files, album art, TikTok hooks, `Release info.json`; the sheet (`view.ail`); `studio sheet-demo export new\|ready\|checks\|job\|failed [dark]` | `ExportView.swift` |
 | `src/beat/` | the Beat step: style chips, song settings, tempo control and the two Double time switches (bass `#double_time_beat`, lyrics `#double_time`), Draft and Final cards, takes, now-playing bar, the render queue (Queue.json in the Swift app's format) and its sheet; `studio --beat-demo empty\|takes\|job\|queue` opens a demo state. Drawn with widget kit A; `widgets.ail` has what the kit lacks (style text box until lane 4's editor embeds, waveform, play and thumbs icons, hare and tortoise) | `BeatView.swift`, `BeatPieces.swift`, `TempoControl.swift`, `RenderQueue.swift` |
+| `src/forms/` | form pieces for the sheets above: wrapped captions, one-line fields and text boxes (until the kit has a text field), chip rows, tag capsules, status lines, typing keys | (new; SwiftUI's TextField, TextEditor, FlowLayout) |
+| `src/sheets/` | `studio sheet-demo ...`: opens the export, profiles, sound and effect windows on demo states | (new) |
 | `src/lyrics/` | step 1, the lyric builder: section suggestions with Accept and Undo, Flow & rhyme notes and syllables, the lyrics chat; drawn on the widget kit with the lyrics editor (`src/textedit/`) inside its canvas; the engine calls it needs listed in `jobs.ail`; demo states (`studio demo lyrics NAME [dark]`) | `LyricBuilderView.swift`, `LyricPolish.swift`, `LyricChat.swift` |
 | `src/voice/` | the voice copier: YIN pitch, range, take checks and grading, the script, the four-step screen (state, flows, drawn on widget kit A, demo states) | `VoiceView.swift`, `PitchTools.swift` |
 | `src/timing/` | a take's word timing (`.words.json`): read, write, the word under the clock; word edits with ripple | `WordTiming.swift`, the WordEdits helpers in `Layers.swift` |
@@ -62,6 +66,10 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on the widget kit (`use ui as wk`), sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
+| `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
+| `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |
+| `src/synth/` | made sounds (kick to riser), rhythm patterns, the beat and bar grid of a take, snapping, the bass note under a point | `engine/sounds.py` |
+| `src/release/` | streaming masters, instrumentals, album art, the release folder and checklist (Amuse), swears, TikTok hook clips and captions; `cli.ail` is the `studio release\|safety\|tiktok\|reference\|sound\|beatgrid\|bassnote` commands, with engine.py's arguments and JSON lines | `engine/release.py`, `engine/tiktok.py`, `sound`/`beatgrid` in `engine/blend.py`, `bassnote` in `engine/tools.py` |
 | `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
 | `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
 | `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
@@ -78,6 +86,22 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 
 Each lane adds its module under `src/` and a row here. Note the app commit you ported from
 at the top of each file.
+
+## Lane 18 notes (release and safety scripts)
+
+- Each module's tests check it against the Python engine on the same inputs
+  (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
+- Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
+  Real-ESRGAN, the cover lettering and TikTok frame drawing (Pillow: AIL's std.font has no
+  glyph outlines yet), Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
+  and the deep reference listen (`--deep`, CLAP).
+- Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
+  the noise bursts sound the same but aren't sample-identical.
+- `src/listen/fft.ail` is a stand-in with `std.audio.fft`'s names (mixed radix 2/3/4/5 and
+  small primes, Bluestein for the rest, real FFTs packed as half-length complex ones, plans
+  reused across frames); it goes when that lands, if that one is as fast.
+- The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
+  blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 
 ## Lane 12 notes (engine bridge and playback)
 

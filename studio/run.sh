@@ -4,7 +4,7 @@
 #   ./run.sh test            every @test
 #   ./run.sh build           build/studio
 #   ./run.sh FILE.lyric      the song's summary (for now)
-#   ./run.sh demo NAME       a window with one lane's widgets (editor)
+#   ./run.sh demo NAME       a window with one lane's widgets (editor, fields)
 #   ./run.sh goldens         rewrite src/glue/testdata/golden from the Python engine at .engine-version
 # Set AIL=/path/to/ail to use an AIL you already have.
 set -euo pipefail
