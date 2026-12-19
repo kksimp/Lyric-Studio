@@ -1,0 +1,304 @@
+# The widget kit's shared state: the palette, the host's text widths, the
+# pointer (hover, press, a slider being dragged) and the pop-up menu a picker
+# opened. A screen keeps one `Ui`, passes every event to `Ui.handle` with the
+# frame's hits, and acts on the `Act`s it returns. Ported for the look of the
+# Swift app at claude/project-thread-iqdd3z 8461078 (2026-12-19); the Swift
+# app gets this from AppKit.
+use std.app
+use theme
+
+## The size of a control, as SwiftUI's `.controlSize`.
+pub enum ControlSize
+    Mini
+    Small
+    Regular
+    Large
+
+## What the user did to a widget.
+pub enum Act
+    ## A button, link or row was clicked.
+    Press(id str)
+    ## A checkbox or switch was flipped to `on`.
+    Toggle(id str, on bool)
+    ## A slider moved to `v`; `done` on the release.
+    Value(id str, v float, done bool)
+    ## A stepper's up (+1) or down (-1) arrow.
+    Step(id str, by int)
+    ## A segmented control's segment or a pop-up's choice, by index.
+    Pick(id str, index int)
+
+## A rectangle in canvas points.
+pub struct Rect
+    pub x float
+    pub y float
+    pub w float
+    pub h float
+
+pub fn Rect.right(self) float
+    self.x + self.w
+
+pub fn Rect.bottom(self) float
+    self.y + self.h
+
+pub struct Ui
+    pub p theme.Palette
+    ## Controls tint: theme.ACCENT (the app sets `.tint(Theme.accent)` on every window).
+    pub accent int = 0xfa9e38
+    ## Advance widths the host measured, by `text_key`.
+    pub widths Map[str, float] = {}
+    ## The host's `sans` line height at 13 points (std.app.34).
+    pub sans_line float = 16.0
+    ## The hit under the pointer and the one pressed, as `hit_key`s.
+    pub hover str = ""
+    pub pressed str = ""
+    ## The slider being dragged.
+    pub drag Hit? = none
+    ## The pop-up menu a picker opened, until the host answers.
+    pub popup app.Popup? = none
+    ## Whether the host sends `down` and `up` (std.app.27); until it does,
+    ## a `click` fires the hit.
+    pub downs bool = false
+
+pub fn Ui.new(dark bool) Ui
+    Ui(p: if dark then theme.dark() else theme.light())
+
+## The key of one hit: its id, part and value (segments share an id).
+pub fn hit_key(h Hit) str
+    "{h.id}/{h.part}/{h.v}"
+
+pub fn Ui.is_hover(self, id str, part str, v float) bool
+    self.hover == "{id}/{part}/{v}"
+
+pub fn Ui.is_pressed(self, id str, part str, v float) bool
+    self.pressed == "{id}/{part}/{v}" and self.hover == self.pressed
+
+# Text.
+
+## SwiftUI's line height for a size of the system font: 16 at 13 points
+## (the host's `sans_line` when it says), in proportion otherwise.
+pub fn Ui.line(self, size float) float
+    (self.sans_line * size / 13.0).round()
+
+## The top of a line of text of `size` centred in a row of height `h` at `y`
+## (std.app.34).
+pub fn Ui.text_top(self, y float, h float, size float) float
+    y + (h - self.sans_line * size / 13.0) / 2.0
+
+pub fn text_key(text str, size float, weight int) str
+    "{size}|{weight}|{text}"
+
+## The width of `text` in the system font: measured, or estimated and its key
+## put in the frame's `miss` list for the host to measure (std.app.13).
+pub fn Ui.text_w(self, mut c Canvas, text str, size float, weight int) float
+    k := text_key(text, size, weight)
+    if w := self.widths.get(k)
+        return w
+    if not c.miss.contains(k)
+        c.miss.push(k)
+    factor := if weight >= 600 then 0.58 else 0.55
+    text.chars().len().to_float() * size * factor
+
+## What the frame needs measured: `measures()` of a screen's `App`.
+pub fn Ui.measures(self, c Canvas) List[app.Measure]
+    mut out := List[app.Measure]()
+    for k in c.miss
+        if self.widths.contains(k)
+            continue
+        parts := k.split("|", 3)
+        out.push(app.Measure(
+            text: parts[2],
+            font: theme.SANS,
+            size: parts[0].to_float() else 13.0,
+            bold: false,
+            italic: false,
+            weight: parts[1].to_int() else 400,
+        ))
+    out
+
+## Keep the host's widths: `measured()` of a screen's `App`.
+pub fn Ui.measured(mut self, runs List[app.Measure], ws List[float])
+    for i in 0..runs.len().min(ws.len())
+        r := runs[i]
+        self.widths[text_key(r.text, r.size, r.weight)] = ws[i]
+
+## The system font in a size and CSS weight.
+pub fn Ui.text(self, mut c Canvas, x float, y float, t str, size float, fg int, weight int)
+    c.label(x, y, t, theme.SANS, size, fg, weight)
+
+# Events.
+
+## Pass an event; get what the user did to a widget. `hits` are the frame's.
+pub fn Ui.handle(mut self, ev app.Event, hits List[Hit]) List[Act]
+    mut out := List[Act]()
+    match ev.kind
+        Start | Resize =>
+            if ev.sans_line > 0.0
+                self.sans_line = ev.sans_line
+        Appearance =>
+            dark := ev.text == "dark"
+            if dark != self.p.dark
+                self.p = theme.for_appearance(ev.text)
+        Move =>
+            h := top_hit(hits, ev.x, ev.y)
+            self.hover = if hk := h then hit_key(hk) else ""
+            if d := self.drag
+                out.push(Act.Value(id: d.id, v: slider_value(d, ev.x), done: false))
+        Leave =>
+            if self.drag == none
+                self.hover = ""
+        Down =>
+            self.downs = true
+            if ev.text == "left"
+                if h := top_hit(hits, ev.x, ev.y)
+                    self.hover = hit_key(h)
+                    self.pressed = hit_key(h)
+                    if h.part == "slider"
+                        self.drag = h
+                        out.push(Act.Value(id: h.id, v: slider_value(h, ev.x), done: false))
+        Up =>
+            if d := self.drag
+                out.push(Act.Value(id: d.id, v: slider_value(d, ev.x), done: true))
+                self.drag = none
+            elif h := top_hit(hits, ev.x, ev.y)
+                if hit_key(h) == self.pressed
+                    self.fire(h, mut out)
+            self.pressed = ""
+        Click =>
+            if not self.downs and ev.text == "left"
+                if h := top_hit(hits, ev.x, ev.y)
+                    if h.part == "slider"
+                        out.push(Act.Value(id: h.id, v: slider_value(h, ev.x), done: true))
+                    else
+                        self.fire(h, mut out)
+        Popup =>
+            if p := self.popup
+                if p.id == ev.id
+                    self.popup = none
+                    for i in 0..p.items.len()
+                        if p.items[i] == ev.text
+                            out.push(Act.Pick(id: ev.id, index: i))
+                            break
+        _ =>
+            return out
+    out
+
+fn Ui.fire(mut self, h Hit, mut out List[Act])
+    match h.part
+        "toggle" => out.push(Act.Toggle(id: h.id, on: h.v == 0.0))
+        "inc" => out.push(Act.Step(id: h.id, by: 1))
+        "dec" => out.push(Act.Step(id: h.id, by: -1))
+        "seg" => out.push(Act.Pick(id: h.id, index: h.v.to_int()))
+        "popup" => self.popup = app.Popup(id: h.id, x: h.x, y: h.y + h.h, items: h.items)
+        _ => out.push(Act.Press(id: h.id))
+
+fn top_hit(hits List[Hit], x float, y float) Hit?
+    mut i := hits.len() - 1
+    while i >= 0
+        if hits[i].has(x, y)
+            return hits[i]
+        i -= 1
+    none
+
+## A slider hit's value at `x`: its knob (diameter `v`) travels the hit's
+## width less one knob; `step` above 0 rounds to steps from `lo`.
+pub fn slider_value(h Hit, x float) float
+    travel := (h.w - h.v).max(1.0)
+    f := ((x - h.x - h.v / 2.0) / travel).max(0.0).min(1.0)
+    mut v := h.lo + (h.hi - h.lo) * f
+    if h.step > 0.0
+        v = h.lo + ((v - h.lo) / h.step).round() * h.step
+    v.max(h.lo.min(h.hi)).min(h.hi.max(h.lo))
+
+@test fn text_widths_come_from_the_host()
+    mut ui := Ui.new(true)
+    mut c := Canvas.new()
+    est := ui.text_w(mut c, "Auto", 13.0, 400)
+    assert(est > 0.0)
+    assert_eq(c.miss.len(), 1)
+    ms := ui.measures(c)
+    assert_eq(ms[0].text, "Auto")
+    assert_eq(ms[0].weight, 400)
+    ui.measured(ms, [29.5])
+    mut c2 := Canvas.new()
+    assert_eq(ui.text_w(mut c2, "Auto", 13.0, 400), 29.5)
+    assert_eq(c2.miss.len(), 0)
+
+@test fn a_press_fires_on_release_over_the_same_hit()
+    mut ui := Ui.new(false)
+    hits := [Hit(id: "go", x: 0.0, y: 0.0, w: 50.0, h: 20.0, part: "button")]
+    mut d := app.event(Down)
+    d.x = 10.0
+    d.y = 10.0
+    d.text = "left"
+    assert_eq(ui.handle(d, hits).len(), 0)
+    assert(ui.is_pressed("go", "button", 0.0))
+    mut u := app.event(Up)
+    u.x = 12.0
+    u.y = 10.0
+    assert_eq(ui.handle(u, hits), [Act.Press(id: "go")])
+    mut c := app.event(Click)
+    c.x = 12.0
+    c.y = 10.0
+    c.text = "left"
+    assert_eq(ui.handle(c, hits).len(), 0)
+
+@test fn a_release_elsewhere_cancels()
+    mut ui := Ui.new(false)
+    hits := [Hit(id: "go", x: 0.0, y: 0.0, w: 50.0, h: 20.0, part: "button")]
+    mut d := app.event(Down)
+    d.x = 10.0
+    d.y = 10.0
+    d.text = "left"
+    ui.handle(d, hits)
+    mut u := app.event(Up)
+    u.x = 80.0
+    u.y = 10.0
+    assert_eq(ui.handle(u, hits).len(), 0)
+
+@test fn a_click_fires_when_the_host_sends_no_downs()
+    mut ui := Ui.new(false)
+    hits := [Hit(id: "dark", x: 0.0, y: 0.0, w: 50.0, h: 20.0, part: "toggle", v: 1.0)]
+    mut c := app.event(Click)
+    c.x = 5.0
+    c.y = 5.0
+    c.text = "left"
+    assert_eq(ui.handle(c, hits), [Act.Toggle(id: "dark", on: false)])
+
+@test fn a_slider_drags_and_snaps()
+    mut ui := Ui.new(false)
+    hits := [Hit(id: "zoom", x: 0.0, y: 0.0, w: 120.0, h: 20.0, part: "slider", v: 20.0, lo: 0.0, hi: 10.0, step: 1.0)]
+    mut d := app.event(Down)
+    d.x = 10.0
+    d.y = 10.0
+    d.text = "left"
+    assert_eq(ui.handle(d, hits), [Act.Value(id: "zoom", v: 0.0, done: false)])
+    mut m := app.event(Move)
+    m.x = 64.0
+    m.y = 300.0
+    assert_eq(ui.handle(m, hits), [Act.Value(id: "zoom", v: 5.0, done: false)])
+    mut u := app.event(Up)
+    u.x = 500.0
+    assert_eq(ui.handle(u, hits), [Act.Value(id: "zoom", v: 10.0, done: true)])
+    assert(ui.drag == none)
+
+@test fn a_popup_picks_by_label()
+    mut ui := Ui.new(false)
+    hits := [Hit(id: "key", x: 0.0, y: 0.0, w: 80.0, h: 20.0, part: "popup", items: ["Auto", "C major", "A minor"])]
+    mut c := app.event(Click)
+    c.x = 5.0
+    c.y = 5.0
+    c.text = "left"
+    ui.handle(c, hits)
+    assert(ui.popup != none)
+    mut p := app.event(Popup)
+    p.id = "key"
+    p.text = "A minor"
+    assert_eq(ui.handle(p, hits), [Act.Pick(id: "key", index: 2)])
+    assert(ui.popup == none)
+
+@test fn appearance_switches_the_palette()
+    mut ui := Ui.new(false)
+    mut a := app.event(Appearance)
+    a.text = "dark"
+    ui.handle(a, [])
+    assert(ui.p.dark)
