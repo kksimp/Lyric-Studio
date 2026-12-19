@@ -162,7 +162,7 @@ fn fake_engine() Config ! fs.IoError | proc.ProcError
     fs.make_dir(path.join(dir, ".venv-llm/bin"))?
     py := path.join(dir, ".venv-llm/bin/python")
     fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
-    _ := proc.run("chmod", ["+x", py])?
+    fs.set_mode(py, 493)?                          # rwxr-xr-x
     fs.write_text(path.join(dir, "engine.py"), FAKE)?
     Config(folder: dir, home: dir, python_only: true)
 
@@ -172,7 +172,7 @@ fn fake_studio() Config ! fs.IoError | proc.ProcError
     dir := test.temp_dir()
     bin := path.join(dir, "studio")
     fs.write_text(bin, "#!/bin/sh\n{FAKE_STUDIO}")?
-    _ := proc.run("chmod", ["+x", bin])?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
     Config(folder: dir, home: path.join(dir, "home"), studio: bin)
 
 FAKE_STUDIO := """

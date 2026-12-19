@@ -1,0 +1,132 @@
+# Pitch-synchronous overlap-add (TD-PSOLA): the vocal's pitch moved by a pitch map with
+# its formants kept, so it still sounds like the same singer. Replaces Rubber Band (R3,
+# formants kept) for auto-tune. Each cycle of the voice is cut out around its peak with a
+# Hann window two periods wide and laid down again one period / 2^(semitones / 12) after
+# the last, so the cycles come closer together (higher) or further apart (lower) while
+# each cycle's shape, and so the formants, stays the same. Where the map is 0 the cycles
+# go back where they came from and the output is the input, sample for sample. Unvoiced
+# stretches (consonants, breaths) are cut every 5 ms and never moved.
+use dsp
+
+## A pitch mark: the sample at a cycle's peak (or every 5 ms when unvoiced) and whether
+## the voice was voiced there.
+pub struct Mark
+    pub at int
+    pub voiced bool
+
+# The period (samples) at sample `i` from a pitch track with a frame every `hop` samples,
+# 0 when unvoiced there.
+fn period_at(f0 List[float], hop float, sr int, i int) int
+    k := (i.to_float() / hop).round().to_int()
+    if k < 0 or k >= f0.len() or f0[k] <= 0.0
+        return 0
+    (sr.to_float() / f0[k]).round().to_int().max(sr / 1200).min(sr / 40)
+
+# `x` low-passed by two 1 ms box filters, so the fundamental leads and each cycle has one
+# clear peak to put the mark on.
+fn smooth(x List[float], sr int) List[float]
+    k := 1.max(sr / 1000)
+    dsp.box_same(dsp.box_same(x, k), k)
+
+## The pitch marks of `mono` from its pitch track `f0` (Hz per frame, 0 = unvoiced; a frame
+## every `frame_ms`): in voiced stretches one per cycle at its (low-passed) peak, each found
+## within a quarter period of where the last mark and the period say it should be;
+## elsewhere one every 5 ms.
+pub fn marks(mono List[float], sr int, f0 List[float], frame_ms float) List[Mark]
+    n := mono.len()
+    hop := frame_ms / 1000.0 * sr.to_float()
+    unv := 1.max(sr / 200)
+    s := smooth(mono, sr)
+    mut out := List[Mark]()
+    mut p := 0
+    mut in_voice := false
+    while p < n
+        T := period_at(f0, hop, sr, p)
+        if T == 0
+            out.push(Mark(at: p, voiced: false))
+            p += unv
+            in_voice = false
+            continue
+        # first cycle of a voiced stretch: its highest point; then a quarter period around
+        # the predicted next peak
+        lo := if in_voice then p - T / 4 else p
+        hi := (if in_voice then p + T / 4 + 1 else p + T).min(n)
+        mut best := lo.max(0)
+        for i in lo.max(0)..hi
+            if s[i] > s[best]
+                best = i
+        prev := if out.is_empty() then -1 else out[out.len() - 1].at
+        if best <= prev
+            best = prev + 1
+        if best >= n
+            break
+        out.push(Mark(at: best, voiced: true))
+        in_voice = true
+        p = best + period_at(f0, hop, sr, best).max(1)
+        if period_at(f0, hop, sr, best) == 0
+            in_voice = false
+            p = best + unv
+    if out.is_empty() or out[0].at > 0
+        out.insert(0, Mark(at: 0, voiced: false))
+    out
+
+## `x` with its pitch moved by `semis` semitones (one value per `frame_ms` frame; frames past
+## the end count as 0), formants kept, the same length and lined up sample for sample.
+## `f0` is the vocal's pitch track on the same frames (WORLD DIO + StoneMask).
+pub fn retune(x dsp.Audio, sr int, f0 List[float], semis List[float], frame_ms float) dsp.Audio
+    n := x.frames()
+    if n == 0
+        return x
+    m := marks(x.mono(), sr, f0, frame_ms)
+    hop := frame_ms / 1000.0 * sr.to_float()
+    nm := m.len()
+    # spacing after mark i (the last mark's is the one before it, or 5 ms)
+    gap := [if i + 1 < nm then m[i + 1].at - m[i].at elif i > 0 then m[i].at - m[i - 1].at else 1.max(sr / 200) for i in 0..nm]
+    chans := x.channels()
+    mut out := [dsp.zeros(n) for _ in 0..chans]
+    mut norm := dsp.zeros(n)
+    mut t := 0.0                                  # synthesis mark (fractional samples)
+    mut j := 0                                    # analysis mark nearest t
+    while t < n.to_float()
+        while j + 1 < nm and (m[j + 1].at.to_float() - t).abs() <= (m[j].at.to_float() - t).abs()
+            j += 1
+        a := m[j].at
+        # analysis spacing around t: between the marks on either side of t
+        i0 := if m[j].at.to_float() > t and j > 0 then j - 1 else j
+        sp := gap[i0].to_float()
+        k := (t / hop).to_int()
+        st := if m[j].voiced and k < semis.len() then semis[k] else 0.0
+        beta := (2.0).pow(st / 12.0)
+        s := t.round().to_int()
+        # the grain: two spacings wide (the wider side), Hann, centred on the analysis mark
+        L := 1.max((if j > 0 then m[j].at - m[j - 1].at else gap[j]).max(gap[j]))
+        for d in -L..L + 1
+            o := s + d
+            src := a + d
+            if o < 0 or o >= n or src < 0 or src >= n
+                continue
+            w := 0.5 + 0.5 * (float.PI * d.to_float() / L.to_float()).cos()
+            norm[o] += w
+            for c in 0..chans
+                out[c][o] += w * x.ch[c][src]
+        t += (sp / beta).max(1.0)
+    dsp.Audio(ch: [[if norm[i] > 0.001 then out[c][i] / norm[i] else x.ch[c][i] for i in 0..n] for c in 0..chans])
+
+@test fn zero_map_gives_the_input_back()
+    sr := 16000
+    x := [0.4 * (2.0 * float.PI * 200.0 * i.to_float() / sr.to_float()).sin() + 0.1 * (2.0 * float.PI * 600.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr / 2]
+    f0 := [200.0 for _ in 0..101]
+    y := retune(dsp.Audio(ch: [x]), sr, f0, dsp.zeros(101), 5.0)
+    mut worst := 0.0
+    for i in 0..x.len()
+        worst = worst.max((y.ch[0][i] - x[i]).abs())
+    assert(worst < 0.000001)
+
+@test fn a_semitone_up_moves_the_pitch()
+    sr := 16000
+    x := [0.5 * (2.0 * float.PI * 200.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr]
+    f0 := [200.0 for _ in 0..201]
+    y := retune(dsp.Audio(ch: [x]), sr, f0, [1.0 for _ in 0..201], 5.0)
+    got := track_f0(y.ch[0], sr)
+    mid := got[got.len() / 2]
+    assert((mid - 200.0 * (2.0).pow(1.0 / 12.0)).abs() < 2.0)
