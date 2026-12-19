@@ -519,6 +519,62 @@ fn down_row(
 
 # ---------------------------------------------------------------- the clip
 
+## Everything a frame is drawn from.
+struct Drawer
+    base Planes
+    cap Captions
+    big Pen
+    small Pen
+    over Layer
+    hook Layer
+    fw int
+    fh int
+    n int
+    start float
+    fade_in int
+    fade_out int
+
+## One drawn frame: Y, Cb and Cr.
+struct Frame
+    y bytes
+    u bytes
+    v bytes
+
+## Draws the frames in order into `out`, then closes it.
+fn draw_frames(d Drawer, out Channel[Frame])
+    mut cache := Map[str, Layer]()
+    fw := d.fw
+    fh := d.fh
+    n := d.n
+    for f in 0..n
+        tm := d.start + (f.to_float() + 0.5) / FPS.to_float()
+        z := 1.0 + 0.10 * f.to_float() / (n - 1).max(1).to_float()
+        ch := fh.to_float() * 1.12 / z
+        cw := ch * fw.to_float() / fh.to_float()
+        x0 := (d.base.w.to_float() - cw) / 2.0
+        y0 := (d.base.h.to_float() - ch) / 2.0
+        st := caption_state(d.cap, tm)
+        key := state_key(st)
+        if not cache.contains(key)
+            if cache.len() > 400
+                cache = Map[str, Layer]()
+            cache[key] = layer_of(caption_inks(d.cap, st, d.big, d.small, fw), fw, fh)
+        mut layers := [d.over]
+        if f < FPS * 3
+            layers.push(d.hook)
+        layers.push(cache[key])
+        kf := (f.to_float() / d.fade_in.to_float())
+            .min((n - 1 - f).to_float() / d.fade_out.to_float())
+            .min(1.0)
+            .max(0.0)
+        k := (kf * 256.0).to_int()
+        y := frame_plane(d.base.y, d.base.w, d.base.h, fw, fh, (x0, y0, cw, ch), layers, 0, k)
+        hbox := (x0 / 2.0, y0 / 2.0, cw / 2.0, ch / 2.0)
+        u := frame_plane(d.base.cb, d.base.w / 2, d.base.h / 2, fw / 2, fh / 2, hbox, layers, 1, k)
+        v := frame_plane(d.base.cr, d.base.w / 2, d.base.h / 2, fw / 2, fh / 2, hbox, layers, 2, k)
+        out.send(Frame(y: y, u: u, v: v))
+    out.close()
+
 ## Draws one clip over the picture `bg` and writes it to `out` with the clip's
 ## audio (`audio`, a WAV): 1080x1920, 30 fps, H.264 High, AAC 192k.
 pub fn render_clip(
@@ -573,49 +629,39 @@ fn render_sized(
     over := layer_of(top_text(tag_pen, tag, TOP_Y, fw), fw, fh)
     hook := layer_of(top_text(hook_pen, hook_text, TOP_Y + 80, fw), fw, fh)
 
+    d := Drawer(
+        base: base,
+        cap: cap,
+        big: big,
+        small: small,
+        over: over,
+        hook: hook,
+        fw: fw,
+        fh: fh,
+        n: n,
+        start: c.start,
+        fade_in: (0.25 * FPS.to_float()).to_int().max(1),
+        fade_out: (c.fade_out * FPS.to_float()).to_int().max(1),
+    )
+    # frames are drawn in a task while the encoder codes the ones before them
+    frames_ch := Channel[Frame](2)
+    drawing := spawn draw_frames(d, frames_ch)
     mut enc := h264.encoder(fw, fh, FPS)
     enc.maxrate = 8000000
     enc.bufsize = 12000000
     enc.qp = QP
     mut mw := mp4.writer(fw, fh, FPS)
-    mut cache := Map[str, Layer]()
-    fade_in := (0.25 * FPS.to_float()).to_int().max(1)
-    fade_out := (c.fade_out * FPS.to_float()).to_int().max(1)
-    for f in 0..(n + 1)
-        mut got := List[h264.Coded]()
-        if f == n
-            got = enc.flush()
-        else
-            tm := c.start + (f.to_float() + 0.5) / FPS.to_float()
-            z := 1.0 + 0.10 * f.to_float() / (n - 1).max(1).to_float()
-            ch := fh.to_float() * 1.12 / z
-            cw := ch * fw.to_float() / fh.to_float()
-            x0 := (base.w.to_float() - cw) / 2.0
-            y0 := (base.h.to_float() - ch) / 2.0
-            st := caption_state(cap, tm)
-            key := state_key(st)
-            if not cache.contains(key)
-                if cache.len() > 400
-                    cache = Map[str, Layer]()
-                cache[key] = layer_of(caption_inks(cap, st, big, small, fw), fw, fh)
-            mut layers := [over]
-            if f < FPS * 3
-                layers.push(hook)
-            layers.push(cache[key])
-            kf := (f.to_float() / fade_in.to_float())
-                .min((n - 1 - f).to_float() / fade_out.to_float())
-                .min(1.0)
-                .max(0.0)
-            k := (kf * 256.0).to_int()
-            y := frame_plane(base.y, base.w, base.h, fw, fh, (x0, y0, cw, ch), layers, 0, k)
-            hbox := (x0 / 2.0, y0 / 2.0, cw / 2.0, ch / 2.0)
-            u := frame_plane(base.cb, base.w / 2, base.h / 2, fw / 2, fh / 2, hbox, layers, 1, k)
-            v := frame_plane(base.cr, base.w / 2, base.h / 2, fw / 2, fh / 2, hbox, layers, 2, k)
-            got = enc.encode(y, u, v)
-            if f % 60 == 0
-                progress(f.to_float() / n.to_float(), "Drawing {c.name}")
-        for cd in got
+    mut f := 0
+    for fr in frames_ch
+        for cd in enc.encode(fr.y, fr.u, fr.v)
             mw.add_video(cd.data, cd.index, cd.key)
+        if f % 60 == 0
+            progress(f.to_float() / n.to_float(), "Drawing {c.name}")
+        f += 1
+    drawing.wait() else err
+        return Fail(msg: "drawing the video failed: {err}")
+    for cd in enc.flush()
+        mw.add_video(cd.data, cd.index, cd.key)
 
     # the audio: as long as the video at most (ffmpeg's -shortest)
     wav := listen.read_wav(audio) else err
