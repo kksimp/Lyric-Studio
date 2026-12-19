@@ -1,0 +1,19 @@
+# Test support: the Python engine's output for the test songs, written by
+# tools/engine_goldens.py into src/engine/testdata/golden/ (run from studio/).
+
+pub fn golden(name str) Json
+    text := fs.read_text("src/engine/testdata/golden/{name}.json") else unreachable("no golden {name}: run ./run.sh goldens")
+    parse_json(text) else unreachable("bad golden {name}")
+
+pub fn song_text(name str) str
+    fs.read_text("src/engine/testdata/songs/{name}.lyric") else unreachable("no song {name}")
+
+pub GOLDEN_SONGS := ["fast", "hook", "nostyle", "rising", "small", "tagged"]
+
+## A JSON array of strings as a list ([] for anything else).
+pub fn str_list(j Json?) List[str]
+    a := j?.as_arr() else return []
+    [(x.as_str() else "") for x in a]
+
+pub fn int_of(j Json?) int
+    (j?.as_num() else 0.0).to_int()
