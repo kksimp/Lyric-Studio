@@ -8,9 +8,9 @@
 # and bottom caption area.
 #
 # Finding the hooks, cutting them on the beat, the clip audio and the caption
-# timing are AIL. Drawing the frames (text on a picture) and encoding H.264
-# still run the engine's Python and ffmpeg: AIL has no glyph outlines to draw
-# text with yet, and lane 19 is adding the H.264/MP4 writer.
+# timing are AIL, and so are drawing the frames and encoding the video
+# (clip_render.ail: std.font, std.video.h264, std.audio.aac, std.media.mp4).
+# Reading, mastering and cutting the audio still run ffmpeg.
 
 use listen
 use safety
@@ -309,23 +309,9 @@ fn clip_json(c Clip) Json
     j.set("fade_out", Json.Num(c.fade_out))
     j
 
-RENDER_PY := """
-    import json, sys
-    sys.path.insert(0, sys.argv[1])
-    import tiktok
-    clip = json.loads(sys.argv[2])
-    timing = json.load(open(sys.argv[3]))
-    tiktok.render(clip, timing, *sys.argv[4:])
-    """
-
-## Draws one clip's frames over the background and encodes it (the engine's
-## Python drawing, for now).
+## Draws one clip's frames over the background and encodes it (clip_render.ail).
 pub fn render(e Engine, c Clip, timing_file str, audio str, bg str, out str, artist str, title str, hook_text str) ! Fail
-    r := proc.run(e.python, ["-c", RENDER_PY, e.dir, clip_json(c).to_text(), timing_file, audio, bg, out, artist, title, hook_text], none, none) else err
-        return Fail(msg: "couldn't draw the video: {err}")
-    if r.status != 0
-        lines := r.err.trim().split("\n")
-        return Fail(msg: "couldn't draw the video: {lines.last() else ""}")
+    render_file(c, timing_file, audio, bg, out, artist, title, hook_text)?
 
 ## The hook candidates of a take, as `tiktok.py --list` gives them.
 pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len float, starts List[float]) List[Clip] ! str

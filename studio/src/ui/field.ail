@@ -59,6 +59,10 @@ pub struct Field
     goal_x float = -1.0
     out List[str] = []
     menu app.Popup? = none
+    ## Text an input method is composing at the caret, not yet committed
+    ## (std.app.44), and the caret's place in it in characters.
+    composing str = ""
+    compose_at int = 0
 
 ## A field for hit id `id` holding `text`, `max_lines` rows high at most, in
 ## the system font at 13 points.
@@ -94,6 +98,7 @@ pub fn Field.set_focused(mut self, on bool)
     self.caret_on = true
     if not on
         self.dragging = false
+        self.composing = ""
 
 ## The caret's blink: call it every 0.5 s while the field has the focus.
 pub fn Field.blink(mut self)
@@ -143,7 +148,11 @@ fn Field.rows(self, w float) List[textedit.Row]
     for i in 0..self.doc.lines.len()
         gs := self.doc.lines[i]
         adv := gs.map(|g| self.advance(g))
-        spans := if self.multi() then textedit.wrap_line(gs, adv, w.max(self.size)) else [(0, gs.len())]
+        spans := if self.multi() then textedit.wrap_line(
+            gs,
+            adv,
+            w.max(self.size),
+        ) else [(0, gs.len())]
         for a, b in spans
             mut xs := textedit.edges(adv, a, b)
             run := gs[a..b].join("")
@@ -167,6 +176,10 @@ pub fn Field.wants(self) List[app.Measure]
         run := self.doc.lines[r.line][r.start..r.end].join("")
         if r.end - r.start > 1 and seen.add(run) and self.widths.peek(self.measure(run)) == none
             out.push(self.measure(run))
+    if self.composing != ""
+        and seen.add(self.composing)
+        and self.widths.peek(self.measure(self.composing)) == none
+        out.push(self.measure(self.composing))
     out
 
 pub fn Field.measured(mut self, runs List[app.Measure], widths List[float])
@@ -251,8 +264,16 @@ pub fn Field.draw(self, mut c Canvas, ui Ui, r Rect)
     dy := if self.multi() then s else 0.0
     c.clip(r.x, r.y, r.w, r.h)
     if self.doc.text() == ""
-        if self.placeholder != ""
-            c.label(r.x, r.y, self.placeholder, self.font, self.size, colors.placeholder, self.weight)
+        if self.placeholder != "" and not (self.focused and self.composing != "")
+            c.label(
+                r.x,
+                r.y,
+                self.placeholder,
+                self.font,
+                self.size,
+                colors.placeholder,
+                self.weight,
+            )
     else
         a, b := self.doc.range()
         sel := self.focused and self.doc.has_selection()
@@ -268,17 +289,58 @@ pub fn Field.draw(self, mut c Canvas, ui Ui, r Rect)
                     x0 := row.x_of(if a > lo then a.col else row.start)
                     x1 := row.x_of(if b < hi then b.col else row.end)
                     # A selection running on past a line's end covers a space's width there.
-                    more := if b > hi and (k + 1 >= rows.len() or rows[k + 1].line != row.line) then self.size * 0.27 else 0.0
+                    more := if b > hi
+                        and (k + 1 >= rows.len() or rows[k + 1].line != row.line) then self.size * 0.27 else 0.0
                     c.fill(r.x + x0 - dx, y, x1 - x0 + more, lh, colors.selection)
-            run := self.doc.lines[row.line][row.start..row.end].join("")
+            gs := self.doc.lines[row.line]
+            if self.focused and self.composing != "" and k == row_of(rows, self.doc.caret)
+                # The composition sits at the caret, underlined; the rest of the row moves past it.
+                at := self.doc.caret.col
+                left := gs[row.start..at].join("")
+                right := gs[at..row.end].join("")
+                cx := r.x + row.x_of(at) - dx
+                if left != ""
+                    c.label(r.x - dx, y, left, self.font, self.size, colors.text, self.weight)
+                c.label_u(cx, y, self.composing, self.font, self.size, colors.text, self.weight)
+                if right != ""
+                    c.label(
+                        cx + self.compose_w(self.composing),
+                        y,
+                        right,
+                        self.font,
+                        self.size,
+                        colors.text,
+                        self.weight,
+                    )
+                continue
+            run := gs[row.start..row.end].join("")
             if run != ""
                 c.label(r.x - dx, y, run, self.font, self.size, colors.text, self.weight)
-    if self.focused and self.caret_on and not self.doc.has_selection()
+    if self.focused and self.composing != "" and self.doc.text() == ""
+        c.label_u(r.x, r.y, self.composing, self.font, self.size, colors.text, self.weight)
+    if self.focused
         k := row_of(rows, self.doc.caret)
-        x := if rows.is_empty() then 0.0 else rows[k].x_of(self.doc.caret.col)
-        c.fill(r.x + x - dx, r.y + k.to_float() * lh - dy, 1.0, lh, colors.caret)
+        mut x := if rows.is_empty() then 0.0 else rows[k].x_of(self.doc.caret.col)
+        if self.composing != ""
+            x += self.compose_w(unicode.graphemes(self.composing)[..self.compose_at.min(unicode.graphemes(self.composing).len()).max(0)].join(""))
+        cy := r.y + k.to_float() * lh - dy
+        if self.caret_on and not self.doc.has_selection()
+            c.fill(r.x + x - dx, cy, 1.0, lh, colors.caret)
+        c.caret(r.x + x - dx, cy, lh)
     c.unclip()
+    c.cursor(r.x, r.y, r.w, r.h, "text")
     c.hit(self.id, r.x, r.y, r.w, r.h)
+
+## The width of composed text: the host's measure of the run, else its graphemes'.
+fn Field.compose_w(self, t str) float
+    if t == ""
+        return 0.0
+    if w := self.widths.peek(self.measure(t))
+        return w
+    mut w := 0.0
+    for g in unicode.graphemes(t)
+        w += self.advance(g)
+    w
 
 ## The space around the text in `text_field`'s rounded border.
 pub FIELD_PAD_X := 6.0
@@ -311,8 +373,7 @@ pub fn Canvas.rect_of(self, id str) Rect?
 ## Handles a host event; `r` is the text area it was drawn in (the canvas's
 ## coordinates). Pointer events outside `r` only end a drag or take the focus
 ## away; keys count only while it has the focus.
-@allow("expr.match.3")
-pub fn Field.handle(mut self, ev app.Event, r Rect, ui Ui) FieldAct
+@allow("expr.match.3") pub fn Field.handle(mut self, ev app.Event, r Rect, ui Ui) FieldAct
     self.w = r.w
     lh := row_h(ui, self.size)
     before := self.doc.version
@@ -360,6 +421,12 @@ pub fn Field.handle(mut self, ev app.Event, r Rect, ui Ui) FieldAct
                 return FieldAct.Idle
             self.menu = none
             self.menu_pick(ev.text)
+        Compose =>
+            # The event names the canvas, not the field: the focused field takes it.
+            if not self.focused
+                return FieldAct.Idle
+            self.composing = self.clean(ev.text)
+            self.compose_at = ev.x.to_int()
         _ => return FieldAct.Idle
     self.caret_on = true
     if ev.kind != Up and ev.kind != Move
@@ -598,7 +665,10 @@ fn area() Rect
     ui := Ui.new(false)
     mut f := new_field("f", "abc def", 1)
     # Every grapheme is 13 * 0.55 wide until the host measures; a space 13 * 0.27.
-    assert_eq(f.handle(down_at(10.0 + 7.15 * 2.0 + 1.0, 24.0, 1), area(), ui), FieldAct.Focus(on: true))
+    assert_eq(
+        f.handle(down_at(10.0 + 7.15 * 2.0 + 1.0, 24.0, 1), area(), ui),
+        FieldAct.Focus(on: true),
+    )
     assert_eq(f.doc.caret.col, 2)
     _ := f.handle(down_at(10.0 + 7.15 * 4.0 + 4.0, 24.0, 2), area(), ui)
     assert_eq(f.doc.selected_text(), "def")
@@ -670,3 +740,42 @@ fn area() Rect
     r := c.rect_of("chat") else Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
     assert_eq([r.x, r.y, r.w, r.h], [6.0, 3.0, 188.0, 16.0])
     assert(c.ops.len() >= 5)
+
+## Which of the input-method ops a frame holds: "cursor", "caret" and
+## "compose" (underlined text).
+@allow("expr.match.3") fn ime_ops(c Canvas) List[str]
+    mut out := List[str]()
+    for o in c.ops
+        match o
+            Cursor(_, _, _, _, shape) => out.push("cursor {shape}")
+            Caret(_, _, _) => out.push("caret")
+            StrStyled(_, _, t, _, _, _, _, u, _, _, _) =>
+                if u
+                    out.push("compose {t}")
+            _ => out = out
+    out
+
+@test fn a_focused_field_is_a_text_field_for_input_methods()
+    ui := Ui.new(false)
+    mut f := new_field("chat", "ab", 1)
+    mut idle := Canvas.new()
+    f.draw(mut idle, ui, area())
+    assert_eq(ime_ops(idle), ["cursor text"])
+    f.focused = true
+    _ := f.handle(key_ev("end"), area(), ui)
+    mut ev := app.event(Compose)
+    ev.id = "screen"
+    ev.text = "にほ"
+    ev.x = 2.0
+    assert_eq(f.handle(ev, area(), ui), FieldAct.Idle)
+    assert_eq(f.text(), "ab")
+    mut c := Canvas.new()
+    f.draw(mut c, ui, area())
+    assert_eq(ime_ops(c), ["compose にほ", "caret", "cursor text"])
+    # The input method commits: the composition ends and the text arrives as keys.
+    ev.text = ""
+    _ := f.handle(ev, area(), ui)
+    typing(mut f, ui, area(), "日本")
+    assert_eq(f.text(), "ab日本")
+    f.set_focused(false)
+    assert_eq(f.composing, "")

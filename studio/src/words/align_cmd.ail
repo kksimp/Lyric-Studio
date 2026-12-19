@@ -231,11 +231,8 @@ fn run_align(args List[str]) !
             progress("words", 0.95, "Fine alignment failed; using rough timing")
         save_timing(t, out)?
     # held notes: follow each word until it stops (vocalfx.sung_end)
-    if j := eng.bridge_json(eng.python(), ["held", out])
-        if (j.num("changed") else 0.0) > 0.0
-            t = load_timing(out)?
-    else err
-        progress("words", 0.88, "Couldn't follow the held notes ({err})")
+    if extend_held(mut t, mono.x, mono.sr) > 0
+        save_timing(t, out)?
     # backup vocals, echoes and ad-libs the first listen missed
     progress("words", 0.9, "Listening again for backup and echo vocals")
     if nb := second_listen(eng, mut t, vocals)
@@ -244,14 +241,9 @@ fn run_align(args List[str]) !
     else err
         progress("words", 0.93, "Couldn't listen again for backup vocals ({err})")
     # snap every word start onto its syllable onset
-    mut onsets := List[float]()
-    if j := eng.bridge_json(eng.python(), ["onsets", vocals])
-        for v in j.as_arr() else []
-            onsets.push(v.as_num() else 0.0)
-        _ := snap_starts(mut t.words, onsets)
-        sort_words(mut t.words)
-    else err
-        progress("words", 0.96, "Couldn't fine-tune the word starts; using the timing as found ({err})")
+    onsets := vocal_onsets(mono.x, mono.sr)
+    _ := snap_starts(mut t.words, onsets)
+    sort_words(mut t.words)
     if region.len() == 2 and not old.words.is_empty()
         mut resung := List[(float, float)]()
         for r in old.doc.arr("resung") else []
@@ -264,13 +256,7 @@ fn run_align(args List[str]) !
         timing_summary(mut t, [])
     else
         finish_confidence(mut t, onsets)
-        save_timing(t, out)?
-        if j := eng.bridge_json(eng.python(), ["notes", vocals, out])
-            notes := j.as_arr() else []
-            for i in 0..t.words.len().min(notes.len())
-                t.words[i].note = notes[i].as_num()
-        else err
-            progress("words", 0.97, "Couldn't read the notes of the words ({err})")
+        word_notes(mono.x, mono.sr, mut t.words)
     save_timing(t, out)?
     # word numbers changed: move existing word-edit layers over
     lp := path.with_ext(take, "layers.json")
