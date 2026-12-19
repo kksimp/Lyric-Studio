@@ -1,0 +1,583 @@
+# "Add a sound" to a take: pick a drum or effect, place it as one hit or as a pattern on the
+# song's beat for a number of bars, tune it by ear (instant previews, no AI), then keep it as a
+# plain layer or let the AI blend it into the mix (re-renders only the part around it).
+# The editor's state and logic, ported from the Swift app's SoundEditorView.swift at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19); the window is drawn in view.ail.
+# Knob ranges and defaults match engine/sounds.py.
+
+use layers
+
+pub enum Kind
+    Kick
+    Snare
+    Clap
+    Hihat
+    Openhat
+    Crash
+    Eight08
+    Bassdrop
+    Impact
+    Riser
+
+pub DRUMS := [Kind.Kick, Kind.Snare, Kind.Clap, Kind.Hihat, Kind.Openhat, Kind.Crash, Kind.Eight08]
+pub EFFECTS := [Kind.Bassdrop, Kind.Impact, Kind.Riser]
+
+## The engine's sound name ("808" for the 808).
+pub fn kind_raw(k Kind) str
+    match k
+        Kick => "kick"
+        Snare => "snare"
+        Clap => "clap"
+        Hihat => "hihat"
+        Openhat => "openhat"
+        Crash => "crash"
+        Eight08 => "808"
+        Bassdrop => "bassdrop"
+        Impact => "impact"
+        Riser => "riser"
+
+pub fn kind_from_raw(s str) Kind?
+    for k in DRUMS
+        if kind_raw(k) == s
+            return k
+    for k in EFFECTS
+        if kind_raw(k) == s
+            return k
+    none
+
+pub fn kind_title(k Kind) str
+    match k
+        Kick => "Kick"
+        Snare => "Snare"
+        Clap => "Clap"
+        Hihat => "Hi-hat"
+        Openhat => "Open hat"
+        Crash => "Crash"
+        Eight08 => "808"
+        Bassdrop => "Bass drop"
+        Impact => "Impact"
+        Riser => "Riser"
+
+## The title for an engine sound name (the name itself when unknown); for layer lists.
+pub fn title_of(raw str) str
+    k := kind_from_raw(raw) else return raw
+    kind_title(k)
+
+pub fn kind_help(k Kind) str
+    match k
+        Kick => "Punchy kick drum."
+        Snare => "Snare: a tight body plus rattle."
+        Clap => "Hand clap, three quick hits."
+        Hihat => "Closed hi-hat. Try a pattern: 8ths, 16ths or trap rolls."
+        Openhat => "Open hi-hat that rings. Works well on the off-beats."
+        Crash => "Crash cymbal: marks the start of a new section."
+        Eight08 => "Tuned 808 bass note with a little slide."
+        Bassdrop => "808-style punch, then a deep note that slides down."
+        Impact => "One big hit with a low boom."
+        Riser => "Noise that builds up and ends right on the spot you pick."
+
+## Words for the AI so it knows what was added.
+pub fn kind_describe(k Kind) str
+    match k
+        Kick => "punchy kick drum"
+        Snare => "crisp snare"
+        Clap => "layered claps"
+        Hihat => "crisp trap hi-hats"
+        Openhat => "open hi-hats"
+        Crash => "crash cymbal"
+        Eight08 => "deep 808 bass"
+        Bassdrop => "heavy 808 bass drop"
+        Impact => "big cinematic impact hit"
+        Riser => "white noise riser build-up"
+
+## The Tone knob's range, Hz.
+pub fn pitch_range(k Kind) (float, float)
+    match k
+        Kick | Eight08 | Bassdrop | Impact => (30.0, 110.0)
+        Snare => (120.0, 320.0)
+        Clap => (600.0, 2500.0)
+        Hihat | Openhat => (4000.0, 12000.0)
+        Crash => (2500.0, 9000.0)
+        Riser => (150.0, 1200.0)
+
+pub fn default_pitch(k Kind) float
+    match k
+        Kick => 50.0
+        Snare => 190.0
+        Clap => 1200.0
+        Hihat => 8000.0
+        Openhat => 7500.0
+        Crash => 5000.0
+        Eight08 => 50.0
+        Bassdrop => 55.0
+        Impact => 45.0
+        Riser => 400.0
+
+## The Length knob's range, seconds.
+pub fn length_range(k Kind) (float, float)
+    match k
+        Hihat => (0.02, 0.25)
+        Openhat | Snare | Clap => (0.1, 1.0)
+        Kick => (0.15, 1.2)
+        Eight08 => (0.3, 3.0)
+        Crash => (0.8, 5.0)
+        Riser => (1.0, 10.0)
+        Bassdrop | Impact => (0.5, 6.0)
+
+pub fn default_length(k Kind) float
+    match k
+        Kick => 0.45
+        Snare => 0.22
+        Clap => 0.3
+        Hihat => 0.06
+        Openhat => 0.4
+        Crash => 2.2
+        Eight08 => 0.9
+        Bassdrop => 2.5
+        Impact => 1.5
+        Riser => 4.0
+
+pub fn default_drive(k Kind) float
+    match k
+        Kick => 0.3
+        Snare => 0.2
+        Clap => 0.1
+        Eight08 => 0.4
+        Bassdrop => 0.5
+        Impact => 0.3
+        Hihat | Openhat | Crash | Riser => 0.0
+
+pub fn has_slide(k Kind) bool
+    k == Bassdrop or k == Eight08
+
+pub fn default_slide(k Kind) float
+    if k == Bassdrop then 12.0 else 2.0
+
+pub enum Mode
+    OneHit
+    Pattern
+
+pub fn mode_title(m Mode) str
+    match m
+        OneHit => "One hit"
+        Pattern => "Pattern"
+
+pub enum Rhythm
+    EveryBeat
+    Half
+    Whole
+    Eighths
+    Sixteenths
+    Triplets
+    TrapRolls
+    Backbeat
+    Offbeat
+
+pub RHYTHMS := [Rhythm.EveryBeat, Rhythm.Half, Rhythm.Whole, Rhythm.Eighths, Rhythm.Sixteenths, Rhythm.Triplets,
+    Rhythm.TrapRolls, Rhythm.Backbeat, Rhythm.Offbeat]
+
+## The engine's pattern name.
+pub fn rhythm_raw(r Rhythm) str
+    match r
+        EveryBeat => "every-beat"
+        Half => "half"
+        Whole => "whole"
+        Eighths => "8ths"
+        Sixteenths => "16ths"
+        Triplets => "triplets"
+        TrapRolls => "trap-rolls"
+        Backbeat => "backbeat"
+        Offbeat => "offbeat"
+
+pub fn rhythm_from_raw(s str) Rhythm?
+    RHYTHMS.find(|r| rhythm_raw(r) == s)
+
+pub fn rhythm_title(r Rhythm) str
+    match r
+        EveryBeat => "Every beat"
+        Half => "Half notes (boom … boom)"
+        Whole => "Once per bar"
+        Eighths => "8ths"
+        Sixteenths => "16ths"
+        Triplets => "Triplets"
+        TrapRolls => "Trap rolls"
+        Backbeat => "On 2 and 4"
+        Offbeat => "Off-beats"
+
+## The title for an engine pattern name (the name itself when unknown); for layer lists.
+pub fn rhythm_title_of(raw str) str
+    r := rhythm_from_raw(raw) else return raw
+    rhythm_title(r)
+
+pub fn default_rhythm(k Kind) Rhythm
+    match k
+        Hihat => Eighths
+        Openhat => Offbeat
+        Snare | Clap => Backbeat
+        Kick | Eight08 | Crash | Bassdrop | Impact | Riser => EveryBeat
+
+## Effects default to a single hit; drums (but the crash) to a pattern.
+pub fn default_mode(k Kind) Mode
+    if DRUMS.contains(k) and k != Crash then Pattern else OneHit
+
+pub enum Strength
+    Light
+    Medium
+    Strong
+
+pub STRENGTHS := [Strength.Light, Strength.Medium, Strength.Strong]
+
+pub fn strength_raw(s Strength) str
+    match s
+        Light => "light"
+        Medium => "medium"
+        Strong => "strong"
+
+pub fn strength_title(s Strength) str
+    match s
+        Light => "Light"
+        Medium => "Medium"
+        Strong => "Strong"
+
+# ---- Formatting ---------------------------------------------------------------
+
+## "1:05.3" (minutes, then seconds to a tenth).
+pub fn time_text(s float) str
+    t := s.max(0.0)
+    m := t.to_int() / 60
+    sec := t - (m * 60).to_float()
+    "{m}:{sec:04.1}"
+
+## `v` with `digits` decimals.
+pub fn fixed(v float, digits int) str
+    match digits
+        0 => "{v:.0}"
+        1 => "{v:.1}"
+        2 => "{v:.2}"
+        _ => "{v:.3}"
+
+## A knob's value label: "8000 Hz", "0.06 s", "0.50".
+pub fn knob_text(v float, unit str, digits int) str
+    if unit == "" then fixed(v, digits) else "{fixed(v, digits)} {unit}"
+
+fn fmod(x float, y float) float
+    x - (x / y).to_int().to_float() * y
+
+# ---- The editor -----------------------------------------------------------------
+
+## The Add-a-sound window's state.
+pub struct Editor
+    pub kind Kind = Kind.Hihat
+    pub mode Mode = Mode.Pattern
+    pub rhythm Rhythm = Rhythm.Eighths
+    pub bars int = 4
+    pub swing float = 0.0
+    ## Where it plays (a riser ends here), seconds.
+    pub at float = 0.0
+    pub pitch float = 8000.0
+    pub length float = 0.06
+    pub drop float = 12.0
+    pub punch float = 0.5
+    pub drive float = 0.0
+    pub gain float = -6.0
+    pub strength Strength = Strength.Medium
+    pub fade_out float = 0.0
+    pub span float? = none
+    ## The song's tempo (0 = unknown) and beat grid from `engine.py beatgrid`.
+    pub bpm float = 0.0
+    pub grid_phase float? = none
+    pub bar_phase float? = none
+    pub snap_to_beat bool = true
+    ## The take's length, seconds.
+    pub duration float = 0.0
+    ## Editing this layer (from the Layers panel); `none` adds a new one.
+    pub layer layers.SoundLayer? = none
+
+## A new editor on a take of `duration` seconds. New sounds start at the scrubber (`start_at`),
+## else a third of the way in; the tempo comes from the take's plan, else 90.
+pub fn open(duration float, start_at float?, plan_bpm float?, layer layers.SoundLayer?) Editor
+    mut e := Editor(duration: duration, layer: layer)
+    e.at = if s := start_at then s.max(0.0).min(duration) else (duration / 3.0).min((duration - 8.0).max(0.0))
+    e.apply_defaults(e.kind)
+    e.bpm = plan_bpm else 90.0
+    if l := layer
+        e.restore(l)
+    e
+
+pub fn Editor.beat(self) float
+    if self.bpm > 0.0 then 60.0 / self.bpm else 0.5
+
+pub fn Editor.pattern_seconds(self) float
+    (self.bars * 4).to_float() * self.beat()
+
+## A pattern is placed (a riser is always one hit).
+pub fn Editor.is_pattern(self) bool
+    self.mode == Pattern and self.kind != Riser
+
+pub fn Editor.apply_defaults(mut self, k Kind)
+    self.pitch = default_pitch(k)
+    self.length = default_length(k)
+    self.drive = default_drive(k)
+    self.drop = default_slide(k)
+    self.punch = 0.5
+    self.mode = if k == Riser then OneHit else default_mode(k)
+    self.rhythm = default_rhythm(k)
+    self.gain = if DRUMS.contains(k) then -6.0 else -4.0
+
+## Picks another sound and resets the knobs to its defaults.
+pub fn Editor.set_kind(mut self, k Kind)
+    self.kind = k
+    self.apply_defaults(k)
+
+## Loads an existing layer's settings.
+pub fn Editor.restore(mut self, l layers.SoundLayer)
+    self.kind = kind_from_raw(l.kind) else Hihat
+    self.mode = if l.rhythm == "one" then OneHit else Pattern
+    self.rhythm = rhythm_from_raw(l.rhythm) else default_rhythm(self.kind)
+    self.bars = l.bars
+    self.bpm = l.bpm
+    self.swing = l.swing
+    self.at = l.at
+    self.pitch = l.pitch
+    self.length = l.length
+    self.drop = l.drop
+    self.punch = l.punch
+    self.drive = l.drive
+    self.gain = l.gain
+    self.fade_out = l.fade_out else 0.0
+    self.span = l.span
+
+## "crisp trap hi-hats playing 8ths".
+pub fn Editor.describe(self) str
+    if not self.is_pattern()
+        return kind_describe(self.kind)
+    "{kind_describe(self.kind)} playing {rhythm_title(self.rhythm).to_lower()}"
+
+## The pattern's start in beats into the song's bar, so it locks to the real downbeats.
+pub fn Editor.phase_beats(self) float?
+    if not self.is_pattern() or self.bpm <= 0.0
+        return none
+    bar := self.bar_phase else (self.grid_phase else return none)
+    b := (self.at - bar) / self.beat()
+    fmod(fmod(b, 4.0) + 4.0, 4.0).round()
+
+## The layer these settings make (keeping the edited layer's id and fade-in).
+pub fn Editor.make_layer(self) layers.SoundLayer
+    pat := self.is_pattern()
+    mut l := layers.SoundLayer(
+        id: if old := self.layer then old.id else layers.new_id(),
+        kind: kind_raw(self.kind),
+        rhythm: if pat then rhythm_raw(self.rhythm) else "one",
+        bars: self.bars,
+        bpm: if self.bpm > 0.0 then self.bpm else 90.0,
+        swing: self.swing, at: self.at, pitch: self.pitch, length: self.length, drop: self.drop,
+        punch: self.punch, drive: self.drive, gain: self.gain, describe: self.describe(),
+    )
+    l.fade_out = if self.fade_out > 0.05 then self.fade_out else none
+    if pat
+        if s := self.span
+            l.span = s.min(self.pattern_seconds())
+    if old := self.layer
+        l.fade_in = old.fade_in
+        l.enabled = old.enabled
+    l.phase_beats = self.phase_beats()
+    l
+
+## Patterns snap to a beat, single hits to 16ths (when snapping is on and the grid is known).
+pub fn Editor.snap(mut self)
+    if not self.snap_to_beat or self.bpm <= 0.0
+        return
+    phase := self.grid_phase else return
+    step := self.beat() / (if self.is_pattern() then 1.0 else 4.0)
+    snapped := phase + ((self.at - phase) / step).round() * step
+    self.at = snapped.max(0.0).min(self.duration)
+
+## Moves the sound by `d` seconds (beat nudges stay on the grid but may leave the bar start).
+pub fn Editor.nudge(mut self, d float)
+    self.at = (self.at + d).max(0.0).min(self.duration)
+
+## "about 55 s" for the Blend button (measured: a 14.5 s window takes ~55 s).
+pub fn Editor.blend_estimate(self) str
+    span := (if self.mode == Pattern then self.pattern_seconds() else self.length) + 12.0
+    s := (32.0 + 1.75 * span).to_int()
+    if s < 90 then "{s} s" else "{(s.to_float() / 60.0).round().to_int()} min"
+
+## "Ends at", "Starts at" or "At", for the position slider.
+pub fn Editor.at_label(self) str
+    if self.kind == Riser then "Ends at" elif self.mode == Pattern then "Starts at" else "At"
+
+## "≈ 10.7 s, ends 0:22.4" beside the bars stepper.
+pub fn Editor.pattern_note(self) str
+    "≈ {self.pattern_seconds():.1} s, ends {time_text(self.at + self.pattern_seconds())}"
+
+pub fn Editor.bars_label(self) str
+    s := if self.bars == 1 then "" else "s"
+    "for {self.bars} bar{s}"
+
+pub fn Editor.fade_label(self) str
+    if self.fade_out < 0.05 then "none" else "{self.fade_out:.1} s"
+
+pub fn Editor.swing_label(self) str
+    "{self.swing * 200.0:.0}%"
+
+## "hi-hat 8ths ×4 bars", in the saved take's name.
+pub fn Editor.what(self) str
+    name := kind_title(self.kind).to_lower()
+    if not self.is_pattern()
+        return name
+    "{name} {rhythm_title(self.rhythm).to_lower()} ×{self.bars} bars"
+
+## "<take> + hi-hat 8ths ×4 bars at 0.12.0" (":" can't be in a file name).
+pub fn Editor.out_name(self, take str) str
+    "{path.stem(take)} + {self.what()} at {time_text(self.at).replace(":", ".")}"
+
+# ---- Engine calls ---------------------------------------------------------------
+
+## `engine.py sound ...`: renders the sound (or pattern) alone to `out`.
+pub fn Editor.sound_args(self, out str) List[str]
+    mut a := ["sound", "--kind", kind_raw(self.kind), "--pitch", "{self.pitch}", "--length", "{self.length}",
+        "--punch", "{self.punch}", "--drive", "{self.drive}", "--out", out]
+    if has_slide(self.kind)
+        a.extend(["--drop", "{self.drop}"])
+    if self.is_pattern()
+        bpm := if self.bpm > 0.0 then self.bpm else 90.0
+        a.extend(["--rhythm", rhythm_raw(self.rhythm), "--bpm", "{bpm}", "--bars", "{self.bars}", "--swing", "{self.swing}"])
+        if p := self.phase_beats()
+            a.extend(["--phase-beats", "{p}"])
+    a
+
+## `engine.py layer ...`: mixes the sound into the take (and a preview clip when asked).
+pub fn Editor.layer_args(self, take str, sound str, out str, preview str?) List[str]
+    mut a := ["layer", take, "--sound", sound, "--at", "{self.at}", "--gain", "{self.gain}", "--out", out]
+    if self.kind == Riser
+        a.push("--ends-at-point")
+    if p := preview
+        a.extend(["--preview", p])
+    a
+
+## `engine.py blend ...`: lets the AI blend the placed sound into the mix.
+pub fn Editor.blend_args(self, layered str, start float, end float, style str, out_folder str, take str,
+    plan str?) List[str]
+    mut a := ["blend", layered, "--start", "{start}", "--end", "{end}", "--strength", strength_raw(self.strength),
+        "--describe", self.describe(), "--style", style, "--name", "{self.out_name(take)} (AI blend)", "--out", out_folder]
+    if p := plan
+        a.extend(["--plan", p])
+    a
+
+## `engine.py beatgrid ...`: the take's beat and bar phase at the editor's tempo.
+pub fn Editor.beatgrid_args(self, take str) List[str]
+    ["beatgrid", take, "--bpm", "{self.bpm}"]
+
+## Reads `engine.py beatgrid`'s answer.
+pub fn Editor.set_grid(mut self, r Json)
+    self.grid_phase = r.num("phase")
+    self.bar_phase = r.num("bar_phase")
+
+## The take's plan file ("<take>.plan.json"); takes made from takes use their source's.
+pub fn plan_path(take str) str?
+    dir := path.dir(take)
+    mut name := path.stem(take)
+    for _ in 0..8
+        p := path.join(dir, "{name}.plan.json")
+        if fs.exists(p)
+            return p
+        r := name.rfind(" + ") else return none
+        name = name.slice(0, r)
+    none
+
+## The plan's tempo.
+pub fn plan_bpm(take str) float?
+    p := plan_path(take) else return none
+    text := fs.read_text(p) else return none
+    j := parse_json(text) else return none
+    j.num("bpm")
+
+# ---- Tests ----------------------------------------------------------------------
+
+@test fn defaults_per_kind()
+    mut e := open(120.0, none, none, none)
+    assert_eq(e.at, 40.0)
+    assert_eq(e.bpm, 90.0)
+    e.set_kind(Riser)
+    assert_eq(e.mode, OneHit)
+    assert_eq(e.length, 4.0)
+    assert_eq(e.gain, -4.0)
+    assert_eq(e.at_label(), "Ends at")
+    e.set_kind(Snare)
+    assert_eq(e.mode, Pattern)
+    assert_eq(e.rhythm, Backbeat)
+    assert_eq(e.drive, 0.2)
+    e.set_kind(Crash)
+    assert_eq(e.mode, OneHit)
+    assert_eq(open(10.0, 50.0, 120.0, none).at, 10.0)
+    assert_eq(open(6.0, none, none, none).at, 0.0)
+
+@test fn layer_from_settings_locks_to_the_bar()
+    mut e := open(120.0, 13.0, 120.0, none)
+    e.set_grid(parse_json(r"""{"phase": 0.25, "bar_phase": 1.25}""")?)
+    e.snap()
+    assert_eq(e.at, 13.25)
+    l := e.make_layer()
+    assert_eq(l.kind, "hihat")
+    assert_eq(l.rhythm, "8ths")
+    assert_eq(l.describe, "crisp trap hi-hats playing 8ths")
+    assert_eq(l.phase_beats, 0.0)
+    assert_eq(l.fade_out, none)
+    e.at = 13.75
+    assert_eq(e.make_layer().phase_beats, 1.0)
+    e.at = 0.75
+    assert_eq(e.make_layer().phase_beats, 3.0)
+
+@test fn single_hits_snap_to_16ths()
+    mut e := open(60.0, 10.1, 120.0, none)
+    e.set_kind(Impact)
+    e.grid_phase = 0.0
+    e.snap()
+    assert_eq(e.at, 10.125)
+    e.snap_to_beat = false
+    e.at = 10.1
+    e.snap()
+    assert_eq(e.at, 10.1)
+
+@test fn restore_keeps_id_and_fades()
+    mut e := open(60.0, 5.0, 100.0, none)
+    e.set_kind(Eight08)
+    e.fade_out = 2.0
+    e.span = 100.0
+    mut l := e.make_layer()
+    l.fade_in = 0.5
+    back := open(60.0, none, 90.0, l)
+    assert_eq(back.kind, Eight08)
+    assert_eq(back.bpm, 100.0)
+    again := back.make_layer()
+    assert_eq(again.id, l.id)
+    assert_eq(again.fade_in, 0.5)
+    assert_eq(again.span, back.pattern_seconds())
+    assert_eq(again.fade_out, 2.0)
+
+@test fn labels_and_names()
+    mut e := open(120.0, 12.0, 90.0, none)
+    assert_eq(time_text(72.34), "1:12.3")
+    assert_eq(time_text(5.0), "0:05.0")
+    assert_eq(e.blend_estimate(), "71 s")
+    e.bars = 16
+    assert_eq(e.blend_estimate(), "2 min")
+    e.bars = 4
+    assert_eq(e.pattern_note(), "≈ 10.7 s, ends 0:22.7")
+    assert_eq(e.out_name("/s/Final 1.wav"), "Final 1 + hi-hat 8ths ×4 bars at 0.12.0")
+    assert_eq(knob_text(8000.0, "Hz", 0), "8000 Hz")
+    assert_eq(knob_text(0.5, "", 2), "0.50")
+    assert_eq(e.swing_label(), "0%")
+    assert_eq(title_of("808"), "808")
+    assert_eq(rhythm_title_of("trap-rolls"), "Trap rolls")
+
+@test fn engine_args()
+    mut e := open(120.0, 12.0, 90.0, none)
+    assert_eq(e.sound_args("/t/s.wav"), ["sound", "--kind", "hihat", "--pitch", "8000.0", "--length", "0.06", "--punch",
+        "0.5", "--drive", "0.0", "--out", "/t/s.wav", "--rhythm", "8ths", "--bpm", "90.0", "--bars", "4", "--swing", "0.0"])
+    e.set_kind(Riser)
+    assert_eq(e.layer_args("/t/a.wav", "/t/s.wav", "/t/o.wav", none),
+        ["layer", "/t/a.wav", "--sound", "/t/s.wav", "--at", "12.0", "--gain", "-4.0", "--out", "/t/o.wav", "--ends-at-point"])
+    b := e.blend_args("/t/o.wav", 8.0, 12.0, "dark", "/r", "/r/Take.wav", "/r/Take.plan.json")
+    assert_eq(b[b.len() - 2], "--plan")
+    assert(b.contains("Take + riser at 0.12.0 (AI blend)"))
