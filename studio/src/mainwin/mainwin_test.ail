@@ -119,3 +119,19 @@ fn meta_key(k str) app.Event
             clip = i
     assert(clip >= 0 and clip < ops.len() - 1)
     assert(m.modal())
+
+@needs(fs) @test fn history_opens_over_the_window_and_closes()
+    mut m := demo_main("library")
+    m.lyr.send(lyrics.Msg.Edited("changed\n"))
+    m.after_pane()
+    m.sh.press("history", 0.0, 0.0)
+    m.sync_nav()
+    assert(m.hist_open)
+    assert(shows(m, "Version history"))
+    # the sheet takes the clicks: its Done button closes it
+    done := m.hist.cv.hits.find(|h| h.id == "done") else unreachable("no Done button")
+    ox, oy := m.hist_origin()
+    click_at(mut m, ox + done.x + 2.0, oy + done.y + 2.0)
+    assert(not m.hist_open)
+    assert(not m.sh.show_history)
+    assert_eq(m.pane, Pane.Lyrics)

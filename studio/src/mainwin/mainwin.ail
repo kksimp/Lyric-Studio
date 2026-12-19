@@ -29,6 +29,8 @@ use editstep
 use voice
 use profiles
 use taste
+use history
+use settings
 
 ## What fills the content area.
 pub enum Pane
@@ -58,6 +60,9 @@ pub struct Main
     ## What the beat and edit steps asked for that the engine bridge runs.
     pub beat_pending List[beat.Action] = []
     pub edit_pending List[edit.Effect] = []
+    ## The song's History sheet, while `Shell.show_history` is set.
+    pub hist history.View
+    pub hist_open bool = false
     ## A press that started in the pane: its moves and release stay the pane's.
     captured bool = false
     ## Whether the pointer is over the pane (the shell is told when it leaves).
@@ -73,6 +78,7 @@ pub fn new_main(sh shell.Shell) Main
         ed: editstep.new_app(edit.open(blank, "", "", [], none), true),
         vc: voice.new_app(voice.new_screen("/nonexistent/Voices", none, "", "", true), dark: true),
         pr: profiles.page(profiles.Store(folder: "/nonexistent/Profiles"), taste.Profile(), true),
+        hist: history.open(library.Backups(folder: "/nonexistent/Backups"), true),
     )
     m.sync_nav()
     m
@@ -97,6 +103,7 @@ fn Main.wanted(self) (Pane, str, str?)
 
 ## Opens the pane the shell asks for when it changed.
 pub fn Main.sync_nav(mut self)
+    self.sync_history()
     want, p, take := self.wanted()
     if want == self.pane and p == self.song_path and take == self.take
         return
@@ -212,6 +219,56 @@ fn Main.modal(self) bool
     s := self.sh
     s.show_disk or s.pending != none or s.failure != none or s.lib.last_error != none
 
+# ---- The History sheet -----------------------------------------------------
+
+pub HIST_W := 460.0
+pub HIST_H := 400.0
+
+## Opens or closes the History sheet as the shell's header button asks.
+fn Main.sync_history(mut self)
+    if self.sh.show_history == self.hist_open
+        return
+    self.hist_open = self.sh.show_history
+    if not self.hist_open
+        return
+    e := self.sh.lib.selected() else
+        self.sh.show_history = false
+        self.hist_open = false
+        return
+    # the newest text is saved first, so it is in the list
+    self.sync_song()
+    self.sh.lib.save(e.path)
+    mut v := history.open(self.sh.lib.backups(e.path), self.dark)
+    v.ui.widths = self.sh.ui.widths
+    self.hist = v
+
+## The sheet's top-left corner: centred in the window.
+pub fn Main.hist_origin(self) (float, float)
+    ((self.sh.w - HIST_W) / 2.0, (self.sh.h - HIST_H) / 2.0)
+
+fn Main.history_event(mut self, ev app.Event)
+    ox, oy := self.hist_origin()
+    mut e := ev
+    e.id = "history"
+    e.x = ev.x - ox
+    e.y = ev.y - oy
+    self.hist.handle(e)
+    for a in self.hist.actions()
+        match a
+            Restore(b) =>
+                p := self.song_path
+                self.sh.lib.restore(b, p)
+                self.close_history()
+                # the open step reopens on the restored text
+                self.song_path = ""
+            Reveal(folder) => settings.reveal(folder)
+            Close => self.close_history()
+    self.sync_nav()
+
+fn Main.close_history(mut self)
+    self.sh.show_history = false
+    self.hist_open = false
+
 # ---- The pane's song --------------------------------------------------------
 
 fn Main.pane_song(self) song.Song?
@@ -303,6 +360,7 @@ fn Main.set_dark(mut self, dark bool)
     p := if dark then kit.Palette.dark() else kit.Palette.light()
     self.sh.ui.p = p
     self.lyr.set_dark(dark)
+    self.hist.ui.p = p
     self.bt.ui.p = p
     self.ed.ui.p = p
     self.vc.ui.p = p
@@ -339,6 +397,12 @@ fn Main.pointer(mut self, ev app.Event)
     self.after_pane()
 
 @allow("expr.match.3") fn Main.handle(mut self, ev app.Event)
+    if self.hist_open
+        match ev.kind
+            Down | Click | Up | Move | Leave | Scroll | Key | KeyUp =>
+                self.history_event(ev)
+                return
+            _ => self.hist_open = self.hist_open
     match ev.kind
         Resize =>
             self.to_shell(ev)
@@ -409,6 +473,13 @@ pub fn Main.ops(self) List[app.Op]
             out.push(lyrics.shift(op, ox, oy))
         out.push(app.Op.Unclip)
     out.extend(frame[cut..frame.len()])
+    if self.hist_open
+        ox, oy := self.hist_origin()
+        out.push(app.Op.Shade(x: 0.0, y: 0.0, w: self.sh.w, h: self.sh.h, color: 0, alpha: 0.3))
+        out.push(app.Op.ClipRound(x: ox, y: oy, w: HIST_W, h: HIST_H, tl: 10.0, tr: 10.0, br: 10.0, bl: 10.0))
+        for op in self.hist.cv.ops
+            out.push(lyrics.shift(op, ox, oy))
+        out.push(app.Op.Unclip)
     out
 
 fn Main.pane_popup(self) app.Popup?
@@ -446,6 +517,8 @@ impl app.App for Main
 
     fn measures(self) List[app.Measure]
         mut out := self.sh.measures()
+        if self.hist_open
+            out.extend(self.hist.ui.measures(self.hist.cv))
         match self.pane
             Nothing => return out
             Lyrics => out.extend(self.lyr.measures())
@@ -457,6 +530,9 @@ impl app.App for Main
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.sh.measured(runs, widths)
+        if self.hist_open
+            self.hist.ui.measured(runs, widths)
+            self.hist.cv = self.hist.render()
         match self.pane
             Nothing => return
             Lyrics => self.lyr.measured(runs, widths)

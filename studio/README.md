@@ -16,7 +16,7 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
                                  record, recording, voice, song)
     ./run.sh lines-demo  the line page with a demo take (lane 9)
     ./run.sh edit-demo [timeline|select|layers|chat|lines|empty] [dark]   the Edit step (lane 8)
-    ./run.sh --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles]   the app: one window with every screen
+    ./run.sh --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles|history]   the app: one window with every screen
     ./run.sh sheet-demo history list|empty|confirm|selected [dark]   the History sheet
     ./run.sh sheet-demo settings found|missing|long [dark]           the Settings window on demo folders
     ./run.sh settings [dark]   the Settings window on the saved settings
