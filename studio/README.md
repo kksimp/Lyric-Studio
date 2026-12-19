@@ -19,6 +19,9 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 |---|---|---|
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
 | `src/theme/` | colors (macOS light and dark), fonts, text sizes, section colors, cover gradients | `Theme.swift` |
+| `src/jsonx/` | JSON object builder (leaves out missing optionals, like Swift), atomic writes | (shared helper) |
+| `src/layers/` | a take's layers: sounds, vocal and song effects, word edits; `<take>.layers.json` and the engine spec | `Layers.swift` (data types) |
+| `src/edit/` | the Edit step: sections and sung position, karaoke focus, word stepping, timeline geometry (`layout.ail`); the take's state, undo and redo, word layers, Layers panel rows, mix, bake and re-sing notes (`state.ail`); the chat: song map for the model, actions to steps, do it, undo, explain (`chat.ail`, `resolve.ail`) | `EditView.swift` and its extensions, `EditPieces.swift`, `TimelinePieces.swift`, `EditShortcuts.swift`, `LayersPanel.swift`, `Chat.swift` |
 | `src/ui/` | widget kit A: drawing base (`draw.ail`, shared with lane 3), `Ui` state and events (`style.ail`), buttons in six looks and four sizes, checkbox, switch, toggle button, slider, stepper, segmented and pop-up pickers, progress bar and spinner (`controls.ail`), card, section title, badge, cover thumb, empty hero, group box (`panels.ail`), the 53 icons the app uses (`icons.ail`) | `Theme.swift` and the AppKit controls SwiftUI draws |
 | `src/gallery/` | the widget gallery (`./run.sh --gallery`), for comparing with the Swift app | new |
 
