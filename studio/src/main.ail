@@ -1,11 +1,16 @@
 ## Lyric Studio, written in AIL. For now: prints a .lyric file's summary.
 ##   studio FILE.lyric
+##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   (the memory guard)
 use song
+use guard
+use engine
 
 fn main() !
     args := env.args()
     if args.is_empty()
-        print("usage: studio FILE.lyric")
+        print("usage: studio FILE.lyric | studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...")
         return
+    if args[0] == "guard"
+        io.exit(guard.cli(args[1..]))
     s := song.parse(fs.read_text(args[0])?)
     print("{s.title}: {song.summary(song.stats(s))}")
