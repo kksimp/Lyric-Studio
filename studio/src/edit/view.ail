@@ -21,9 +21,8 @@ pub struct ViewState
     ## The lyric sheet's and the chat's vertical scroll.
     pub sheet_y float = 0.0
     pub follow bool = true
-    ## The chat bar's text, and whether it has the focus.
-    pub chat_text str = ""
-    pub chat_focus bool = false
+    ## The chat bar's text field (the kit's, one to three rows).
+    pub chat wk.Field
     ## A word edge being dragged: word, end edge?, and the time it started at.
     pub drag_word int = -1
     pub drag_end bool = true
@@ -39,6 +38,20 @@ pub GAP := 16.0
 pub SPACING := 12.0
 pub TIMELINE_H := 194.0
 pub CHAT_H := 34.0
+
+## A fresh view with an empty chat field.
+pub fn new_view() ViewState
+    mut f := wk.new_field("chat", "", 3)
+    f.placeholder = "Tell me what to change… e.g. “add a bass drop at the start of chorus 2 and reverb on the hook”"
+    ViewState(chat: f)
+
+## The chat field's text area width in a bar `w` wide: sparkles on the left, send on the right.
+fn chat_text_w(w float) float
+    (w - 34.0 - 40.0).max(40.0)
+
+## The chat field's box: 34 points for one row, taller as it grows to three.
+fn chat_box_h(v ViewState, ui wk.Ui, w float) float
+    CHAT_H.max(v.chat.height(ui, chat_text_w(w)) + 18.0)
 
 fn ink(p theme.Palette) int
     if p.dark then 0xffffff else 0x000000
@@ -61,7 +74,7 @@ pub fn paint(sc Screen, v ViewState, ui wk.Ui, r wk.Rect) wk.Canvas
     mut y := r.y
     y = header(mut c, sc, ui, left, y) + SPACING
     bottom := r.bottom() - 22.0
-    chat_top := bottom - SPACING - chat_height(sc)
+    chat_top := bottom - SPACING - chat_height(sc, v, ui, left.w)
     if sc.model.word_timing != none and sc.model.edits != none
         if sc.model.layout == Layout.Timeline
             y = karaoke(mut c, sc, ui, left.x, y, left.w) + SPACING
@@ -1153,8 +1166,8 @@ fn sheet_row(
 
 # ---- Chat bar ----------------------------------------------------------------------------------
 
-fn chat_height(sc Screen) float
-    mut h := CHAT_H
+fn chat_height(sc Screen, v ViewState, ui wk.Ui, w float) float
+    mut h := chat_box_h(v, ui, w)
     if not sc.chat.messages.is_empty()
         h += 150.0 + 8.0
     if not sc.chat.proposal.is_empty()
@@ -1240,38 +1253,21 @@ fn chat_bar(mut c wk.Canvas, sc Screen, v ViewState, ui wk.Ui, x float, y0 float
         )
         y += 22.0 + 8.0
     # the field
-    h := CHAT_H
+    h := chat_box_h(v, ui, w)
     c.round(x, y, w, h, 14.0, field_bg(ui.p, 1.0))
-    if v.chat_focus
+    if v.chat.focused
         c.outline_a(x, y, w, h, 14.0, ui.accent, 1.0, 1.5)
     else
         c.outline_a(x, y, w, h, 14.0, ink(ui.p), 0.12, 1.0)
     _ := wk.draw_icon(mut c, "sparkles", x + 12.0, y + 10.0, 14.0, ui.accent)
-    tx := x + 12.0 + 14.0 + 8.0
-    empty := v.chat_text.trim() == ""
-    c.clip(tx, y, w - (tx - x) - 40.0, h)
-    if empty
-        ui.text(
-            mut c,
-            tx,
-            ui.text_top(y, h, theme.BODY),
-            "Tell me what to change… e.g. “add a bass drop at the start of chorus 2 and reverb on the hook”",
-            theme.BODY,
-            ui.p.tertiary,
-            400,
-        )
-    else
-        ui.text(mut c, tx, ui.text_top(y, h, theme.BODY), v.chat_text, theme.BODY, ui.p.text, 400)
-    if v.chat_focus
-        cx := tx + (if empty then 0.0 else ui.text_w(mut c, v.chat_text, theme.BODY, 400))
-        c.fill(cx, y + 9.0, 1.0, h - 18.0, ui.accent)
-    c.unclip()
-    c.hit("chat-field", x, y, w - 36.0, h)
+    tx := x + 34.0
+    v.chat.draw(mut c, ui, wk.Rect(x: tx, y: y + 9.0, w: chat_text_w(w), h: h - 18.0))
+    empty := v.chat.text().trim() == ""
     if sc.chat.thinking
         ui.text(
             mut c,
             x + w - 70.0,
-            ui.text_top(y, h, theme.CAPTION),
+            y + h - 9.0 - ui.line(theme.CAPTION),
             "Thinking…",
             theme.CAPTION,
             ui.p.secondary,
@@ -1282,7 +1278,7 @@ fn chat_bar(mut c wk.Canvas, sc Screen, v ViewState, ui wk.Ui, x float, y0 float
             mut c,
             "arrow.up.circle.fill",
             x + w - 30.0,
-            y + 7.0,
+            y + h - 27.0,
             20.0,
             if empty then ui.p.tertiary else ui.accent,
         )
@@ -1526,7 +1522,6 @@ fn after(id str, prefix str) str?
 
 ## What a press on a hit does to the screen.
 pub fn press(mut sc Screen, mut v ViewState, id str, files List[str], stems List[str])
-    v.chat_focus = id == "chat-field"
     match id
         "back" => sc.effects.push(Effect.Back)
         "find-words" => sc.find_words()
@@ -1556,8 +1551,7 @@ pub fn press(mut sc Screen, mut v ViewState, id str, files List[str], stems List
         "cancel-plan" => sc.cancel_proposal()
         "undo-chat" => sc.undo_chat()
         "chat-send" =>
-            sc.send_chat(v.chat_text)
-            v.chat_text = ""
+            send(mut sc, mut v)
         "speed" =>
             speeds := [0.5, 0.75, 1.0, 1.25, 1.5]
             k := speeds.index_of(sc.rate) else 2
@@ -1675,7 +1669,7 @@ pub fn up(mut sc Screen, mut v ViewState, x float, r wk.Rect)
     v.drag_word = -1
 
 ## A key while the Edit step has the window: Space plays, ← → step words, ⌘Z undoes,
-## ⇧⌘Z redoes, ⌘B bakes. The chat field takes typing while it has the focus.
+## ⇧⌘Z redoes, ⌘B bakes.
 pub fn key(
     mut sc Screen,
     mut v ViewState,
@@ -1685,20 +1679,8 @@ pub fn key(
     files List[str],
     stems List[str],
 )
-    if v.chat_focus and not cmd
-        if name == "enter" or name == "return"
-            sc.send_chat(v.chat_text)
-            v.chat_text = ""
-        elif name == "backspace"
-            cs := v.chat_text.chars()
-            if not cs.is_empty()
-                v.chat_text = cs[0..cs.len() - 1].join("")
-        elif name == "escape"
-            v.chat_focus = false
-        elif name == "space"
-            v.chat_text = "{v.chat_text} "
-        elif name.chars().len() == 1
-            v.chat_text = "{v.chat_text}{name}"
+    # the chat field takes every key while it has the focus (the window passes them to it)
+    if v.chat.focused
         return
     if cmd
         k := name.to_lower()
@@ -1711,12 +1693,20 @@ pub fn key(
         elif (k == "enter" or k == "return") and not sc.chat.proposal.is_empty()
             sc.do_it()
         return
-    if name == "space"
+    if name == " " or name == "space"
         sc.toggle_play()
     elif name == "left"
         sc.step_word(false)
     elif name == "right"
         sc.step_word(true)
+
+## Send what the chat field holds, and empty it.
+pub fn send(mut sc Screen, mut v ViewState)
+    t := v.chat.text()
+    if t.trim() == "" or sc.chat.thinking
+        return
+    sc.send_chat(t)
+    v.chat.set_text("")
 
 ## Keep the playhead in the middle of the timeline while it plays.
 pub fn follow_playhead(sc Screen, mut v ViewState, r wk.Rect)

@@ -1,0 +1,574 @@
+# Tunable sounds the app can drop into a song, synthesized locally (no samples,
+# so no licenses to worry about). 48 kHz stereo 16-bit WAV. Ported from the
+# app's engine/sounds.py (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
+#
+# Every sound takes the same knobs, each meaning the natural thing for it:
+#   pitch   main tone in Hz (kick/808 note, snare body, hat brightness, riser start)
+#   length  how long it rings, in seconds
+#   punch   attack / click amount, 0..1
+#   drive   grit (soft clipping), 0..1
+#   drop    bass drop only: how far the note slides down, in semitones
+#
+# Drums: kick, snare, clap, hihat, openhat, crash, 808
+# FX:    bassdrop, impact, riser (a riser *ends* at the chosen spot)
+#
+# One deliberate difference: the noise. The Python engine draws it from numpy's
+# PCG64 generator; here it is a seeded SplitMix64 + Box-Muller generator with the
+# same distribution (normal, mean 0, deviation 1), so hats, snares and claps are
+# the same sound but not the same samples. Everything without noise (kick, 808,
+# bass drop and impact at punch 0, the band filters, patterns, the beat grid)
+# matches the Python engine sample for sample (synth_test.ail).
+
+use listen
+
+pub SR := 48000
+
+## A sound's knobs; a missing one takes that sound's own default.
+pub struct Knobs
+    pub pitch float? = none
+    pub length float? = none
+    pub punch float? = none
+    pub drive float? = none
+    pub drop float? = none
+
+# --- helpers --------------------------------------------------------------
+
+fn times(n int) List[float]
+    sr := SR.to_float()
+    [i.to_float() / sr for i in 0..n]
+
+fn env(n int, decay_s float) List[float]
+    d := decay_s.max(1e-3)
+    sr := SR.to_float()
+    [(-(i.to_float() / sr) / d).exp() for i in 0..n]
+
+# SplitMix64 on `int` (wrapping, logical shifts): constants as signed 64-bit.
+GOLDEN := -7046029254386353131
+MIX1 := -4658895280553007687
+MIX2 := -7723592293110705685
+
+fn lsr(z int, k int) int
+    (z >> k) & ((1 << (64 - k)) - 1)
+
+fn mix(z0 int) int
+    mut z := z0
+    z = (z ^ lsr(z, 30)).wrapping_mul(MIX1)
+    z = (z ^ lsr(z, 27)).wrapping_mul(MIX2)
+    z ^ lsr(z, 31)
+
+fn unit(z int) float
+    lsr(z, 11).to_float() / 9007199254740992.0
+
+## Seeded standard normal noise (SplitMix64 + Box-Muller).
+pub fn noise(n int, seed int) List[float]
+    mut state := seed.wrapping_mul(GOLDEN)
+    mut out := List[float]()
+    out.reserve(n)
+    while out.len() < n
+        state = state.wrapping_add(GOLDEN)
+        u1 := unit(mix(state))
+        state = state.wrapping_add(GOLDEN)
+        u2 := unit(mix(state))
+        r := (-2.0 * (1.0 - u1).ln()).sqrt()
+        out.push(r * (2.0 * float.PI * u2).cos())
+        if out.len() < n
+            out.push(r * (2.0 * float.PI * u2).sin())
+    out
+
+## Seeded uniform numbers in 0..1.
+fn uniform(n int, seed int) List[float]
+    mut state := seed
+    mut out := List[float]()
+    for _ in 0..n
+        state = state.wrapping_add(GOLDEN)
+        out.push(unit(mix(state)))
+    out
+
+## A smooth band-pass through the FFT (4th-order shelves at `lo` and `hi`; 0 =
+## no edge), as sounds._band does.
+pub fn band(x List[float], lo float, hi float) List[float]
+    if x.len() == 0
+        return []
+    band_of(listen.rfft(x, x.len()), x.len(), lo, hi)
+
+## `band` of a signal of length `n` whose rfft is `s` (one FFT for many bands).
+fn band_of(s listen.Spectrum, n int, lo float, hi float) List[float]
+    f := listen.rfftfreq(n, 1.0 / SR.to_float())
+    mut re := s.re
+    mut im := s.im
+    for k in 0..f.len()
+        mut g := 1.0
+        if lo != 0.0
+            g = g * (1.0 / (1.0 + (lo / f[k].max(1.0)).pow(4.0)))
+        if hi != 0.0
+            g = g * (1.0 / (1.0 + (f[k] / hi).pow(4.0)))
+        re[k] = re[k] * g
+        im[k] = im[k] * g
+    listen.irfft(listen.Spectrum(re: re, im: im), n)
+
+fn drive_it(x List[float], d float, k float) List[float]
+    if d <= 0.0
+        return x
+    g := 1.0 + k * d
+    t := g.tanh()
+    [(v * g).tanh() / t for v in x]
+
+fn fade(x List[float], out_s float) List[float]
+    mut y := x
+    n := y.len()
+    m := 16.min(n)
+    for i in 0..m
+        y[i] = y[i] * (i.to_float() / 15.0)
+    k := n.min((out_s * SR.to_float()).to_int())
+    if k > 0
+        for i in 0..k
+            y[n - k + i] = y[n - k + i] * (1.0 - i.to_float() / (k - 1).max(1).to_float())
+    y
+
+fn add(a List[float], b List[float]) List[float]
+    [a[i] + b[i] for i in 0..a.len()]
+
+fn mul(a List[float], b List[float]) List[float]
+    [a[i] * b[i] for i in 0..a.len()]
+
+fn scale(a List[float], k float) List[float]
+    [v * k for v in a]
+
+## Phase as numpy.cumsum(f) / SR * 2 pi, so a sweep plays as written.
+fn sweep(freqs List[float]) List[float]
+    mut acc := 0.0
+    mut out := List[float]()
+    out.reserve(freqs.len())
+    sr := SR.to_float()
+    for f in freqs
+        acc += f
+        out.push((2.0 * float.PI * acc / sr).sin())
+    out
+
+fn samples(length float) int
+    (length * SR.to_float()).to_int()
+
+# --- drums ----------------------------------------------------------------
+
+pub fn kick(k Knobs) List[float]
+    pitch := k.pitch else 50.0
+    length := k.length else 0.45
+    punch := k.punch else 0.7
+    drive := k.drive else 0.3
+    n := samples(length)
+    t := times(n)
+    body := mul(sweep([pitch + pitch * 2.5 * (-tt / 0.035).exp() for tt in t]), env(n, length * 0.4))
+    click := scale(mul(band(noise(n, 11), 2000.0, 9000.0), env(n, 0.004)), punch * 0.8)
+    fade(drive_it(add(body, click), drive, 6.0), 0.01)
+
+pub fn snare(k Knobs) List[float]
+    pitch := k.pitch else 190.0
+    length := k.length else 0.22
+    punch := k.punch else 0.6
+    drive := k.drive else 0.2
+    n := samples(length)
+    tone := scale(mul([(2.0 * float.PI * pitch * tt).sin() for tt in times(n)], env(n, 0.06)), 0.7)
+    rattle := mul(band(noise(n, 12), 1500.0, 9000.0), env(n, length * 0.35))
+    snap := scale(mul(band(noise(n, 13), 3000.0, 12000.0), env(n, 0.006)), punch)
+    fade(drive_it(add(add(tone, rattle), snap), drive, 6.0), 0.01)
+
+pub fn clap(k Knobs) List[float]
+    pitch := k.pitch else 1200.0
+    length := k.length else 0.3
+    punch := k.punch else 0.6
+    drive := k.drive else 0.1
+    n := samples(length)
+    src := band(noise(n, 14), pitch * 0.6, pitch * 3.0)
+    mut e := [0.0 for _ in 0..n]
+    # three quick hands, then the tail
+    for h, off in [0.0, 0.011, 0.022].enumerate()
+        i := (off * SR.to_float()).to_int()
+        hand := env(n - i, 0.006)
+        for j in 0..(n - i)
+            e[i + j] += (0.8 + 0.2 * punch) * hand[j] * (1.0 - 0.15 * h.to_float())
+    tail := (0.03 * SR.to_float()).to_int()
+    te := env(n - tail, length * 0.3)
+    for j in 0..(n - tail)
+        e[tail + j] += 0.5 * te[j]
+    fade(drive_it(mul(src, e), drive, 6.0), 0.01)
+
+## Six detuned square-ish partials: the classic 808 cymbal recipe.
+fn metal(n int, pitch float) List[float]
+    ratios := [2.0, 3.0, 4.16, 5.43, 6.79, 8.21]
+    base := pitch / 40.0
+    [metal_at(tt, base, ratios) for tt in times(n)]
+
+fn metal_at(t float, base float, ratios List[float]) float
+    mut s := 0.0
+    for r in ratios
+        v := (2.0 * float.PI * base * r * 40.0 * t).sin()
+        s += if v > 0.0 then 1.0 elif v < 0.0 then -1.0 else 0.0
+    s / ratios.len().to_float()
+
+pub fn hihat(k Knobs) List[float]
+    pitch := k.pitch else 8000.0
+    length := k.length else 0.06
+    punch := k.punch else 0.5
+    drive := k.drive else 0.0
+    n := samples(length.max(0.02))
+    x0 := add(scale(metal(n, pitch / 20.0), 0.6), noise(n, 15))
+    x1 := mul(band(x0, pitch * 0.85, 16000.0), env(n, length * 0.35))
+    x2 := add(x1, scale(mul(band(noise(n, 16), 6000.0, 16000.0), env(n, 0.002)), punch * 0.5))
+    fade(drive_it(x2, drive, 6.0), 0.004)
+
+pub fn openhat(k Knobs) List[float]
+    hihat(Knobs(pitch: k.pitch else 7500.0, length: k.length else 0.4, punch: k.punch else 0.4, drive: k.drive else 0.0))
+
+pub fn crash(k Knobs) List[float]
+    pitch := k.pitch else 5000.0
+    length := k.length else 2.2
+    punch := k.punch else 0.5
+    drive := k.drive else 0.0
+    n := samples(length)
+    x0 := add(scale(metal(n, pitch / 12.0), 0.5), noise(n, 17))
+    e := env(n, length * 0.4)
+    x1 := band(x0, pitch * 0.6, 15000.0)
+    mut x := [x1[i] * (0.2 + 0.8 * e[i]) for i in 0..n]
+    for i in 0..n
+        lin := if n > 1 then 1.0 - i.to_float() / (n - 1).to_float() else 1.0
+        x[i] = x[i] * lin.pow(1.5)
+    x = add(x, scale(mul(band(noise(n, 18), 2000.0, 14000.0), env(n, 0.01)), punch))
+    fade(drive_it(x, drive, 6.0), 0.05)
+
+## A tuned 808 note (a short bass drop with only a small slide).
+pub fn eight08(k Knobs) List[float]
+    bassdrop(Knobs(pitch: k.pitch else 50.0, length: k.length else 0.9, punch: k.punch else 0.5, drive: k.drive else 0.4, drop: k.drop else 2.0))
+
+# --- FX -------------------------------------------------------------------
+
+fn clip01(v float) float
+    if v < 0.0 then 0.0 elif v > 1.0 then 1.0 else v
+
+pub fn bassdrop(k Knobs) List[float]
+    pitch := k.pitch else 55.0
+    length := k.length else 2.0
+    drop := k.drop else 12.0
+    punch := k.punch else 0.6
+    drive := k.drive else 0.5
+    n := samples(length)
+    t := times(n)
+    freqs := [pitch * 2.0.pow(-(drop / 12.0) * clip01(tt / length.max(1e-3)).pow(1.5)) + 3.0 * pitch * (-tt / 0.03).exp() for tt in t]
+    mut acc := 0.0
+    mut body := List[float]()
+    for f in freqs
+        acc += f
+        ph := 2.0 * float.PI * acc / SR.to_float()
+        # 2nd harmonic: audible on small speakers
+        body.push(ph.sin() + 0.25 * (2.0 * ph).sin())
+    e := env(n, length * 0.55)
+    amp := [(0.25 + 0.75 * e[i]) * clip01(t[i] / 0.004) * clip01((length - t[i]) / 0.15) for i in 0..n]
+    click := scale(mul(noise(n, 1), env(n, 0.006)), punch)
+    drive_it(add(mul(body, amp), click), drive, 6.0)
+
+pub fn impact(k Knobs) List[float]
+    pitch := k.pitch else 45.0
+    length := k.length else 1.5
+    punch := k.punch else 0.7
+    drive := k.drive else 0.3
+    n := samples(length)
+    t := times(n)
+    boom := mul(sweep([pitch * (1.0 + 2.0 * (-tt / 0.05).exp()) for tt in t]), env(n, length * 0.35))
+    thump := scale(mul(band(noise(n, 2), 0.0, 900.0), env(n, 0.12)), 3.0)
+    fade(drive_it(add(boom, scale(thump, punch)), drive, 4.0), 0.01)
+
+pub fn riser(k Knobs) List[float]
+    pitch := k.pitch else 400.0
+    length := k.length else 4.0
+    punch := k.punch else 0.5
+    drive := k.drive else 0.0
+    n := samples(length)
+    t := times(n)
+    # sweep the noise brightness upward by crossfading a stack of fixed bands
+    nz := noise(n, 3)
+    edges := [pitch * (9000.0 / pitch).pow(i.to_float() / 6.0) for i in 0..7]
+    spec := listen.rfft(nz, n)
+    bands := [band_of(spec, n, edges[i], edges[i + 1]) par for i in 0..6]
+    mut y := [0.0 for _ in 0..n]
+    for i, b in bands.enumerate()
+        for j in 0..n
+            pos := (t[j] / length) * (bands.len() - 1).to_float()
+            w := clip01(1.0 - (pos - i.to_float()).abs())
+            y[j] += b[j] * w
+    out := [y[j] * (t[j] / length).pow(2.0) * (0.6 + 0.4 * punch) * clip01((length - t[j]) / 0.02) for j in 0..n]
+    drive_it(out, drive, 6.0)
+
+## The sounds by name.
+pub NAMES := ["kick", "snare", "clap", "hihat", "openhat", "crash", "808", "bassdrop", "impact", "riser"]
+
+## A riser ends at the chosen spot; the rest start there.
+pub fn ends_at_point(kind str) bool
+    kind == "riser"
+
+fn make(kind str, k Knobs) List[float] ! str
+    match kind
+        "kick" => kick(k)
+        "snare" => snare(k)
+        "clap" => clap(k)
+        "hihat" => hihat(k)
+        "openhat" => openhat(k)
+        "crash" => crash(k)
+        "808" => eight08(k)
+        "bassdrop" => bassdrop(k)
+        "impact" => impact(k)
+        "riser" => riser(k)
+        _ => return "unknown sound {kind}"
+
+fn peak(x List[float]) float
+    mut p := 0.0
+    for v in x
+        p = p.max(v.abs())
+    p
+
+## One hit, scaled to a peak of 1.
+pub fn one(kind str, k Knobs) List[float] ! str
+    x := make(kind, k)?
+    p := peak(x)
+    d := if p == 0.0 then 1.0 else p
+    [v / d for v in x]
+
+# --- patterns -------------------------------------------------------------
+
+## Hit positions in beats for one bar of 4/4, by rhythm name ("trap-rolls" is
+## made per bar).
+pub fn rhythm_beats(rhythm str) List[float]?
+    match rhythm
+        "every-beat" => [0.0, 1.0, 2.0, 3.0]
+        "8ths" => [i.to_float() / 2.0 for i in 0..8]
+        "16ths" => [i.to_float() / 4.0 for i in 0..16]
+        "triplets" => [i.to_float() / 3.0 for i in 0..12]
+        # boom ... boom: big spaced-out hits
+        "half" => [0.0, 2.0]
+        # once per bar
+        "whole" => [0.0]
+        # 2 and 4: claps / snares
+        "backbeat" => [1.0, 3.0]
+        # open hats between the beats
+        "offbeat" => [0.5, 1.5, 2.5, 3.5]
+        _ => none
+
+pub RHYTHMS := ["every-beat", "8ths", "16ths", "triplets", "half", "whole", "backbeat", "offbeat", "trap-rolls"]
+
+## Uniform numbers drawn in order (the pattern's own generator).
+struct Draws
+    xs List[float]
+    at int
+
+fn Draws.next(mut self) float
+    v := xs[at % xs.len()]
+    at += 1
+    v
+
+fn is_whole(p float) bool
+    (p - p.round()).abs() < 1e-6
+
+## (beat position, velocity) for the whole pattern.
+fn hits(rhythm str, bars int, mut rng Draws) List[(float, float)]
+    mut out := List[(float, float)]()
+    for b in 0..bars
+        mut beats := List[float]()
+        if rhythm == "trap-rolls"
+            beats = [i.to_float() / 2.0 for i in 0..8]
+            # every second bar: roll the last beat
+            if b % 2 == 1
+                beats = beats.filter(|p| p < 3.0)
+                beats.extend([3.0 + i.to_float() / 8.0 for i in 0..8])
+            # sometimes a triplet flick on beat 3
+            elif rng.next() < 0.5
+                beats = beats.filter(|p| not (p >= 2.0 and p < 3.0))
+                beats.extend([2.0 + i.to_float() / 6.0 for i in 0..6])
+        else
+            beats = rhythm_beats(rhythm) else []
+        for p in beats.sorted()
+            out.push(((b * 4).to_float() + p, if is_whole(p) then 1.0 else 0.78))
+    out
+
+## One hit (rhythm "one") or a rhythm repeated for `bars` bars at `bpm`. t=0 of
+## the result is where the pattern starts; `phase_beats` says how far into the
+## song's bar that is (0 = on the downbeat, 1 = on beat 2 ...), so hits stay on
+## the song's real beats even when the pattern starts mid-bar.
+pub fn pattern(kind str, rhythm str, bpm float, bars int, swing float, humanize float, phase_beats float, k Knobs) List[float] ! str
+    hit := one(kind, k)?
+    if rhythm == "one"
+        return hit
+    mut rng := Draws(xs: uniform(4096, 7), at: 0)
+    beat := 60.0 / bpm
+    ph := phase_beats - (phase_beats / 4.0).floor() * 4.0
+    total := ((bars * 4).to_float() * beat * SR.to_float()).to_int() + hit.len()
+    mut y := [0.0 for _ in 0..total]
+    end := (bars * 4).to_float() - 1e-6
+    mut list := [(p - ph, v) for p, v in hits(rhythm, bars + 1, mut rng)].filter(|h| h.0 >= -1e-6 and h.0 < end)
+    # sparse booms (half/whole) starting between their beats: hit right away
+    # too, so the first boom lands where it was asked for, then lock to the bar
+    if (rhythm == "half" or rhythm == "whole") and list.len() > 0 and list[0].0 > 0.5
+        list.insert(0, (0.0, 1.0))
+    for h in list
+        mut pos := h.0
+        frac := pos - pos.floor()
+        # swing pushes the off-8th (and off-16th) notes late
+        if swing != 0.0 and ((frac - 0.5).abs() < 1e-6 or (frac - 0.25).abs() < 1e-6 or (frac - 0.75).abs() < 1e-6)
+            pos += swing * (if (frac - 0.5).abs() < 1e-6 then 0.5 else 0.25)
+        # up to ±3 ms
+        jitter := (rng.next() - 0.5) * 0.006 * humanize
+        v := h.1 * (1.0 - humanize * 0.25 * rng.next())
+        i := ((pos * beat + jitter) * SR.to_float()).to_int().max(0)
+        m := hit.len().min(total - i)
+        for j in 0..m
+            y[i + j] += v * hit[j]
+    p := peak(y)
+    d := if p == 0.0 then 1.0 else p
+    [v / d for v in y]
+
+## The pattern as stereo frames, about -1 dBFS.
+pub fn render(kind str, rhythm str, bpm float, bars int, swing float, humanize float, phase_beats float, k Knobs) List[float] ! str
+    x := pattern(kind, rhythm, bpm, bars, swing, humanize, phase_beats, k)?
+    [v * 0.89 for v in x]
+
+## The sound as a 16-bit stereo WAV file's bytes.
+pub fn wav(mono List[float]) bytes
+    listen.wav16(mono, mono, SR, false)
+
+# --- beat grid ------------------------------------------------------------
+
+## Onset strength per 512-sample block of a mono signal.
+fn onsets(mono List[float]) List[float]
+    hop := 512
+    frames := mono.len() / hop
+    mut out := List[float]()
+    mut prev := 0.0
+    for f in 0..frames
+        mut s := 0.0
+        for i in (f * hop)..((f + 1) * hop)
+            s += mono[i] * mono[i]
+        cur := (100.0 * (s / hop.to_float()).sqrt()).log1p()
+        out.push((cur - prev).max(0.0))
+        prev = cur
+    out
+
+## Offset (s) of the beat grid in a take: the phase whose beats line up best
+## with the drum hits (onset strength), searched over one beat. `mono` at `sr`.
+pub fn beat_phase(mono List[float], sr int, bpm float) float
+    hop := 512
+    onset := onsets(mono)
+    frames := onset.len()
+    beat_frames := (60.0 / bpm) * sr.to_float() / hop.to_float()
+    mut best := 0.0
+    mut best_score := -1.0
+    for k in 0..64
+        off := k.to_float() / 64.0 * beat_frames
+        mut s := 0.0
+        mut c := 0
+        mut p := off
+        while p < (frames - 1).to_float()
+            s += onset[listen.round_even(p)]
+            c += 1
+            p = off + c.to_float() * beat_frames
+        score := if c == 0 then float.NAN else s / c.to_float()
+        if score > best_score
+            best = off
+            best_score = score
+    best * hop.to_float() / sr.to_float()
+
+## Low-passes a long signal (gain 1 / (1 + (f / hi)^8), no phase change), as
+## sounds._band_long does. numpy filters 30 s blocks with one odd-sized FFT
+## each; here the blocks are 65536 samples (fast power-of-two FFTs, run in
+## parallel) overlapping by `PAD` on each side, longer than the filter's ring,
+## so the result is the same filter. Only the first and last few milliseconds
+## differ (numpy's block FFT wraps the song's end round to its start there).
+fn band_long(x List[float], sr int, hi float) List[float]
+    n := 65536
+    pad := 4096
+    hop := n - 2 * pad
+    f := listen.rfftfreq(n, 1.0 / sr.to_float())
+    g := [1.0 / (1.0 + (fk / hi).pow(8.0)) for fk in f]
+    blocks := (x.len() + hop - 1) / hop
+    parts := [low_block(x, i * hop - pad, n, g) par for i in 0..blocks]
+    mut out := List[float]()
+    for i, y in parts.enumerate()
+        m := hop.min(x.len() - i * hop)
+        out.extend(y.slice(pad, pad + m))
+    out
+
+fn low_block(x List[float], from int, n int, g List[float]) List[float]
+    seg := [if from + k >= 0 and from + k < x.len() then x[from + k] else 0.0 for k in 0..n]
+    s := listen.rfft(seg, n)
+    listen.irfft(listen.Spectrum(re: [s.re[k] * g[k] for k in 0..g.len()], im: [s.im[k] * g[k] for k in 0..g.len()]), n)
+
+## Where bars start (the downbeat): of the 4 beats, the one where low-end hits
+## (kick/808/bass, under 150 Hz) are strongest across the song. The time of the
+## first downbeat.
+pub fn bar_phase(mono List[float], sr int, bpm float, phase float) float
+    low := band_long(mono, sr, 150.0)
+    hop := 512
+    onset := onsets(low)
+    frames := onset.len()
+    beat := 60.0 / bpm
+    dur := mono.len().to_float() / sr.to_float()
+    mut best := phase
+    mut best_score := -1.0
+    for k in 0..4
+        start := phase + k.to_float() * beat
+        mut idx := List[int]()
+        mut c := 0
+        mut t := start
+        while t < dur - 0.1
+            j := listen.round_even(t * sr.to_float() / hop.to_float())
+            if j >= 1 and j < frames - 1
+                idx.push(j)
+            c += 1
+            t = start + c.to_float() * 4.0 * beat
+        if idx.is_empty()
+            continue
+        mut a := 0.0
+        mut b := 0.0
+        for j in idx
+            a += onset[j]
+            b += onset[(j + 1).min(frames - 1)]
+        sc := a / idx.len().to_float() + 0.5 * b / idx.len().to_float()
+        if sc > best_score
+            best = start
+            best_score = sc
+    bar := 4.0 * beat
+    best - (best / bar).floor() * bar
+
+## The nearest grid point (`division` per beat: 1 = beats, 2 = 8ths, 4 = 16ths).
+pub fn snap(t float, bpm float, phase float, division int) float
+    step := 60.0 / bpm / division.to_float()
+    phase + listen.round_even((t - phase) / step).to_float() * step
+
+# --- listening ------------------------------------------------------------
+
+## A bass note: the frequency found, its name ("A1"), the note's own frequency
+## and its MIDI number.
+pub struct BassNote
+    pub hz float
+    pub note str
+    pub note_hz float
+    pub midi int
+
+## The bass note sounding in `a` (mono at `sr`, from the moment asked about):
+## the strongest low partial (30-130 Hz) with harmonic support, snapped to the
+## nearest semitone. None under 0.1 s.
+pub fn bass_note(a List[float], sr int) BassNote?
+    if a.len().to_float() < sr.to_float() * 0.1
+        return none
+    n := 1 << (((a.len() * 4).to_float()).log2().ceil().to_int())
+    win := listen.hanning(a.len())
+    spec := listen.magnitude(listen.rfft([a[i] * win[i] for i in 0..a.len()], n))
+    f := listen.rfftfreq(n, 1.0 / sr.to_float())
+    mut best := 0.0
+    mut score := -1.0
+    for i in 0..400
+        hz := 30.0 + 0.25 * i.to_float()
+        # fundamental plus a bit of the 2nd/3rd harmonics
+        s := listen.interp(hz, f, spec) + 0.5 * listen.interp(2.0 * hz, f, spec) + 0.25 * listen.interp(3.0 * hz, f, spec)
+        if s > score
+            best = hz
+            score = s
+    midi := listen.round_even(69.0 + 12.0 * (best / 440.0).log2())
+    note_hz := 440.0 * 2.0.pow((midi - 69).to_float() / 12.0)
+    BassNote(hz: listen.round_to(best, 2), note: "{listen.NOTES[((midi % 12) + 12) % 12]}{midi / 12 - 1}", note_hz: listen.round_to(note_hz, 2), midi: midi)

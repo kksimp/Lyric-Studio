@@ -20,7 +20,7 @@ pub struct EditApp
     pub stems List[str] = []
 
 pub fn new_app(sc edit.Screen, dark bool) EditApp
-    EditApp(screen: sc, view: edit.ViewState(), host: new_host(""), kit: wk.Ui.new(dark))
+    EditApp(screen: sc, view: edit.new_view(), host: new_host(""), kit: wk.Ui.new(dark))
 
 pub fn EditApp.area(self) wk.Rect
     wk.Rect(x: 20.0, y: 20.0, w: self.w - 40.0, h: self.h - 40.0)
@@ -150,8 +150,21 @@ fn EditApp.act(mut self, a wk.Act, page Set[str])
         Step(_, _) => return
         Pick(i, n) => edit.choose(mut self.screen, i, n)
 
+## The chat field's turn at an event: true when it took the event (a key while it has the focus).
+@allow("expr.match.3") fn EditApp.field(mut self, ev app.Event, c wk.Canvas) bool
+    r := c.rect_of("chat") else wk.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    had := self.view.chat.focused
+    match self.view.chat.handle(ev, r, self.kit)
+        Submit => edit.send(mut self.screen, mut self.view)
+        Cancel => self.view.chat.set_focused(false)
+        Next(_) => self.view.chat.set_focused(false)
+        _ => return had and (ev.kind == app.EventKind.Key or ev.kind == app.EventKind.Paste)
+    true
+
 impl app.App for EditApp
     fn update(mut self, ev app.Event)
+        if self.field(ev, self.render())
+            return
         if not self.raw(ev)
             return
         c := self.render()
@@ -170,14 +183,25 @@ impl app.App for EditApp
     fn title(self) str
         "Lyric Studio: {self.screen.song.title}"
 
+    fn focus(self) str
+        "edit"
+
     fn measures(self) List[app.Measure]
-        self.kit.measures(self.draw())
+        mut out := self.kit.measures(self.draw())
+        out.extend(self.view.chat.wants())
+        out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.kit.measured(runs, widths)
+        self.view.chat.measured(runs, widths)
 
     fn popup(self) app.Popup?
+        if m := self.view.chat.popup()
+            return m
         self.kit.popup
+
+    fn lines(mut self) List[str]
+        self.view.chat.take_lines()
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: 1680, h: 900)

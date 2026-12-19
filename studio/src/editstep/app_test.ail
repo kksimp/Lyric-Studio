@@ -96,3 +96,24 @@ fn press_on(mut a EditApp, id str)
     spans := layer_spans(sc.model.stack)
     assert_eq([s.id for s in spans], ["F-0", "F-1"])
     assert(spans.all(|s| s.layer == "F" and s.kind == lines.EffectKind.Vocal))
+
+fn key_ev(name str) app.Event
+    mut e := app.event(Key)
+    e.text = name
+    e
+
+@test fn the_chat_field_takes_typing_and_return_sends_it()
+    mut a := new_app(edit.demo("timeline"), true)
+    a.w = 1600.0
+    a.h = 900.0
+    press_on(mut a, "chat")
+    assert(a.view.chat.focused)
+    _ := a.screen.take_effects()
+    for k in ["h", "i", " ", "x", "backspace", "left", "left", "o"]
+        a.update(key_ev(k))
+    assert_eq(a.view.chat.text(), "hoi ")
+    # Space typed into the field, it didn't play
+    assert(not a.screen.take_effects().any(|e| edit_kind(e) == "resume"))
+    a.update(key_ev("enter"))
+    assert_eq(a.view.chat.text(), "")
+    assert(a.screen.chat.thinking)

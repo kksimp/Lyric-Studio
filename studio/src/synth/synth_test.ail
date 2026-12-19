@@ -1,0 +1,95 @@
+# The sounds against the app's engine/sounds.py on everything without noise
+# (testdata/sounds.json, written by tools/parity/gen_sounds.py).
+
+PICKS := [0, 1, 7, 100, 999, 4321, 12000, 20000]
+
+fn doc() Json ! str
+    text := fs.read_text("src/synth/testdata/sounds.json") else return "no testdata"
+    parse_json(text) else return "bad testdata"
+
+fn same(x List[float], want Json) bool
+    if x.len() != (want.int("len") else -1)
+        return false
+    mut total := 0.0
+    for v in x
+        total += v.abs()
+    w := want.num("abs") else -1.0
+    if (total - w).abs() > 1e-7 * (1.0 + w.abs())
+        return false
+    picks := want.arr("picks") else List[Json]()
+    for i, p in picks.enumerate()
+        if (x[PICKS[i]] - (p.as_num() else 99.0)).abs() > 1e-9
+            return false
+    true
+
+@test @needs(fs) fn hits_without_noise_match_the_engine() !
+    d := doc()?
+    hits := d.get("one")?
+    assert(same(one("kick", Knobs(punch: 0.0))?, hits.get("kick \{\"punch\": 0}")?))
+    assert(same(one("808", Knobs(punch: 0.0))?, hits.get("808 \{\"punch\": 0}")?))
+    assert(same(one("bassdrop", Knobs(punch: 0.0, length: 1.0))?, hits.get("bassdrop \{\"length\": 1.0, \"punch\": 0}")?))
+    assert(same(one("impact", Knobs(punch: 0.0, length: 0.8))?, hits.get("impact \{\"length\": 0.8, \"punch\": 0}")?))
+    assert(same(one("kick", Knobs(punch: 0.0, pitch: 62.0, length: 0.3, drive: 0.7))?, hits.get("kick \{\"drive\": 0.7, \"length\": 0.3, \"pitch\": 62.0, \"punch\": 0}")?))
+
+@test @needs(fs) fn band_filter_matches_the_engine() !
+    d := doc()?
+    x := [(0.001 * i.to_float().pow(1.5)).sin() for i in 0..21600]
+    assert(same(band(x, 300.0, 4000.0), d.get("band")?))
+    assert(same(band(x, 0.0, 900.0), d.get("band_hi")?))
+
+@test @needs(fs) fn patterns_match_the_engine() !
+    d := doc()?
+    pats := d.get("patterns")?
+    for rhythm, bars, phase, swing in [("every-beat", 2, 0.0, 0.0), ("8ths", 1, 1.0, 0.3), ("half", 2, 1.5, 0.0), ("whole", 1, 2.0, 0.0), ("offbeat", 1, 0.0, 0.2), ("triplets", 1, 0.0, 0.0)]
+        y := pattern("kick", rhythm, 96.0, bars, swing, 0.0, phase, Knobs(punch: 0.0))?
+        assert(same(y, pats.get("{rhythm} {bars} {phase} {swing}")?))
+
+fn clicks(n int, period int) List[float]
+    mut out := List[float]()
+    for i in 0..n
+        k := i % period
+        low := if k < 2400 then (12000.0 * (2.0 * float.PI * 55.0 * k.to_float() / 48000.0).sin()).round().to_int() else 0
+        v := if i < period / 3 then 0 else low + ((i * 37) % 101 - 50) * 20
+        out.push(v.to_float() / 32768.0)
+    out
+
+@test @needs(fs) fn beat_grid_and_bass_note_match_the_engine() !
+    d := doc()?
+    g := d.get("grid")?
+    period := g.int("period")?
+    mono := clicks(48000 * 12, period)
+    ph := beat_phase(mono, 48000, 100.0)
+    assert_eq(ph, g.num("phase")?)
+    assert_eq(bar_phase(mono, 48000, 100.0, ph), g.num("bar")?)
+    want := g.arr("snap")?
+    for i, t in [0.0, 1.234, 5.5, 9.99].enumerate()
+        assert((snap(t, 100.0, ph, 4) - (want[i].as_num() else -1.0)).abs() < 1e-9)
+    at := (1.8 * 48000.0).to_int()
+    b := bass_note(mono.slice(at, at + 28800), 48000)?
+    wb := g.get("bass")?
+    assert_eq(b.hz, wb.num("hz")?)
+    assert_eq(b.note, wb.str("note")?)
+    assert_eq(b.note_hz, wb.num("note_hz")?)
+    assert_eq(b.midi, wb.int("midi")?)
+
+@test fn every_sound_is_made_and_peaks_at_one()
+    for kind in NAMES
+        x := one(kind, Knobs()) else unreachable(kind)
+        assert(x.len() > 0)
+        mut p := 0.0
+        for v in x
+            p = p.max(v.abs())
+        assert((p - 1.0).abs() < 1e-12)
+
+@test fn noise_is_normal()
+    x := noise(20000, 5)
+    m := x.sum() / 20000.0
+    mut v := 0.0
+    for s in x
+        v += (s - m) * (s - m)
+    assert(m.abs() < 0.03)
+    assert(((v / 20000.0) - 1.0).abs() < 0.05)
+
+@test fn trap_rolls_and_humanize_stay_in_the_pattern()
+    y := pattern("hihat", "trap-rolls", 140.0, 2, 0.0, 0.3, 0.0, Knobs()) else unreachable("pattern")
+    assert(y.len() > 48000)

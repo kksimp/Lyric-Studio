@@ -1,0 +1,82 @@
+# Demo states of the "Add a sound" sheet, for screenshots and tests (no engine, no files).
+# New in the port, 2026-12-19.
+use engine
+use ui as wk
+
+pub DEMOS := ["pattern", "hit", "layer", "blending"]
+
+## "pattern": hi-hat 8ths (the default); "hit": one bass drop; "layer": editing a layer from the
+## Layers panel; "blending": the AI blend running.
+pub fn demo(name str, dark bool) View?
+    if not DEMOS.contains(name)
+        return none
+    mut ed := open(184.0, 42.5, 92.0, none)
+    ed.grid_phase = 0.12
+    ed.bar_phase = 0.12
+    take := "/demo/Songs/Midnight Drive/Renders/Final 2026-12-18 21.04.11.wav"
+    mut layer_mode := false
+    match name
+        "hit" =>
+            ed.set_kind(Kind.Bassdrop)
+            ed.at = 61.3
+        "layer" =>
+            layer_mode = true
+            ed.set_kind(Kind.Openhat)
+            ed.layer = ed.make_layer()
+        "blending" => ed.strength = Strength.Strong
+        _ => ed.fade_out = 1.5
+    mut v := view_of(ed, take, "/demo/Songs/Midnight Drive/Renders", "", layer_mode, dark)
+    if name == "blending"
+        v.job = engine.Job(
+            id: "blend",
+            mode: engine.Mode.Draft,
+            overall: 0.35,
+            message: "Blending the hi-hats into the mix",
+        )
+    v.cv = v.render()
+    v
+
+@allow("expr.match.3") fn steps_of(a Action)(str, List[List[str]])?
+    match a
+        Steps(then, calls) => (then, calls)
+        _ => none
+
+@test fn every_sound_demo_draws()
+    for n in DEMOS
+        v := demo(n, false) else unreachable("no demo {n}")
+        assert(v.cv.ops.len() > 40)
+
+@test fn knobs_and_pickers_change_the_editor()
+    mut v := demo("pattern", false) else unreachable("no demo")
+    v.act(wk.Act.Pick(id: "kind", index: 9))
+    assert_eq(v.ed.kind, Kind.Riser)
+    assert_eq(v.ed.mode, Mode.OneHit)
+    v.act(wk.Act.Value(id: "gain", v: -12.0, done: true))
+    assert_eq(v.ed.gain, -12.0)
+    v.act(wk.Act.Step(id: "bars", by: 1))
+    assert_eq(v.ed.bars, 5)
+
+@test fn previews_make_the_sound_first()
+    mut v := demo("pattern", false) else unreachable("no demo")
+    _ := v.actions()
+    v.press("preview-song")
+    acts := v.actions()
+    then, calls := steps_of(acts[0]) else unreachable("expected steps")
+    assert(then.starts_with("play-clip|"))
+    assert_eq(calls.len(), 2)
+    assert_eq(calls[0][0], "sound")
+    v.steps_done("play-clip|/tmp/x.wav", Json.Null)
+    assert(v.actions().contains(Action.Play(path: "/tmp/x.wav")))
+
+@test fn the_tempo_box_reads_on_leave()
+    mut v := demo("pattern", false) else unreachable("no demo")
+    _ := v.actions()
+    v.press("bpm")
+    v.key("backspace", false)
+    v.key("backspace", false)
+    v.key("1", false)
+    v.key("0", false)
+    v.key("0", false)
+    v.key("enter", false)
+    assert_eq(v.ed.bpm, 100.0)
+    assert_eq(v.actions().len(), 1)
