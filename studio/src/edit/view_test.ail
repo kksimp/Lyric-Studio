@@ -1,7 +1,6 @@
 # Tests for view.ail and app.ail: the Edit screen draws, and its hits and keys
 # reach the screen's actions.
 
-use std.app
 use ui as wk
 
 fn area() wk.Rect
@@ -12,7 +11,7 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 
 @test fn the_timeline_draws_every_part()
     sc := demo_screen("timeline")
-    c := paint(sc, ViewState(), wk.Ui.new(true), area())
+    c := paint(sc, new_view(), wk.Ui.new(true), area())
     assert(c.ops.len() > 300)
     for id in [
         "take",
@@ -21,7 +20,7 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
         "play",
         "scrubber",
         "relearn",
-        "chat-field",
+        "chat",
         "back",
         "word:0",
         "line:0",
@@ -33,19 +32,19 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 @test fn the_lines_page_leaves_room_for_the_line_editor()
     mut sc := demo_screen("timeline")
     sc.model.layout = Layout.Lines
-    c := paint(sc, ViewState(), wk.Ui.new(false), area())
+    c := paint(sc, new_view(), wk.Ui.new(false), area())
     assert(hit_of(c, "lines-page") != none)
     assert(hit_of(c, "word:0") == none)
 
 @test fn a_song_without_words_offers_to_find_them()
     mut sc := demo_screen("timeline")
     sc.model.word_timing = none
-    c := paint(sc, ViewState(), wk.Ui.new(true), area())
+    c := paint(sc, new_view(), wk.Ui.new(true), area())
     assert(hit_of(c, "find-words") != none)
 
 @test fn clicking_a_word_or_a_line_selects_it()
     mut sc := demo_screen("timeline")
-    mut v := ViewState()
+    mut v := new_view()
     press(mut sc, mut v, "word:3", [], [])
     assert_eq(sc.model.selected, 3)
     press(mut sc, mut v, "line:1", [], [])
@@ -55,7 +54,7 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 
 @test fn dragging_a_word_edge_stretches_it_and_undo_puts_it_back()
     mut sc := demo_screen("select")
-    mut v := ViewState()
+    mut v := new_view()
     c := paint(sc, v, wk.Ui.new(true), area())
     edges := c.hits.filter(|h| h.id == "edge:1")
     assert_eq(edges.len(), 2)
@@ -74,26 +73,27 @@ fn hit_of(c wk.Canvas, id str) wk.Hit?
 
 @test fn the_eye_hides_a_layer_and_the_menu_adds_one()
     mut sc := demo_screen("layers")
-    mut v := ViewState()
+    mut v := new_view()
     _ := sc.take_effects()
     press(mut sc, mut v, "eye:w1", [], [])
     assert_eq(sc.model.stack.words.len(), 0)
     choose(mut sc, "add-layer", 0)
     assert(kinds(sc.take_effects()).contains("edit-sound"))
 
-@test fn space_plays_and_typing_goes_to_the_chat()
+@test fn space_plays_and_the_send_button_sends_the_chat()
     mut sc := demo_screen("timeline")
-    mut v := ViewState()
+    mut v := new_view()
     _ := sc.take_effects()
-    key(mut sc, mut v, "space", false, false, [], [])
+    key(mut sc, mut v, " ", false, false, [], [])
     assert_eq(kinds(sc.take_effects()), ["resume"])
-    press(mut sc, mut v, "chat-field", [], [])
-    assert(v.chat_focus)
-    for k in ["h", "i", "space", "x", "backspace"]
-        key(mut sc, mut v, k, false, false, [], [])
-    assert_eq(v.chat_text, "hi ")
-
-@test fn the_window_opens_on_the_edit_canvas()
-    mut a := new_app(demo_screen("chat"), true)
-    screens := app.script(mut a, [app.event(Start)])
-    assert(screens[0].contains("canvas #edit"))
+    v.chat.set_text("add reverb on the hook")
+    c := paint(sc, v, wk.Ui.new(true), area())
+    assert(c.hits.any(|h| h.id == "chat-send"))
+    assert(c.hits.any(|h| h.id == "chat"))
+    press(mut sc, mut v, "chat-send", [], [])
+    assert_eq(v.chat.text(), "")
+    assert(sc.chat.thinking)
+    # keys go to the field while it has the focus, not to the transport
+    v.chat.set_focused(true)
+    key(mut sc, mut v, " ", false, false, [], [])
+    assert(not kinds(sc.take_effects()).contains("resume"))

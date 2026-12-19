@@ -36,6 +36,10 @@ pub enum JobKind
     Chat(request str)
     ## `engine.py harmonize`: AI backing vocals for this layer.
     Harmonize(fx layers.VocalFX, take str)
+    ## `words-lock`: one word's time set by hand and locked; `done` is the note after.
+    LockWord(word int, done str)
+    ## `resing-pick`: switch a line to another of its takes.
+    PickLineTake(line int, id str)
 
 pub struct Job
     pub kind JobKind
@@ -65,6 +69,8 @@ pub enum Effect
     SaveSong
     ## Read a take's layers, word timing and peaks; the answer comes to `take_loaded`.
     LoadTake(take str)
+    ## Read the take's word timing again (after a lock) and call `timing_reloaded`.
+    ReloadTiming(take str)
     ## Ask before something ⌘Z can't take back; "yes" presses `then`.
     Confirm(title str, message str, button str, then str)
     ## Open the sound editor (lane 11) for a new layer or this one.
@@ -100,9 +106,19 @@ pub struct Screen
     pub effects List[Effect] = []
     ## The clock, for undo merging (the shell sets it before each event).
     pub now_ms int = 0
+    ## Effect presets for the chat, built-ins first; the shell sets `PresetStore.all()`.
+    pub presets List[layers.Preset] = []
 
 pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?) Screen
-    mut sc := Screen(model: new_model(), chat: ChatModel(), song: s, song_path: song_path, folder: folder, renders: renders)
+    mut sc := Screen(
+        model: new_model(),
+        chat: ChatModel(),
+        song: s,
+        song_path: song_path,
+        folder: folder,
+        renders: renders,
+        presets: layers.built_ins(),
+    )
     sc.pick(take else (renders.first() else ""))
     sc
 
@@ -154,8 +170,15 @@ pub fn Screen.pick(mut self, take str)
     self.emit(Effect.LoadTake(take: take))
 
 ## The shell read the take's files: its layers, word timing, peaks and plan.
-pub fn Screen.take_loaded(mut self, take str, st layers.LayerStack, t timing.WordTiming?, peaks List[float], plan str?,
-    bpm float?)
+pub fn Screen.take_loaded(
+    mut self,
+    take str,
+    st layers.LayerStack,
+    t timing.WordTiming?,
+    peaks List[float],
+    plan str?,
+    bpm float?,
+)
     if self.model.take != take
         return
     self.model.open(take, st, t)
@@ -170,10 +193,10 @@ pub fn Screen.take_loaded(mut self, take str, st layers.LayerStack, t timing.Wor
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
         Bake(_) | Resing(_) | Harmonize(_, _) => true
-        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat => false
+        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
-        BeatGrid | BassNote(_) | Chat(_) | Mix(_) => true
-        FindWords | Relearn | Resing | Retime | Save | Bake | Harmonize => false
+        BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
+        FindWords | Relearn | Resing | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
     self.emit(Effect.RunEngine(kind: kind, args: args, stdin: stdin))
@@ -353,8 +376,24 @@ pub fn Screen.save(mut self, bake bool, quality str, files List[str], stems List
         return
     self.model.busy = "bake"
     self.emit(Effect.Pause)
-    self.run(JobKind.Bake(name: name), ["bake", "-", "--strength", self.strength, "--quality", quality, "--style",
-        self.song.style, "--name", name, "--out", self.folder], self.spec())
+    self.run(
+        JobKind.Bake(name: name),
+        [
+            "bake",
+            "-",
+            "--strength",
+            self.strength,
+            "--quality",
+            quality,
+            "--style",
+            self.song.style,
+            "--name",
+            name,
+            "--out",
+            self.folder,
+        ],
+        self.spec(),
+    )
 
 pub fn Screen.cancel(mut self)
     self.emit(Effect.CancelJob)
@@ -365,15 +404,30 @@ pub fn Screen.find_words(mut self)
     take := self.model.take else return
     self.emit(Effect.SaveSong)
     self.model.busy = "words"
-    self.run(JobKind.FindWords, ["words", take, "--lyrics", self.song_path, "--stems-dir", self.stems_dir(), "--out",
-        timing.url_for(take)], "")
+    self.run(
+        JobKind.FindWords,
+        [
+            "words",
+            take,
+            "--lyrics",
+            self.song_path,
+            "--stems-dir",
+            self.stems_dir(),
+            "--out",
+            timing.url_for(take),
+        ],
+        "",
+    )
 
 pub fn Screen.relearn(mut self, a float?, b float?)
     take := self.model.take else return
     if a == none and relearn_needs_confirm(self.model.word_timing, self.model.stack)
-        self.emit(Effect.Confirm(title: "Relearn every word?",
+        self.emit(Effect.Confirm(
+            title: "Relearn every word?",
             message: "This re-times all the words in this take. Your word-timing edits and “my lyric / what was sung” picks may no longer line up.",
-            button: "Relearn", then: "relearn-all"))
+            button: "Relearn",
+            then: "relearn-all",
+        ))
         return
     self.relearn_now(a, b)
 
@@ -382,7 +436,16 @@ fn Screen.relearn_now(mut self, a float?, b float?)
     self.emit(Effect.SaveSong)
     self.model.busy = "words"
     self.model.note = relearn_note(a, b)
-    mut args := ["words", take, "--lyrics", self.song_path, "--stems-dir", self.stems_dir(), "--out", timing.url_for(take)]
+    mut args := [
+        "words",
+        take,
+        "--lyrics",
+        self.song_path,
+        "--stems-dir",
+        self.stems_dir(),
+        "--out",
+        timing.url_for(take),
+    ]
     if x := a
         if y := b
             args.extend(["--region", "{x:.2}", "{y:.2}"])
@@ -405,8 +468,20 @@ pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
     self.emit(Effect.Pause)
     self.model.busy = "resing"
     self.model.note = "Singing line {line + 1} again. Only the voice on that line changes."
-    mut args := ["resing", take, "--line", "{line}", "--timing", timing.url_for(take), "--out", self.folder, "--name", name,
-        "--style", self.song.style]
+    mut args := [
+        "resing",
+        take,
+        "--line",
+        "{line}",
+        "--timing",
+        timing.url_for(take),
+        "--out",
+        self.folder,
+        "--name",
+        name,
+        "--style",
+        self.song.style,
+    ]
     if p := self.plan
         args.extend(["--plan", p])
     self.run(JobKind.Resing(line: line), args, "")
@@ -433,6 +508,7 @@ fn take_of(file str) str
     path.with_ext(file, "wav")
 
 @allow("expr.match.3")
+
 ## A run ended: `result` is the engine's JSON, `file` what it made, `error` and
 ## `error_kind` why it failed ("cancelled" when stopped).
 pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, error_kind str)
@@ -462,8 +538,10 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
             if err_ != ""
                 self.model.note = err_
                 return
-            starts := [(r.as_arr() else [])[0].as_num() else 0.0 for r in (result.arr("regions") else [])
-                if not (r.as_arr() else []).is_empty()]
+            starts := [
+                (r.as_arr() else [])[0].as_num() else 0.0
+                for r in (result.arr("regions") else []) if not (r.as_arr() else []).is_empty()
+            ]
             self.model.preview = file
             self.model.preview_start = starts.min() else 0.0
             self.playing = file
@@ -482,12 +560,16 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
                     self.model.note = "Bake cancelled. Nothing was saved."
                 return
             # the AI re-sang the blended spots: their words need relearning
-            regions := [[x.as_num() else 0.0 for x in (r.as_arr() else [])] for r in (result.arr("regions") else [])]
+            regions := [
+                [x.as_num() else 0.0 for x in (r.as_arr() else [])]
+                for r in (result.arr("regions") else [])
+            ]
             self.new_take(take_of(file), name, true, regions)
         Resing(line) => self.resing_done(line, result, file, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
-            self.model.pending_note = if err_ == "" then summary else "{summary} (Couldn't re-time the line: use Relearn words.)"
+            self.model.pending_note = if err_
+                == "" then summary else "{summary} (Couldn't re-time the line: use Relearn words.)"
             self.add_render(take)
             self.pick(take)
         BeatGrid =>
@@ -523,13 +605,34 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
             self.saved()
             self.chat.say("Harmonies added. Playing them now.")
             self.auto_mix(fx.start)
+        LockWord(_, done) =>
+            self.model.busy = none
+            if err_ != ""
+                self.model.note = "Couldn't save the timing: {err_}"
+            elif t := self.model.take
+                self.model.note = done
+                self.emit(Effect.ReloadTiming(take: t))
+        PickLineTake(line, id) =>
+            self.model.busy = none
+            if err_ != ""
+                self.model.note = "Couldn't switch the take of line {line + 1}: {err_}"
+                return
+            which := if id == "original" then "the original" else "another take"
+            self.model.pending_note = "Line {line + 1} now uses {which}. Only its vocal changed."
+            if t := self.model.take
+                self.pick(t)
 
 ## A Save or Bake made `take`: its timing follows the edits, and it opens.
 fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[float]])
     if t := self.model.word_timing
         if e := self.model.edits
-            self.emit(Effect.SaveTiming(take: take, t: timing_for_new_take(t, e, self.model.stack.words_enabled, take,
-                regions)))
+            self.emit(Effect.SaveTiming(take: take, t: timing_for_new_take(
+                t,
+                e,
+                self.model.stack.words_enabled,
+                take,
+                regions,
+            )))
     if not bake
         self.emit(Effect.CopyPlan(to: path.join(self.folder, "{name}.plan.json")))
     self.model.pending_note = saved_note(name, bake)
@@ -580,14 +683,36 @@ fn Screen.resing_done(mut self, line int, result Json, file str, error_kind str)
         return
     self.model.busy = "words"
     self.model.note = "Listening to the new line…"
-    self.run(JobKind.Retime(line: line, take: take, summary: summary), ["words", take, "--lyrics", self.song_path,
-        "--stems-dir", self.stems_dir(), "--out", timing.url_for(take), "--region", "{region[0]:.2}", "{region[1]:.2}"], "")
+    self.run(
+        JobKind.Retime(line: line, take: take, summary: summary),
+        [
+            "words",
+            take,
+            "--lyrics",
+            self.song_path,
+            "--stems-dir",
+            self.stems_dir(),
+            "--out",
+            timing.url_for(take),
+            "--region",
+            "{region[0]:.2}",
+            "{region[1]:.2}",
+        ],
+        "",
+    )
 
 # ---- The chat bar ----------------------------------------------------------------------
 
 fn Screen.view(self) SongView
-    SongView(lyrics: self.song.lyrics, playhead: self.time, duration: self.duration, bpm: self.bpm,
-        take_name: if self.model.take != none then self.take_name() else none)
+    SongView(
+        lyrics: self.song.lyrics,
+        playhead: self.time,
+        duration: self.duration,
+        bpm: self.bpm,
+        take_name: if self.model.take != none then self.take_name() else none,
+        presets: [p.name for p in self.presets],
+        preset_list: self.presets,
+    )
 
 ## Send what was typed in the chat bar.
 pub fn Screen.send_chat(mut self, text str)
@@ -670,13 +795,147 @@ pub fn Screen.undo_chat(mut self)
 pub fn Screen.harmonize(mut self, fx layers.VocalFX)
     take := self.model.take else return
     out := path.join(path.dir(take), "{path.stem(take)}.harmony-{fx.id.slice(0, 8)}.wav")
-    mut args := ["harmonize", take, "--start", "{fx.start}", "--end", "{fx.end}", "--lyrics", "-", "--style",
-        self.song.style, "--out", out]
+    mut args := [
+        "harmonize",
+        take,
+        "--start",
+        "{fx.start}",
+        "--end",
+        "{fx.end}",
+        "--lyrics",
+        "-",
+        "--style",
+        self.song.style,
+        "--out",
+        out,
+    ]
     if r := fx.ranges
-        args.extend(["--words", Json.Arr([Json.Arr([Json.Num(x) for x in sp]) for sp in r]).to_text(), "--timing",
-            timing.url_for(take)])
+        args.extend([
+            "--words",
+            Json.Arr([Json.Arr([Json.Num(x) for x in sp]) for sp in r]).to_text(),
+            "--timing",
+            timing.url_for(take),
+        ])
     if p := self.plan
         args.extend(["--plan", p])
     self.model.busy = "bake" # shows the job's progress bar under the mix controls
     self.chat.say("Writing harmonies… I'll add them when they're ready.")
     self.run(JobKind.Harmonize(fx: fx, take: take), args, lines_sung(self.model, fx.start, fx.end))
+
+# ---- The Lines page (lane 9's LinePage asks for these) -------------------------------
+
+## Move word `i` so it starts at `t` (a drag on its line card, or the panel's nudge).
+pub fn Screen.move_word(mut self, i int, t float)
+    if self.model.move_word(i, t, self.now_ms)
+        self.saved()
+
+## Put the playhead at `t` without starting playback (loads the take when nothing is loaded).
+pub fn Screen.seek_for(mut self, t float)
+    at := t.max(0.0)
+    if self.playing == none
+        src := self.source() else return
+        self.playing = src
+        self.emit(Effect.Play(path: src, from: at, play: false))
+    else
+        self.emit(Effect.Seek(t: at))
+
+## "Hear just this line": play from `from` and stop at `stop`.
+pub fn Screen.hear_range(mut self, from float, stop float)
+    src := self.source() else return
+    if self.playing != src
+        self.playing = src
+        self.emit(Effect.Play(path: src, from: from, play: true))
+    else
+        self.emit(Effect.Seek(t: from))
+        if not self.is_playing
+            self.emit(Effect.Resume)
+    self.line_stop = stop
+
+## `words-lock`: set word `i`'s time by hand and lock it; the timing is read again after.
+pub fn Screen.lock_word(mut self, i int, start float, end float, done str)
+    take := self.model.take else return
+    t := self.model.word_timing else return
+    if i < 0 or i >= t.words.len() or self.model.busy != none
+        return
+    self.model.busy = "lock"
+    self.run(
+        JobKind.LockWord(word: i, done: done),
+        [
+            "words-lock",
+            timing.url_for(take),
+            "--word",
+            "{i}",
+            "--start",
+            "{start:.3}",
+            "--end",
+            "{end.max(start + 0.02):.3}",
+        ],
+        "",
+    )
+
+## The panel's Confirm: the selected word's heard timing is right; lock it.
+pub fn Screen.confirm_word(mut self)
+    i := self.model.selected else return
+    e := self.model.edits else return
+    t := self.model.word_timing else return
+    if i < 0 or i >= e.original.len()
+        return
+    o := e.original[i]
+    self.lock_word(
+        i,
+        o.start,
+        o.end,
+        "Timing of “{t.words[i].display_text()}” confirmed and locked.",
+    )
+
+## The panel's earlier and later: light the selected word up `d` seconds off and lock it.
+pub fn Screen.shift_word(mut self, d float)
+    i := self.model.selected else return
+    e := self.model.edits else return
+    t := self.model.word_timing else return
+    if i < 0 or i >= e.original.len()
+        return
+    o := e.original[i]
+    way := if d < 0.0 then "earlier" else "later"
+    self.lock_word(
+        i,
+        (o.start + d).max(0.0),
+        o.end + d,
+        "“{t.words[i].display_text()}” now lights up {way}, locked.",
+    )
+
+## The take's timing was read again: keep the word edits on top of it.
+pub fn Screen.timing_reloaded(mut self, take str, t timing.WordTiming)
+    if self.model.take != take
+        return
+    self.model.word_timing = t
+    mut e := timing.edits(t)
+    apply_changes(mut e, self.model.stack.words.filter(|c| c.i < t.words.len()))
+    self.model.edits = e
+
+## `resing-pick`: switch a line to another of its takes (the take reloads after).
+pub fn Screen.pick_line_take(mut self, line int, id str)
+    take := self.model.take else return
+    if self.model.busy != none
+        return
+    self.emit(Effect.SaveSong)
+    self.model.busy = "lines"
+    self.model.note = "Switching line {line + 1} to another take…"
+    self.run(
+        JobKind.PickLineTake(line: line, id: id),
+        [
+            "resing-pick",
+            take,
+            "--line",
+            "{line}",
+            "--take-id",
+            id,
+            "--timing",
+            timing.url_for(take),
+            "--lyrics",
+            self.song_path,
+            "--stems-dir",
+            self.stems_dir(),
+        ],
+        "",
+    )

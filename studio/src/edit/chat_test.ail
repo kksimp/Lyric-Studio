@@ -96,7 +96,7 @@ fn act(text str) Json
     assert_eq(mentioned_time("riser 0:04.5"), 4.5)
     assert(mentioned_time("kick") == none)
 
-@test @allow("expr.match.3") fn a_sound_at_a_line_is_one_hit_on_the_beat()
+@test fn a_sound_at_a_line_is_one_hit_on_the_beat()
     mut m := song_model()
     m.grid_phase = 0.0
     st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"bassdrop\", \"where\": \{\"line\": 2}}"))?
@@ -110,7 +110,7 @@ fn act(text str) Json
             assert_eq(focus, 4.0)
         _ => assert(false)
 
-@test @allow("expr.match.3") fn a_pattern_over_a_section_fills_it()
+@test fn a_pattern_over_a_section_fills_it()
     mut m := song_model()
     m.grid_phase = 0.0
     st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"hihat\", \"pattern\": \"8ths\", \"range\": \{\"section\": \"Verse\"}}"))?
@@ -127,7 +127,7 @@ fn act(text str) Json
     st := resolve(m, view(), act("\{\"type\": \"add_sound\", \"sound\": \"crash\", \"where\": \{\"word\": \"hey\"}}"))?
     assert_eq(st.text, "Add Crash on every “hey” (3×)")
 
-@test @allow("expr.match.3") fn effects_on_words_and_ranges()
+@test fn effects_on_words_and_ranges()
     m := song_model()
     v := view()
     st := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"echo\", \"wash\": 0.5, \"range\": \{\"word\": \"hey\"}}"))?
@@ -202,3 +202,22 @@ fn act(text str) Json
     assert_eq(lines_sung(m, 1.2, 4.2), "hey you there\nhold on")
     r := line_range(m, 3.0)?
     assert_eq(r.0, 3.85)
+
+@test fn a_preset_lands_on_the_range_it_names()
+    m := song_model()
+    mut v := view()
+    assert(resolve(m, v, act("\{\"type\": \"apply_preset\", \"preset\": \"big hook\", \"range\": \{\"section\": \"Chorus\"}}")) == none)
+    v.preset_list = layers.built_ins()
+    st := resolve(m, v, act("\{\"type\": \"apply_preset\", \"preset\": \"big hook\", \"range\": \{\"section\": \"Chorus\"}}"))?
+    assert(st.text.starts_with("Use the “Big hook” preset on Chorus #1"))
+    fx := kind_fx(st.op)
+    assert_eq(fx.len(), 3)
+    assert(fx.all(|f| (f.start - 7.85).abs() < 0.001 and f.id != ""))
+    spacey := resolve(m, v, act("\{\"type\": \"apply_preset\", \"preset\": \"spacey adlib\", \"range\": \{\"word\": \"hey\"}}"))?
+    assert(kind_fx(spacey.op).all(|f| (f.ranges else []).len() == 3))
+
+@allow("expr.match.3")
+fn kind_fx(op Op) List[layers.VocalFX]
+    match op
+        AddEffects(fx, _) => fx
+        _ => []
