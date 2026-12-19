@@ -1,0 +1,135 @@
+# Plays at another speed with the pitch kept (0.25x to 2x), as the Swift app's
+# AVAudioUnitTimePitch did. New for the AIL port (lane 12): WSOLA, waveform
+# similarity overlap-add. Each 40 ms window is taken from near where the song
+# should be, nudged by up to 10 ms to where it best continues the last window,
+# and overlap-added with a Hann window at 50%, so beats and voices keep their
+# pitch and don't smear. At 1x the player doesn't use it at all.
+
+pub struct Stretch
+    pub rate float
+    pub channels int
+    ## Window and output hop, in frames.
+    n int
+    hop int
+    ## How far a window may move to fit (frames).
+    tol int
+    window List[float]
+    ## The second half of the last window, waiting for the next one.
+    tail List[float]
+    ## Where the last window started (frames), -1 before the first.
+    prev int = -1
+    ## Where the next window should start (frames, fractional).
+    pub pos float
+
+pub fn Stretch.new(rate float, sample_rate int, channels int, at_frame int) Stretch
+    n := ((sample_rate.to_float() * 0.04).to_int() / 2 * 2).max(64)
+    hop := n / 2
+    tol := (sample_rate.to_float() * 0.01).to_int().max(8)
+    window := [0.5 - 0.5 * (float.TAU * i.to_float() / n.to_float()).cos() for i in 0..n]
+    Stretch(rate: rate, channels: channels, n: n, hop: hop, tol: tol, window: window, tail: [0.0 for _ in 0..hop * channels], pos: at_frame.to_float())
+
+## Output frames each `next` gives.
+pub fn Stretch.hop_frames(self) int
+    hop
+
+## The next `hop` output frames (interleaved), and the song frame they reach;
+## an empty list once `src` has nothing more.
+pub fn Stretch.next(mut self, src Wav) (List[float], float) ! WavError
+    ch := channels
+    p := pos.round().to_int()
+    if p >= src.frames
+        return (List[float](), src.frames.to_float())
+    mut start := p
+    if prev >= 0
+        lo := (p - tol).max(0)
+        hi := p + tol
+        region := src.read(lo, hi - lo + n)?
+        natural := src.read(prev + hop, n - hop)?
+        start = lo + best_offset(mono(region, ch), mono(natural, ch), hi - lo)
+    seg := src.read(start, n)?
+    mut out := List[float]()
+    out.reserve(hop * ch)
+    for i in 0..hop
+        w := window[i]
+        for c in 0..ch
+            k := i * ch + c
+            v := if k < seg.len() then seg[k] else 0.0
+            out.push(tail[k] + v * w)
+    for i in 0..hop
+        w := window[hop + i]
+        for c in 0..ch
+            k := (hop + i) * ch + c
+            tail[i * ch + c] = if k < seg.len() then seg[k] * w else 0.0
+    prev = start
+    pos += hop.to_float() * rate
+    (out, pos)
+
+## Interleaved frames averaged to one channel.
+pub fn mono(x List[float], ch int) List[float]
+    if ch == 1
+        return x
+    n := x.len() / ch
+    mut out := List[float]()
+    out.reserve(n)
+    for i in 0..n
+        mut s := 0.0
+        for c in 0..ch
+            s += x[i * ch + c]
+        out.push(s / ch.to_float())
+    out
+
+## The offset in `region` (0..=span) whose frames best match `want`: the
+## largest normalised cross-correlation, searched every second frame and then
+## refined to the frame.
+pub fn best_offset(region List[float], want List[float], span int) int
+    mut best := 0
+    mut best_score := -2.0
+    mut o := 0
+    while o <= span
+        s := score(region, want, o)
+        if s > best_score
+            best_score = s
+            best = o
+        o += 2
+    for d in [-1, 1]
+        o2 := best + d
+        if o2 >= 0 and o2 <= span
+            s := score(region, want, o2)
+            if s > best_score
+                best_score = s
+                best = o2
+    best
+
+fn score(region List[float], want List[float], at int) float
+    n := want.len().min(region.len() - at)
+    if n <= 0
+        return -1.0
+    mut dot := 0.0
+    mut energy := 0.0
+    for i in 0..n
+        r := region[at + i]
+        dot += r * want[i]
+        energy += r * r
+    if energy <= 0.0000000001
+        return 0.0
+    dot / energy.sqrt()
+
+@test fn best_offset_finds_a_shifted_copy()
+    # Sound is smooth from one frame to the next (unlike white noise), which the
+    # every-second-frame search relies on.
+    raw := noise(404)
+    region := [(raw[i] + raw[i + 1] + raw[i + 2] + raw[i + 3]) / 4.0 for i in 0..400]
+    want := region[57..157]
+    assert_eq(best_offset(region, want, 300), 57)
+
+@test fn mono_averages()
+    assert_eq(mono([1.0, 0.0, 0.5, 0.5], 2), [0.5, 0.5])
+
+## Repeatable noise in -1...1.
+fn noise(n int) List[float]
+    mut x := 12345
+    mut out := List[float]()
+    for _ in 0..n
+        x = (x * 1103515245 + 12345) % 2147483648
+        out.push(x.to_float() / 1073741824.0 - 1.0)
+    out
