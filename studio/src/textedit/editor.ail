@@ -110,6 +110,10 @@ pub struct Editor
     out List[str] = []
     menu_at app.Popup? = none
     ops List[app.Op] = []
+    ## Text an input method is composing at the caret, not yet committed
+    ## (std.app.44), and the caret's place in it in characters.
+    composing str = ""
+    compose_at int = 0
 
 ## An editor for canvas `id` holding `text`. A fresh song (empty text) starts
 ## focused, to type or paste right away, as the Swift app does.
@@ -146,6 +150,8 @@ pub fn Editor.set_palette(mut self, p theme.Palette)
 pub fn Editor.set_focused(mut self, on bool)
     self.focused = on
     self.caret_on = true
+    if not on
+        self.composing = ""
     self.render()
 
 ## The caret's blink: the app calls it every 0.5 s while the editor has focus.
@@ -212,6 +218,18 @@ fn Editor.advances(mut self, i int) List[float]
         x += a
     out
 
+## The width of composed text `t`, grapheme by grapheme as `advances` does.
+fn Editor.compose_w(mut self, t str) float
+    cell := self.widths.or(mono("M", false), MONO_ADVANCE * FONT_SIZE)
+    mut w := 0.0
+    for g in unicode.graphemes(t)
+        w += if g.byte_len() == 1
+            cell
+        else
+            c := g.char_at(0) else ' '
+            self.widths.or(mono(g, false), cell * unicode.char_width(c).max(1).to_float())
+    w
+
 ## Wraps every line again (after an edit, a resize or new widths).
 fn Editor.relayout(mut self)
     mut rows := List[Row]()
@@ -272,8 +290,7 @@ fn Editor.reveal(mut self)
 
 ## Handles `ev` if it is for this editor's canvas; true when the text changed
 ## (the app then saves `text()` into the song).
-@allow("expr.match.3")
-pub fn Editor.handle(mut self, ev app.Event) bool
+@allow("expr.match.3") pub fn Editor.handle(mut self, ev app.Event) bool
     if ev.id != self.id
         if ev.kind == app.EventKind.Down
             self.set_focused(false)
@@ -296,12 +313,7 @@ pub fn Editor.handle(mut self, ev app.Event) bool
             self.focused = true
             self.menu_at = none
             if ev.text == "right" or (ev.ctrl and ev.text == "left")
-                self.menu_at = app.Popup(
-                    id: self.id,
-                    x: ev.x,
-                    y: ev.y,
-                    items: self.menu_items(),
-                )
+                self.menu_at = app.Popup(id: self.id, x: ev.x, y: ev.y, items: self.menu_items())
             else
                 self.press(ev)
         Move =>
@@ -323,6 +335,9 @@ pub fn Editor.handle(mut self, ev app.Event) bool
         Popup =>
             self.menu_at = none
             self.menu_pick(ev.text)
+        Compose =>
+            self.composing = ev.text
+            self.compose_at = ev.x.to_int()
         _ =>
             return false
     self.caret_on = true
@@ -552,8 +567,18 @@ pub fn gutter(lines List[str])(List[int], List[str?])
             numbers.push(0)
     (numbers, song.section_names(lines))
 
+## The numbers' digits are all one width, as `monospacedDigitSystemFont` draws them (std.app.43).
+NUMBER_FEATURES := "\"tnum\" 1"
+
 fn number_measure(label str) app.Measure
-    app.Measure(text: label, font: theme.SANS, size: NUMBER_SIZE, bold: false, italic: false)
+    app.Measure(
+        text: label,
+        font: theme.SANS,
+        size: NUMBER_SIZE,
+        bold: false,
+        italic: false,
+        features: NUMBER_FEATURES,
+    )
 
 ## Rebuilds the display list.
 pub fn Editor.render(mut self)
@@ -573,6 +598,10 @@ pub fn Editor.render(mut self)
     sel_a, sel_b := self.doc.range()
     has_sel := self.doc.has_selection()
     num_h := if self.sans_line > 0.0 then self.sans_line * NUMBER_SIZE / 13.0 else NUMBER_SIZE * 1.2
+    # An input method's composition: drawn at the caret, the rest of its row moved past it.
+    comp_row := if self.composing != ""
+        and not self.rows.is_empty() then self.row_of(self.doc.caret) else -1
+    comp_w := if comp_row >= 0 then self.compose_w(self.composing) else 0.0
     for r in first_visible..=last_visible
         row := self.rows[r]
         y := self.row_y(r)
@@ -607,10 +636,13 @@ pub fn Editor.render(mut self)
             mut e := k
             while e < row.end and gs[e] != "\t"
                 e += 1
+            if r == comp_row and k < self.doc.caret.col and e > self.doc.caret.col
+                e = self.doc.caret.col
+            shift := if r == comp_row and k >= self.doc.caret.col then comp_w else 0.0
             piece := gs[k..e].join("").trim_end()
             if piece != ""
                 ops.push(app.Op.Str(
-                    x: tx + row.x_of(k),
+                    x: tx + row.x_of(k) + shift,
                     y: y,
                     text: piece,
                     font: theme.MONO,
@@ -621,12 +653,41 @@ pub fn Editor.render(mut self)
                     underline: false,
                 ))
             k = e
-    # The caret: a 2-point bar in the accent color, as macOS 14 draws it.
-    if self.focused and self.caret_on and not has_sel and not self.rows.is_empty()
+    if comp_row >= 0
+        ops.push(app.Op.StrStyled(
+            x: tx + self.rows[comp_row].x_of(self.doc.caret.col),
+            y: self.row_y(comp_row),
+            text: self.composing,
+            font: theme.MONO,
+            size: FONT_SIZE,
+            fg: c.text,
+            italic: false,
+            underline: true,
+            spacing: 0.0,
+            weight: 400,
+            variations: "",
+        ))
+    # The caret: a 2-point bar in the accent color, as macOS 14 draws it. The
+    # Caret op tells the host where it is, for its input methods (std.app.44).
+    if self.focused and not self.rows.is_empty()
         r := self.row_of(self.doc.caret)
-        x := tx + self.rows[r].x_of(self.doc.caret.col) - 1.0
-        ops.push(app.Op.Fill(x: x, y: self.row_y(r), w: 2.0, h: self.line_h(), color: c.caret))
-    if self.doc.lines.len() == 1 and self.doc.lines[0].is_empty() and self.placeholder != ""
+        mut x := tx + self.rows[r].x_of(self.doc.caret.col)
+        if comp_row >= 0
+            gs := unicode.graphemes(self.composing)
+            x += self.compose_w(gs[..self.compose_at.min(gs.len()).max(0)].join(""))
+        if self.caret_on and not has_sel
+            ops.push(app.Op.Fill(
+                x: x - 1.0,
+                y: self.row_y(r),
+                w: 2.0,
+                h: self.line_h(),
+                color: c.caret,
+            ))
+        ops.push(app.Op.Caret(x: x, y: self.row_y(r), h: self.line_h()))
+    if self.doc.lines.len() == 1
+        and self.doc.lines[0].is_empty()
+        and self.placeholder != ""
+        and self.composing == ""
         ops.push(app.Op.Str(
             x: tx + 1.0,
             y: INSET_Y,
@@ -660,19 +721,30 @@ pub fn Editor.render(mut self)
         if numbers[i] > 0
             label := "{numbers[i]}"
             lw := self.widths.or(number_measure(label), label.len().to_float() * NUMBER_SIZE * 0.6)
-            ops.push(app.Op.Str(
+            ops.push(app.Op.StrFeatures(
                 x: RULER - lw - 6.0,
                 y: y + (rh - num_h) / 2.0,
                 text: label,
                 font: theme.SANS,
                 size: NUMBER_SIZE,
                 fg: c.numbers,
-                bold: false,
                 italic: false,
                 underline: false,
+                spacing: 0.0,
+                weight: 400,
+                variations: "",
+                features: NUMBER_FEATURES,
             ))
     ops.push(app.Op.Fill(x: RULER - 1.0, y: 0.0, w: 1.0, h: self.h, color: c.separator))
     ops.push(app.Op.Unclip)
+    # The I-beam over the text; the gutter keeps the arrow, as NSRulerView does.
+    ops.push(app.Op.Cursor(
+        x: RULER,
+        y: 0.0,
+        w: (self.w - RULER).max(0.0),
+        h: self.h,
+        shape: "text",
+    ))
     self.ops = ops
 
 # ---- Tests: the editor driven by events, with no host ----
@@ -764,8 +836,7 @@ fn down(x float, y float, clicks int) app.Event
     assert_eq(sections[0], none)
     assert_eq(sections[2], "Verse 1")
 
-@allow("expr.match.3")
-@test fn tags_draw_bold_in_their_section_color()
+@allow("expr.match.3") @test fn tags_draw_bold_in_their_section_color()
     e := sized("[Chorus]\nla la")
     p := theme.light()
     mut found := false
@@ -783,3 +854,38 @@ fn down(x float, y float, clicks int) app.Event
     e := sized("word ".repeat(30))
     assert(e.rows.len() > 1)
     assert(e.rows.all(|r| r.line == 0))
+
+## The input-method ops of the editor's frame: "cursor SHAPE", "caret",
+## "compose TEXT" and "tnum LABEL" for same-width digits.
+@allow("expr.match.3") fn ime_ops(e Editor) List[str]
+    mut out := List[str]()
+    for o in e.ops
+        match o
+            Cursor(_, _, _, _, shape) => out.push("cursor {shape}")
+            Caret(_, _, _) => out.push("caret")
+            StrStyled(_, _, t, _, _, _, _, u, _, _, _) =>
+                if u
+                    out.push("compose {t}")
+            StrFeatures(_, _, t, _, _, _, _, _, _, _, _, f) => out.push("{f} {t}")
+            _ => out = out
+    out
+
+@test fn the_editor_is_a_text_field_for_input_methods()
+    mut e := sized("ab\ncd")
+    e.set_focused(false)
+    e.render()
+    assert_eq(ime_ops(e), ["\"tnum\" 1 1", "\"tnum\" 1 2", "cursor text"])
+    _ := e.handle(down(80.0, 12.0, 1))
+    _ := e.handle(cmd("right"))
+    mut c := app.event(app.EventKind.Compose)
+    c.id = e.id
+    c.text = "にほ"
+    c.x = 2.0
+    assert(not e.handle(c))
+    assert_eq(e.text(), "ab\ncd")
+    assert_eq(ime_ops(e), ["compose にほ", "caret", "\"tnum\" 1 1", "\"tnum\" 1 2", "cursor text"])
+    c.text = ""
+    _ := e.handle(c)
+    _ := e.handle(key("日"))
+    assert_eq(e.text(), "ab日\ncd")
+    assert_eq(ime_ops(e), ["caret", "\"tnum\" 1 1", "\"tnum\" 1 2", "cursor text"])
