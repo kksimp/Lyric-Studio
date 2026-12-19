@@ -8,8 +8,8 @@
 #   {"event": "error", "message": "...", "kind": "...", ...}
 #
 # What changed from the Python engine: the .lyric file becomes a request in this
-# process (no Python child), so a render starts sooner. The artist-name check
-# (safety.clean) still runs the Python engine's safety.py until lane 18 ports it.
+# process and the artist-name check runs natively (the safety module), with no
+# Python child, so a render starts sooner.
 use std.fs
 use std.path
 use std.proc
@@ -17,9 +17,12 @@ use std.time
 use std.task
 use std.regex
 use std.io
+use std.env
 use glue.py
 use glue.common
 use glue.lyric2req as l2r
+use safety
+use listen
 
 ## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
 pub fn planner_attempts(m common.Mode) List[str]
@@ -126,20 +129,14 @@ pub fn remove_tree(dir str)
             fs.remove(p) else continue
     fs.remove(dir) else return
 
-## `safety.clean(caption)` from the Python engine (lane 18 ports it): the caption
-## without artist names, and the names it left out. Any failure keeps the caption.
+## The caption without artist names, and the names it left out (safety.clean over the
+## built-in list, the engine's data/artist_names.txt or LYRIC_STUDIO_NAMES, plus the sound
+## catalog; the user's allow list applies).
 fn clean_caption(caption str) (str, List[str])
-    code := "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport safety\nc, r = safety.clean(sys.stdin.read())\nprint(json.dumps([c, list(r)]))"
-    r := proc.run(common.python(), ["-c", code, common.engine_dir()], caption) else return (caption, [])
-    if r.status != 0
+    if caption == ""
         return (caption, [])
-    v := py.loads(r.out.trim()) else return (caption, [])
-    xs := py.items(v)
-    if xs.len() != 2
-        return (caption, [])
-    c := if xs[0] == py.Val.Null then caption else py.py_str(xs[0])
-    names := [py.py_str(n) for n in py.items(xs[1])]
-    (c, names)
+    file := env.get("LYRIC_STUDIO_NAMES") else path.join(common.engine_dir(), "data/artist_names.txt")
+    safety.clean(caption, [], safety.all_names(file, safety.catalog_dir(), listen.find_ffprobe()))
 
 fn write_json(p str, v py.Val) ! Fail
     fs.write_text(p, py.dumps_indent(v, 1)) else err
