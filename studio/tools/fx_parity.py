@@ -5,7 +5,8 @@ signals and compares sample by sample.
 
     python3 tools/fx_parity.py            (from studio/, after ./run.sh build)
 
-Needs numpy. Effects built on random noise (reverb, echo wash, swell) use a different noise
+Needs numpy and pyworld. Auto-tune is checked against tools/psola_ref.py (the PSOLA the app
+uses); Rubber Band (engine.py's shifter) is only reported as an A/B. Effects built on random noise (reverb, echo wash, swell) use a different noise
 stream in AIL, so for those only the loudness is compared.
 """
 import json, os, shutil, struct, subprocess, sys, tempfile
