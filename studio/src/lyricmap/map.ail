@@ -6,6 +6,7 @@
 # grid and the section line ranges of one take.
 use timing
 use song
+use score
 
 pub struct MapWord
     ## Position in words.json's `words`.
@@ -62,7 +63,7 @@ pub struct ModelNotes
 
 pub struct LyricMap
     pub take str
-    pub grid Grid
+    pub grid score.Grid
     pub words List[MapWord]
     pub gaps List[Gap]
     pub bars List[Bar]
@@ -75,7 +76,7 @@ pub struct Input
     pub timing timing.WordTiming
     ## The lyric sheet: a `.lyric` file's text (sections from its `[Tag]` lines). "" = none.
     pub lyrics str
-    pub grid Grid
+    pub grid score.Grid
     ## Length of the take in seconds; 0 = words.json's.
     pub duration float = 0.0
     ## Hit words to add (the language model's).
@@ -172,7 +173,7 @@ pub fn build(inp Input) LyricMap
     n := if dur > g.bar0 then ((dur - g.bar0) / g.bar).ceil().to_int() else 0
     mut words_in := [List[int]() for _ in 0..n]
     for k in 0..ws.len()
-        b, _ := g.split(g.global_step(ws[k].t))
+        b, _ := split_step(g, global_step(g, ws[k].t))
         if b >= 0 and b < n
             words_in[b].push(k)
     # each bar's section: the one most of its words are in (a tie: the earlier one); -1 = no words
@@ -202,11 +203,11 @@ pub fn build(inp Input) LyricMap
         mut hits := Set[int]()
         for k in words_in[b]
             if ws[k].stress
-                sb, s := g.split(g.global_step(ws[k].stress_time()))
+                sb, s := split_step(g, global_step(g, ws[k].stress_time()))
                 bar_step := if sb == b then s elif sb > b then g.steps_per_bar - 1 else 0
                 _ := steps.add(bar_step)
             if ws[k].hit
-                _, s := g.split(g.global_step(ws[k].t))
+                _, s := split_step(g, global_step(g, ws[k].t))
                 _ := hits.add(s)
         bars.push(Bar(
             bar: b,
@@ -390,7 +391,7 @@ pub fn notes_from_json(j Json) ModelNotes?
 
 ## Reads a map file back (the composer's side). Unknown fields are ignored.
 pub fn from_json(j Json) LyricMap ! Fail
-    g := grid_from_json(j.get("grid") else return Fail(msg: "the lyric map has no grid")) else return Fail(msg: "the lyric map's grid is incomplete")
+    g := score.Grid.from_json(j.get("grid") else return Fail(msg: "the lyric map has no grid"))?
     mut ws := List[MapWord]()
     for w in j.arr("words") else []
         ws.push(MapWord(

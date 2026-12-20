@@ -8,55 +8,39 @@
 # the phase is moved, in half-step moves, to where the kicks fall on the
 # downbeat and the snares on beats 2 and 4, then nudged onto the hits.
 use tracks
+use score
 
-pub struct Grid
-    pub bpm float
-    pub bar0 float
-    pub bar float
-    pub beats_per_bar int = 4
-    pub steps_per_bar int = 16
-    ## Where the phase came from: "drums" (moved onto the drum hits) or "tracks" (tracks.json as is).
-    pub from str = "tracks"
+## A grid (the score's type, `score.Grid`) that says where its phase came from, in `from`.
+pub fn make_grid(bpm float, bar0 float, bar float, beats_per_bar int, from str) score.Grid
+    score.Grid(
+        bpm: bpm,
+        bar0: bar0,
+        bar: bar,
+        beats_per_bar: beats_per_bar,
+        steps_per_bar: 4 * beats_per_bar,
+        rest: [JsonMember(key: "from", value: Json.Str(from))],
+    )
 
-pub fn Grid.step(self) float
-    self.bar / self.steps_per_bar.to_float()
+## Where the grid's phase came from: "drums" (moved onto the drum hits) or "tracks" (tracks.json as is).
+pub fn grid_from(g score.Grid) str
+    for mem in g.rest
+        if mem.key == "from"
+            return mem.value.as_str() else "tracks"
+    "tracks"
 
-pub fn Grid.bar_start(self, b int) float
-    self.bar0 + b.to_float() * self.bar
+## Seconds in one step.
+pub fn step_len(g score.Grid) float
+    g.bar / g.steps_per_bar.to_float()
 
 ## The nearest step to `t`, counted from bar 0's start (negative before it).
-pub fn Grid.global_step(self, t float) int
-    ((t - self.bar0) / self.step()).round().to_int()
+pub fn global_step(g score.Grid, t float) int
+    ((t - g.bar0) / step_len(g)).round().to_int()
 
 ## Bar and step (0 to steps_per_bar - 1) of a step counted from bar 0.
-pub fn Grid.split(self, g int)(int, int)
-    n := self.steps_per_bar
-    b := if g >= 0 then g / n else -((-g + n - 1) / n)
-    (b, g - b * n)
-
-pub fn Grid.to_json(self) Json
-    Json.Obj([
-        JsonMember(key: "bpm", value: Json.Num(round_to(self.bpm, 4))),
-        JsonMember(key: "bar0", value: Json.Num(round_to(self.bar0, 4))),
-        JsonMember(key: "bar", value: Json.Num(round_to(self.bar, 6))),
-        JsonMember(key: "beats_per_bar", value: Json.Num(self.beats_per_bar.to_float())),
-        JsonMember(key: "steps_per_bar", value: Json.Num(self.steps_per_bar.to_float())),
-        JsonMember(key: "from", value: Json.Str(self.from)),
-    ])
-
-pub fn grid_from_json(j Json) Grid?
-    bpm := j.num("bpm") else return none
-    bar := j.num("bar") else return none
-    if bpm <= 0.0 or bar <= 0.0
-        return none
-    Grid(
-        bpm: bpm,
-        bar0: j.num("bar0") else 0.0,
-        bar: bar,
-        beats_per_bar: (j.num("beats_per_bar") else 4.0).round().to_int().max(1),
-        steps_per_bar: (j.num("steps_per_bar") else 16.0).round().to_int().max(1),
-        from: j.str("from") else "tracks",
-    )
+pub fn split_step(g score.Grid, n_ int)(int, int)
+    n := g.steps_per_bar
+    b := if n_ >= 0 then n_ / n else -((-n_ + n - 1) / n)
+    (b, n_ - b * n)
 
 pub fn round_to(x float, places int) float
     k := 10.0.pow(places.to_float())
@@ -69,34 +53,20 @@ fn wrap(x float, m float) float
 
 ## The grid from tracks.json, its phase checked against the drum hits when there are enough.
 ## None when the tempo is unknown.
-pub fn derive(info tracks.TrackInfo, rows tracks.TrackRows?) Grid?
+pub fn derive(info tracks.TrackInfo, rows tracks.TrackRows?) score.Grid?
     g := info.grid() else return none
     # the tempo as measured (tracks.json's `beat` is rounded to 4 places, off by 0.6 ms a bar)
     bpm := info.bpm else 60.0 / g.beat
     per := g.beats_per_bar
     bar := 60.0 / bpm * per.to_float()
-    base := Grid(
-        bpm: bpm,
-        bar0: wrap(g.bar_phase, bar),
-        bar: bar,
-        beats_per_bar: per,
-        steps_per_bar: 4 * per,
-        from: "tracks",
-    )
+    base := make_grid(bpm, wrap(g.bar_phase, bar), bar, per, "tracks")
     r := rows else return base
     phase := drum_phase(base, r.drums) else return base
-    Grid(
-        bpm: base.bpm,
-        bar0: wrap(phase, base.bar),
-        bar: base.bar,
-        beats_per_bar: per,
-        steps_per_bar: base.steps_per_bar,
-        from: "drums",
-    )
+    make_grid(bpm, wrap(phase, bar), bar, per, "drums")
 
 ## How well kicks on the downbeat and snares on the backbeat fit a bar starting at `phase`.
-fn backbeat_score(g Grid, phase float, hits List[tracks.Hit]) float
-    s := g.step()
+fn backbeat_score(g score.Grid, phase float, hits List[tracks.Hit]) float
+    s := step_len(g)
     n := g.steps_per_bar
     half := n / 2
     quarter := n / 4
@@ -119,11 +89,11 @@ fn backbeat_score(g Grid, phase float, hits List[tracks.Hit]) float
 ## The bar phase that puts the kicks and snares where a backbeat has them, or none with too few
 ## hits to tell (fewer than 8 kicks and snares). Tries every half step of a bar from the measured
 ## phase; the measured one wins a tie. Then moves it by the median distance of the hits near a step.
-fn drum_phase(g Grid, drums List[tracks.Hit]) float?
+fn drum_phase(g score.Grid, drums List[tracks.Hit]) float?
     hits := [h for h in drums if h.kind == "kick" or h.kind == "snare"]
     if hits.len() < 8
         return none
-    s := g.step()
+    s := step_len(g)
     mut best := g.bar0
     mut best_score := backbeat_score(g, g.bar0, hits)
     for k in 1..2 * g.steps_per_bar

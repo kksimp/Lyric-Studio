@@ -1,0 +1,163 @@
+# The drum sampler: one-shot sounds from a kit, each hit scaled by the note's
+# `v`. A kit is a folder (kit.json + one WAV per sound, contract "Drum kit
+# folder") or `synth:default`, the app's synthesized drums (src/synth) made at
+# the asked rate and tuned for hard 808 rap. A sound a kit folder lacks comes
+# from `synth:default`. A closed hat cuts a ringing open hat (choke), as on a
+# drum machine.
+
+use std.fs
+use std.path
+use synth
+use std.audio
+use std.audio.resampler
+
+## The drum names a score uses.
+pub DRUMS := ["kick", "snare", "clap", "hat", "openhat", "crash"]
+
+## A kit: one stereo sound per drum name, at the render's rate.
+struct Kit
+    l Map[str, List[float]]
+    r Map[str, List[float]]
+
+## The built-in kit at `rate`: punchy kick, a snare layered with a clap,
+## tight hats that hold up in fast rolls. Each sound peaks at its level.
+fn synth_kit(rate int) Kit ! Fail
+    mut l := Map[str, List[float]]()
+    mut r := Map[str, List[float]]()
+    for name in DRUMS
+        x := synth_drum(name, rate)?
+        pl, pr := pan_gains(DRUM_PAN.get(name) else 0.0)
+        l[name] = [v * pl for v in x]
+        r[name] = [v * pr for v in x]
+    Kit(l: l, r: r)
+
+# Levels after each sound is scaled to a peak of 1 (the kick carries the hit,
+# hats sit back), and where each sits left to right.
+DRUM_LEVEL := {
+    "kick": 0.72,
+    "snare": 0.62,
+    "clap": 0.55,
+    "hat": 0.22,
+    "openhat": 0.2,
+    "crash": 0.28,
+}
+
+DRUM_PAN := {"hat": 0.18, "openhat": 0.24, "crash": -0.12}
+
+fn synth_drum(name str, rate int) List[float] ! Fail
+    level := DRUM_LEVEL.get(name) else 0.5
+    y := make_drum(name, rate) else err
+        return Fail(msg: "The built-in {name} couldn't be made: {err}")
+    [v * level for v in y]
+
+fn make_drum(name str, rate int) List[float] ! str
+    match name
+        "kick" => synth.one(
+            "kick",
+            synth.Knobs(pitch: 52.0, length: 0.38, punch: 0.85, drive: 0.45),
+            sr: rate,
+        )?
+        # a hard trap snare: the snare's body with a clap's hands on top
+        "snare" => trap_snare(rate)?
+        "clap" => synth.one(
+            "clap",
+            synth.Knobs(pitch: 1250.0, length: 0.3, punch: 0.7, drive: 0.2),
+            sr: rate,
+        )?
+        "hat" => synth.one(
+            "hihat",
+            synth.Knobs(pitch: 9500.0, length: 0.045, punch: 0.5, drive: 0.0),
+            sr: rate,
+        )?
+        "openhat" => synth.one(
+            "openhat",
+            synth.Knobs(pitch: 8200.0, length: 0.32, punch: 0.4, drive: 0.0),
+            sr: rate,
+        )?
+        "crash" => synth.one("crash", synth.Knobs(length: 2.0), sr: rate)?
+        _ => return "no drum {name}"
+
+fn trap_snare(rate int) List[float] ! str
+    a := synth.one(
+        "snare",
+        synth.Knobs(pitch: 205.0, length: 0.24, punch: 0.8, drive: 0.35),
+        sr: rate,
+    )?
+    b := synth.one(
+        "clap",
+        synth.Knobs(pitch: 1350.0, length: 0.22, punch: 0.7, drive: 0.15),
+        sr: rate,
+    )?
+    layer(a, b, 0.5)
+
+## `a` plus `b` times `k`, scaled back to a peak of 1.
+fn layer(a List[float], b List[float], k float) List[float]
+    n := a.len().max(b.len())
+    mut y := [0.0 for _ in 0..n]
+    mut peak := 0.0
+    for i in 0..n
+        v := (if i < a.len() then a[i] else 0.0) + k * (if i < b.len() then b[i] else 0.0)
+        y[i] = v
+        peak = peak.max(v.abs())
+    if peak > 0.0
+        for i in 0..n
+            y[i] = y[i] / peak
+    y
+
+## The kit named by `kit`: `synth:default` or a folder with kit.json.
+fn load_kit(kit str, rate int) Kit ! Fail
+    mut k := synth_kit(rate)?
+    if kit == "synth:default" or kit == ""
+        return k
+    doc_text := fs.read_text(path.join(kit, "kit.json")) else
+        return Fail(msg: "The drum kit at {kit} isn't there (no kit.json).")
+    doc := parse_json(doc_text) else
+        return Fail(msg: "The drum kit at {kit} has a kit.json the app can't read.")
+    sounds := doc.get("sounds") else return Fail(msg: "The drum kit at {kit} lists no sounds.")
+    for name in DRUMS
+        file := sounds.str(name) else continue
+        full := if path.is_abs(file) then file else path.join(kit, file)
+        data := fs.read_bytes(full) else
+            return Fail(msg: "The drum kit's {name} sound ({path.base(full)}) isn't there.")
+        c0 := audio.decode_wav(data) else err
+            return Fail(msg: "The drum kit's {name} sound ({path.base(full)}) can't be read: {err.why}")
+        c := if c0.rate == rate then c0 else resampler.to_rate(c0, rate)
+        n := audio.frames(c)
+        ch := c.channels
+        k.l[name] = [c.samples[ch * i] for i in 0..n]
+        k.r[name] = [c.samples[ch * i + (if ch > 1 then 1 else 0)] for i in 0..n]
+    k
+
+fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
+    kit := load_kit(o.text("kit", "synth:default"), rate)?
+    choke := (0.006 * rate.to_float()).to_int().max(1)
+    for i, n in notes.enumerate()
+        if not DRUMS.contains(n.name)
+            return Fail(msg: "The drum \"{n.name}\" isn't one the sampler plays ({DRUMS.join(", ")}).")
+        if n.t < 0.0 or n.v <= 0.0
+            continue
+        xl := kit.l.get(n.name) else continue
+        xr := kit.r.get(n.name) else continue
+        at := frame_of(n.t, rate)
+        mut len := xl.len()
+        # an open hat rings until the next hat of either kind
+        if n.name == "openhat"
+            for m in notes.slice(i + 1)
+                if m.name == "hat" or m.name == "openhat"
+                    len = len.min(frame_of(m.t, rate) - at)
+                    break
+        if len <= 0
+            continue
+        g := n.v.min(1.0)
+        if len < xl.len()
+            # choked: fade the cut over 6 ms
+            f := choke.min(len)
+            mut cl := xl.slice(0, len)
+            mut cr := xr.slice(0, len)
+            for j in 0..f
+                w := fall((j + 1).to_float() / f.to_float())
+                cl[len - f + j] = cl[len - f + j] * w
+                cr[len - f + j] = cr[len - f + j] * w
+            bus.add2(at, cl, cr, g)
+        else
+            bus.add2(at, xl, xr, g)

@@ -2,6 +2,7 @@
 use std.test
 use timing
 use tracks
+use score
 
 LYRICS := """
     #title: test
@@ -56,8 +57,8 @@ fn take() timing.WordTiming
         take: "/songs/test.wav",
     )
 
-fn grid() Grid
-    Grid(bpm: 120.0, bar0: 0.0, bar: 2.0, from: "tracks")
+fn grid() score.Grid
+    make_grid(120.0, 0.0, 2.0, 4, "tracks")
 
 fn small_map() LyricMap
     build(Input(take: "/songs/test.wav", timing: take(), lyrics: LYRICS, grid: grid()))
@@ -146,22 +147,22 @@ fn small_map() LyricMap
             hits.push(tracks.Hit(t: t0 + 0.25 * k.to_float(), kind: "hat", level: 0.5))
     rows := tracks.TrackRows(drums: hits)
     g := derive(info, rows)?
-    assert_eq(g.from, "drums")
+    assert_eq(grid_from(g), "drums")
     assert((g.bar0 - 0.254).abs() < 1e-9)
     assert_eq(g.bar, 2.0)
     # too few drum hits: tracks.json as it is
     few := tracks.TrackRows(drums: hits[0..3])
     g2 := derive(info, few)?
-    assert_eq(g2.from, "tracks")
+    assert_eq(grid_from(g2), "tracks")
     assert_eq(g2.bar0, 1.0)
     # no tempo: no grid
     assert_eq(derive(tracks.info_from_json(parse_json("\{}")?), none), none)
 
 @test fn steps_split_into_bars()
     g := grid()
-    assert_eq(g.split(g.global_step(3.95)), (2, 0))
-    assert_eq(g.split(g.global_step(-0.3)), (-1, 14))
-    assert_eq(g.split(g.global_step(2.0)), (1, 0))
+    assert_eq(split_step(g, global_step(g, 3.95)), (2, 0))
+    assert_eq(split_step(g, global_step(g, -0.3)), (-1, 14))
+    assert_eq(split_step(g, global_step(g, 2.0)), (1, 0))
 
 @test fn dictionary_moves_a_late_stress()
     d := parse_dict("# comment\ntonight T AH0 N AY1 T\ntonight(2) T UW0 N AY1 T\nkankakee K AE1 NG K IH0 K IY0\n")
