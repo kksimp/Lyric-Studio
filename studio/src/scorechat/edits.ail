@@ -212,7 +212,7 @@ fn section_names(s score.Score, ctx Ctx) str
 ## "bars": [12, 15] or "12-15"; "whole_song": true or nothing.
 pub fn where_bars(s score.Score, ctx Ctx, a Json) List[Bars] ! Fail
     if b := a.get("bars")
-        return bars_given(s, b)
+        return bars_given(s, b)?
     name := a.text("section", "")
     if name == "" or a.flag("whole_song", false)
         return []
@@ -277,13 +277,11 @@ pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
     match kind
         "score_level" =>
             t := need_track(s, a)?
-            mut db := t.gain_db
-            if v := a.num("gain_db")
-                db = v
-            elif c := a.num("change_db")
-                db = t.gain_db + c
-            else
+            abs := a.num("gain_db")
+            rel := a.num("change_db")
+            if abs == none and rel == none
                 return fail("Say how loud: a level in dB, or how much up or down.")
+            mut db := abs else t.gain_db + (rel else 0.0)
             db = (db * 10.0).round() / 10.0
             if db < LEVEL_LO or db > LEVEL_HI
                 return fail("A track's level goes from {num_text(LEVEL_LO)} to +{num_text(LEVEL_HI)} dB; “{t.name}” is at {t.gain_db:+.1} dB now.")
@@ -311,13 +309,11 @@ pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
             k := knob(ins.type, key) else
                 return fail("The {ins.type} on “{t.name}” has no “{key}” setting. It has: {settings_text(ins.type)}.")
             now := ins.num(key, k.lo)
-            mut v := now
-            if x := a.num("value")
-                v = x
-            elif c := a.num("change")
-                v = now + c
-            else
+            given := a.num("value")
+            change := a.num("change")
+            if given == none and change == none
                 return fail("Say what to set {key} to ({num_text(k.lo)} to {num_text(k.hi)}).")
+            mut v := given else now + (change else 0.0)
             if v < k.lo or v > k.hi
                 return fail("{key} on the {ins.type} goes from {num_text(k.lo)} to {num_text(k.hi)} ({k.about}); it's {num_text(now)} now.")
             if key == "legato"
