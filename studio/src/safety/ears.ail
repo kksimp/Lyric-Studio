@@ -1,9 +1,9 @@
 # The "too close" check's ears in AIL: the vocal stem from the htdemucs splitter
 # on ail-llm (audiomodels.separate) and its pitch from WORLD's DIO + StoneMask
-# (vocalfx.world), as closeness._f0 with pyworld: 20 ms frames, 60-1000 Hz.
+# (std.audio.pitch), as closeness._f0 with pyworld: 20 ms frames, 60-1000 Hz.
 
 use audiomodels
-use vocalfx
+use std.audio.pitch as wpitch
 
 ## Ears with no Python: the splitter on ail-llm and WORLD in AIL.
 pub fn ail_ears() Ears
@@ -24,8 +24,8 @@ fn ail_pitch(file str) Pitch ! Fail
         return Fail(msg: "{file}: {err}")
     m := if c.channels == 1 then c.samples else audio.to_mono(audio.Clip(rate: c.rate, channels: 2,
         samples: stereo_part(c))).samples
-    f0, times := vocalfx.dio(m, c.rate, 60.0, 1000.0, 20.0)
-    Pitch(f0: vocalfx.stonemask(m, c.rate, times, f0), hop_s: 0.02)
+    track := wpitch.dio(m, 1, c.rate, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: 20.0)
+    Pitch(f0: wpitch.stonemask(m, 1, c.rate, track), hop_s: 0.02)
 
 ## The first two channels of a clip, interleaved (common._wav_read drops the rest).
 fn stereo_part(c audio.Clip) List[float]
