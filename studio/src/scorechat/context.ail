@@ -11,14 +11,25 @@ pub fn load_ctx(score_path str, s score.Score) Ctx
     mut ctx := Ctx()
     mp := composer.map_beside(score_path)
     if fs.exists(mp)
-        ctx.map = composer.read_map(mp) else none
+        if lm := read_map_or_none(mp)
+            ctx.map = lm
         text := fs.read_text(mp) else ""
         j := parse_json(text) else Json.Null
-        ctx.labels = [x.text("label", "") for x in j.arr("sections") else []]
+        secs := j.arr("sections") else []
+        ctx.labels = [x.text("label", "") for x in secs]
     if name := s.recipe
         home := path.dir(path.dir(path.dir(score_path)))
-        ctx.recipe = composer.load_recipe(name, home) else none
+        if r := recipe_or_none(name, home)
+            ctx.recipe = r
     ctx
+
+fn read_map_or_none(p str) composer.LyricMap?
+    lm := composer.read_map(p) else return none
+    lm
+
+fn recipe_or_none(name str, home str) composer.Recipe?
+    r := composer.load_recipe(name, home) else return none
+    r
 
 fn m(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
@@ -50,7 +61,7 @@ pub fn score_map(s score.Score, ctx Ctx) str
         out.push("  {t.id}: {t.name}, {t.gain_db:+.1} dB{state}, {what}; {plays}")
     ps := parts(s, ctx)
     if not ps.is_empty()
-        out.push("Score sections: {[(p.label + " bars " + "{p.bars.from}-{p.bars.to}") for p in ps].join(", ")}")
+        out.push("Score sections: {["{p.label} bars {p.bars.from}-{p.bars.to}" for p in ps].join(", ")}")
     if r := ctx.recipe
         mut pal := List[str]()
         for part in PARTS

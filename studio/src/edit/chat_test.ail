@@ -244,7 +244,7 @@ fn kept_score() score.Score
         ],
     )
 
-fn score_model() EditModel
+fn chat_score_model() EditModel
     mut m := song_model()
     m.open_score("/tmp/t (kept beat).score.json", kept_score())
     m
@@ -259,7 +259,7 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     out
 
 @test fn a_score_turn_changes_only_its_tracks_and_is_one_undo_step()
-    mut m := score_model()
+    mut m := chat_score_model()
     mut c := ChatModel(request: "darker 808, no hats in the chorus")
     before := m.score else unreachable("score")
     steps := score_steps(c, m, [
@@ -289,7 +289,7 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     assert_eq(m.rerender, ["drums", "bass"])
 
 @test fn a_808_turn_leaves_every_other_track_alone()
-    mut m := score_model()
+    mut m := chat_score_model()
     mut c := ChatModel(request: "808 down 3")
     before := m.score else unreachable("score")
     _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_level", "track": "bass", "change_db": -3}"""]), 1000)
@@ -300,7 +300,7 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
             assert_eq(after.track(t.id), t)
 
 @test fn chat_undo_keeps_a_hand_edit_made_since()
-    mut m := score_model()
+    mut m := chat_score_model()
     mut c := ChatModel(request: "keys down")
     _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_level", "track": "bass", "change_db": -3}"""]), 1000)
     # a hand edit on the drums afterwards
@@ -315,7 +315,7 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     assert_eq((back.track("drums") else unreachable("drums")).gain_db, 2.0)
 
 @test fn score_requests_the_list_cant_do_are_refused()
-    m := score_model()
+    m := chat_score_model()
     c := ChatModel()
     _, no, _ := c.score_step(m, act("""\{"type": "score_pick", "part": "808", "option": "long"}"""))
     assert((no else "").contains("kept from the take"))
@@ -330,6 +330,6 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     c := ChatModel()
     plain := c.score_context(song_model(), song_context(song_model(), view()))
     assert(plain.get("score") == none)
-    scored := c.score_context(score_model(), song_context(score_model(), view()))
+    scored := c.score_context(chat_score_model(), song_context(chat_score_model(), view()))
     sc := scored.get("score") else unreachable("no score member")
     assert((sc.str("map") else "").contains("bass: 808"))

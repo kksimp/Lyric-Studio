@@ -215,10 +215,12 @@ pub fn where_bars(s score.Score, ctx Ctx, a Json) List[Bars] ! Fail
         return bars_given(s, b)?
     name := a.text("section", "")
     if name == "" or a.flag("whole_song", false)
-        return []
+        return List[Bars]()
     base, num := split_name(name)
     last := a.text("occurrence", "") == "last"
-    occ := num else a.int("occurrence")
+    mut occ := a.int("occurrence")
+    if n := num
+        occ = n
     ps := parts(s, ctx)
     # a label written the way the sheet writes it ("Verse 2") wins
     if occ == none and not last
@@ -229,7 +231,7 @@ pub fn where_bars(s score.Score, ctx Ctx, a Json) List[Bars] ! Fail
     if matching.is_empty()
         return fail("This song has no “{name}”. Its sections are: {section_names(s, ctx)}.")
     if last
-        lp := matching.last() else return []
+        lp := matching.last() else return List[Bars]()
         return [lp.bars]
     if o := occ
         for p in matching
@@ -442,8 +444,8 @@ pub fn describe(s score.Score, e Edit) str
             "Set {track_name(s, id)}'s {key} to {shown}{more}"
         Pick(part, opt, bars) => "Swap the {part} pick to “{opt}” in {where_text(bars)}"
         Rewrite(id, bars, seed) =>
-            with := if n := seed then " with seed {n}" else " with a new seed"
-            "Write {track_name(s, id)} again in {where_text(bars)}{with}"
+            using := if n := seed then " with seed {n}" else " with a new seed"
+            "Write {track_name(s, id)} again in {where_text(bars)}{using}"
         RemoveHits(id, name, bars) => "Remove the {plural_hit(name)} from {track_name(s, id)} in {where_text(bars)}"
         AddHits(_, name, rule, bars) =>
             how := match rule
