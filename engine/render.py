@@ -58,7 +58,22 @@ def render(args):
         return fail("Couldn't read the lyric file: " + (r.stderr.strip() or r.stdout.strip())[-300:], kind="input")
     req = json.load(open(req_path))
     if args.style:
-        req["caption"] = args.style
+        import lyric2req
+        # the double-time sentences: lyrics follow the tags lyric2req wrote (caption and tags must agree), bass the switch
+        song_meta, _ = lyric2req.parse_header(open(args.song, encoding="utf-8").read().splitlines())
+        req["caption"] = lyric2req.with_note(lyric2req.tidy_caption(args.style), lyric2req.caption_notes(song_meta, req["lyrics"]))
+    # no artist names ever reach the model ("like <artist>" is dropped, the rest of the style stays)
+    import safety
+    try:
+        req["caption"], removed_names = safety.clean(req["caption"])
+    except Exception:  # noqa: BLE001 - the check must never stop a render
+        removed_names = []
+    if removed_names:
+        if not req["caption"].strip():
+            return fail("The style was only an artist's name (" + ", ".join(removed_names) + "). Describe the sound "
+                        "in words instead, like “dark melodic trap, heavy 808s”.", kind="input")
+        emit(event="progress", stage="plan", fraction=0, overall=0,
+             message="Left out of the style (artist names aren't used): " + ", ".join(removed_names))
     style = req["caption"]
     req.update(inference_steps=mode["steps"], guidance_scale=mode["guidance"], shift=mode["shift"])
     json.dump(req, open(req_path, "w"), indent=1)
@@ -171,5 +186,6 @@ def render(args):
     shutil.rmtree(work, ignore_errors=True)
     progress("export", 1, "Done")
     emit(event="done", wav=wav, mp3=mp3, seconds=round(time.time() - t_start, 1),
-         peak_gb=round(g.peak / 1024 ** 3, 2), mode=args.mode, retried=retried)
+         peak_gb=round(g.peak / 1024 ** 3, 2), mode=args.mode, retried=retried,
+         removed_names=removed_names)
     return 0

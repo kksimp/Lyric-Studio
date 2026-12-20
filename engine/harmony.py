@@ -7,6 +7,11 @@ from blend import BLEND_PAD
 from common import BIN, Guarded, MODELS, _duration, _ff, _on_term, _to_sr, _wav_read, _wav_write, emit, run_lighter
 
 
+def _no_names(style):
+    import safety
+    return safety.clean_caption(style or "")
+
+
 def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, work, progress):
     """Generate AI backing vocals for region [r0, r1] inside window [w0, w1] of `src` (48 kHz);
     returns (vocals stem for [r0, r1] at 48 kHz, peak bytes) or (None, msg)."""
@@ -14,7 +19,7 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
     win = os.path.join(work, f"window{int(w0 * 1000)}.wav")
     _ff("-i", src, "-af", f"atrim=start_sample={int(w0 * 48000)}:end_sample={int(w1 * 48000)}", "-c:a", "pcm_s16le", win)
     req = {"synth_model": "acestep-v15-base-Q8_0.gguf", "task_type": "lego", "track": "backing_vocals",
-           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", style) if x),
+           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", _no_names(style)) if x),
            "lyrics": lyrics or "[Instrumental]",
            "repainting_start": round(r0 - w0, 3), "repainting_end": round(r1 - w0, 3),
            "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,
@@ -75,7 +80,7 @@ def harmonize_cmd(args):
     lyrics = open(args.lyrics, encoding="utf-8").read().strip() if args.lyrics and os.path.exists(args.lyrics) else ""
     style = args.style or plan.get("caption", "")
     req = {"synth_model": "acestep-v15-base-Q8_0.gguf", "task_type": "lego", "track": "backing_vocals",
-           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", style) if x),
+           "caption": ", ".join(x for x in ("backing vocal harmonies, layered backing vocals singing along, same key", _no_names(style)) if x),
            "lyrics": lyrics or "[Instrumental]",
            "repainting_start": round(args.start - w0, 3), "repainting_end": round(args.end - w0, 3),
            "duration": round(w1 - w0, 3), "inference_steps": 50, "guidance_scale": 1.0, "shift": 1.0,

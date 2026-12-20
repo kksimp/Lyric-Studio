@@ -78,9 +78,21 @@ fn header_right_width(ui kit.Ui, m LineCardModel) float
 fn title_width(ui kit.Ui, m LineCardModel, width float) float
     (width - 2.0 * PADDING - 30.0 - 10.0 - 8.0 - header_right_width(ui, m) - 10.0).max(40.0)
 
+## Whether the title fits on one line beside the span and the buttons; when it
+## doesn't (a narrow window), it gets the card's whole width on a row of its
+## own under them, so a lyric line still reads as one line where it can.
+fn title_beside(ui kit.Ui, m LineCardModel, width float) bool
+    tw(ui, m.text, TITLE_SIZE, 600) <= title_width(ui, m, width)
+
+## The title's width when it sits on its own row.
+fn title_row_width(width float) float
+    (width - 2.0 * PADDING - 40.0).max(40.0)
+
 fn header_height(ui kit.Ui, m LineCardModel, width float) float
-    n := title_lines(ui, m.text, title_width(ui, m, width)).len()
-    small_h().max(n.to_float() * lh(ui, TITLE_SIZE))
+    if title_beside(ui, m, width)
+        return small_h().max(lh(ui, TITLE_SIZE))
+    n := title_lines(ui, m.text, title_row_width(width)).len()
+    small_h() + 4.0 + n.to_float() * lh(ui, TITLE_SIZE)
 
 ## The card's height when `width` points wide.
 pub fn card_height(ui kit.Ui, m LineCardModel, st CardState, width float) float
@@ -142,11 +154,13 @@ fn Draw.card_header(mut self, m LineCardModel, x float, y float, width float)
     ui := self.ui
     p := self.p
     hh := header_height(ui, m, width)
-    lines := title_lines(ui, m.text, title_width(ui, m, width))
+    beside := title_beside(ui, m, width)
+    lines := if beside then [m.text] else title_lines(ui, m.text, title_row_width(width))
+    ty := if beside then y else y + small_h() + 4.0
     # first text baselines line up: the caption sits lower by the difference in ascent
     self.text(x, y + 4.0, "L{m.id + 1}", CAPTION, p.secondary, 600)
     for k, l in lines.enumerate()
-        self.text(x + 40.0, y + k.to_float() * lh(ui, TITLE_SIZE), l, TITLE_SIZE, p.text, 600)
+        self.text(x + 40.0, ty + k.to_float() * lh(ui, TITLE_SIZE), l, TITLE_SIZE, p.text, 600)
     mut rx := x + width - 2.0 * PADDING
     takes := "Takes: {m.takes}"
     rx -= button_w(ui, takes, true)
@@ -520,3 +534,12 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
         x := playhead_x(m, w, m.span.start + (m.span.end - m.span.start) * i.to_float() / 199.0)
         assert(x >= last)
         last = x
+
+@test fn a_title_too_long_for_the_header_gets_its_own_row()
+    ui := theme.new_ui(true)
+    mut m := card_for_test([lw(0, 1.0, 2.0)], false)
+    m.text = "Woke up with a vision, nothing in my hands"
+    assert(title_beside(ui, m, 900.0))
+    assert(not title_beside(ui, m, 520.0))
+    assert_eq(title_lines(ui, m.text, title_row_width(520.0)).len(), 1)
+    assert(header_height(ui, m, 520.0) > header_height(ui, m, 900.0))

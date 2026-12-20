@@ -86,6 +86,18 @@ mkdir -p "$out/$name"
 for s in vocals drums bass other; do cp {os.path.join(work, "vocals-src.wav")!r} "$out/$name/$s.wav"; done
 ''')
 os.chmod(demucs, 0o755)
+# the AIL side splits through ail-llm (audiomodels.demucs: `ail-llm demucs W TAKE -o DIR`, stems straight into DIR)
+llm = os.path.join(eng, "ail-llm", "build", "ail-llm")
+os.makedirs(os.path.dirname(llm), exist_ok=True)
+open(llm, "w").write(f'''#!/bin/sh
+[ "$1" = demucs ] || {{ echo "stand-in ail-llm: $1" >&2; exit 1; }}
+out=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; *) shift;; esac; done
+mkdir -p "$out"
+for s in vocals drums bass other; do cp {os.path.join(work, "vocals-src.wav")!r} "$out/$s.wav"; done
+''')
+os.chmod(llm, 0o755)
+open(os.path.join(work, "htdemucs.safetensors"), "wb").write(b"stand-in")
 py = os.path.join(eng, ".venv-llm", "bin", "python")
 open(py, "w").write(f'#!/bin/sh\nPYTHONPATH={os.path.join(eng, "stub")!r} exec python3 "$@"\n')
 os.chmod(py, 0o755)
