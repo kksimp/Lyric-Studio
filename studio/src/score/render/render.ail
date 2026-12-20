@@ -20,6 +20,7 @@ use mixing
 use afile
 use words
 use std.audio
+use keepbeat.tone as tonem
 
 ## Where a score's files go.
 pub struct Paths
@@ -142,7 +143,7 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
 
 # ---- the steps ----
 
-## One track as played: its instrument (or its file), gain and mute, 16-bit.
+## One track as played: its instrument (or its file), its tone match, gain and mute, 16-bit.
 pub fn play_track(s score.Score, t score.Track, p Paths, o Options) dsp.Audio ! Fail
     frames := (s.duration * s.sample_rate.to_float()).round().to_int()
     if t.mute
@@ -153,6 +154,10 @@ pub fn play_track(s score.Score, t score.Track, p Paths, o Options) dsp.Audio ! 
     else
         ins := t.instrument else return Fail(msg: "Track \"{t.id}\" has no instrument")
         x = fit(instrument_audio(ins, t.notes, s.sample_rate, frames, tones: o.tones)?, frames)
+        # a kept beat's tone match (keepbeat), before the gain
+        if m := t.rest.find(|r| r.key == "tone_match")
+            if curve := tonem.tone_from_json(m.value)
+                x = tonem.apply_tone(x, curve, s.sample_rate)
     if t.gain_db != 0.0
         x = x.scale(dsp.db_to_gain(t.gain_db))
     quantize(x)
