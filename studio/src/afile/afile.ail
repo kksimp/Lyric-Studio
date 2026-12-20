@@ -57,34 +57,37 @@ pub fn read(file str) audio.Clip ! Fail
     decode(data, path.base(file))?
 
 ## `file` at `rate` Hz with `channels` channels (1 or 2), as ffmpeg's
-## `-ar RATE -ac CHANNELS` gives it: band-limited resampling, stereo to mono
-## as the mean of the two, mono to stereo at -3 dB on each side, more channels than two cut
-## to the first two (the front pair).
-pub fn read_at(file str, rate int, channels int) audio.Clip ! Fail
+## `-ar RATE -ac CHANNELS` gives it: band-limited resampling, more channels
+## than two cut to the first two (the front pair), and swresample's matrix:
+## mono to stereo puts the mono in both at 1/sqrt(2); stereo to mono is
+## (L + R) / sqrt(2) when ffmpeg wrote floats (`float_mix`: `-f f32le`,
+## `pcm_f32le`) and the mean (L + R) / 2 when it wrote integers (s16, s32: it
+## scales the matrix so nothing clips). The mean is also librosa's
+## `load(mono=True)`.
+pub fn read_at(file str, rate int, channels int, float_mix bool = false) audio.Clip ! Fail
     c := read(file)?
-    convert(c, rate, channels)
+    convert(c, rate, channels, float_mix: float_mix)
 
 ## `c` at `rate` Hz with `channels` channels (see `read_at`).
-pub fn convert(c audio.Clip, rate int, channels int) audio.Clip
-    remix(resampler.to_rate(c, rate), channels)
+pub fn convert(c audio.Clip, rate int, channels int, float_mix bool = false) audio.Clip
+    remix(resampler.to_rate(c, rate), channels, float_mix: float_mix)
 
-## ffmpeg's mono to stereo gain: the center channel goes to each side at -3 dB
-## (swresample's center_mix_level, 1/sqrt 2); measured: `-ac 2` of a mono WAV
-## gives each side 0.7071 of it.
-UPMIX := 0.7071067811865476
+SQRT1_2 := 0.7071067811865476
 
-pub fn remix(c audio.Clip, channels int) audio.Clip
+## `c` with `channels` channels (see `read_at`).
+pub fn remix(c audio.Clip, channels int, float_mix bool = false) audio.Clip
     if c.channels == channels
         return c
     n := audio.frames(c)
     ch := c.channels
+    down := if float_mix then SQRT1_2 else 0.5
     mut out := List[float]()
     out.reserve(n * channels)
     for i in 0..n
         if channels == 1
-            out.push(if ch == 1 then c.samples[i] else (c.samples[i * ch] + c.samples[i * ch + 1]) / 2.0)
+            out.push((c.samples[i * ch] + c.samples[i * ch + 1]) * down)
         else
-            l := if ch == 1 then c.samples[i] * UPMIX else c.samples[i * ch]
+            l := if ch == 1 then c.samples[i] * SQRT1_2 else c.samples[i * ch]
             r := if ch == 1 then l else c.samples[i * ch + 1]
             out.push(l)
             out.push(r)
@@ -93,9 +96,10 @@ pub fn remix(c audio.Clip, channels int) audio.Clip
     audio.Clip(rate: c.rate, channels: channels, samples: out)
 
 ## Mono samples of `file` at `rate`, from `start` seconds for `seconds`
-## (0 = to the end), as `ffmpeg -ss -t -ac 1 -ar RATE -f f32le` gives them.
-pub fn mono(file str, rate int, start float, seconds float) List[float] ! Fail
-    c := read_at(file, rate, 1)?
+## (0 = to the end): stereo as the mean, or with `float_mix` as
+## `ffmpeg -ss -t -ac 1 -ar RATE -f f32le` gave them, (L + R) / sqrt(2).
+pub fn mono(file str, rate int, start float, seconds float, float_mix bool = false) List[float] ! Fail
+    c := read_at(file, rate, 1, float_mix: float_mix)?
     cut(c, start, seconds).samples
 
 ## `seconds` of `c` from `start` (0 seconds = to the end).
@@ -358,8 +362,6 @@ pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio
     n := audio.frames(song)
     len := w1 - w0
     bn := audio.frames(blended)
-    b := |i int, k int| if i < bn then blended.samples[i * ch + k] else 0.0
-    s := |i int, k int| song.samples[i * ch + k]
     head := w0 > cf
     tail := w1 < n - cf
     mut out := List[float]()
@@ -368,23 +370,23 @@ pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio
     if head
         for i in 0..w0
             for k in 0..ch
-                out.push(s(i, k))
+                out.push(song.samples[i * ch + k])
     # the window, crossfaded at its ends
     for j in 0..len
         for k in 0..ch
-            mut v := b(j, k)
+            mut v := if j < bn then blended.samples[j * ch + k] else 0.0
             if head and j < cf
                 g0 := (cf - 1 - j).to_float() / cf.to_float()
                 g1 := j.to_float() / cf.to_float()
-                v = s(w0 + j, k) * g0 + v * g1
+                v = song.samples[(w0 + j) * ch + k] * g0 + v * g1
             if tail and j >= len - cf
                 i := j - (len - cf)
                 g0 := (cf - 1 - i).to_float() / cf.to_float()
                 g1 := i.to_float() / cf.to_float()
-                v = v * g0 + s(w1 - cf + i, k) * g1
+                v = v * g0 + song.samples[(w1 - cf + i) * ch + k] * g1
             out.push(v)
     if tail
         for i in w1..n
             for k in 0..ch
-                out.push(s(i, k))
+                out.push(song.samples[i * ch + k])
     audio.Clip(rate: song.rate, channels: ch, samples: out)
