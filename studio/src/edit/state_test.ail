@@ -2,6 +2,7 @@
 # app's EditUITests.swift (claude/project-thread-iqdd3z @ 8461078) are first.
 
 use layers
+use score
 use timing
 
 fn word(i int, line int, a float, b float) timing.Word
@@ -195,3 +196,65 @@ fn drum(s str) bool
     assert_eq(jump_diff([0, 2], sp, 3.5, true), 0)
     assert_eq(jump_diff([0, 2], sp, 2.5, false), 0)
     assert_eq(diff_badge(1), "1 lyric change")
+
+# ---- Score takes: the score is part of each undo step ----------------------
+
+fn beat() score.Score
+    drums := score.note_track("drums", "Drums", "drums", score.sampler("synth:default"),
+        [score.hit(1.0, 0.0, "kick", 0.9), score.hit(1.5, 0.0, "snare", 0.8)])
+    bass := score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5),
+        [score.tone(1.0, 0.5, 26.0, 1.0)])
+    score.Score(grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0), tracks: [drums, bass])
+
+fn score_model() EditModel
+    mut m := model()
+    m.open_score("/tmp/x (kept beat).score.json", beat())
+    m
+
+@test fn a_score_change_is_one_undo_step_and_undo_names_its_track()
+    mut m := score_model()
+    before := m.score?
+    mut s := before
+    s.tracks[1].notes[0].midi = 28.0
+    m.score = s
+    m.commit_score(before, 1000)
+    assert_eq(m.history.len(), 1)
+    m.undo()
+    assert_eq(m.score?, before)
+    assert_eq(m.take_rerender(), ["bass"])
+    assert_eq(m.take_rerender(), [])
+    m.redo()
+    assert_eq(m.score?.tracks[1].notes[0].midi, 28.0)
+    assert_eq(m.take_rerender(), ["bass"])
+
+@test fn stack_and_score_changes_share_one_history()
+    mut m := score_model()
+    _ := m.resize(0, true, 1.25, 1000)
+    before := m.score?
+    mut s := before
+    s.tracks[0].mute = true
+    m.score = s
+    m.commit_score(before, 5000)
+    assert_eq(m.history.len(), 2)
+    m.undo()
+    assert(not m.score?.tracks[0].mute)
+    assert_eq(m.edits?.spans[0].end, 1.25)
+    m.undo()
+    assert_eq(m.edits?.spans[0].end, 1.2)
+    assert_eq(m.take_rerender(), ["drums"])
+
+@test fn an_unchanged_score_records_nothing_and_open_forgets_it()
+    mut m := score_model()
+    m.commit_score(m.score?, 1000)
+    assert(not m.can_undo())
+    m.open("/tmp/x.wav", layers.LayerStack(), take3())
+    assert(m.score == none)
+
+@test fn changed_tracks_lists_changed_new_and_removed()
+    a := beat()
+    mut b := a
+    b.tracks[0].gain_db = -3.0
+    b.tracks.remove_at(1)
+    b.tracks.push(score.audio_track("music", "Music", "other.wav"))
+    assert_eq(changed_tracks(a, b), ["drums", "music", "bass"])
+    assert_eq(changed_tracks(a, a), [])
