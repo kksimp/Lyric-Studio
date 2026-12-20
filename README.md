@@ -18,26 +18,8 @@ Songs live in `~/Music/Lyric Studio/Songs/`, and their renders in `~/Music/Lyric
 
 ## Third-party models and licenses
 
-The songs are meant to be sold, so every model that shapes the audio must allow commercial use of its output. This table is what the repo already records; it is not legal advice, and each LICENSE file should be re-read before a real release (see [docs/plan/03-verified-stack.md](docs/plan/03-verified-stack.md)).
-
-| Piece | Used for | License | Recorded in |
-|---|---|---|---|
-| ACE-Step 1.5 (via acestep.cpp) | The song itself: planner, song model, sound decoder | MIT; the model card allows commercial use of output | engine/README.md, docs/plan/03-verified-stack.md |
-| Qwen3.5 4B (MLX, 4-bit) | Lyric suggestions, chat edits | Apache-2.0 | engine/setup.sh |
-| Demucs (MLX) | Splitting vocals from the music | MIT | engine/README.md |
-| Whisper large-v3-turbo | Hearing which words were sung | MIT (OpenAI release), not yet written down in the repo: check the model card | n/a |
-| wav2vec2 base 960h (torchaudio) | Putting words on their syllables | MIT weights | engine/README.md |
-| FLUX.2 klein 4B (mflux, 4-bit) | Album art and TikTok backgrounds | Apache-2.0 | engine/release.py, engine/setup.sh |
-| Real-ESRGAN (ncnn) | Sharpening covers to 3000x3000 | BSD-3 | engine/setup.sh |
-| WORLD vocoder (pyworld) | Auto-tune pitch tracking | pyworld MIT; WORLD modified BSD | engine/setup.sh |
-| Rubber Band (CLI) | Auto-tune pitch shifting | GPL; using the tool doesn't affect the songs | engine/setup.sh |
-| ffmpeg | Mastering, clips, video | LGPL/GPL tool; the output is yours | docs/plan/03-verified-stack.md |
-| Seed-VC | Singing a take in your own voice | GPL-3.0 code and weights; the songs are yours to sell, but redistributing the app would carry GPL terms | engine/README.md |
-| Built-in drum kit and effects | Sounds added in the editor | Synthesized here, no samples, so no license | engine/README.md |
-| CMU Pronouncing Dictionary (optional, not shipped) | Lyric map: which syllable of a long word is stressed (`--dict`, off by default) | BSD-style: use and redistribution allowed, commercial included, keep the copyright notice with any copy | studio/src/lyricmap/dict.ail |
-
-Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial, instrumental only), MiniMax-Music (revenue cap), and MMS_FA (non-commercial).
+The AIL app's models, tools, data and fonts, each with its licence, are in [THIRD-PARTY.md](THIRD-PARTY.md), with what the port removed (ffmpeg, Rubber Band, pyworld, Pillow, PyTorch for most models). The songs are meant to be sold, so every model that shapes the audio must allow commercial use of its output. The Swift app and Python engine on the `swift-legacy` branch keep the old table in their README.
 
 ## License
 
-All rights reserved: see [LICENSE](LICENSE). The app stays personal. Third-party pieces keep their own licenses (table above).
+All rights reserved: see [LICENSE](LICENSE). The app stays personal. Third-party pieces keep their own licenses ([THIRD-PARTY.md](THIRD-PARTY.md)).
