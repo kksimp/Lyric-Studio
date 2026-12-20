@@ -1,0 +1,121 @@
+# Whisper (large-v3 turbo) on ail-llm, in place of mlx-whisper: `ail-llm whisper`
+# reads the same MLX folder mlx-whisper downloads and runs the reference's
+# long-form transcribe, word times from the alignment heads included (Ail-LLM
+# docs/USAGE.md, "Speech recognition"). Two calls of the engine:
+#
+#   align._whisper_words   words, no condition on the previous text, no
+#                          no-speech skipping, hallucination silence 2 s
+#   lyric_score's pass     text only, mlx-whisper's defaults but
+#                          condition_on_previous_text=False
+#
+# Where things are:
+#   the model   $AIL_LLM_WHISPER, else the Hugging Face cache's snapshot of
+#               mlx-community/whisper-large-v3-turbo ($HF_HUB_CACHE, $HF_HOME/hub
+#               or ~/.cache/huggingface/hub), else <engine>/models/whisper-large-v3-turbo
+#   vocabulary  multilingual.tiktoken in the model folder, else
+#               $AIL_LLM_WHISPER_VOCAB, else the copy in the engine's mlx_whisper
+#               package (read as a file; no Python runs)
+use glue.common
+use afile
+
+WHISPER_REPO := "models--mlx-community--whisper-large-v3-turbo"
+
+fn file_env(name str) str?
+    p := env.get(name) else return none
+    t := path.expand_home(p.trim())
+    if t != "" and fs.exists(t) then t else none
+
+## The Hugging Face hub cache folder.
+pub fn hf_hub() str
+    if h := env.get("HF_HUB_CACHE")
+        if h.trim() != ""
+            return path.expand_home(h.trim())
+    if h := env.get("HF_HOME")
+        if h.trim() != ""
+            return path.join(path.expand_home(h.trim()), "hub")
+    path.join(path.expand_home("~"), ".cache/huggingface/hub")
+
+## The Whisper model folder (config.json and the weights), or none.
+pub fn whisper_model(engine str) str?
+    if p := file_env("AIL_LLM_WHISPER")
+        return p
+    snaps := path.join(path.join(hf_hub(), WHISPER_REPO), "snapshots")
+    for name in (fs.list_dir(snaps) else []).sorted()
+        d := path.join(snaps, name)
+        if fs.exists(path.join(d, "config.json"))
+            return d
+    d := path.join(engine, "models/whisper-large-v3-turbo")
+    if fs.exists(path.join(d, "config.json")) then d else none
+
+## Whisper's byte-pair vocabulary, or none.
+pub fn whisper_vocab(engine str, model str) str?
+    beside := path.join(model, "multilingual.tiktoken")
+    if fs.exists(beside)
+        return beside
+    if p := file_env("AIL_LLM_WHISPER_VOCAB")
+        return p
+    found := fs.glob(path.join(engine, ".venv-llm/lib/python3*/site-packages/mlx_whisper/assets/multilingual.tiktoken")).sorted()
+    found.first()
+
+## ail-llm's arguments for one file. `words`: align._whisper_words's call (word
+## times, hallucination silence 2 s, no no-speech skipping); else lyric_score's
+## (text only, no-speech threshold 0.6, mlx-whisper's default). `temperature`:
+## one temperature, no fallback (mlx-whisper's `temperature=T`).
+pub fn whisper_args(model str, vocab str, wav str, words bool, temperature float?) List[str]
+    mut a := ["whisper", model, wav, "--json", "--vocab", vocab, "--language", "en", "--no-condition"]
+    if words
+        a.extend(["--words", "--hallucination-silence", "2.0"])
+    else
+        a.extend(["--no-speech-threshold", "0.6"])
+    if t := temperature
+        a.extend(["--temperature", "{t}"])
+    a
+
+## Runs `ail-llm whisper` and parses its JSON.
+pub fn run_whisper(engine str, wav str, words bool, temperature float?) Json ! StepFailed | proc.ProcError | JsonError
+    exe := common.ail_llm() else
+        return StepFailed(what: "Whisper", code: 127, tail: "needs ail-llm: build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it")
+    model := whisper_model(engine) else
+        return StepFailed(what: "Whisper", code: 2, tail: "the model (mlx-community/whisper-large-v3-turbo) isn't downloaded; set AIL_LLM_WHISPER to its folder")
+    vocab := whisper_vocab(engine, model) else
+        return StepFailed(what: "Whisper", code: 2, tail: "multilingual.tiktoken isn't there; set AIL_LLM_WHISPER_VOCAB to it")
+    out := proc.run(exe, whisper_args(model, vocab, wav, words, temperature), none, none)?
+    if out.status != 0
+        return StepFailed(what: "Whisper", code: out.status, tail: last_lines(out.err, 3))
+    parse_json(out.out)?
+
+## The heard words of ail-llm's JSON, as align._whisper_words lists them: each
+## word with a letter or digit, normalised, its times moved by `offset`, and
+## its text as sung (trimmed).
+pub fn whisper_heard(j Json, offset float) List[Heard]
+    mut out := List[Heard]()
+    for seg in j.arr("segments") else []
+        for w in seg.arr("words") else []
+            a := w.as_arr() else continue
+            if a.len() < 3
+                continue
+            raw := a[0].as_str() else ""
+            tok := norm(raw)
+            if tok == ""
+                continue
+            out.push(Heard(tok: tok, start: (a[1].as_num() else 0.0) + offset, end: (a[2].as_num() else 0.0) + offset, raw: raw.trim()))
+    out
+
+@test fn whisper_words_like_align()
+    src := r"""
+        {"text": " Don't stop", "segments": [{"start": 0.0, "end": 2.0, "text": " Don't stop",
+        "words": [[" Don't", 0.5, 0.9, 0.9], [" -", 0.9, 1.0, 0.2], [" stop", 1.0, 1.4, 0.8]]}]}
+        """
+    j := parse_json(src) else unreachable("json")
+    hs := whisper_heard(j, 10.0)
+    assert_eq(hs.len(), 2)
+    assert_eq(hs[0].tok, "dont")
+    assert_eq(hs[0].raw, "Don't")
+    assert_eq(hs[0].start, 10.5)
+    assert_eq(hs[1].end, 11.4)
+
+@test fn whisper_args_match_the_engine_calls()
+    assert_eq(whisper_args("/m", "/v", "a.wav", true, none),
+        ["whisper", "/m", "a.wav", "--json", "--vocab", "/v", "--language", "en", "--no-condition", "--words", "--hallucination-silence", "2.0"])
+    assert_eq(whisper_args("/m", "/v", "a.wav", true, 0.0).slice(12, 14), ["--temperature", "0.0"])
+    assert_eq(whisper_args("/m", "/v", "a.wav", false, none).slice(9, 11), ["--no-speech-threshold", "0.6"])

@@ -207,7 +207,13 @@ fn Draw.card_rows(
             Effects => self.effects_row(m, tx, ry, w)
         ry += rh + ROW_SPACING
     if head := st.playhead
-        self.fill(tx + head * w - 1.0, y, 2.0, rows_height(rows), theme.ACCENT)
+        self.fill(
+            tx + playhead_x(m, w, m.span.time_at(head)) - 1.0,
+            y,
+            2.0,
+            rows_height(rows),
+            theme.ACCENT,
+        )
 
 ## The faint beat grid behind every row (bar lines stronger).
 fn Draw.row_background(mut self, grid List[GridLine], x float, y float, w float, h float)
@@ -231,6 +237,31 @@ fn main_words(m LineCardModel) List[LineWord]
 pub fn frames(m LineCardModel, w float) List[WordFrame]
     items := [Timed(start: x.start, end: x.end) for x in main_words(m)]
     word_frames(items, m.span, w, MIN_WORD_WIDTH, WORD_GAP)
+
+## Where the playhead sits across a card `w` wide at time `t`. Word blocks are pushed
+## apart to stay readable (`MIN_WORD_WIDTH`, `WORD_GAP`), so a head at `t`'s plain
+## fraction of the card would trail or lead the lit word; it goes through the blocks
+## instead: across a word's block while the word sounds, and across the gap between
+## blocks in the pause between words.
+pub fn playhead_x(m LineCardModel, w float, t float) float
+    words := main_words(m)
+    fr := frames(m, w)
+    mut prev_t := m.span.start
+    mut prev_x := 0.0
+    for k, word in words.enumerate()
+        b := fr[k]
+        if t < word.start
+            f := if word.start > prev_t then (t - prev_t) / (word.start - prev_t) else 1.0
+            return prev_x + f.max(0.0).min(1.0) * (b.x - prev_x).max(0.0)
+        if t < word.end
+            f := (t - word.start) / (word.end - word.start).max(1e-6)
+            return b.x + f.max(0.0).min(1.0) * b.width
+        prev_t = word.end
+        prev_x = b.x + b.width
+    if m.span.end > prev_t
+        f := (t - prev_t) / (m.span.end - prev_t)
+        return prev_x + f.max(0.0).min(1.0) * (w - prev_x).max(0.0)
+    prev_x
 
 ## The fill of a word block and how strongly it shows, before it is laid over the row.
 pub fn word_fill(p kit.Palette, w LineWord, color int, selected bool, current bool)(int, float)
@@ -487,6 +518,22 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
     assert_eq(title_lines(ui, "short", 300.0), ["short"])
     two := title_lines(ui, "this is a very long lyric line that cannot fit on one line here", 200.0)
     assert_eq(two.len(), 2)
+
+## The orange playhead sits inside the lit word's block, even where short words were
+## pushed apart to stay readable, and never moves back as the time goes on.
+@test fn the_playhead_runs_through_the_word_blocks()
+    # three quick words: their blocks are wider than their share of the time
+    m := card_for_test([lw(0, 1.0, 1.1), lw(1, 1.1, 1.2), lw(2, 1.2, 1.3), lw(3, 6.0, 7.0)], false)
+    w := 400.0
+    fr := frames(m, w)
+    for k, t in [1.05, 1.15, 1.25, 6.5].enumerate()
+        x := playhead_x(m, w, t)
+        assert(x >= fr[k].x and x <= fr[k].x + fr[k].width)
+    mut last := -1.0
+    for i in 0..200
+        x := playhead_x(m, w, m.span.start + (m.span.end - m.span.start) * i.to_float() / 199.0)
+        assert(x >= last)
+        last = x
 
 @test fn a_title_too_long_for_the_header_gets_its_own_row()
     ui := theme.new_ui(true)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `studio words align` against engine/align.py on a synthetic take, with stand-ins for Whisper
-# and Demucs (the fine aligner is left out on both sides). Needs python3 with numpy.
+# (mlx-whisper on the Python side, ail-llm's on the AIL side) and Demucs (the fine aligner is left out on both sides). Needs python3 with numpy.
 #   tools/words-e2e/run.sh            (from studio/)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -15,7 +15,7 @@ export LYRIC_STUDIO_BRIDGE="$PWD/bridge"
 export AIL_LLM_DEMUCS="$work/htdemucs.safetensors"
 export AIL_LLM="$work/engine/ail-llm/build/ail-llm"
 studio="$PWD/build/studio"
-( cd "$work" && "$studio" words align take.wav --lyrics song.lyric --stems-dir ail-stems --out ail.words.json --engine "$eng" >ail.log 2>&1 ) || { cat "$work/ail.log"; exit 1; }
+( cd "$work" && AIL_LLM="$work/ail-llm" AIL_LLM_WHISPER="$work/whisper-model" AIL_LLM_DEMUCS="$work/htdemucs.safetensors" "$studio" words align take.wav --lyrics song.lyric --stems-dir ail-stems --out ail.words.json --engine "$eng" >ail.log 2>&1 ) || { cat "$work/ail.log"; exit 1; }
 python3 tools/words-e2e/compare.py "$work/py.words.json" "$work/ail.words.json" "$work/py.log" "$work/ail.log"
 # word edits on the same timing (one stretched, one moved): the takes must agree to 1 LSB (float32 vs float64)
 echo '[{"i": 2, "start": 1.546, "end": 1.95}, {"i": 9, "start": 4.7, "end": 4.95}]' >"$work/edits.json"

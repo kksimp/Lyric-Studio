@@ -88,8 +88,6 @@ elif s == "vc_train.py":
 elif s == "words_models.py":
     import hear
     print(json.dumps(hear.words(a[a.index("whisper") + 1])))
-elif s == "seedvc_convert.py":
-    open(a[0], "wb").write(b"weights")
 else:
     sys.exit("stand-in python: " + s)
 '''
@@ -105,15 +103,54 @@ wavio.write16(os.path.join(os.path.dirname(req), "request0.wav"), x * (0.5 + 0.1
 
 AIL_LLM = r'''a = sys.argv[1:]
 open(os.environ["AIL_LLM_LOG"], "a").write(" ".join(a) + "\n")
-if a[:2] == ["seedvc", "run"]:
+mirror = os.environ.get("STANDIN_ROUTE") != "1"   # mirror the Python stand-ins (same results on both sides)
+if a[0] == "ace-synth":
+    ACE_BODY
+elif a[0] == "demucs":
+    o = a[a.index("-o") + 1]; x, sr = wavio.read(a[2]); os.makedirs(o, exist_ok=True)
+    for s, g in (("vocals", 0.6), ("drums", 0.2), ("bass", 0.1), ("other", 0.1)):
+        wavio.write16(os.path.join(o, s + ".wav"), x * g, sr)
+elif a[0] == "whisper":
+    import hear
+    ws = hear.words(a[2])
+    print(json.dumps({"text": " ".join(w[3] for w in ws), "segments": [{"start": 0.0, "end": 0.0, "text": "",
+        "words": [[" " + w[3], w[1], w[2], 0.9] for w in ws]}]}))
+elif mirror and a[:2] == ["seedvc", "run"]:
+    j = json.load(open(a[3])); n = len(j["chunks"])
+    for k, (src, out) in enumerate(j["chunks"]):
+        os.makedirs(out, exist_ok=True); x, sr = wavio.read(src)
+        y = x[:, 0] * 0.9 + 0.05 * np.sin(np.arange(len(x)) * 2 * np.pi * 220 / sr) * (np.abs(x[:, 0]) > 0.01)
+        wavio.writef32(os.path.join(out, "vc_in_ref_1.0_30_0.7.wav"), y, sr)
+        print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
+elif mirror and a[:2] == ["seedvc", "sim"]:
+    print(json.dumps({"sims": [0.8, 0.79]}))
+elif mirror and a[0] == "dereverb":
+    sys.exit("stand-in: no dereverb model (as the Python side without onnxruntime)")
+elif a[:2] == ["seedvc", "run"]:
     assert os.path.exists(a[2]), a[2]
     j = json.load(open(a[3])); n = len(j["chunks"])
     for k, (src, out) in enumerate(j["chunks"]):
         os.makedirs(out, exist_ok=True); x, sr = wavio.read(src)
         wavio.writef32(os.path.join(out, "vc_in_ref_1.0_30_0.7.wav"), x[:, 0] * 0.85, sr)
         print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
+elif a[:2] == ["seedvc", "weights"]:
+    assert all(os.path.exists(a[a.index(k) + 1]) for k in ["--dit", "--speaker", "--vocoder", "--pitch", "--content"])
+    assert all(os.path.exists(a[a.index(k) + 1]) for k in ["--openvoice", "--se-db"] if k in a)
+    open(a[2], "wb").write(b"weights+ov" if "--openvoice" in a else b"weights")
+elif a[:2] == ["seedvc", "train"]:
+    assert open(a[2], "rb").read() == b"weights+ov", a[2]
+    j = json.load(open(a[3])); os.makedirs(j["out"], exist_ok=True)
+    assert len(os.listdir(j["data"])) > 0
+    for st in range(0, j["steps"], 10):
+        print(f"epoch 0, step {st}, loss: 0.5", flush=True)
+    m = os.path.join(j["out"], "ft_model.ail.safetensors"); open(m, "wb").write(b"trained")
+    print(json.dumps({"event": "trained", "model": m, "alt": True}), flush=True)
 elif a[:2] == ["seedvc", "sim"]:
     print(json.dumps({"sims": [0.9, 0.88]}))
+elif a[0] == "demucs":   # audiomodels.separate: the stems straight into -o, as the demucs-mlx stand-in makes them
+    o = a[a.index("-o") + 1]; x, sr = wavio.read(a[2]); os.makedirs(o, exist_ok=True)
+    for s, g in (("vocals", 0.6), ("drums", 0.2), ("bass", 0.1), ("other", 0.1)):
+        wavio.write16(os.path.join(o, s + ".wav"), x * g, sr)
 elif a[0] == "dereverb":
     x, sr = wavio.read(a[2]); wavio.writef32(a[3], x[:, 0] * 0.95, sr)
 else:
@@ -135,15 +172,22 @@ def stand_ins():
     script(os.path.join(ENG, ".venv-vc/bin/python"), PYTHON)
     script(os.path.join(ENG, ".venv-llm/bin/python"), PYTHON)
     script(os.path.join(ENG, "acestep.cpp/build/ace-synth"), ACE)
-    script(os.path.join(WORK, "ail-llm/build/ail-llm"), AIL_LLM)
+    script(os.path.join(WORK, "ail-llm/build/ail-llm"),
+           AIL_LLM.replace("    ACE_BODY", "\n".join("    " + l for l in ACE.strip().splitlines())))
+    os.makedirs(os.path.join(WORK, "whisper-model"), exist_ok=True)
+    for f in ("config.json", "multilingual.tiktoken"):
+        open(os.path.join(WORK, "whisper-model", f), "w").write("{}")
     os.makedirs(os.path.join(WORK, "ail-llm/tools/media"), exist_ok=True)
     open(os.path.join(WORK, "ail-llm/tools/media/seedvc_convert.py"), "w").write("")
+    open(os.path.join(WORK, "htdemucs.safetensors"), "wb").write(b"stand-in")
     ck = os.path.join(ENG, "seed-vc/checkpoints")
     for f in ["models--Plachta--Seed-VC/snapshots/a/DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
               "models--funasr--campplus/snapshots/a/campplus_cn_common.bin",
               "models--lj1995--VoiceConversionWebUI/snapshots/a/rmvpe.pt",
               "hf_cache/models--nvidia--bigvgan_v2_44khz_128band_512x/snapshots/a/bigvgan_generator.pt",
-              "hf_cache/models--openai--whisper-small/snapshots/a/config.json"]:
+              "hf_cache/models--openai--whisper-small/snapshots/a/config.json",
+              "models--myshell-ai--OpenVoiceV2/snapshots/a/converter/checkpoint.pth",
+              "models--Plachta--Seed-VC/snapshots/a/se_db.pt"]:
         os.makedirs(os.path.dirname(os.path.join(ck, f)), exist_ok=True)
         open(os.path.join(ck, f), "w").write("")
     os.makedirs(os.path.join(ENG, "models"), exist_ok=True)
@@ -209,6 +253,14 @@ def env_for(side):
     e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG, LYRIC_STUDIO_BRIDGE=BRIDGE,
              REQ_DUMP=os.path.join(DATA, side, "req"), AIL_LLM_LOG=os.path.join(WORK, "ail-llm.log"))
     e.pop("AIL_LLM", None)
+    # the splitter goes through ail-llm on the AIL side (audiomodels): found on the PATH, weights a stand-in file
+    e["PATH"] = os.path.join(WORK, "ail-llm/build") + os.pathsep + e.get("PATH", "")
+    e["AIL_LLM_DEMUCS"] = os.path.join(WORK, "htdemucs.safetensors")
+    if side == "ail":
+        # every model of the AIL side runs on ail-llm (ace-synth, whisper, seedvc): the stand-in
+        # gives what the Python side's stand-ins give
+        e["AIL_LLM"] = os.path.join(WORK, "ail-llm/build/ail-llm")
+        e["AIL_LLM_WHISPER"] = os.path.join(WORK, "whisper-model")
     return e
 
 
@@ -243,6 +295,11 @@ def same_audio(f, min_db, what):
     check(sa == sb and same_len and s >= min_db, f"{what}: {f} {s:.1f} dB (want >= {min_db})")
 
 
+# Files that pass through a rate change (48 to 44.1 kHz and back) differ by the resampler: afile's (std.audio
+# resampler) in place of ffmpeg's swresample, about -55 to -75 dB. Same-rate audio still matches to >= 90 dB.
+RESAMPLED = 50
+
+
 def main():
     stand_ins()
     make_data(os.path.join(DATA, "base"))
@@ -258,13 +315,13 @@ def main():
         return a
 
     both(["voice", "prepare", "@/voice"], "prepare")
-    same_audio("voice/ref.wav", 90, "prepare")
+    same_audio("voice/ref.wav", RESAMPLED, "prepare")
     both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/np", "--name", "t", "--no-polish"],
          "convert, no polish")
-    same_audio("np/t.wav", 90, "convert, no polish")
-    same_audio("np/t.voice.wav", 90, "convert, no polish")
+    same_audio("np/t.wav", RESAMPLED, "convert, no polish")
+    same_audio("np/t.voice.wav", RESAMPLED, "convert, no polish")
     both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/out", "--name", "t"], "convert")
-    same_audio("out/t.voice.wav", 90, "convert")
+    same_audio("out/t.voice.wav", RESAMPLED, "convert")
     # the clean room added back is reverb on a noise impulse response: AIL draws other noise (fx_parity.py)
     same_audio("out/t.wav", 12, "convert (reverb noise differs)")
     for side in ("py", "ail"):
@@ -285,12 +342,23 @@ def main():
     check(reqs and all(open(os.path.join(DATA, "py/req", r)).read() == open(os.path.join(DATA, "ail/req", r)).read() for r in reqs),
           f"resing: {len(reqs)} identical ace-synth requests")
     # the ail-llm route: same jobs, through `ail-llm seedvc run`, `seedvc sim` and `dereverb`
-    e = dict(env_for("ail"), AIL_LLM=os.path.join(WORK, "ail-llm/build/ail-llm"))
+    e = dict(env_for("ail"), STANDIN_ROUTE="1")
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
     log = open(os.path.join(WORK, "ail-llm.log")).read()
-    check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log
+    check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log and "seedvc weights " in log
           and os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.pth.ail.safetensors")),
-          "ail-llm route: dereverb, seedvc run on the trained voice's converted weights, seedvc sim")
+          "ail-llm route: dereverb, seedvc weights, seedvc run on the trained voice's converted weights, seedvc sim")
+    # training through ail-llm (`seedvc train` on the shipped weights plus the training's converter), then converting
+    # with the model it wrote, as it is
+    d, _ = run("ail", ["voice", "train", "@/voice", "--steps", "30"], env=e)
+    model = os.path.join(DATA, "ail/voice/model/ft_model.ail.safetensors")
+    log = open(os.path.join(WORK, "ail-llm.log")).read()
+    check(d.get("event") == "done" and d.get("file") == "@/voice/model/ft_model.ail.safetensors" and os.path.exists(model) and "seedvc train " in log
+          and "--openvoice " in log and "--se-db " in log, "ail-llm route: voice train through seedvc train")
+    d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al2", "--name", "t"], env=e)
+    log = open(os.path.join(WORK, "ail-llm.log")).read()
+    check(d.get("event") == "done" and d.get("trained") and f"seedvc run {model} " in log,
+          "ail-llm route: convert with the model seedvc train wrote")
     print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
     sys.exit(1 if FAILS else 0)
 
