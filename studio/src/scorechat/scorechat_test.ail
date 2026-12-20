@@ -149,11 +149,14 @@ CHORUS := (12.5, 16.5)
 
 @test fn the_808_sound_pick_changes_the_sound_not_the_notes()
     s := written()
-    a := run(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm"}""")
+    was := (track(s, "bass").instrument else unreachable("808")).text("preset", "")
+    # the song's reading already picked a sound: ask for another one
+    want := if was == "warm" then "long" else "warm"
+    a := run(s, "\{\"type\": \"score_pick\", \"part\": \"808 sound\", \"option\": \"{want}\"}")
     assert_eq(a.changed, ["bass"])
     assert_eq(track(a.score, "bass").notes, track(s, "bass").notes)
     ins := track(a.score, "bass").instrument else unreachable("808")
-    assert_eq(ins.text("preset", ""), "warm")
+    assert_eq(ins.text("preset", ""), want)
     assert(refusal(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm", "section": "chorus"}""").contains("whole song"))
     assert(refusal(s, """\{"type": "score_pick", "part": "music", "option": "kazoo"}""").contains("pad, pluck"))
 
@@ -177,15 +180,16 @@ CHORUS := (12.5, 16.5)
     assert_eq(names_in(d, "hat", 0.0, CHORUS.0), names_in(track(s, "drums"), "hat", 0.0, CHORUS.0))
     assert_eq(names_in(d, "kick", 0.0, 20.0), names_in(track(s, "drums"), "kick", 0.0, 20.0))
 
-@test fn a_kick_on_every_stressed_word_in_the_verse()
+@test fn a_clap_on_every_stressed_word_in_the_verse()
+    # (the composer already puts kicks on stressed words, so claps show the rule)
     s := written()
-    a := run(s, """\{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "stressed", "section": "Verse 1"}""")
-    kicks := names_in(track(a.score, "drums"), "kick", VERSE.0, VERSE.1)
+    a := run(s, """\{"type": "score_hits", "track": "drums", "hit": "clap", "op": "add", "rule": "stressed", "section": "Verse 1"}""")
+    kicks := names_in(track(a.score, "drums"), "clap", VERSE.0, VERSE.1)
     # the stressed words at 5.25, 7.3 (snapped to 7.25) and 9.0; "the" isn't stressed
     for t in [5.25, 7.25, 9.0]
         assert(kicks.any(|k| (k - t).abs() < 1e-6))
     # asking again adds nothing: refused, not guessed
-    assert(refusal(a.score, """\{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "stressed", "section": "Verse 1"}""").contains("already has"))
+    assert(refusal(a.score, """\{"type": "score_hits", "track": "drums", "hit": "clap", "op": "add", "rule": "stressed", "section": "Verse 1"}""").contains("already has"))
 
 @test fn double_and_halve_the_hats()
     s := written()
@@ -268,3 +272,17 @@ CHORUS := (12.5, 16.5)
     assert(text.contains("bass: 808"))
     assert(text.contains("Chorus bars 6-7"))
     assert(text.contains("music: pad/pluck/stabs/arp/bell/none"))
+
+@test fn a_step_never_changes_the_score_it_was_given()
+    s := written()
+    text := s.to_text()
+    for a in [
+        """\{"type": "score_pick", "part": "music", "option": "pad", "section": "chorus"}""",
+        """\{"type": "score_pick", "part": "808 sound", "option": "long"}""",
+        """\{"type": "score_sound", "track": "bass", "setting": "preset", "value": "warm"}""",
+        """\{"type": "score_rewrite", "track": "keys", "section": "verse"}""",
+        """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "double"}""",
+    ]
+        _ := run(s, a)
+        assert_eq(s.to_text(), text)
+

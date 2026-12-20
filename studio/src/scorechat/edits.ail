@@ -698,19 +698,20 @@ fn pick(s score.Score, ctx Ctx, part str, opt str, bars List[Bars]) score.Score 
             out = splice(out, id, bars, beat.tracks.get(id) else [])?
     # remember the pick: song-wide under its part (so later rewrites keep it), per
     # range as "part@A-B" (the composer ignores parts it doesn't know)
-    mut comp := composer_member(out)
-    mut picked := comp.get("picked") else Json.Obj([])
-    if picked.as_obj() == none
-        picked = Json.Obj([])
+    # new JSON values throughout (never `set` on a member read out of the score)
+    comp := composer_member(out)
+    mut added := List[JsonMember]()
     if bars.is_empty()
-        picked.set(part, Json.Str(opt))
+        added.push(JsonMember(key: part, value: Json.Str(opt)))
     else
         for b in bars
-            picked.set("{part}@{b.from}-{b.to}", Json.Str(opt))
-    comp.set("picked", picked)
-    mut choices := comp.arr("choices") else []
+            added.push(JsonMember(key: "{part}@{b.from}-{b.to}", value: Json.Str(opt)))
+    old_picked := (comp.get("picked") else Json.Obj([])).as_obj() else []
+    mut picked := [JsonMember(key: x.key, value: x.value) for x in old_picked if not added.any(|y| y.key == x.key)]
+    picked.extend(added)
+    old_choices := comp.arr("choices") else []
+    mut choices := [c for c in old_choices if not (bars.is_empty() and c.text("part", "") == part)]
     if bars.is_empty()
-        choices = choices.filter(|c| c.text("part", "") != part)
         choices.push(Json.Obj([
             JsonMember(key: "part", value: Json.Str(part)),
             JsonMember(key: "value", value: Json.Str(opt)),
@@ -724,8 +725,11 @@ fn pick(s score.Score, ctx Ctx, part str, opt str, bars List[Bars]) score.Score 
                 JsonMember(key: "value", value: Json.Str(opt)),
                 JsonMember(key: "why", value: Json.Str("you asked for it in the chat")),
             ]))
-    comp.set("choices", Json.Arr(choices))
-    with_composer(out, comp)
+    old_members := comp.as_obj() else []
+    mut members := [JsonMember(key: x.key, value: x.value) for x in old_members if x.key != "picked" and x.key != "choices"]
+    members.push(JsonMember(key: "picked", value: Json.Obj(picked)))
+    members.push(JsonMember(key: "choices", value: Json.Arr(choices)))
+    with_composer(out, Json.Obj(members))
 
 fn rewrite(s score.Score, ctx Ctx, id str, bars List[Bars], seed int?) score.Score ! Fail
     r := ctx.recipe else return fail(not_written(s))
