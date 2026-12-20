@@ -15,6 +15,8 @@ use profiles
 use fxedit
 use engine
 use std.proc
+use std.audio
+use afile
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -384,3 +386,56 @@ fn meta_key(k str) app.Event
     assert_eq(m.bt.scroll, 0.0)
     m.update(app.key("pagedown"))
     assert(m.bt.scroll > 0.0)
+
+@needs(fs) @test fn a_failed_find_the_words_says_why_over_its_button()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen.find_words()
+    m.edit_effects()
+    assert_eq(m.edit_runs.len(), 1)
+    r := m.edit_runs[0]
+    with r.job as mut j
+        j.is_running = false
+        j.error_text = "The vocal splitter (Demucs) failed"
+        j.error_kind = "crash"
+    m.edit_changed()
+    assert(shows(m, "The vocal splitter (Demucs) failed"))
+    assert(shows(m, "Find the words"))
+
+@test fn take_times_are_in_the_local_zone()
+    # 2026-12-19 22:57 UTC is 5:57 PM in New York
+    assert_eq(offset_min_in(1797721020000, "America/New_York"), -300)
+    assert_eq(beat.friendly_date(1797721020000, 1797721020000, -300), "Today, 5:57 PM")
+
+@needs(fs) @test fn the_edit_steps_take_picker_opens_on_a_click()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    _ := m.ops()
+    hs := m.ed.render().hits.filter(|h| h.id == "take")
+    assert(not hs.is_empty())
+    h := hs[0]
+    ox, oy := m.origin()
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Up]
+        mut e := app.event(k)
+        e.x = ox + h.x + h.w / 2.0
+        e.y = oy + h.y + h.h / 2.0
+        e.text = "left"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+    p := m.popup() else unreachable("no take menu")
+    assert_eq(p.id, "take")
+
+@needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
+    mut m := demo_main("library")
+    take := m.sh.lib.takes(m.song_path)[0]
+    # the render's WAV beside its MP3: 1.5 s at 44.1 kHz
+    afile.write(path.with_ext(take, "wav"), audio.Clip(rate: 44100, channels: 1, samples: [0.0 for _ in 0..66150]), 16)?
+    # the player still holds an older take's length
+    with m.player.state as mut s
+        s.url = "/elsewhere/Old.wav"
+        s.duration = 32.2
+    m.update(meta_key("3"))
+    assert_eq(m.ed.screen.duration, 1.5)
+    m.update(app.external("tick", ""))
+    assert_eq(m.ed.screen.duration, 1.5)

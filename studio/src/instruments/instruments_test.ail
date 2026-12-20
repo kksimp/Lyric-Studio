@@ -212,7 +212,7 @@ fn pitch_hz(x List[float], a int, b int) float
     assert(k.ch[0][40].abs() > 0.3)
     assert(k.ch[0][200].abs() < 0.01)
     s := play(o, [Note(t: 0.0, name: "snare", v: 1.0)], RATE, RATE)?
-    assert(peak_of(s) > 0.3)
+    assert(peak_of(s) > 0.15)
 
 @needs(fs) @test fn mistakes_are_told_in_plain_words() !
     one := [Note(t: 0.0, d: 0.5, pitch: 60.0, name: "kick", v: 1.0)]
@@ -259,7 +259,7 @@ fn pitch_hz(x List[float], a int, b int) float
     )?
     assert(a.ch[0] == b.ch[0] and a.ch[1] == b.ch[1])
     d := render(score.sampler("synth:default"), [score.hit(0.0, 0.0, "kick", 0.9)], RATE, RATE)?
-    assert(peak_of(d) > 0.3)
+    assert(peak_of(d) > 0.15)
 
 @test fn a_note_cut_by_the_end_of_the_take_fades_to_zero() !
     frames := RATE / 2
@@ -275,3 +275,181 @@ fn pitch_hz(x List[float], a int, b int) float
             assert(max_step(c, frames - k - 50, frames) < 0.03, o.kind)
             # and the fade really works: the sample before it is loud
             assert(c[frames - k - 1].abs() + c[frames - k - 20].abs() > 0.01, o.kind)
+
+## The level of frequency `hz` in frames a..b (a single DFT bin, Goertzel).
+fn level_at(x List[float], a int, b int, hz float) float
+    w := 2.0 * float.PI * hz / RATE.to_float()
+    mut re := 0.0
+    mut im := 0.0
+    for i in a..b
+        re += x[i] * (w * i.to_float()).cos()
+        im += x[i] * (w * i.to_float()).sin()
+    (re * re + im * im).sqrt() / (b - a).to_float()
+
+fn db(x float) float
+    20.0 * x.max(1e-12).log10()
+
+## Biggest absolute sample in frames a..b.
+fn peak_in(x List[float], a int, b int) float
+    mut p := 0.0
+    for i in a..b
+        p = p.max(x[i].abs())
+    p
+
+@test fn the_long_808_holds_without_decay_and_glides_where_asked() !
+    o := Opts(kind: "808", texts: {"preset": "long"}, nums: {"legato": 1.0})
+    # two notes back to back, legato on (no slide flags): glides from C#1 up to F#1
+    notes := [Note(t: 0.0, d: 1.2, pitch: 25.0, v: 1.0), Note(t: 1.2, d: 1.2, pitch: 30.0, v: 1.0)]
+    a := play(o, notes, RATE, RATE * 3)?
+    x := a.ch[0]
+    # no decay: as loud at 1.1 s as at 0.1 s
+    early := peak_in(x, 2205, 6615)
+    late := peak_in(x, 46305, 50715)
+    assert((late / early - 1.0).abs() < 0.03, "{early} {late}")
+    # no restart at the join, and the new pitch once the glide is done
+    j := (1.2 * RATE.to_float()).to_int()
+    assert(max_step(x, j - 300, j + 300) < 0.03)
+    assert((pitch_hz(x, j + 6615, j + 39690) - midi_hz(30.0)).abs() < 1.5)
+    # clean: the 2nd and 3rd harmonics about 12 dB down, little above 300 Hz
+    f := midi_hz(25.0)
+    h1 := db(level_at(x, 4410, 48510, f))
+    assert(h1 - db(level_at(x, 4410, 48510, 2.0 * f)) > 9.0)
+    assert(h1 - db(level_at(x, 4410, 48510, 3.0 * f)) > 9.0)
+    assert(h1 - db(level_at(x, 4410, 48510, 9.0 * f)) > 35.0)
+
+@test fn warm_has_strong_even_harmonics() !
+    note := [Note(t: 0.0, d: 1.5, pitch: 27.0, v: 1.0)]
+    f := midi_hz(27.0)
+    w := play(Opts(kind: "808", texts: {"preset": "warm"}), note, RATE, RATE * 2)?
+    s := play(Opts(kind: "808", texts: {"preset": "long"}), note, RATE, RATE * 2)?
+    h1 := db(level_at(w.ch[0], 4410, 52920, f))
+    h2 := db(level_at(w.ch[0], 4410, 52920, 2.0 * f))
+    h3 := db(level_at(w.ch[0], 4410, 52920, 3.0 * f))
+    # 2nd harmonic ~6 dB under the fundamental, even ahead of odd
+    assert(h1 - h2 > 3.0 and h1 - h2 < 9.0, "{h1 - h2}")
+    assert(h2 > h3)
+    sh := db(level_at(s.ch[0], 4410, 52920, f)) - db(level_at(s.ch[0], 4410, 52920, 2.0 * f))
+    assert(sh > h1 - h2 + 3.0)
+
+@test fn a_setting_beside_a_preset_wins_and_unknown_presets_are_named() !
+    base := Opts(kind: "808", texts: {"preset": "long"})
+    tweaked := Opts(kind: "808", texts: {"preset": "long"}, nums: {"decay": 0.3})
+    n := [Note(t: 0.0, d: 1.2, pitch: 25.0, v: 1.0)]
+    a := play(base, n, RATE, RATE * 2)?
+    b := play(tweaked, n, RATE, RATE * 2)?
+    assert(peak_in(b.ch[0], 44100, 48510) < 0.5 * peak_in(a.ch[0], 44100, 48510))
+    if _ := play(Opts(kind: "808", texts: {"preset": "tuba"}), n, RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("tuba"))
+
+@test fn every_808_preset_stays_under_one_and_ends_on_a_fade() !
+    for p in PRESETS_808
+        o := Opts(kind: "808", texts: {"preset": p}, nums: {"drive": 1.0})
+        a := play(
+            o,
+            [
+                Note(t: 0.05, d: 0.6, pitch: 28.0, v: 1.0),
+                Note(t: 0.6, d: 0.5, pitch: 33.0, v: 1.0, slide: true),
+            ],
+            RATE,
+            RATE * 2,
+        )?
+        assert(peak_of(a) < 1.0, p)
+        assert(ends_on_a_fade(a, 1.0), p)
+
+@test fn the_long_808_restarts_each_note_unless_it_slides() !
+    o := Opts(kind: "808", texts: {"preset": "long"})
+    notes := [Note(t: 0.0, d: 1.0, pitch: 25.0, v: 1.0), Note(t: 1.0, d: 1.0, pitch: 30.0, v: 1.0)]
+    a := play(o, notes, RATE, RATE * 3)?
+    # no glide: the new pitch right away (within 30 ms)
+    j := RATE
+    assert((pitch_hz(a.ch[0], j + 1323, j + 30870) - midi_hz(30.0)).abs() < 1.5)
+
+@test fn a_dense_drum_bar_keeps_headroom_under_the_808() !
+    # every drum on every 16th, and kick, snare, clap, crash together on beat 3
+    s := 60.0 / 140.0 / 4.0
+    mut notes := List[Note]()
+    for st in 0..32
+        t := st.to_float() * s
+        notes.push(Note(t: t, name: "hat", v: 1.0))
+        if st % 4 == 0
+            notes.push(Note(t: t, name: "kick", v: 1.0))
+        if st % 8 == 4
+            for name in ["snare", "clap", "crash", "openhat"]
+                notes.push(Note(t: t, name: name, v: 1.0))
+    d := peak_of(play(Opts(kind: "sampler"), notes, RATE, RATE * 3)?)
+    assert(d < 0.708, "dense drums peak at {d}")
+    bass := peak_of(
+        play(Opts(kind: "808"), [Note(t: 0.0, d: 1.0, pitch: 29.0, v: 1.0)], RATE, RATE * 2)?,
+    )
+    assert(bass > d, "808 {bass} vs drums {d}")
+
+@test fn every_contract_setting_survives_both_readers() !
+    mut members := [JsonMember(key: "type", value: Json.Str("808"))]
+    mut settings := List[JsonMember]()
+    for i, k in SETTINGS_NUM.enumerate()
+        m := JsonMember(key: k, value: Json.Num(0.01 * (i + 1).to_float()))
+        members.push(m)
+        settings.push(m)
+    for k in SETTINGS_TEXT
+        m := JsonMember(key: k, value: Json.Str("x-{k}"))
+        members.push(m)
+        settings.push(m)
+    a := opts_of(Json.Obj(members))
+    b := opts_from(score.Instrument(type: "808", settings: settings))
+    for i, k in SETTINGS_NUM.enumerate()
+        assert_eq(a.num(k, -1.0), 0.01 * (i + 1).to_float())
+        assert_eq(b.num(k, -1.0), 0.01 * (i + 1).to_float())
+    for k in SETTINGS_TEXT
+        assert_eq(a.text(k, ""), "x-{k}")
+        assert_eq(b.text(k, ""), "x-{k}")
+    assert_eq(a.kind, "808")
+    assert_eq(b.kind, "808")
+
+@test fn the_long_808_is_heavy_and_long_down_low() !
+    o := Opts(kind: "808", texts: {"preset": "long"})
+    mut fund := List[float]()
+    for midi in [27.0, 25.0, 31.0]
+        a := play(o, [Note(t: 0.0, d: 1.5, pitch: midi, v: 1.0)], RATE, RATE * 2)?
+        x := a.ch[0]
+        f := midi_hz(midi)
+        # holds within 1 dB from 0.1 s to the note's end (peak per 0.1 s window)
+        first := peak_in(x, 4410, 8820)
+        mut w := 4410
+        while w + 4410 <= 66150
+            assert(db(peak_in(x, w, w + 4410) / first).abs() < 1.0, "{midi} at {w}")
+            w += 4410
+        # at least 70% of the energy in the fundamental (well under 60 Hz)
+        mut e := 0.0
+        for i in 4410..66150
+            e += x[i] * x[i]
+        e = e / (66150 - 4410).to_float()
+        l := level_at(x, 4410, 66150, f)
+        share := 2.0 * l * l / e
+        assert(share > 0.7, "{midi}: {share}")
+        fund.push(l)
+    # nothing eats the bottom: 34.6 Hz within 1 dB of 49 Hz
+    assert((db(fund[1]) - db(fund[2])).abs() < 1.0, "{db(fund[1]) - db(fund[2])}")
+
+fn rms_in(x List[float], a int, b int) float
+    mut e := 0.0
+    for i in a..b
+        e += x[i] * x[i]
+    (e / (b - a).to_float()).sqrt()
+
+@test fn the_808_presets_sound_clearly_different() !
+    note := [Note(t: 0.0, d: 1.5, pitch: 29.0, v: 1.0)]
+    f := midi_hz(29.0)
+    mut fall_db := Map[str, float]()
+    mut h2_db := Map[str, float]()
+    for p in PRESETS_808
+        x := play(Opts(kind: "808", texts: {"preset": p}), note, RATE, RATE * 2)?.ch[0]
+        fall_db[p] = db(rms_in(x, 44100, 57330) / rms_in(x, 2205, 11025))
+        h2_db[p] = db(level_at(x, 2205, 44100, 2.0 * f)) - db(level_at(x, 2205, 44100, f))
+    # length: punchy is gone by 1 s, long holds, warm fades in between
+    assert(fall_db["punchy"] < -15.0, "punchy {fall_db["punchy"]}")
+    assert(fall_db["long"] > -1.0, "long {fall_db["long"]}")
+    assert(fall_db["warm"] < -2.0 and fall_db["warm"] > -10.0, "warm {fall_db["warm"]}")
+    # colour: warm carries far more 2nd harmonic than the clean long one
+    assert(h2_db["warm"] > h2_db["long"] + 4.0, "{h2_db}")

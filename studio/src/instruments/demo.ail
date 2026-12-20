@@ -1,5 +1,5 @@
 # A short hard-808-rap phrase on every instrument, to hear them:
-#   studio instruments demo OUT_DIR [--rate 44100]
+#   studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset NAME]
 # writes one WAV per track and demo-mix.wav (a plain sum, levelled; the real
 # mix is src/score's). The phrase is also what the golden tests play.
 
@@ -13,7 +13,7 @@ fn step_s(bpm float) float
     60.0 / bpm / 4.0
 
 ## The demo's tracks: (id, instrument, notes), 8 bars at 140 BPM in D minor.
-pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
+pub fn demo_tracks(bars int, preset str = "punchy") List[(str, Opts, List[Note])]
     bpm := 140.0
     s := step_s(bpm)
     bar := 16.0 * s
@@ -64,19 +64,37 @@ pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
                 ))
         if b % 4 == 1
             drums.push(Note(t: t0 + 6.0 * s, name: "openhat", v: 0.6))
-        # 808: on the kicks, the chord's root; a slide up an octave into the last kick of bar 2 of 4
+        # 808: each sound played the way a song would use it (the composer
+        # picks both together), so the beats differ, not only the tone
         root := roots[b % 4]
-        for i, k in kicks.enumerate()
-            nxt := if i + 1 < kicks.len() then kicks[i + 1] else 16
-            len := (nxt - k).to_float() * s * 0.95
-            slide := b % 4 == 1 and i == kicks.len() - 1
+        if preset == "long"
+            # two held notes a bar: the root, then up a fifth, gliding there
+            # on every second bar
+            bass.push(Note(t: t0, d: 8.0 * s, pitch: root, v: 1.0))
             bass.push(Note(
-                t: t0 + k.to_float() * s,
-                d: len,
-                pitch: if slide then root + 12.0 else root,
+                t: t0 + 8.0 * s,
+                d: 8.0 * s * 0.98,
+                pitch: root + 7.0,
                 v: 1.0,
-                slide: slide,
+                slide: b % 2 == 1,
             ))
+        elif preset == "warm"
+            # one long note a bar, sliding up into the last bar of four
+            bass.push(Note(t: t0, d: bar * 0.98, pitch: root, v: 1.0, slide: b % 4 == 3))
+        else
+            # short hits on the kicks, the chord's root; a slide up an octave
+            # into the last kick of bar 2 of 4
+            for i, k in kicks.enumerate()
+                nxt := if i + 1 < kicks.len() then kicks[i + 1] else 16
+                len := (nxt - k).to_float() * s * 0.95
+                slide := b % 4 == 1 and i == kicks.len() - 1
+                bass.push(Note(
+                    t: t0 + k.to_float() * s,
+                    d: len,
+                    pitch: if slide then root + 12.0 else root,
+                    v: 1.0,
+                    slide: slide,
+                ))
         # keys: a dark pluck arpeggio, the pad holding the chord, a bell on bar 1 of 4
         ch := chords[b % 4]
         for st in [0, 3, 6, 10, 12]
@@ -100,7 +118,7 @@ pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
             fx.push(Note(t: t0 + 8.0 * s, d: 8.0 * s, name: "bassdrop", v: 0.5))
     [
         ("drums", Opts(kind: "sampler", texts: {"kit": "synth:default"}), drums),
-        ("808", Opts(kind: "808", nums: {"drive": 0.4}), bass),
+        ("808", Opts(kind: "808", texts: {"preset": preset}), bass),
         ("pluck", Opts(kind: "synth", texts: {"patch": "pluck"}), pluck),
         ("pad", Opts(kind: "synth", texts: {"patch": "pad"}), pad),
         ("bell", Opts(kind: "synth", texts: {"patch": "bell"}), bell),
@@ -116,28 +134,31 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
         return Fail(msg: "can't write {file}: {err}")
 
 # How loud each demo track sits in the demo mix (the 808 leads).
-DEMO_GAIN := {"drums": 1.25, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
+DEMO_GAIN := {"drums": 2.6, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
 
-## `studio instruments demo OUT_DIR [--rate N] [--bars N]`: exit code.
+## `studio instruments demo OUT_DIR [--rate N] [--bars N] [--preset NAME]`: exit code.
 pub fn cli(args List[str]) int
     if args.len() < 2 or args[0] != "demo"
-        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8]")
+        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset punchy|long|warm]")
         return 2
     out := args[1]
     mut rate := 44100
     mut bars := 8
+    mut preset := "punchy"
     for i, a in args.enumerate()
         if a == "--rate" and i + 1 < args.len()
             rate = args[i + 1].to_int() else 44100
         if a == "--bars" and i + 1 < args.len()
             bars = args[i + 1].to_int() else 8
+        if a == "--preset" and i + 1 < args.len()
+            preset = args[i + 1]
     fs.make_dir(out) else err
         io.eprint("can't make {out}: {err}")
         return 1
     frames := demo_frames(bars, rate)
     mut mix_l := [0.0 for _ in 0..frames]
     mut mix_r := [0.0 for _ in 0..frames]
-    for id, o, notes in demo_tracks(bars)
+    for id, o, notes in demo_tracks(bars, preset: preset)
         a := play(o, notes, rate, frames) else err
             io.eprint("{id}: {err.msg}")
             return 1

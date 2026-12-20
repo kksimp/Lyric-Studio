@@ -13,6 +13,7 @@ use std.app
 use std.fs
 use std.path
 use std.time
+use std.time.date
 use std.env
 use std.proc
 use song
@@ -174,8 +175,17 @@ pub fn Main.take_of(self, file str) beat.Take
     r := self.tastes.rating_of(file)
     rating := if r == taste.Signal.Liked then 1 elif r == taste.Signal.Disliked then -1 else 0
     ps := if have := self.peaks.get(file) then bars_of(have) else []
-    dur := if have := self.peaks.get(file) then have.len().to_float() * 0.02 else 0.0
+    dur := playback.header_seconds(file)
     beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur)
+
+## The local zone's offset from UTC in minutes at `now_ms`: take dates and the
+## queue's start time are shown in local time, as the Swift app.
+pub fn local_offset_min(now_ms int) int
+    offset_min_in(now_ms, tz.system())
+
+pub fn offset_min_in(now_ms int, zone str) int
+    t := date.at(now_ms, zone) else return 0
+    t.offset / 60
 
 ## The Beat step's "Your taste:" row, from the thumbs, edits, releases and trashes.
 fn Main.show_taste(mut self)
@@ -348,7 +358,13 @@ pub fn Main.show_player(mut self)
             heard: st.heard_time(),
         )
     if self.pane == Pane.Edit
-        self.ed.screen.player_at(st.heard_time(), st.is_playing, st.duration)
+        sc := self.ed.screen
+        if st.url != none and st.url == sc.playing
+            self.ed.screen.player_at(st.heard_time(), st.is_playing, st.duration)
+        elif sc.playing == none
+            # nothing of this take's loaded yet: its length, from the WAV header
+            if t := sc.model.take
+                self.ed.screen.player_at(0.0, false, playback.header_seconds(t))
         # why a take couldn't play (no sound output, an MP3 with no ffmpeg), once
         if why := st.problem
             if self.player_problem != why

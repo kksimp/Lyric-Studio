@@ -28,7 +28,6 @@ struct BeatView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     styleCard
                     SongSettingsCard(song: song)
-                    ReferenceRow(song: song).card()
                     renderSection
                     takesSection
                 }
@@ -65,7 +64,7 @@ struct BeatView: View {
             ExportView(take: url, song: song, folder: library.rendersFolder(for: song))
         }
         .sheet(item: $soundTake) { url in
-            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.style,
+            SoundEditorView(take: url, outFolder: library.rendersFolder(for: song), style: song.file.renderStyle,
                             onSaved: { _ in loadRenders() },
                             startAt: player.url == url ? player.currentTime : nil)
         }
@@ -81,7 +80,9 @@ struct BeatView: View {
                 .frame(height: 70)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+            ArtistNameWarning(song: song)
             StyleChipsRow(song: song)
+            ProfilePicker(song: song)
             tasteRow
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -191,10 +192,11 @@ struct BeatView: View {
     }
 
     private func start(_ mode: RenderMode) {
+        song.file.syncProfileTempo()
         library.save(song)  // the engine reads the .lyric file from disk
         let j = RenderJob(mode: mode)
         job = j
-        j.start(song: song.url, style: song.file.style, out: library.rendersFolder(for: song)) { _ in
+        j.start(song: song.url, style: song.file.renderStyle, out: library.rendersFolder(for: song)) { _ in
             loadRenders()
         }
     }
@@ -240,6 +242,9 @@ final class Player {
     @ObservationIgnored private var sampleRate: Double = 48000
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var routeObserver: NSObjectProtocol?
+    /// Where playback last started (song seconds): the highlight never goes back before it.
+    @ObservationIgnored private var heardFloor: Double = 0
 
     /// The loaded take (stays set while paused).
     private(set) var url: URL?
@@ -249,6 +254,19 @@ final class Player {
     /// While dragging the scrubber, the timer leaves currentTime alone.
     var isScrubbing = false
     var rate: Float = 1 { didSet { stretch.rate = rate } }
+    /// How late the sound reaches the listener (real seconds), re-measured on play and when the
+    /// sound output changes (for example plugging in or connecting Bluetooth headphones).
+    private(set) var outputDelay: Double = 0
+    private(set) var outputIsBluetooth = false
+
+    /// The song time the listener hears right now. Use it for anything that lights up or moves in
+    /// step with the sound (karaoke words, playheads, follow-scrolling). While paused or scrubbing it
+    /// equals `currentTime`. Seeking, resuming and placing edits keep using `currentTime`.
+    var heardTime: Double {
+        guard isPlaying, !isScrubbing else { return currentTime }
+        return OutputDelay.heardTime(current: currentTime, delay: outputDelay, manualOffset: OutputDelay.manualOffset,
+                                     rate: Double(rate), floor: heardFloor)
+    }
 
     /// The take that is audibly playing right now (nil when paused or stopped).
     var playing: URL? { isPlaying ? url : nil }
@@ -256,6 +274,15 @@ final class Player {
     init() {
         engine.attach(node)
         engine.attach(stretch)
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            self?.outputChanged()
+        }
+    }
+
+    deinit {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
     }
 
     func toggle(_ url: URL) {
@@ -284,6 +311,8 @@ final class Player {
         if !engine.isRunning { try? engine.start() }
         node.play()
         isPlaying = true
+        heardFloor = currentTime
+        measureOutputDelay()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
     }
@@ -330,6 +359,7 @@ final class Player {
         let t = min(max(0, time), duration)
         startFrame = AVAudioFramePosition(t * sampleRate)
         currentTime = t
+        heardFloor = t
         let frames = f.length - startFrame
         guard frames > 0 else { return }
         node.scheduleSegment(f, startingFrame: startFrame, frameCount: AVAudioFrameCount(frames), at: nil,
@@ -345,6 +375,32 @@ final class Player {
 
     private func tick() {
         if !isScrubbing { currentTime = position }
+    }
+
+    private func measureOutputDelay() {
+        let reading = OutputDelay.measure(engine: engine, player: node, pipeline: stretch)
+        if reading.seconds != outputDelay { outputDelay = reading.seconds }
+        if reading.isBluetooth != outputIsBluetooth { outputIsBluetooth = reading.isBluetooth }
+    }
+
+    /// The sound output changed (headphones in or out, Bluetooth connected, sample rate changed).
+    /// The engine stops itself and drops what was scheduled, so pick up from the same spot and
+    /// re-measure the delay for the new output.
+    private func outputChanged() {
+        guard file != nil else { measureOutputDelay(); return }
+        let wasPlaying = isPlaying
+        let at = currentTime
+        schedule(from: at)
+        if wasPlaying {
+            if !engine.isRunning { try? engine.start() }
+            if engine.isRunning {
+                node.play()
+            } else {  // no usable output right now: show it as paused at the same spot
+                isPlaying = false
+                timer?.invalidate()
+            }
+        }
+        measureOutputDelay()
     }
 }
 
@@ -376,7 +432,7 @@ struct NowPlayingBar: View {
                     .buttonStyle(.borderless).help("Forward 10 seconds")
                 Text(clockString(player.currentTime)).monospacedDigit().font(.caption).frame(width: 40, alignment: .trailing)
                 GeometryReader { geo in
-                    WaveformView(peaks: peaks, progress: player.duration > 0 ? player.currentTime / player.duration : 0)
+                    WaveformView(peaks: peaks, progress: player.duration > 0 ? player.heardTime / player.duration : 0)
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { g in

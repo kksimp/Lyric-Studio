@@ -4,20 +4,30 @@
 #
 # The sound goes through std.audio.device's stream (the audio host owns the
 # platform's audio API, so no AIL code runs on an audio callback). A task of its
-# own, `serve`, owns the host and feeds it about 150 ms ahead, 20 ms at a time,
+# own, `serve`, owns the host and feeds it about half a second ahead, 40 ms at a time,
 # reading the WAV from disk as it goes. The window talks to it through a
 # `Player`: commands on a channel, and a `Mutex[State]` it reads every frame.
 use std.audio
 use std.audio.device
 use std.app
+use afile
 
 ## Playback speeds offered in the menus.
 pub SPEEDS := [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-## How far ahead of the device the player writes, and in what pieces (ms).
-AHEAD_MS := 150
-PIECE_MS := 20
-## How often the player looks at the device while playing (ms).
+## How far ahead of the device the player writes, and in what pieces (ms). The host
+## counts a piece played once the device has played it (std.audio.12), so `buffered`
+## includes the output's own latency (tens of ms, 150-250 ms on Bluetooth): far less
+## than this ahead and the device runs dry between pieces, which crackles.
+AHEAD_MS := 500
+PIECE_MS := 40
+## How often the player looks at the device while playing (ms), and how often at most
+## it asks the window to redraw the playhead (about 60 a second).
 TICK_MS := 10
+FRAME_MS := 16
+## How far the smooth clock may drift from the device's count before it jumps (s),
+## and how much of the gap it closes per tick.
+CLOCK_SNAP := 0.25
+CLOCK_PULL := 0.05
 
 ## What the window shows.
 pub struct State
@@ -72,22 +82,34 @@ pub enum Cmd
 pub struct Player
     cmds Channel[Cmd]
     pub state Mutex[State]
+    ## A redraw is asked for and the window has not read the state since.
+    frame Atomic[bool]
     ## Where MP3s with no WAV beside them are decoded to.
     pub cache str
 
 pub fn Player.new(cache str) Player
-    Player(cmds: Channel[Cmd](64), state: Mutex(State()), cache: cache)
+    Player(cmds: Channel[Cmd](64), state: Mutex(State()), cache: cache, frame: Atomic(false))
 
 pub fn Player.now(self) State
+    self.frame.store(false)
     self.state.get()
 
 pub fn Player.play(self, path str, from float = 0.0)
+    # the length from the WAV's header now, so no clock shows the last take's
+    # length while the player's task opens this one
+    secs := header_seconds(path)
     with self.state as mut s
         s.url = path
         s.current_time = from.max(0.0)
+        s.duration = secs
         s.is_playing = true
         s.problem = none
     self.cmds.send(Play(path: path, from: from))
+
+## A take's length from its WAV header (the WAV beside an MP3), 0 when unknown.
+pub fn header_seconds(take str) float
+    w := open_wav(afile.source_of(take)) else return 0.0
+    w.duration()
 
 pub fn Player.toggle(self, path str)
     s := self.state.get()
@@ -203,6 +225,13 @@ struct Deck
     ## The device's last count and when it changed (for a smooth clock).
     last_played int = 0
     last_change_ns int = 0
+    ## The clock the window sees, in frames since the last flush: it runs in real time
+    ## and leans toward the device's count, so it never steps back or stalls when the
+    ## device's counts come late or in bursts.
+    clock float = 0.0
+    clock_ns int = 0
+    ## When the window was last asked to redraw.
+    frame_ns int = 0
     ## The host's output-change count when last seen, -1 before the first status.
     routes int = -1
 
@@ -237,7 +266,19 @@ fn run(mut dev proc.Child, p Player, inbox app.Inbox?, path0 str, from0 float) b
                         return false
                     if not d.playing
                         notify(inbox)
+                    else
+                        frame(mut d, p, inbox)
             closed => return true
+
+## While playing, asks the window to redraw about 60 times a second so the playhead
+## moves smoothly; never more than one redraw waits at a time.
+fn frame(mut d Deck, p Player, inbox app.Inbox?)
+    now := time.mono_ns()
+    if now - d.frame_ns < FRAME_MS * 1000000
+        return
+    if p.frame.cas(false, true)
+        d.frame_ns = now
+        notify(inbox)
 
 fn fail(mut d Deck, p Player, why str)
     d.playing = false
@@ -286,6 +327,8 @@ fn position(mut dev proc.Child, mut d Deck, p Player, t float)
     d.source_done = frame >= w.frames
     d.last_played = 0
     d.last_change_ns = time.mono_ns()
+    d.clock = 0.0
+    d.clock_ns = d.last_change_ns
     with p.state as mut s
         s.current_time = at
         s.heard_floor = at
@@ -300,6 +343,7 @@ fn resume(mut dev proc.Child, mut d Deck, p Player)
     _ := device.stream_resume(mut dev) else return
     d.playing = true
     d.last_change_ns = time.mono_ns()
+    d.clock_ns = d.last_change_ns
     with p.state as mut s
         s.is_playing = true
         s.heard_floor = s.current_time
@@ -388,17 +432,30 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
             s.is_playing = false
             s.current_time = s.duration
         return
-    # The device counts whole pieces; between counts the clock runs on in real time.
-    est := (d.last_played + ((now - d.last_change_ns).to_float() / 1000000000.0 * w.rate.to_float()).to_int())
-        .min(st.played + st.buffered)
-        .min(d.written)
-    t := song_time(d, est)
+    hz := w.rate.to_float()
+    # The device counts whole pieces; between counts its position runs on in real time.
+    target := d.last_played.to_float() + (now - d.last_change_ns).to_float() / 1000000000.0 * hz
+    d.clock = smooth(d.clock, (now - d.clock_ns).to_float() / 1000000000.0 * hz, target, hz)
+        .min((st.played + st.buffered).to_float())
+        .min(d.written.to_float())
+    d.clock_ns = now
+    t := song_time(d, d.clock.to_int())
     with p.state as mut s
         if not s.is_scrubbing
             s.current_time = t
     trim_marks(mut d, st.played)
 
-## The next 20 ms (or one stretch hop) of sound and the song time it reaches.
+## The smooth clock after `step` frames of real time: it runs on, closes a little of
+## the gap to the device's `target`, and never steps back; a gap past `CLOCK_SNAP`
+## seconds (a stall, a burst after one) is taken at once.
+fn smooth(clock float, step float, target float, hz float) float
+    ran := clock + step
+    gap := target - ran
+    if gap.abs() > CLOCK_SNAP * hz
+        return target.max(clock)
+    (ran + gap * CLOCK_PULL).max(clock)
+
+## The next 40 ms (or one stretch hop) of sound and the song time it reaches.
 fn next_piece(mut d Deck, w Wav)(List[float], float) ! WavError
     if st := d.stretch
         mut s := st

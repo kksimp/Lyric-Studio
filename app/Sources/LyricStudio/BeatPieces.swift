@@ -70,7 +70,7 @@ enum BeatLogic {
         guard let plus = name.range(of: " + ") else { return first == "Draft" ? .draft : .final }
         let tail = String(name[plus.upperBound...])
         // blends and layer renders name what was added ("... at 1.16.0", "(AI blend)", "layers")
-        let editWords = ["(AI blend)", " at ", "layers", "baked", "edit", "mix"]
+        let editWords = ["(AI blend)", " at ", "layers", "baked", "edit", "mix", "re-sung"]
         if editWords.contains(where: { tail.localizedCaseInsensitiveContains($0) }) { return .edited }
         return .voice
     }
@@ -269,26 +269,22 @@ struct SongSettingsCard: View {
     @Bindable var song: Song
     @State private var customLength = false
 
-    private var tempo: Int { Int(song.file.header("bpm") ?? "") ?? 0 }
     private var length: Int { Int(song.file.header("duration") ?? "") ?? 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Song settings")
+                // keep the profile's tempo range and keys in the song, also for songs that picked it before
+                .onAppear { song.file.syncProfileTempo() }
+                .onChange(of: song.file.profileName) { _, _ in song.file.syncProfileTempo() }
+            // Tempo gets its own row: its box, slider and Double time switch need the width, and
+            // beside them the Key and Length pickers were squeezed to tiny boxes
+            field("Tempo") { TempoControl(song: song) }
             HStack(alignment: .top, spacing: 24) {
-                field("Tempo") {
-                    HStack(spacing: 6) {
-                        Text(tempo == 0 ? "Auto" : "\(tempo) BPM").monospacedDigit().frame(minWidth: 62, alignment: .leading)
-                        Stepper("Tempo", value: Binding(get: { tempo }, set: { v in
-                            let n = BeatLogic.normalizedTempo(v, from: tempo)
-                            song.file.setHeader("bpm", n == 0 ? nil : "\(n)")
-                        }), in: 0...BeatLogic.tempoRange.upperBound).labelsHidden()
-                    }
-                }
                 field("Key") {
                     Picker("Key", selection: Binding(get: { song.file.header("key") ?? "" },
                                                      set: { song.file.setHeader("key", $0.isEmpty ? nil : $0) })) {
-                        Text("Auto").tag("")
+                        Text(song.file.keyChoicesLabel.map { "Auto: \($0)" } ?? "Auto").tag("")
                         Divider()
                         if let k = song.file.header("key"), !BeatLogic.keys.contains(k) { Text(k).tag(k) }
                         ForEach(BeatLogic.keys, id: \.self) { Text($0).tag($0) }
@@ -455,7 +451,7 @@ struct TakeRowView: View {
 
             Spacer(minLength: 8)
 
-            WaveformView(peaks: meta?.peaks ?? [], progress: isCurrent && player.duration > 0 ? player.currentTime / player.duration : 0)
+            WaveformView(peaks: meta?.peaks ?? [], progress: isCurrent && player.duration > 0 ? player.heardTime / player.duration : 0)
                 .frame(width: 130, height: 28)
 
             Button { rate(.liked) } label: { Image(systemName: rating == .liked ? "hand.thumbsup.fill" : "hand.thumbsup") }

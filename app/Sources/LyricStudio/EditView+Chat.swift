@@ -63,6 +63,7 @@ extension EditView {
                                           "last_line": $0.last, "start": $0.start, "end": $0.end] }
         ctx["layers"] = layerNames.map { ["name": $0.name, "visible": $0.visible] }
         if let take { ctx["take"] = take.deletingPathExtension().lastPathComponent }
+        if let fx = ProfileStore.load(song.file.profileName)?.effects, !fx.isEmpty { ctx["liked_effects"] = fx }
         return ctx
     }
 
@@ -559,7 +560,7 @@ extension EditView {
         let lyrics = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-harm-\(UUID().uuidString).txt")
         try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
         var args = ["harmonize", take.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
-                    "--style", song.file.style, "--out", out.path]
+                    "--style", song.file.renderStyle, "--out", out.path]
         if let ranges = fx.ranges, let d = try? JSONSerialization.data(withJSONObject: ranges), let js = String(data: d, encoding: .utf8) {
             args += ["--words", js, "--timing", WordTiming.url(for: take).path]
         }

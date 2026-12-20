@@ -362,6 +362,11 @@ struct ExportView: View {
                     Image(systemName: !ok ? "xmark.circle.fill" : todo ? "circle" : "checkmark.circle.fill")
                         .foregroundStyle(!ok ? Color.red : todo ? Color.orange : Color.green)
                     Text((c["name"] as? String ?? "") + ": ").bold() + Text(c["detail"] as? String ?? "")
+                    if !ok, let names = c["names"] as? [String], !names.isEmpty {
+                        Button("That's not an artist") { allowNames(names) }
+                            .controlSize(.mini)
+                            .help("Stop flagging \(names.joined(separator: ", ")) (your own name, or an ordinary word), then check again")
+                    }
                 }
                 .font(.caption)
             }
@@ -438,6 +443,14 @@ struct ExportView: View {
         coverVersion += 1
     }
 
+    /// "That's not an artist": remember the names, then build the checklist again.
+    private func allowNames(_ names: [String]) {
+        Task { @MainActor in
+            for n in names { _ = try? await Engine.quick(["safety", "allow", n]) }
+            makeRelease()
+        }
+    }
+
     private func makeRelease() {
         guard let dest = release else { return }
         saveMeta()
@@ -445,6 +458,8 @@ struct ExportView: View {
         let meta: [String: Any] = [
             "title": cleanTitle, "artist": artist, "genre": genre, "producer": producer, "performer": artist,
             "songwriters": writers.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
+            // checked for other artists' names (never sent anywhere)
+            "style": song.file.renderStyle, "art_prompt": prompt,
         ]
         let metaURL = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-meta-\(UUID().uuidString).json")
         try? JSONSerialization.data(withJSONObject: meta).write(to: metaURL)
