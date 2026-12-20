@@ -91,6 +91,8 @@ enum Engine {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         env["PYTHONUNBUFFERED"] = "1"
+        // where Songs, Profiles and My Catalog live (the artist-name and "too close" checks read it)
+        env["LYRIC_STUDIO_HOME"] = ProfileStore.folder.deletingLastPathComponent().path
         p.environment = env
         return p
     }
@@ -396,6 +398,7 @@ final class RenderJob {
             message = "Done"
             let path = (obj["mp3"] as? String) ?? (obj["wav"] as? String) ?? (obj["timing"] as? String)
                 ?? (obj["folder"] as? String) ?? (obj["file"] as? String)
+                ?? (obj["rows_json"] as? String) ?? (obj["tracks_json"] as? String) ?? (obj["tracks"] as? String)
             finishedFile = path.map { URL(fileURLWithPath: $0) }
             result = obj
             if let notes = obj["retried"] as? [String] { retryNotes = notes }

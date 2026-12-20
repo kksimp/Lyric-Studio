@@ -13,7 +13,7 @@ extension EditView {
 
     var currentWord: Int? {
         guard timing != nil, player.url != nil else { return nil }
-        let t = player.currentTime
+        let t = player.heardTime
         let spans = activeSpans
         var lo = 0, hi = spans.count - 1, found: Int?
         while lo <= hi {
@@ -25,6 +25,56 @@ extension EditView {
         return t < max(spans[i].end, min(next, spans[i].end + 0.25)) ? i : nil
     }
 
+    /// Section bands, sound layers and effects along the timeline (split out of `timeline`
+    /// so the compiler can type-check it quickly).
+    @ViewBuilder func timelineMarks(_ bands: [EditLayout.Band]) -> some View {
+        // the song's sections as coloured bands along the ruler
+        ForEach(Array(bands.enumerated()), id: \.offset) { _, b in
+            let c = Theme.sectionColor(b.name)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(c.opacity(0.28))
+                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(c.opacity(0.6), lineWidth: 0.5))
+                .overlay(Text(b.label).font(.caption2.weight(.bold)).foregroundStyle(c).lineLimit(1)
+                    .padding(.horizontal, 5), alignment: .leading)
+                .frame(width: max(6, (b.end - b.start) * pps), height: 15)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .offset(x: b.start * pps, y: 18)
+                .allowsHitTesting(false)
+        }
+        // sound layers as tinted bands under the words
+        ForEach(stack.sounds.filter(\.enabled)) { l in
+            let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
+            let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.purple.opacity(0.35))
+                .frame(width: max(4, len * pps), height: 10)
+                .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                .offset(x: start * pps, y: 152)
+                .help("\(l.title): click to tune")
+                .onTapGesture { editingLayer = l }
+        }
+        ForEach(stack.vocalFX.filter(\.enabled)) { f in
+            ForEach(Array(f.spans.enumerated()), id: \.offset) { _, r in
+                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.teal.opacity(0.35))
+                    .frame(width: max(6, (r.upperBound - r.lowerBound) * pps), height: 10)
+                    .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
+                    .offset(x: r.lowerBound * pps, y: 162)
+                    .help("\(f.title): click to tune")
+                    .onTapGesture { editingFX = f }
+            }
+        }
+    }
+
+    @ViewBuilder var timelinePlayhead: some View {
+        if player.url != nil {
+            let x = player.heardTime * pps
+            Rectangle().fill(Theme.accent).frame(width: 2, height: 150)
+                .offset(x: x - 1, y: 16)
+                .allowsHitTesting(false)
+            PlayheadCap().fill(Theme.accent).frame(width: 10, height: 7)
+                .offset(x: x - 5, y: 12)
+                .allowsHitTesting(false)
+        }
+    }
+
     func timeline(_ timing: WordTiming, _ edits: WordEdits) -> some View {
         let width = max(1, timing.duration * pps)
         let bands = EditLayout.bands(EditLayout.groups(lyrics: song.file.lyrics, fallbackLines: timing.lines,
@@ -32,39 +82,7 @@ extension EditView {
         return ScrollView(.horizontal, showsIndicators: true) {
             ZStack(alignment: .topLeading) {
                 TimeRuler(duration: timing.duration, pps: pps).frame(width: width, height: 16)
-                // the song's sections as coloured bands along the ruler
-                ForEach(Array(bands.enumerated()), id: \.offset) { _, b in
-                    let c = Theme.sectionColor(b.name)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(c.opacity(0.28))
-                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(c.opacity(0.6), lineWidth: 0.5))
-                        .overlay(Text(b.label).font(.caption2.weight(.bold)).foregroundStyle(c).lineLimit(1)
-                            .padding(.horizontal, 5), alignment: .leading)
-                        .frame(width: max(6, (b.end - b.start) * pps), height: 15)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .offset(x: b.start * pps, y: 18)
-                        .allowsHitTesting(false)
-                }
-                // sound layers as tinted bands under the words
-                ForEach(stack.sounds.filter(\.enabled)) { l in
-                    let start = l.kind == "riser" ? max(0, l.at - l.length) : l.at
-                    let len = l.rhythm == "one" ? l.length : Double(l.bars * 4) * 60 / max(l.bpm, 1)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.purple.opacity(0.35))
-                        .frame(width: max(4, len * pps), height: 10)
-                        .overlay(Text(l.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
-                        .offset(x: start * pps, y: 152)
-                        .help("\(l.title): click to tune")
-                        .onTapGesture { editingLayer = l }
-                }
-                ForEach(stack.vocalFX.filter(\.enabled)) { f in
-                    ForEach(Array(f.spans.enumerated()), id: \.offset) { _, r in
-                        RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.teal.opacity(0.35))
-                            .frame(width: max(6, (r.upperBound - r.lowerBound) * pps), height: 10)
-                            .overlay(Text(f.title).font(.system(size: 8)).lineLimit(1).padding(.horizontal, 3), alignment: .leading)
-                            .offset(x: r.lowerBound * pps, y: 162)
-                            .help("\(f.title): click to tune")
-                            .onTapGesture { editingFX = f }
-                    }
-                }
+                timelineMarks(bands)
                 Waveform(peaks: peaks, step: peakStep, pps: pps)
                     .frame(width: width, height: 70).offset(y: 40)
                     .allowsHitTesting(false)
@@ -104,15 +122,7 @@ extension EditView {
                               onResize: { edge, t in resize(i, edge: edge, to: t) })
                         .equatable()
                 }
-                if player.url != nil {
-                    let x = player.currentTime * pps
-                    Rectangle().fill(Theme.accent).frame(width: 2, height: 150)
-                        .offset(x: x - 1, y: 16)
-                        .allowsHitTesting(false)
-                    PlayheadCap().fill(Theme.accent).frame(width: 10, height: 7)
-                        .offset(x: x - 5, y: 12)
-                        .allowsHitTesting(false)
-                }
+                timelinePlayhead
             }
             .frame(width: width, height: 178, alignment: .topLeading)
         }
@@ -137,12 +147,12 @@ extension EditView {
         }
         // Glide with the playhead every frame (playing, or dragging the scrubber below) instead of
         // jumping a second at a time. Holds still while you drag on or scroll the timeline itself.
-        .onChange(of: player.currentTime) { _, t in
+        .onChange(of: player.heardTime) { _, t in
             guard !userScrolling, !timelineDragging else { return }
             follow(t, width: width)
         }
-        .onChange(of: pps) { _, _ in follow(player.currentTime, width: width) }
-        .onAppear { follow(player.currentTime, width: width) }
+        .onChange(of: pps) { _, _ in follow(player.heardTime, width: width) }
+        .onAppear { follow(player.heardTime, width: width) }
         .onChange(of: selected) { _, i in
             if let i, edits.spans.indices.contains(i) { withAnimation(.easeOut(duration: 0.25)) { follow(edits.spans[i].start, width: width) } }
         }

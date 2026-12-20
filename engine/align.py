@@ -6,8 +6,14 @@
    every lyric word gets a time even when Whisper mishears it; unmatched words are spread
    between their matched neighbours.
 
+4. Force-align each line (fa.py), hold long notes (extend_held), snap word starts onto real syllable
+   onsets, then score how sure each word is (conf), read its note, and keep words you locked by hand.
+
 Output JSON: {"words": [{"line": i, "index": j, "word": "Woke", "start": 12.31, "end": 12.58,
-              "matched": true}, ...], "lines": [...], "match_rate": 0.87, "stems": {...}}
+              "matched": true, "conf": 0.93, "note": 61.2, "snapped": true, "locked": true}, ...],
+              "lines": [...], "match_rate": 0.87, "stems": {...},
+              "timing_score": 0.97, "timing_detail": {"sure": 61, "total": 62, "median_onset_ms": 4.0}}
+(conf, note, snapped, locked, ctc, timing_score, timing_detail are optional: older files lack them.)
 """
 import difflib, json, os, re, subprocess, sys
 
@@ -158,6 +164,8 @@ def extend_held(path, max_hold=3.0):
     changed = 0
     left_out = sorted(w["start"] for w in t["words"] if w.get("skipped"))
     for k, w in enumerate(main):
+        if w.get("locked"):
+            continue                                  # you set this one by hand
         nxt = main[k + 1]["start"] if k + 1 < len(main) else t.get("duration", n / sr)
         if nxt - w["end"] < 0.15:
             continue
@@ -173,7 +181,8 @@ def extend_held(path, max_hold=3.0):
 
 def merge_region(path, old_words, start, end, resung=None):
     """After relearning a whole take, keep the old timing everywhere except [start, end] (the part
-    that was re-sung): words outside it stay exactly where they were, so edits there don't move."""
+    that was re-sung): words outside it stay exactly where they were, so edits there don't move.
+    A locked word (set by hand) always keeps its old timing, inside the part or not."""
     t = json.load(open(path))
     new = t["words"]
     inside = lambda w: start - 0.05 <= w["start"] <= end + 0.05
@@ -182,18 +191,20 @@ def merge_region(path, old_words, start, end, resung=None):
     out = []
     for w in old_words:
         if w.get("adlib") or w.get("extra"):
-            if not inside(w):
+            if not inside(w) or w.get("locked"):
                 out.append(w)
             continue
         nw = new_main.get(key(w))
-        out.append(nw if (inside(w) or (nw and inside(nw))) and nw else w)
-    out += [w for w in new if (w.get("adlib") or w.get("extra")) and inside(w)]
+        out.append(nw if (inside(w) or (nw and inside(nw))) and nw and not w.get("locked") else w)
+    kept = {_lock_key(w) for w in old_words if w.get("locked")}
+    out += [w for w in new if (w.get("adlib") or w.get("extra")) and inside(w) and _lock_key(w) not in kept]
     out.sort(key=lambda w: (w["start"], 1 if w.get("adlib") else 0))
     main = [w for w in out if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
     t["words"] = out
     t["match_rate"] = round(sum(1 for w in main if w.get("matched")) / max(1, len(main)), 3)
     # this part has been relearned: it's no longer an un-timed re-sung part
     t["resung"] = [r for r in (resung or []) if not (r[0] >= start - 0.5 and r[1] <= end + 0.5)] or None
+    timing_summary(t)
     json.dump(t, open(path, "w"), indent=1)
 
 
@@ -255,13 +266,13 @@ def separate(take, out_dir):
     return {s: os.path.join(stem_dir, f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
 
 
-def _whisper_words(path, offset=0.0):
+def _whisper_words(path, offset=0.0, **opts):
     import mlx_whisper
     # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and
     # logprob<=-1); hallucination_silence_threshold skips real silence instead (needs word_timestamps)
     res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
                                  word_timestamps=True, condition_on_previous_text=False,
-                                 no_speech_threshold=None, hallucination_silence_threshold=2.0)
+                                 no_speech_threshold=None, hallucination_silence_threshold=2.0, **opts)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):
@@ -437,6 +448,254 @@ def align(ref, hyp, duration):
     return times, matched
 
 
+# --- second listen: backup and echo vocals ------------------------------------------------------
+
+VOCABLES = {"yeah", "yea", "ya", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "skrrt",
+            "skrt", "what", "nah", "na", "la", "mm", "mmm", "hmm", "ah", "ahh", "okay", "ok", "go", "brr", "grr",
+            "yo", "ha", "haha", "damn", "lets", "come", "on", "no", "woah", "ooo", "oo", "eh", "ugh", "bah", "pow"}
+
+
+SMALL_WORDS = {"the", "a", "an", "i", "im", "and", "to", "so", "she", "shes", "he", "hes", "you", "now", "it", "its",
+               "in", "on", "of", "my", "me", "is", "that", "this", "but", "we", "they", "at", "for", "by", "there"}
+
+# off-centre, only sounds that are never ordinary lyric words
+WIDE_VOCABLES = {"yeah", "yea", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "woah",
+                 "skrrt", "skrt", "brr", "grr", "ha", "haha", "mm", "mmm", "ooo"}
+
+
+def uncovered_stretches(env, words, hop=0.01, min_len=0.25, join=0.2, floor_db=28.0):
+    """Stretches (start, end) in seconds where the vocal track is clearly sounding but no found word
+    sits: the places backup vocals, echoes and ad-libs hide. `env` is the vocal level in dB per `hop`."""
+    env = np.asarray(env, dtype=np.float64)
+    if len(env) == 0:
+        return []
+    top = np.percentile(env, 95)
+    active = env > max(top - floor_db, -55.0)
+    for w in words:
+        if w.get("skipped"):
+            continue
+        a, b = int(max(0.0, w["start"] - 0.06) / hop), int((w["end"] + 0.10) / hop) + 1
+        active[a:b] = False
+    out, i, n = [], 0, len(active)
+    while i < n:
+        if not active[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and active[j]:
+            j += 1
+        a, b = i * hop, j * hop
+        if out and a - out[-1][1] <= join:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+        i = j
+    return [(round(a, 3), round(b, 3)) for a, b in out if b - a >= min_len]
+
+
+def label_backing(heard, stretches, words, lines, wide=False):
+    """Turn what a second listen heard in the uncovered stretches into word dicts. A heard word is
+    only kept when it is believable there: a written (ad-lib) of a nearby line that wasn't found yet,
+    an echo of a lyric word sung nearby, or a common ad-lib sound ("yeah", "ooh"). Anything else is
+    probably the listener guessing at leftover music, and is dropped."""
+    main = sorted((w for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))),
+                  key=lambda w: w["start"])
+    if not main:
+        return []
+    have_adlib = {(w["line"], w["index"]) for w in words if w.get("adlib")}
+    groups = adlib_groups(lines)                      # [(line, [words])]
+    lyric = {}
+    for w in main:
+        lyric.setdefault(w["line"], []).append(norm(w["word"]))
+    order = sorted(lyric)
+    last_sung = main[-1]["end"]
+
+    def line_at(t):
+        cur = main[0]["line"]
+        for w in main:
+            if w["start"] <= t:
+                cur = w["line"]
+            else:
+                break
+        return cur
+
+    H = sorted(heard, key=lambda h: h[1])
+    if wide:
+        # heard off-centre over the whole song: the lead voice leaks in a little, so a heard word
+        # that is just a found word at the same moment is not a backup vocal. Taken out first, so
+        # a leaked word can't make its neighbour look like part of a run.
+        H = [h for h in H if not any(abs(w["start"] - h[1]) < (0.6 if w.get("backing") else 0.3)
+                                     and _similar(norm(w["word"]), h[0]) for w in words if not w.get("skipped"))]
+    # Off-centre, single small words ("the", "a", "I") are heard everywhere, so there a lyric echo or
+    # a written ad-lib only counts as part of a run: two heard words in a row that are two words in
+    # a row of a nearby line (or of its ad-lib).
+    lyric_run, adlib_run = set(), set()
+    lyric_pair, adlib_pair = set(), set()
+    if wide:
+        for n in range(len(H) - 1):
+            x, y = H[n], H[n + 1]
+            if y[1] - x[2] > 0.8:
+                continue
+            li = line_at(x[1])
+            pos = order.index(li) if li in order else 0
+            near = order[max(0, pos - 2):pos + 2]
+            for l in near:
+                lw = lyric.get(l, [])
+                if any(_similar(lw[i], x[0]) and _similar(lw[i + 1], y[0]) for i in range(len(lw) - 1)):
+                    lyric_pair.add(n)
+            for gl, ws in groups:
+                if gl in near and any(_similar(norm(ws[i]), x[0]) and _similar(norm(ws[i + 1]), y[0])
+                                      for i in range(len(ws) - 1)):
+                    adlib_pair.add(n)
+        # a run only counts when it holds a real word: "and I" or "to the" alone is heard anywhere
+        for pairs, run in ((lyric_pair, lyric_run), (adlib_pair, adlib_run)):
+            n = 0
+            while n < len(H):
+                m = n
+                while m in pairs:
+                    m += 1
+                if m > n and any(H[q][0] not in SMALL_WORDS for q in range(n, m + 1)):
+                    run.update(range(n, m + 1))
+                n = m + 1
+    out, run_line, run_k = [], None, 0
+    for n, h in enumerate(H):
+        tok, a, b = h[0], h[1], h[2]
+        if wide and b - a > 0.75:                     # a "word" that long off-centre is smeared guessing
+            continue
+        b = min(b, a + 0.8)                           # a backup word never spans a whole phrase
+        raw = h[3] if len(h) > 3 else h[0]
+        mid = (a + b) / 2
+        if not tok or b - a < 0.04:
+            continue
+        if wide:
+            pass
+        elif not any(s - 0.15 <= mid <= e + 0.15 for s, e in stretches):
+            continue
+        li = line_at(a)
+        pos = order.index(li) if li in order else 0
+        near = order[max(0, pos - 2):pos + 2]         # the two lines before, this one, the next
+        # 1. a written ad-lib of this line or the one before that the first listen missed
+        hit = None
+        for gl, ws in groups:
+            if gl not in near[-3:]:
+                continue
+            for j, w in enumerate(ws):
+                if (gl, j) not in have_adlib and _similar(norm(w), tok) and (not wide or len(ws) == 1 or n in adlib_run):
+                    hit = (gl, j, w)
+                    break
+            if hit:
+                break
+        if hit:
+            have_adlib.add((hit[0], hit[1]))
+            out.append(dict(line=hit[0], index=hit[1], word=hit[2], start=round(a, 3), end=round(b, 3),
+                            matched=True, adlib=True, backing=True, **({"wide": True} if wide else {})))
+            continue
+        echo = any(_similar(x, tok) for l in near for x in lyric.get(l, [])) and (not wide or n in lyric_run)
+        if not echo and not (tok in (WIDE_VOCABLES if wide else VOCABLES) and a < last_sung + 6.0):
+            continue
+        if run_line != li or (out and a - out[-1]["end"] > 1.0):
+            run_line, run_k = li, 0
+        out.append(dict(line=li, index=-101 - run_k, word=raw.strip(" ,.!?-") or tok, start=round(a, 3),
+                        end=round(b, 3), matched=True, extra=True, backing=True, **({"echo": True} if echo else {}),
+                        **({"wide": True} if wide else {})))
+        run_k += 1
+    return out
+
+
+def _hear(y, sr):
+    """Whisper on a float mono signal (written to a scratch file)."""
+    import shutil, tempfile, wave
+    tmp = tempfile.mkdtemp()
+    p = os.path.join(tmp, "backing.wav")
+    try:
+        with wave.open(p, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes())
+        # temperature 0 only: no random retries, so the same take always gives the same backup words
+        return _whisper_words(p, temperature=0.0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def drop_faint(found, env, words, hop=0.01, below=15.0, peak=True):
+    """Leave out found backup words that are barely there: more than `below` dB under the usual
+    level of the song's main words (those are the listener guessing at bleed, not a voice)."""
+    def level(w):
+        seg = env[int(w["start"] / hop):max(int(w["start"] / hop) + 1, int(w["end"] / hop))]
+        if not len(seg):
+            return -120.0
+        return float(np.max(seg)) if peak else float(np.percentile(seg, 75))
+    main = [level(w) for w in words if not (w.get("adlib") or w.get("extra") or w.get("skipped"))]
+    if not main:
+        return found
+    usual = float(np.median(main))
+    return [w for w in found if level(w) >= usual - below]
+
+
+def second_listen(path, vocals):
+    """Listen again for backup vocals, echoes and missed ad-libs, two ways, and add what is found
+    to the word timing file. (1) Gaps: everything the found words explain is muted and the leftover
+    vocal is turned up. (2) Off-centre: the lead voice sits in the middle of the stereo picture and
+    backups and echoes are usually spread wide, so left minus right keeps them and removes most of
+    the lead, even while the lead is singing. Returns how many words were added."""
+    t = json.load(open(path))
+    x, sr = load_mono(vocals)
+    hop = int(0.01 * sr)
+    k = len(x) // hop
+    if k < 10:
+        return 0
+    env = 20 * np.log10(np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(1)) + 1e-9)
+    # words found by an earlier second listen are found afresh
+    words = [w for w in t["words"] if not (w.get("backing") and not w.get("locked"))]
+    lines = t.get("lines") or []
+    info = {}
+    # (1) the gaps
+    stretches = uncovered_stretches(env, words)
+    found = []
+    info["stretches"] = len(stretches)
+    if stretches:
+        y = np.zeros_like(x)
+        fade = int(0.02 * sr)
+        for a, b in stretches:
+            i, j = max(0, int((a - 0.08) * sr)), min(len(x), int((b + 0.08) * sr))
+            seg = x[i:j].copy()
+            peak = float(np.abs(seg).max()) or 1.0
+            seg *= min(16.0, 0.5 / peak)              # quiet echoes are turned up so they can be heard
+            f = min(fade, len(seg) // 2)
+            if f > 0:
+                ramp = np.linspace(0, 1, f, dtype=seg.dtype)
+                seg[:f] *= ramp
+                seg[-f:] *= ramp[::-1]
+            y[i:j] = seg
+        heard = _hear(y, sr)
+        found = drop_faint(label_backing(heard, stretches, words, lines), env, words)
+        info["heard"] = len(heard)
+    # (2) off-centre
+    sd, _ = load_mono(vocals, side=True)
+    mid_rms = float(np.sqrt(np.mean(x ** 2))) or 1e-9
+    side_rms = float(np.sqrt(np.mean(sd ** 2)))
+    info["side_db"] = round(20 * np.log10(side_rms / mid_rms + 1e-9), 1)
+    if info["side_db"] >= -22.0:                       # a (nearly) mono voice has nothing off-centre
+        peak = float(np.percentile(np.abs(sd), 99.9)) or 1.0
+        heard2 = _hear(sd * min(40.0, 0.5 / peak), sr)
+        ks = len(sd) // hop
+        senv = 20 * np.log10(np.sqrt((sd[: ks * hop].reshape(ks, hop) ** 2).mean(1)) + 1e-9)
+        wide = label_backing(heard2, [], words + found, lines, wide=True)
+        # faint is judged in the off-centre signal itself: against its own loud moments
+        top = float(np.percentile(senv, 95))
+        wide = [w for w in wide if float(np.max(senv[int(w["start"] / 0.01):int(w["end"] / 0.01) + 1])) >= top - 18]
+        info["side_heard"], info["side_found"] = len(heard2), len(wide)
+        wide = drop_faint(wide, env, words, peak=False)   # and it must be audible in the voice itself
+        found += wide
+    info["found"] = len(found)
+    t["words"] = sorted(words + found, key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
+    t["backing"] = info
+    json.dump(t, open(path, "w"), indent=1)
+    return len(found)
+
+
 def _vocal_env(vocals):
     """Vocal level in dB per 10 ms."""
     import wave
@@ -464,6 +723,325 @@ def syllable_onsets(env, a, b):
         if rise < 1:
             armed = True
     return c
+
+
+# ---------------------------------------------------------------------------------------------
+# Exact word timing: snap word starts onto real syllable onsets, confidence, notes, locks.
+# Everything here works on plain numpy arrays and word dicts, so it is tested without models.
+# ---------------------------------------------------------------------------------------------
+SNAP_MAX = 0.06        # a word start moves at most this far onto an onset (s)
+MIN_WORD = 0.05        # shortest a word may become (s)
+SURE = 0.6             # conf at or above this = "sure" (the editor shows the rest yellow)
+
+
+def load_mono(path, side=False):
+    """A WAV file as (mono float32 in -1..1, sample rate). 16, 24 or 32 bit PCM.
+    side=True gives left minus right instead: what sits off-centre (zeros for a mono file)."""
+    import wave
+    with wave.open(path) as w:
+        sr, ch, sw, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+        raw = w.readframes(n)
+    if sw == 3:
+        b = np.frombuffer(raw, np.uint8).reshape(-1, 3)
+        a = (b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16))
+        a = np.where(a >= 1 << 23, a - (1 << 24), a).astype(np.float32) / (1 << 23)
+    elif sw == 4:
+        a = np.frombuffer(raw, "<i4").astype(np.float32) / 2 ** 31
+    else:
+        a = np.frombuffer(raw, "<i2").astype(np.float32) / 32768
+    if side:
+        a = a.reshape(-1, ch)
+        return ((a[:, 0] - a[:, 1]) / 2 if ch >= 2 else np.zeros(len(a), np.float32)), sr
+    return a.reshape(-1, ch).mean(1), sr
+
+
+def onset_strength(x, sr, hop_s=0.005, win=1024):
+    """How sharply the sound starts something new, every hop_s seconds: spectral flux (the rise of
+    the log spectrum, good for rap consonants inside a running vocal) or the rise in level over
+    10 ms (good for a soft vowel after a breath), whichever is stronger, each scaled to about 0..1.
+    Returns (strength, level_db, time of frame 0)."""
+    x = np.asarray(x, np.float32)
+    hop = max(1, int(round(hop_s * sr)))
+    n = max(0, (len(x) - win) // hop + 1)
+    flux, db = np.zeros(n, np.float32), np.full(n, -120.0, np.float32)
+    t0 = (win / 2) / sr                              # frame k is centred on t0 + k * hop_s
+    if n < 3:
+        return flux, db, t0
+    w = np.hanning(win).astype(np.float32)
+    prev = None
+    for s in range(0, n, 2048):                      # batches keep memory small on a long song
+        e = min(n, s + 2048)
+        fr = x[(np.arange(s, e) * hop)[:, None] + np.arange(win)[None, :]]
+        db[s:e] = 10 * np.log10((fr ** 2).mean(1) + 1e-12)
+        mag = np.log1p(1000 * np.abs(np.fft.rfft(fr * w, axis=1)))
+        d = np.diff(mag, axis=0, prepend=(mag[:1] if prev is None else prev[None, :]))
+        flux[s:e] = np.maximum(d, 0).sum(1)
+        prev = mag[-1]
+    pos = flux[flux > 0]
+    fn = flux / (np.percentile(pos, 99) if len(pos) else 1.0)
+    rise = np.maximum(0, db - np.r_[np.full(2, db[0]), db[:-2]]) / 12
+    return np.maximum(fn, rise).astype(np.float32), db, t0
+
+
+def pick_onsets(strength, db, t0, hop_s=0.005, floor_db=35.0, min_gap=0.04):
+    """Peaks of the onset strength that stand out from their surroundings (1.5x the local average
+    plus a little), ignoring anything more than floor_db below the loud parts. Times in seconds."""
+    n = len(strength)
+    if n < 3:
+        return np.zeros(0)
+    f = np.where(db > np.percentile(db, 95) - floor_db, strength, 0)
+    k = max(1, int(0.25 / hop_s))
+    c = np.cumsum(np.r_[0.0, f])
+    i = np.arange(n)
+    lo, hi = np.clip(i - k, 0, n), np.clip(i + k + 1, 0, n)
+    thr = 1.5 * (c[hi] - c[lo]) / (hi - lo) + 0.1 * (np.percentile(f[f > 0], 99) if (f > 0).any() else 0)
+    g = max(1, int(min_gap / hop_s / 2))
+    out = []
+    for j in np.where((f > thr) & (f > np.r_[0, f[:-1]]))[0]:
+        if f[j] == f[max(0, j - g):j + g + 1].max() and (not out or j - out[-1] >= 2 * g):
+            out.append(j)
+    return t0 + np.array(out, float) * hop_s
+
+
+def refine_onsets(x, sr, onsets, back=0.03, fwd=0.01):
+    """Move each detected onset onto the attack itself: on a 1 ms level curve, the first point
+    where the level is half way (in dB) from the quiet before it to the peak after it."""
+    hop, W = max(1, int(0.001 * sr)), max(2, int(0.004 * sr))
+    out = []
+    for t in onsets:
+        a, b = max(0, int((t - back) * sr) - W // 2), min(len(x) - W, int((t + fwd) * sr))
+        if b - a < 3 * hop:
+            out.append(float(t))
+            continue
+        st = np.arange(a, b, hop)
+        db = 10 * np.log10((x[st[:, None] + np.arange(W)[None, :]] ** 2).mean(1) + 1e-12)
+        ip = int(np.argmax(db))
+        im = int(np.argmin(db[:ip + 1]))
+        half = db[im] + 0.5 * (db[ip] - db[im])
+        j = im + int(np.argmax(db[im:ip + 1] >= half))
+        out.append((st[j] + W / 2) / sr)
+    return np.array(out, float)
+
+
+def vocal_onsets(x, sr):
+    """Syllable onsets of a (mono) vocal, in seconds, sorted."""
+    s, db, t0 = onset_strength(x, sr)
+    return np.sort(refine_onsets(x, sr, pick_onsets(s, db, t0)))
+
+
+def _sung(w):
+    return not w.get("skipped")
+
+
+def snap_starts(words, onsets, max_shift=SNAP_MAX, min_len=MIN_WORD):
+    """Move each sung word's start onto the nearest onset within max_shift (in place). Never moves a
+    locked word, never before the previous word's start (it keeps at least min_len) or into a locked
+    one, never past the word's own end (minus min_len) or the next word's start. Lyric words and
+    added words form one stream, ad-libs another (they are sung over the line). A word that moves
+    gets snapped=True; the word before it is shortened if it now overlaps. Returns how many moved."""
+    on = np.asarray(sorted(onsets), float)
+    if not len(on):
+        return 0
+    moved = 0
+    for stream in ([w for w in words if _sung(w) and not w.get("adlib")],
+                   [w for w in words if _sung(w) and w.get("adlib")]):
+        stream.sort(key=lambda w: w["start"])
+        for k, w in enumerate(stream):
+            if w.get("locked"):
+                continue
+            prev = stream[k - 1] if k else None
+            nxt = stream[k + 1] if k + 1 < len(stream) else None
+            s = w["start"]
+            lo = s - max_shift
+            if prev:
+                lo = max(lo, prev["start"] + min_len, prev["end"] if prev.get("locked") else -1e9)
+            hi = min(s + max_shift, w["end"] - min_len, nxt["start"] - 0.01 if nxt else 1e9)
+            j = np.searchsorted(on, lo)
+            cand = on[j:np.searchsorted(on, hi, side="right")]
+            if not len(cand):
+                continue
+            c = round(float(cand[np.argmin(np.abs(cand - s))]), 3)
+            if abs(c - s) < 0.001:
+                continue
+            w["start"], w["snapped"] = c, True
+            if prev and prev["end"] > c and not prev.get("locked"):
+                prev["end"] = round(max(c, prev["start"] + min_len), 3)
+            moved += 1
+    return moved
+
+
+def onset_distance(t, onsets):
+    """Seconds from t to the nearest onset (inf when there are none)."""
+    on = np.asarray(onsets, float)
+    if not len(on):
+        return float("inf")
+    j = np.searchsorted(on, t)
+    return float(min(abs(on[i] - t) for i in (j - 1, j) if 0 <= i < len(on)))
+
+
+def word_confidence(w, onset_dist):
+    """How sure the word's timing is, 0..1 (under SURE = "not sure"). Three pieces of evidence:
+      0.41 x how well the fine aligner heard the word's letters there: ctc = mean letter
+           probability from fa.py, counted full from 0.25 up; 0 when fa.py did not align it
+           (rough first-guess timing), so such a word can never reach SURE on its own
+      0.25 if the word was matched (the listener heard this word, not something else)
+      0.34 x how close the start is to a real syllable onset: full within 20 ms, none past 80 ms
+    Calibrated on a real rap take (2026-12-18): the aligner was trained on read speech, so on rap
+    its letter scores are low even for well-placed words (a third of all words score under 0.5,
+    short words like "a" and "the" lowest). Counting ctc in full only from 0.5 flagged 18% of the
+    song; from 0.25 a heard word with a fair score is sure without also needing an onset.
+    """
+    ctc = w.get("ctc")
+    c_part = min(1.0, max(0.0, ctc / 0.25)) if isinstance(ctc, (int, float)) else 0.0
+    o_part = min(1.0, max(0.0, (0.08 - onset_dist) / 0.06))
+    return round(0.41 * c_part + 0.25 * (1.0 if w.get("matched") else 0.0) + 0.34 * o_part, 3)
+
+
+def word_notes(x, sr, words, min_voiced=0.5, max_spread=1.0):
+    """Median pitch of each sung word as a (fractional) MIDI number, or None when the word is mostly
+    unvoiced or its pitch wanders more than max_spread semitones (spoken / rapped). In place, as
+    w["note"]. The pitch tracker runs only over the stretches where words are sung."""
+    sys.path.insert(0, HERE)
+    import vocalfx
+    sung = sorted((w for w in words if _sung(w)), key=lambda w: w["start"])
+    groups, cur = [], []
+    for w in sung:                                  # one pitch-track call per run of close words (<= ~20 s)
+        if cur and (w["start"] - max(c["end"] for c in cur) > 0.5 or w["end"] - cur[0]["start"] > 20):
+            groups.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        groups.append(cur)
+    for g in groups:
+        a = max(0.0, min(w["start"] for w in g) - 0.05)
+        b = min(len(x) / sr, max(w["end"] for w in g) + 0.1)
+        f0, hop = vocalfx.track_f0(x[int(a * sr):int(b * sr)], sr)
+        tc = a + 0.032 + np.arange(len(f0)) * hop          # frame centres (64 ms window at 16 kHz)
+        for w in g:
+            f = f0[(tc >= w["start"]) & (tc < w["end"])]
+            v = f[f > 0]
+            if not len(f) or len(v) < min_voiced * len(f) or len(v) < 3:
+                w["note"] = None
+                continue
+            m = 69 + 12 * np.log2(v / 440.0)
+            q1, q3 = np.percentile(m, [25, 75])
+            w["note"] = round(float(np.median(m)), 2) if q3 - q1 <= max_spread else None
+    return words
+
+
+def confirmed(w):
+    return bool(w.get("locked")) or (w.get("conf") or 0) >= SURE
+
+
+def timing_summary(t, onsets=None):
+    """Top-level timing_score (share of sung words that are confirmed) and timing_detail
+    {"sure", "total", "median_onset_ms"} (in place)."""
+    # the score is about your lyrics: backup words found by the second listen don't count in it
+    sung = [w for w in t.get("words", []) if _sung(w) and not w.get("backing")]
+    sure = sum(1 for w in sung if confirmed(w))
+    t["timing_score"] = round(sure / len(sung), 3) if sung else None
+    d = dict(sure=sure, total=len(sung))
+    if onsets is not None and len(onsets) and sung:
+        d["median_onset_ms"] = round(float(np.median([onset_distance(w["start"], onsets) for w in sung])) * 1000, 1)
+    else:
+        d["median_onset_ms"] = (t.get("timing_detail") or {}).get("median_onset_ms")
+    t["timing_detail"] = d
+    return t
+
+
+def finish_timing(t, x, sr, onsets):
+    """conf, note and the timing score for a timing dict, from the vocal (mono) and its onsets."""
+    for w in t["words"]:
+        if _sung(w):
+            w["conf"] = word_confidence(w, onset_distance(w["start"], onsets))
+        else:
+            w.pop("conf", None)
+    try:
+        word_notes(x, sr, t["words"])
+    except Exception as ex:  # noqa: BLE001 - a missing note is fine; timing must still be written
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.97,
+                          "message": f"Couldn't read the notes of the words ({ex})"}), flush=True)
+    return timing_summary(t, onsets)
+
+
+def _lock_key(w):
+    """Same key the "my lyric / what was sung" picks use: lyric words by place, added words by time."""
+    return (w["line"], w["index"], norm(w["word"])) if not w.get("extra") else ("x", round(w["start"], 1), norm(w["word"]))
+
+
+def carry_locks(old_words, words):
+    """A relearn keeps every word you locked exactly where you put it: a new word with the same
+    line, place and text takes the locked start/end; a locked ad-lib or added word the listener
+    didn't hear this time is kept as it was. Returns the new list (sorted by start)."""
+    locked = {_lock_key(w): w for w in old_words or [] if w.get("locked")}
+    if not locked:
+        return words
+    used = set()
+    for w in words:
+        k = _lock_key(w)
+        o = locked.get(k)
+        if o is None and w.get("adlib"):         # an ad-lib may be heard a little off: same line + text
+            o = next((v for kk, v in locked.items() if v.get("adlib") and kk not in used and v["line"] == w["line"]
+                      and norm(v["word"]) == norm(w["word"]) and abs(v["start"] - w["start"]) < 1.0), None)
+            k = _lock_key(o) if o else k
+        if o is not None and k not in used:
+            w.update(start=o["start"], end=o["end"], locked=True)
+            w.pop("snapped", None)
+            used.add(k)
+    for k, o in locked.items():
+        if k not in used and (o.get("adlib") or o.get("extra")):
+            words.append(dict(o))
+    words.sort(key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
+    return words
+
+
+def lock_word(t, i, start=None, end=None, unlock=False):
+    """Set word i's time by hand and lock it (or unlock it). Word numbers don't change. In place."""
+    words = t["words"]
+    if not 0 <= i < len(words):
+        raise IndexError(f"There is no word number {i} (this song has {len(words)} words).")
+    w = words[i]
+    if unlock:
+        w.pop("locked", None)
+    else:
+        dur = t.get("duration") or 1e9
+        s = w["start"] if start is None else float(start)
+        e = w["end"] if end is None else float(end)
+        if end is None and e - s < MIN_WORD:      # only the start moved: keep the word's length
+            e = s + max(MIN_WORD, w["end"] - w["start"])
+        if not (0 <= s < dur) or e <= s:
+            raise ValueError(f"That time doesn't fit: a word has to start between 0 and {dur:.2f} s and end after it starts.")
+        w.update(start=round(s, 3), end=round(min(e, dur), 3), locked=True)
+        w.pop("snapped", None)
+    timing_summary(t)
+    return w
+
+
+def lock_main(argv=None):
+    """engine.py words-lock T --word I [--start S --end E] [--unlock]"""
+    import argparse
+    ap = argparse.ArgumentParser(prog="engine.py words-lock",
+                                 description="set a word's time by hand and lock it (or unlock it)")
+    ap.add_argument("timing")
+    ap.add_argument("--word", type=int, required=True, help="word number in the timing file (from 0)")
+    ap.add_argument("--start", type=float)
+    ap.add_argument("--end", type=float)
+    ap.add_argument("--unlock", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        t = json.load(open(a.timing))
+        w = lock_word(t, a.word, a.start, a.end, a.unlock)
+    except (OSError, ValueError, IndexError, KeyError) as ex:
+        bad_file = isinstance(ex, (OSError, KeyError, json.JSONDecodeError))
+        msg = f"Couldn't read the word timing file: {ex}" if bad_file else str(ex)
+        print(json.dumps({"event": "error", "message": msg}), flush=True)
+        return 1
+    tmp = a.timing + ".tmp"
+    json.dump(t, open(tmp, "w"), indent=1)
+    os.replace(tmp, a.timing)
+    print(json.dumps({"event": "done", "timing": a.timing, "word": a.word, "start": w["start"], "end": w["end"],
+                      "locked": bool(w.get("locked")), "timing_score": t.get("timing_score")}), flush=True)
+    return 0
 
 
 def creative_changes(ref, hyp, times, matched, lines, pairs, env=None):
@@ -602,6 +1180,8 @@ def main():
         k = (w["line"], w["index"], norm(w["word"])) if not w.get("extra") else ("x", round(w["start"], 1), norm(w["word"]))
         if k in picks:
             w["use"] = picks[k]
+    # words you locked by hand keep their timing (fa.py, extend_held and snapping leave them alone)
+    words = carry_locks(old_words, words)
     sung = [m for k, m in enumerate(matched) if k not in skipped]
     rate = sum(sung) / max(1, len(sung))   # lyric words that were sung
     if skipped or extras:
@@ -621,12 +1201,48 @@ def main():
                                   "message": "Fine alignment failed; using rough timing"}), flush=True)
             break
     extend_held(a.out)
+    # backup vocals, echoes and ad-libs the first listen missed: listen again to only what is left over
+    try:
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.9,
+                          "message": "Listening again for backup and echo vocals"}), flush=True)
+        nb = second_listen(a.out, stems["vocals"])
+        if nb:
+            print(json.dumps({"event": "progress", "stage": "words", "overall": 0.93,
+                              "message": f"Found {nb} backup or echo word{'s' if nb != 1 else ''}"}), flush=True)
+    except Exception as ex:  # noqa: BLE001 - an extra: the main words are already found
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.93,
+                          "message": f"Couldn't listen again for backup vocals ({ex})"}), flush=True)
+    # snap every word start onto the syllable onset it belongs to (the last few hundredths)
+    vox = onsets = None
+    try:
+        vox, vsr = load_mono(stems["vocals"])
+        onsets = vocal_onsets(vox, vsr)
+        t = json.load(open(a.out))
+        snap_starts(t["words"], onsets)
+        t["words"].sort(key=lambda w: (w["start"], 1 if w.get("adlib") or w.get("extra") else 0))
+        json.dump(t, open(a.out, "w"), indent=1)
+    except Exception as ex:  # noqa: BLE001 - snapping is a refinement: keep the timing we have
+        print(json.dumps({"event": "progress", "stage": "words", "overall": 0.96,
+                          "message": f"Couldn't fine-tune the word starts; using the timing as found ({ex})"}), flush=True)
     if a.region and old_words:
         merge_region(a.out, old_words, *a.region, resung=old_resung)
+    # how sure each word is, the note it's sung on, and the song's timing score
+    t = json.load(open(a.out))
+    if vox is not None and onsets is not None:
+        try:
+            finish_timing(t, vox, vsr, onsets)
+        except Exception as ex:  # noqa: BLE001
+            print(json.dumps({"event": "progress", "stage": "words", "overall": 0.97,
+                              "message": f"Couldn't score the timing ({ex})"}), flush=True)
+            timing_summary(t)
+    else:
+        timing_summary(t)
+    json.dump(t, open(a.out, "w"), indent=1)
     # word numbers changed (ad-libs are in the list now): move existing word-edit layers over
-    remap_layers(a.take, old_words, json.load(open(a.out))["words"])
+    remap_layers(a.take, old_words, t["words"])
     print(json.dumps({"event": "done", "timing": a.out, "match_rate": round(rate, 3), "words": len(words),
-                      "skipped": len(skipped), "extra": len(extras)}), flush=True)
+                      "skipped": len(skipped), "extra": len(extras), "timing_score": t.get("timing_score"),
+                      "sure": (t.get("timing_detail") or {}).get("sure")}), flush=True)
 
 
 if __name__ == "__main__":

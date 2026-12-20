@@ -84,6 +84,24 @@ def test_too_short_is_a_plain_error():
         raise AssertionError("expected an error")
 
 
+def test_delivery_held_notes_read_as_sung():
+    t = np.arange(SR * 6) / SR
+    word, ratio = reference.delivery((0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), SR)
+    assert word == "sung vocals", (word, ratio)
+
+
+def test_delivery_sliding_syllables_read_as_rapped():
+    t = np.arange(SR * 6) / SR
+    f = 220 * 2 ** (np.sin(2 * np.pi * 4 * t) * 3 / 12)
+    x = np.sin(2 * np.pi * np.cumsum(f) / SR) * 0.3 * ((t * 6) % 1 < 0.6)
+    word, _ = reference.delivery(x.astype(np.float32), SR)
+    assert word == "rapped vocals", word
+
+
+def test_delivery_silence_is_none():
+    assert reference.delivery(np.zeros(SR * 6, dtype=np.float32), SR)[0] is None
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

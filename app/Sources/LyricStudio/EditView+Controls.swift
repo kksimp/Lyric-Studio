@@ -41,6 +41,7 @@ extension EditView {
                 Button { nudgeEnd(i, -0.05) } label: { Image(systemName: "minus") }.help("Shorter by 0.05 s")
                 Button { nudgeEnd(i, 0.05) } label: { Image(systemName: "plus") }.help("Longer by 0.05 s")
                 if timing.words[i].differs { lyricPick(i, timing.words[i]) }
+                resingButton(line: timing.words[i].line, timing)
             } else {
                 Text("Click a word or a lyric line. Drag a word's edge to stretch it.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -73,6 +74,104 @@ extension EditView {
         t.words[i].use = sung ? "sung" : "lyric"
         timing = t
         t.save(for: take)
+    }
+
+    // MARK: Sing a line again
+
+    /// Does the word checker flag this line? (a word sung differently or left out, and you haven't
+    /// said "keep what was sung" for it)
+    func lineIsFlagged(_ line: Int, _ timing: WordTiming) -> Bool {
+        timing.words.contains { $0.line == line && !$0.isAdlib && $0.differs && $0.use != "sung" }
+    }
+
+    /// One tap: the AI sings just this line again (new voice on the untouched beat, best of 3 tries).
+    @ViewBuilder func resingButton(line: Int, _ timing: WordTiming) -> some View {
+        let flagged = lineIsFlagged(line, timing)
+        let idle = busy == nil && job?.isRunning != true
+        Button { resingLine(line) } label: {
+            if flagged {
+                Label("Sing this line again", systemImage: "arrow.clockwise")
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .tint(flagged ? .orange : nil)
+        .disabled(!idle || take == nil)
+        .help(flagged
+              ? "The AI didn't sing line \(line + 1) as written. Sing just this line again: only the voice changes, the beat stays exactly as it is. Up to 3 tries of about 3 minutes each; the best is kept, and nothing changes if none is better. Makes a new take."
+              : "Sing line \(line + 1) again: only the voice on this line changes, the beat stays exactly as it is. Up to 3 tries of about 3 minutes each; nothing changes if none is better. Makes a new take.")
+    }
+
+    func resingLine(_ line: Int) {
+        guard let take, let timing, busy == nil, job?.isRunning != true else { return }
+        let folder = library.rendersFolder(for: song)
+        let base = take.deletingPathExtension().lastPathComponent
+        let name = Self.freeName(base + " + line \(line + 1) re-sung", in: folder)
+        // the engine reads the take's saved word timing (word-layer edits that aren't saved yet don't count)
+        timing.save(for: take)
+        player.pause()
+        let j = RenderJob(mode: .final)
+        job = j
+        busy = "resing"
+        note = "Singing line \(line + 1) again. Only the voice on that line changes."
+        var args = ["resing", take.path, "--line", "\(line)", "--timing", WordTiming.url(for: take).path,
+                    "--out", folder.path, "--name", name, "--style", song.file.renderStyle]
+        if let plan = planURL { args += ["--plan", plan.path] }
+        let lyricPath = song.url.path
+        let stems = stemsDir.path
+        j.run(args: args) { j in
+            guard let f = j.finishedFile else {
+                busy = nil
+                if j.errorKind == "cancelled" { note = "Cancelled. Nothing was saved." }
+                return
+            }
+            let right = j.result["words_right"] as? Int ?? 0, total = j.result["words"] as? Int ?? 0
+            let tries = j.result["tries"] as? Int ?? 1, picked = j.result["picked"] as? Int ?? 1
+            if j.result["kept_original"] as? Bool == true {
+                // never worse: no try was heard better than the line as it is, so nothing changed
+                busy = nil
+                let was = j.result["was_right"] as? Int ?? 0
+                note = "Line \(line + 1): \(tries) \(tries == 1 ? "try" : "tries"), none came out better than what you have"
+                    + (total > 0 ? " (best try \(right) of \(total) words, the line as it is \(was) of \(total))" : "")
+                    + ". Nothing was changed. Tap again for new tries."
+                return
+            }
+            let wav = f.deletingPathExtension().appendingPathExtension("wav")
+            let region = (j.result["region"] as? [Double]) ?? []
+            var summary = "Line \(line + 1) re-sung"
+            if total > 0 {
+                summary += right >= total
+                    ? ": all \(total) words right" + (tries > 1 ? " (try \(picked) of \(tries))" : "")
+                    : ": the best of \(tries) \(tries == 1 ? "try" : "tries") got \(right) of \(total) words. Tap again for new tries"
+            }
+            summary += ". The beat is untouched, and the take you started from is still under Take."
+            if stack.hasActiveChanges { summary += " Your layers stay on that take." }
+            // the new take starts with the old word timing; the re-sung line is then listened to again
+            var t = timing
+            t.take = wav.path
+            t.stems = nil
+            if region.count == 2 { t.resung = (t.resung ?? []) + [region] }
+            t.save(for: wav)
+            loadRenders()
+            guard region.count == 2 else {
+                busy = nil
+                pendingNote = summary
+                self.take = wav
+                return
+            }
+            // re-time just that line on the new take (the rest keep their timing)
+            let w = RenderJob(mode: .draft)
+            job = w
+            busy = "words"
+            note = "Listening to the new line…"
+            w.run(args: ["words", wav.path, "--lyrics", lyricPath, "--stems-dir", stems,
+                         "--out", WordTiming.url(for: wav).path,
+                         "--region", String(format: "%.2f", region[0]), String(format: "%.2f", region[1])]) { w in
+                busy = nil
+                pendingNote = w.error == nil ? summary : summary + " (Couldn't re-time the line: use Relearn words.)"
+                if self.take == wav { loadTake() } else { self.take = wav }
+            }
+        }
     }
 
     /// Step through the spots where the AI sang something other than your lyrics.
@@ -174,10 +273,10 @@ extension EditView {
                 Button { redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
                     .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(future.isEmpty).help("Redo (⇧⌘Z)")
                 relearnMenu
-                if let busy, busy != "words", busy != "bake" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
-                if busy == "bake", let job, job.isRunning {
-                    Button { job.cancel() } label: { Label("Cancel bake", systemImage: "xmark.circle") }
-                        .help("Stop the AI blend (nothing is saved)")
+                if let busy, busy != "words", busy != "bake", busy != "resing" { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary) }
+                if busy == "bake" || busy == "resing", let job, job.isRunning {
+                    Button { job.cancel() } label: { Label(busy == "bake" ? "Cancel bake" : "Cancel", systemImage: "xmark.circle") }
+                        .help("Stop the AI (nothing is saved)")
                 }
                 Text(stack.hasActiveChanges ? "Mix: \(activeSummary)" : "No layers on yet. Stretch a word or add a sound.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
@@ -204,7 +303,7 @@ extension EditView {
                     .disabled(!stack.hasActiveChanges || !idle)
                     .help("Blend with the Final-quality SFT model (about 55 s per changed spot) · ⌘B")
             }
-            if let job, busy == "bake" || (busy == "words" && timing != nil) || (job.error != nil && busy == nil && job.mode == .final) {
+            if let job, busy == "bake" || busy == "resing" || (busy == "words" && timing != nil) || (job.error != nil && busy == nil && job.mode == .final) {
                 ProgressView(value: job.overall).tint(Theme.accent)
                 Text(job.error ?? job.message).font(.caption).foregroundStyle(job.error == nil ? Color.secondary : Color.red)
             }
