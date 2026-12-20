@@ -102,10 +102,10 @@ fn render(args List[str]) Json?
 
 pub fn write_cmd(args List[str]) int
     t0 := time.mono_ns()
-    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir"])
+    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir", "--pick"])
     mp := opt(args, "--lyricmap") else ""
     if pos.is_empty() or mp == ""
-        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--stems-dir D] [--no-render]")
+        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick PART=OPTION,...] [--stems-dir D] [--no-render]")
         return 2
     take := pos[0]
     seed := (opt(args, "--seed") else "1").to_int() else return error_line("--seed takes a whole number.")
@@ -138,7 +138,12 @@ pub fn write_cmd(args List[str]) int
         "compose",
         "Writing the beat (seed {seed}, {r.name}{if blind then ", lyric-blind" else ""})",
     )
-    p := Plan(seed: seed, aware: not blind, key: kc.key)
+    force := parse_picks(opt(args, "--pick") else "")
+    for part, v in force
+        if r.options(part).find(|o| o.name == v) == none
+            names := [o.name for o in r.options(part)]
+            return error_line("The recipe {r.name} has no {part} option \"{v}\" (it has: {names.join(", ")}).")
+    p := Plan(seed: seed, aware: not blind, key: kc.key, force: force)
     beat := compose(lm, r, p)
     name := new_beat_name(dir, stem)
     out_stems := path.join(stems, name)
@@ -182,6 +187,7 @@ pub fn write_cmd(args List[str]) int
         ev("lyric_aware", Json.Bool(not blind)),
         ev("key", Json.Str(kc.key.name())),
         ev("key_check", Json.Str(key_note(kc, asked))),
+        ev("choices", Json.Str(beat.reading.summary())),
         ev("notes", Json.Obj(counts)),
         ev("rendered", Json.Bool(rendered != none)),
         ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
@@ -258,6 +264,9 @@ pub fn rewrite_cmd(args List[str]) int
         gaps: lm0.gaps,
         bars: lm0.bars,
         sections: lm0.sections,
+        flow: lm0.flow,
+        intro: lm0.intro,
+        brief_source: lm0.brief_source,
     )
     home := path.dir(path.dir(path.dir(sp)))
     r := load_recipe(sc.recipe else "", home) else err
@@ -272,7 +281,13 @@ pub fn rewrite_cmd(args List[str]) int
     o := Override(track: id, from_bar: a, to_bar: b, seed: seed)
     mut overrides := earlier
     overrides.push(o)
-    p := Plan(seed: base_seed, aware: sc.lyric_aware, key: key, overrides: overrides)
+    p := Plan(
+        seed: base_seed,
+        aware: sc.lyric_aware,
+        key: key,
+        overrides: overrides,
+        force: forced_of(sc),
+    )
     progress("compose", "Writing {id} again over bars {a}-{b} (seed {seed})")
     beat := compose(lm, r, p)
     fresh := beat.tracks.get(id) else return error_line("The recipe {r.name} doesn't write a track \"{id}\".")
@@ -291,6 +306,15 @@ pub fn rewrite_cmd(args List[str]) int
         ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
     ])
     0
+
+## "808=long,drums=sparse" -> {"808": "long", "drums": "sparse"}.
+fn parse_picks(text str) Map[str, str]
+    mut out := Map[str, str]()
+    for item in text.split(",")
+        kv := item.split("=")
+        if kv.len() == 2 and kv[0].trim() != ""
+            out[kv[0].trim()] = kv[1].trim()
+    out
 
 ## Is this `score write` or `score rewrite` (the composer's; the other `score`
 ## commands are lane 1's and lane 3's)?

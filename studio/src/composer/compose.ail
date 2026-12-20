@@ -14,11 +14,25 @@
 #   fill_every        a snare fill every N bars
 #   slides            the 808 slides into the next chord at a phrase's end
 #   velocity_shaping  accents on the beat, loudness follows the section's energy, a small seeded humanize
+# Lyric rules added after Kaleb found the lyric-led and lyric-blind v1 clips hard to tell apart:
+#   duck_keys         keys and bell play softer while a word is sung, so they breathe with the vocal
+#   gap_answers       the keys answer each pause between words with a short run up the chord
+#   rhyme_accent      an open hat on the last word of each line
+# What plays is not fixed: read.ail reads the song first (pace, dense lines, held
+# words, pauses, flow, energy, mood, the map's brief) and picks per section from
+# the recipe's palette: the 808 (punchy follows the kick, bouncy adds octave pops,
+# long and gliding hold two or three notes a bar walking the chord, a share of the
+# moves sliding with the rule "glide"), the drums (sparse 8th hats, steady 16ths,
+# busy bouncing 16ths, rolling triplets), the music (pad, pluck, stabs, arp, bell,
+# none), its brightness and the progression; song-wide the 808's sound, the intro
+# (808 alone, music alone, full) and how far under the 808 the music and drums
+# sit. A double-time flow gets half-time drums, a laid-back one swung hats, low
+# energy no clap or open hat. The seed only moves between options that fit.
 #   section roles     which tracks play in which section (recipe "sections")
 #
 # Randomness: each choice draws from a generator seeded by (seed, track, bar), so
 # changing one track's seed over some bars changes nothing else (score rewrite).
-# Seed 1 takes the recipe's first choice of everything: the prototype's beat.
+# Seed 1 takes the best fit; with the prototype's picks forced (--pick) it plays the prototype's beat.
 
 ## One note. `p` is a MIDI number on pitched tracks; `name` is the drum or effect
 ## name ("kick", "riser") on the others.
@@ -43,12 +57,14 @@ pub struct Plan
     pub aware bool = true
     pub key Key
     pub overrides List[Override] = []
+    ## Explicit palette picks (`--pick 808=long,drums=sparse`): part -> option, for every section.
+    pub force Map[str, str] = {}
 
 pub struct Beat
     ## Track id -> notes, sorted by time.
     pub tracks Map[str, List[Note]]
-    ## What the seed chose, for the score file and for explaining the beat.
-    pub choices Map[str, str]
+    ## What the song's reading chose and why (read.ail), for the score file and the done line.
+    pub reading Reading
 
 TRACK_IDS := ["drums", "bass", "keys", "pad", "lead", "fx"]
 
@@ -104,19 +120,6 @@ fn seed_at(p Plan, track str, b int) int
             s = o.seed
     s
 
-## The progression a section role plays. Seed 1: the recipe's first, everywhere.
-## Other seeds: the chorus (and intro, outro) cycle through the list, the verse
-## (and bridge) draw their own, so a song can have two progressions.
-fn progression_for(r Recipe, p Plan, role str) Progression
-    list := if p.key.minor
-        and not r.minor.is_empty() then r.minor elif r.major.is_empty() then r.minor else r.major
-    if p.seed == 1
-        return list[0]
-    n := list.len()
-    if role == "verse" or role == "bridge"
-        return list[(draw(p.seed, "verse-progression", -1, 0) * n.to_float()).to_int().min(n - 1)]
-    list[(p.seed - 1) % n]
-
 # --- helpers ----------------------------------------------------------------------
 
 fn r4(x float) float
@@ -141,7 +144,9 @@ fn human(r Recipe, seed int, what str, b int, k int, v float) float
     v + (draw(seed, what, b, k) - 0.5) * 0.08
 
 ## The role a bar plays; in a lyric-blind beat every bar is a plain full bar.
-fn role_of(r Recipe, p Plan, b MapBar) Role
+## With the reading: the music option decides keys, pad and bell; the intro
+## type what plays before the words; low energy strips the clap and open hat.
+fn role_of(r Recipe, p Plan, rd Reading, i int) Role
     if not p.aware
         return Role(
             drums: true,
@@ -153,16 +158,63 @@ fn role_of(r Recipe, p Plan, b MapBar) Role
             clap: false,
             energy: 0.7,
         )
-    r.role(b.section)
+    sr := rd.sections[rd.of_bar[i]]
+    name := r.role_name(sr.name)
+    mut role := r.role(sr.name)
+    if music := sr.chosen.get("music")
+        role.keys = role.keys and ["pluck", "stabs", "arp", "bell"].contains(music)
+        role.pad = (role.pad or music == "pad") and music != "none"
+        role.lead = (role.lead or music == "bell") and music != "none"
+    if name == "intro"
+        if rd.intro == "808-alone"
+            role.drums = false
+            role.bass = true
+            role.keys = false
+            role.pad = false
+            role.lead = false
+        elif rd.intro == "music-alone"
+            role.drums = false
+            role.bass = false
+        else
+            role.drums = true
+            role.bass = true
+    if sr.strip
+        role.clap = false
+        role.open_hat = false
+    role.energy = sr.energy
+    role
 
-fn kicks_of(r Recipe, p Plan, b MapBar, i int, dseed int) List[int]
+## The palette's names as the composer plays them.
+fn hat_style(drums str) str
+    if drums
+        == "sparse" then "eighths" elif drums
+        == "busy" then "bounce" elif drums
+        == "rolling" then "triplet" else "straight"
+
+fn bass_style(b str) str
+    if b == "bouncy" then "octave" elif b == "long" or b == "gliding" then "long" else "follow"
+
+fn glide_share(b str) float
+    if b == "gliding" then 0.6 else 0.2
+
+fn keys_style(music str) str
+    if music == "pad" then "sustain" elif music == "stabs"
+        or music == "arp" then music else "broken"
+
+fn keys_lo(r Recipe, sr SectionRead) int
+    if o := r.options("brightness").find(|x| x.name == (sr.chosen.get("brightness") else ""))
+        return r.keys_lo + o.num("shift", 0.0).to_int()
+    r.keys_lo
+
+fn kicks_of(r Recipe, p Plan, b MapBar, i int, dseed int, half_time bool) List[int]
     mut ks := [0]
     if not p.aware
         pat := r.blind_kicks[pick_index(dseed, "blind-kicks", r.blind_kicks.len())]
         return pat
     if r.on("kick_on_stress")
         for s in b.stress_steps
-            if s != 4 and s != 12 and s % 2 == 0 and ks.len() < r.max_kicks and not ks.contains(s)
+            off_snare := if half_time then s != 8 else s != 4 and s != 12
+            if off_snare and s % 2 == 0 and ks.len() < r.max_kicks and not ks.contains(s)
                 ks.push(s)
     if ks.len() < 2
         ks.push(pick_int(dseed, "kick-fill", r.kick_fill, 10))
@@ -184,26 +236,20 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
     mut sec_start := List[int]()
     for i in 0..n
         sec_start.push(if i == 0 or (p.aware and bars[i].starts_section) then i else sec_start[i - 1])
-    mut choices := Map[str, str]()
-    choices["progression"] = progression_for(r, p, "chorus").name
-    choices["verse progression"] = progression_for(r, p, "verse").name
-    choices["hats"] = pick_str(p.seed, "hats", r.hats)
-    choices["keys"] = pick_str(p.seed, "keys", r.keys)
-    choices["bass"] = pick_str(p.seed, "bass", r.bass)
-    choices["lead"] = pick_str(p.seed, "lead", r.lead)
-    choices["kick fill"] = "{pick_int(p.seed, "kick-fill", r.kick_fill, 10)}"
+    rd := read_song(m, r, p)
     # the chord under each bar
     mut chords := List[Chord]()
     for i in 0..n
-        role := if p.aware then r.role_name(bars[i].section) else "chorus"
-        prog := progression_for(r, p, role)
+        prog := rd.sections[rd.of_bar[i]].progression
         pos := if p.aware then i - sec_start[i] else i
         chords.push(prog.chords[pos % prog.chords.len()])
     mut drum_hats := List[Note]()
+    mut prev_bass := -1
     for i in 0..n
         b := bars[i]
         t0 := g.bar_start(b.bar)
-        role := role_of(r, p, b)
+        sr := rd.sections[rd.of_bar[i]]
+        role := role_of(r, p, rd, i)
         pos := if p.aware then i - sec_start[i] else i
         next_new := p.aware and r.on("dropout") and i + 1 < n and bars[i + 1].starts_section
         stop := if next_new then half else steps
@@ -226,7 +272,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
             if role.lead
                 out["fx"].push(hit(t0, "impact", human(r, fseed, "impact", b.bar, 0, 0.45)))
         # --- drums
-        mut ks := kicks_of(r, p, b, i, dseed)
+        mut ks := kicks_of(r, p, b, i, dseed, sr.half_time)
         mut pickup := -1
         if phrase_end and role.drums
             pickup = if draw(
@@ -245,7 +291,8 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                     out["drums"].push(hit(t0 + s.to_float() * S, "kick", v))
             if pickup >= 0
                 out["drums"].push(hit(t0 + pickup.to_float() * S, "kick", 0.7))
-            for s in [steps / 4, 3 * steps / 4]
+            snares := if sr.half_time then [half] else [steps / 4, 3 * steps / 4]
+            for s in snares
                 if s < stop
                     out["drums"].push(hit(t0 + s.to_float() * S, "snare", 1.0))
                     if role.clap
@@ -266,7 +313,8 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                         0.45 + 0.15 * k.to_float(),
                     ))
             # hats
-            style := pick_str(dseed, "hats", r.hats)
+            style := hat_style(sr.style("drums", dseed, p.seed))
+            lag := sr.swing * S
             shape := if r.on("velocity_shaping") then 0.8 + 0.2 * energy else 1.0
             open_at := if role.open_hat and pos % 2 == 1 and stop == steps then steps - 2 else -1
             if style == "triplet" and not dense
@@ -280,7 +328,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                     v := if k % 3 == 0 then 0.75 else 0.45
                     drum_hats.push(hit(t, "hat", human(r, dseed, "hat", b.bar, k, v * shape)))
             else
-                every := if dense then 2 else 1
+                every := if dense or style == "eighths" then 2 else 1
                 accents := if style == "bounce" then [0.8, 0.35, 0.6, 0.4] else [0.8, 0.5, 0.5, 0.5]
                 mut s := 0
                 while s < stop
@@ -288,7 +336,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                         v := if every == 2
                             and style != "bounce" then (if s % 4 == 0 then 0.8 else 0.5) else accents[s % 4]
                         drum_hats.push(hit(
-                            t0 + s.to_float() * S,
+                            t0 + s.to_float() * S + (if s % 2 == 1 then lag else 0.0),
                             "hat",
                             human(r, dseed, "hat", b.bar, s, v * shape),
                         ))
@@ -296,9 +344,14 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
             if open_at >= 0
                 out["drums"].push(hit(t0 + open_at.to_float() * S, "openhat", 0.6))
         # --- 808: follows the kick on the chord's root
-        if role.bass and role.drums
-            bseed := seed_at(p, "bass", b.bar)
-            bstyle := pick_str(bseed, "bass", r.bass)
+        bseed := seed_at(p, "bass", b.bar)
+        bname := sr.style("808", bseed, p.seed)
+        bstyle := bass_style(bname)
+        if role.bass and bstyle == "long"
+            for x in long_bar(r, p, b, chord, t0, S, stop, bseed, prev_bass, glide_share(bname))
+                out["bass"].push(x)
+                prev_bass = x.p.to_int()
+        elif role.bass
             root := bass_root(p.key, chord, r.bass_lo)
             mut starts := [s for s in ks if s < stop]
             if pickup >= 0
@@ -318,6 +371,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                     pitch = root + 12
                     slide = true
                 v := if s == 0 then 1.0 else 0.9
+                prev_bass = pitch
                 out["bass"].push(Note(
                     t: r4(t0 + s.to_float() * S),
                     d: r4((e - s).to_float() * S * 0.95),
@@ -326,13 +380,21 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                     slide: slide,
                 ))
         # --- keys: a broken chord, stabs or an arpeggio; thinner under fast lines
-        ch := chord_notes(p.key, chord, r.keys_lo)
+        ch := chord_notes(p.key, chord, keys_lo(r, sr))
         kv := 0.55 + 0.4 * (energy - 0.7)
         if role.keys
             kseed := seed_at(p, "keys", b.bar)
-            kstyle := pick_str(kseed, "keys", r.keys)
+            kstyle := keys_style(sr.style("music", kseed, p.seed))
             thin := p.aware and dense
-            if kstyle == "stabs"
+            if kstyle == "sustain"
+                for k, note in ch.enumerate()
+                    out["keys"].push(tone(
+                        t0,
+                        stop.to_float() * S * 0.98,
+                        note,
+                        human(r, kseed, "sustain", b.bar, k, kv),
+                    ))
+            elif kstyle == "stabs"
                 hits := if thin then [0, 10] else [0, 3, 6, 10, 12]
                 for s in hits
                     if s < stop
@@ -384,7 +446,12 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
         # --- the bell on the hook: one long note, or a note and an answer on a stressed word
         if role.lead
             lseed := seed_at(p, "lead", b.bar)
-            lstyle := pick_str(lseed, "lead", r.lead)
+            lstyle := if draw(
+                lseed,
+                "lead",
+                b.bar,
+                0,
+            ) < 0.5 or lseed == p.seed then "hold" else "answer"
             lv := 80.0 / 127.0
             if lstyle == "answer"
                 out["lead"].push(tone(
@@ -422,10 +489,12 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
             idx := [k for k in 0..n if bars[k].bar == bi]
             if idx.is_empty()
                 continue
-            if not role_of(r, p, bars[idx[0]]).drums
+            if not role_of(r, p, rd, idx[0]).drums
                 continue
             dseed := seed_at(p, "drums", bi)
-            u := if pick_str(dseed, "hats", r.hats) == "triplet" then S * 2.0 / 3.0 else S / 2.0
+            u := if hat_style(
+                rd.sections[rd.of_bar[idx[0]]].style("drums", dseed, p.seed),
+            ) == "triplet" then S * 2.0 / 3.0 else S / 2.0
             a := gp.start + 0.03
             e := gp.end - 0.02
             mut ts := List[float]()
@@ -440,6 +509,8 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
             for j, t in ts.enumerate()
                 out["drums"].push(hit(t, "hat", 0.35 + 0.45 * j.to_float() / ts.len().to_float()))
     out["drums"].extend(drum_hats)
+    if p.aware
+        lyric_touches(m, r, p, rd, chords, mut out)
     # --- a hit exactly on each hit word
     if p.aware and r.on("hit_words")
         for w in m.words
@@ -449,4 +520,136 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
     mut sorted := Map[str, List[Note]]()
     for id in TRACK_IDS
         sorted[id] = out[id].sorted(by: |x| ((x.t * 1000000.0).round().to_int(), x.name, (x.p * 1000.0).round().to_int()))
-    Beat(tracks: sorted, choices: choices)
+    Beat(tracks: sorted, reading: rd)
+
+## The 808 "long" style for one bar: two or three long notes, each held into the
+## next, walking the chord's root, third, fourth and the seventh below. With
+## words, the second and third notes start on stressed words (at least 4 steps
+## apart); otherwise on a seeded pattern. With the rule "glide", a share of the
+## moves slide into their note.
+fn long_bar(
+    r Recipe,
+    p Plan,
+    b MapBar,
+    c Chord,
+    t0 float,
+    S float,
+    stop int,
+    seed int,
+    prev int,
+    share float,
+) List[Note]
+    pats := [[0, 6, 11], [0, 5, 10], [0, 8, 12], [0, 10]]
+    mut starts := [0]
+    if p.aware
+        for s in b.stress_steps.reversed()
+            if starts.len() < 3 and s >= 4 and s < stop and starts.all(|x| (x - s).abs() >= 4)
+                starts.push(s)
+        starts = starts.sorted()
+    if starts.len() < 2
+        starts = [
+            s
+            for s in pats[(draw(seed, "long-pattern", b.bar, 0) * 4.0).to_int().min(3)] if s < stop
+        ]
+    root := bass_root(p.key, c, r.bass_lo)
+    third := if c.quality == "min" or c.quality == "dim" then 3 else 4
+    moves := [third, 5, -2, 0]
+    mut out := List[Note]()
+    mut last := prev
+    for j, s in starts.enumerate()
+        e := if j + 1 < starts.len() then starts[j + 1] else stop
+        mut pitch := root
+        if j > 0
+            mut k := (draw(seed, "long-move", b.bar, j) * 4.0).to_int().min(3)
+            if root + moves[k] == last
+                k = (k + 1) % 4
+            pitch = root + moves[k]
+        if pitch < 19
+            pitch += 12
+        jump := if last < 0 then 0 else (pitch - last).abs()
+        slide := r.on("glide") and jump > 0 and draw(seed, "glide-slide", b.bar, j) < share
+        out.push(Note(
+            t: r4(t0 + s.to_float() * S),
+            d: r4((e - s).to_float() * S * 0.98),
+            p: pitch.to_float(),
+            v: r3(human(r, seed, "long", b.bar, j, if j == 0 then 1.0 else 0.9).min(1.0)),
+            slide: slide,
+        ))
+        last = pitch
+    out
+
+## Is time `t` inside a sung word?
+fn sung_at(words List[MapWord], t float) bool
+    for w in words
+        if t >= w.t - 0.02 and t < w.end.max(w.t + 0.05)
+            return true
+        if w.t > t
+            break
+    false
+
+## The lyric rules that need the whole song's notes: keys and bell duck under
+## sung words, the keys answer the pauses, an open hat on each line's last word.
+fn lyric_touches(
+    m LyricMap,
+    r Recipe,
+    p Plan,
+    rd Reading,
+    chords List[Chord],
+    mut out Map[str, List[Note]],
+)
+    g := m.grid
+    S := g.step()
+    words := m.words.sorted(by: |w| (w.t * 1000000.0).round().to_int())
+    bar_of := |t float| ((t - g.bar0) / g.bar).floor().to_int()
+    index := |b int| [k for k in 0..m.bars.len() if m.bars[k].bar == b]
+    if r.on("gap_answers")
+        for gp in m.gaps
+            len := gp.end - gp.start
+            if len < 0.45 or len > r.gap_max
+                continue
+            idx := index(bar_of(gp.start))
+            if idx.is_empty()
+                continue
+            i := idx[0]
+            b := m.bars[i]
+            role := role_of(r, p, rd, i)
+            sr := rd.sections[rd.of_bar[i]]
+            kseed := seed_at(p, "keys", b.bar)
+            if not role.keys or keys_style(sr.style("music", kseed, p.seed)) == "sustain"
+                continue
+            ch := chord_notes(p.key, chords[i], keys_lo(r, sr))
+            run := [ch[0], ch[1], ch[2], ch[0] + 12]
+            # on the 16th grid inside the pause; the plain keys there make room
+            mut k := ((gp.start + 0.02 - g.bar0) / S).ceil().to_int()
+            mut ts := List[float]()
+            while g.bar0 + k.to_float() * S < gp.end - 0.05 and ts.len() < 4
+                ts.push(g.bar0 + k.to_float() * S)
+                k += 1
+            if ts.len() < 2
+                continue
+            out["keys"] = [x for x in out["keys"] if x.t < gp.start or x.t >= gp.end]
+            kv := 0.67 + 0.4 * (role.energy - 0.7)
+            for j, t in ts.enumerate()
+                out["keys"].push(tone(t, S * 1.6, run[j], human(r, kseed, "answer", b.bar, j, kv)))
+    if r.on("duck_keys")
+        for id in ["keys", "lead"]
+            out[id] = [
+                if sung_at(words, x.t) then Note(
+                    t: x.t,
+                    d: x.d,
+                    p: x.p,
+                    name: x.name,
+                    v: r3(x.v * 0.6),
+                    slide: x.slide,
+                ) else x
+                for x in out[id]
+            ]
+    if r.on("rhyme_accent")
+        for w in words
+            if not w.rhyme
+                continue
+            idx := index(bar_of(w.t))
+            if idx.is_empty() or not role_of(r, p, rd, idx[0]).drums
+                continue
+            s := ((w.t - g.bar0) / S).round()
+            out["drums"].push(hit(g.bar0 + s * S, "openhat", 0.55))

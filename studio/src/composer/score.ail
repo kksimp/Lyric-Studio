@@ -54,12 +54,24 @@ fn override_json(o Override) Json
         mem("seed", num(o.seed.to_float())),
     ])
 
-fn instrument_of(j Json) score.Instrument
+## The recipe's instrument, with `over` (the song's 808 sound) laid on top.
+fn instrument_of(j Json, over List[JsonMember]) score.Instrument
     mut settings := List[JsonMember]()
     for m in j.as_obj() else []
-        if m.key != "type"
+        if m.key != "type" and not over.any(|o| o.key == m.key)
             settings.push(m)
+    for o in over
+        settings.push(o)
     score.Instrument(type: j.text("type", "synth"), settings: settings)
+
+## A track's level once the reading has placed the music and the drums under
+## the 808 (the recipe's gains assume 14 and 3.5 dB under it).
+pub fn track_gain(spec TrackSpec, rd Reading) float
+    if spec.kind == "keys" or spec.kind == "lead"
+        return r3(spec.gain_db + BASE_MUSIC_UNDER - rd.music_under)
+    if spec.kind == "drums"
+        return r3(spec.gain_db + BASE_DRUMS_UNDER - rd.drums_under)
+    spec.gain_db
 
 ## The whole score of a written beat.
 pub fn written_score(w Written, r Recipe, beat Beat) score.Score
@@ -70,17 +82,18 @@ pub fn written_score(w Written, r Recipe, beat Beat) score.Score
             spec.id,
             spec.name,
             spec.kind,
-            instrument_of(spec.instrument),
+            instrument_of(spec.instrument, if spec.kind == "bass" then beat.reading.sound else []),
             [to_score_note(spec.kind, x) for x in notes],
         )
-        t.gain_db = spec.gain_db
+        t.gain_db = track_gain(spec, beat.reading)
         tracks.push(t)
     tracks.push(score.audio_track("vocals", "Vocal", w.vocals_file))
-    mut choices := List[JsonMember]()
-    for k, v in beat.choices
-        choices.push(mem(k, Json.Str(v)))
+    mut forced := List[JsonMember]()
+    for k, v in w.plan.force
+        forced.push(mem(k, Json.Str(v)))
     composer := Json.Obj([
-        mem("choices", Json.Obj(choices)),
+        mem("choices", Json.Arr([x.to_json() for x in beat.reading.picks])),
+        mem("picked", Json.Obj(forced)),
         mem("key_check", Json.Obj([
             mem("asked", Json.Str(w.asked_key)),
             mem("used", Json.Str(w.key.key.name())),
@@ -109,6 +122,14 @@ fn composer_of(s score.Score) Json
         if m.key == "composer"
             return m.value
     Json.Obj([])
+
+## The explicit picks a score was written with (composer.picked).
+pub fn forced_of(s score.Score) Map[str, str]
+    mut out := Map[str, str]()
+    for m in (composer_of(s).get("picked") else Json.Null).as_obj() else []
+        if v := m.value.as_str()
+            out[m.key] = v
+    out
 
 ## The earlier rewrites a score records (composer.rewrites).
 pub fn overrides_of(s score.Score) List[Override]
