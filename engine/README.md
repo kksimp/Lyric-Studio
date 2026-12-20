@@ -2,7 +2,7 @@
 
 Local lyrics-to-song engine for an 8 GB M2, used by the Swift Lyric Studio app (`../app`).
 
-> On `main` (2026-12-20) the app is the AIL port in `../studio`, which runs most of these commands itself (`studio engine CMD`, same arguments and JSON lines). This copy is older than `swift-legacy`'s `engine/`, which is the one to set up the engine folder from. See [../docs/ail-cutover.md](../docs/ail-cutover.md).
+> On `main` (2026-12-20) the app is the AIL port in `../studio`. It runs most of these commands itself (`studio engine CMD`, same arguments and JSON lines) and uses this folder for acestep.cpp, the models and the Python jobs not ported yet. See [../docs/ail-cutover.md](../docs/ail-cutover.md).
 It runs [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5, MIT) on Metal,
 with only one model in memory at a time, and every model run goes through a memory guard.
 
@@ -57,6 +57,30 @@ Held notes: after forced alignment, `align.extend_held` follows each word throug
 its timing (`align.merge_region`), so layers there don't move. Takes record AI re-sung parts in `words.json` "resung"
 (bakes add their blended regions); Edit mix → Relearn words offers them, the line at the playhead, or everything.
 
+## Exact word timing
+After forced alignment and `extend_held`, `words` does four more things (all numpy, about a second for a 3 minute song):
+- **Snapping** (`align.snap_starts`): each sung word's start moves onto the nearest real syllable onset of the vocal stem
+  within 60 ms (`vocal_onsets`: spectral flux or a 10 ms level rise, then refined to the attack on a 1 ms level curve).
+  Never before the previous word's start (it keeps 50 ms), never past its own end or the next word's start. Lyric and added
+  words are one stream, ad-libs another. Moved words get `snapped: true`.
+- **Ad-libs and added words** go through `fa.py`'s fine pass too, in a window around their rough time (a result more than
+  0.4 s from it is not used). Anything it can't place keeps its rough time.
+- **Confidence** `conf` 0..1 per sung word (`align.word_confidence`): 0.45 x how clearly wav2vec2 heard the word's letters
+  (`ctc`, written by `fa.py`, full from 0.5 up; 0 if it wasn't aligned) + 0.25 if Whisper heard the word (`matched`) +
+  0.30 x how close the start is to an onset (full within 20 ms, none past 80 ms). Under 0.6 = "not sure".
+  `timing_score` = share of sung words that are confirmed (locked or conf >= 0.6); `timing_detail` = `{sure, total,
+  median_onset_ms}`.
+- **Note** per word: median pitch (`vocalfx.track_f0`) as a fractional MIDI number, or null when mostly unvoiced or the
+  pitch wanders more than a semitone (rapped).
+
+**Locks.** `engine.py words-lock T --word I [--start S --end E] [--unlock]` sets word I (its number in the file, which
+does not change) by hand and locks it. A locked word is never moved by `fa.py`, `extend_held`, snapping, `merge_region`
+or a relearn: `words` carries `locked` and its times over by (line, index, word), like the `use` picks; a locked ad-lib or
+added word that isn't heard again is kept.
+
+**Click test.** `engine.py clicktest <take> --timing T --out X.wav [--start A --end B]`: the vocal (track folder, else the
+timing's stem, else the take) with a 6 ms 2 kHz tick at every word start the app shows. Ticks on the words = timing right.
+
 ## Word editor (step 3)
 - `words`: runs `align.py`. Demucs (MLX, MIT, fixed seed) splits the vocals, then Whisper large-v3-turbo with word timestamps transcribes them.
   Whisper runs with `no_speech_threshold=None` and `hallucination_silence_threshold=2.0` (stock settings dropped whole 30 s windows of rap); its transcript is cached as `whisper.json` beside the vocal stem (keyed by stem size+mtime and these options), so a relearn with the same stems skips Whisper.
@@ -67,6 +91,25 @@ its timing (`align.merge_region`), so layers there don't move. Takes record AI r
 - `wordedit`: runs `wordedit.py`. It time-warps only the vocal stem between word anchors (ffmpeg `atempo` keeps the pitch) and remixes it over the untouched instrumental stems.
   Only the edited window replaces the original take, so the rest is bit-identical. It also writes the new take's `.words.json`. About 7 s.
 - The app does the "ripple": a longer word pushes the rest of its line later, and the next pause absorbs it, so the beat never moves.
+
+## Tracks and rows for the line editor (`tracks.py`)
+```
+engine.py tracks split take.wav --stems-dir Renders/Song/.stems [--plan take.plan.json]   # once per take
+engine.py tracks rows  take.wav --stems-dir Renders/Song/.stems                         # rebuild rows.json only
+```
+File layout and JSON keys: [docs/plan/09-track-layout.md](../docs/plan/09-track-layout.md). Tracks go in `<stems-dir>/<take name>/`.
+- `split`: Demucs (`align.separate`, cached) makes vocals/drums/bass/other. The leftover of the split (take minus the
+  four, after resampling the take to 44.1 kHz stereo) is folded into `other.wav`, so the four add back up to the take
+  (`residual_db`, −120 = identical). Tempo: the plan's `bpm` (plan found next to the take when `--plan` is left out),
+  else measured (`reference.tempo`); grid from `sounds.beat_phase` / `bar_phase`. Skips what is already newer than the
+  take, stems and plan. A take with `original/vocals.wav` (a line was re-sung) is never split or refolded again.
+- `rows`: numpy only, no AI. `env` = peak per 20 ms scaled to each track's own loud level; `drums` = onsets per band
+  (30–150 Hz, 150 Hz–5 kHz, 6–16 kHz), kick when most new energy is under 150 Hz, hat when 6 kHz+ beats 1–5 kHz and dies
+  within ~50 ms, else snare (thresholds commented in `tracks.py`; tuned to miss a ghost note rather than draw noise);
+  `bass` = YIN at 4 kHz with a 100 ms window (30–250 Hz; `vocalfx.track_f0` can't hear under ~60 Hz), notes ≥ 80 ms;
+  `melody` = `vocalfx.track_f0` on the vocal, pieces of steady pitch ≥ 60 ms.
+- Synthetic checks: hits found with the right kind within 4 ms (kick + hat together = two hits), 55/82 Hz bass =
+  MIDI 33/40. A 3 minute song (without Demucs): split ~8 s, rows ~5 s, rows.json ~200 KB.
 
 ## Layers (Photoshop-style, per take)
 A take's rough changes live in `<take>.layers.json`: one word-edit layer plus any number of sound layers, each switchable.
@@ -135,8 +178,14 @@ Presets live in the app (`Presets.swift`, built-ins + ~/Music/Lyric Studio/FX Pr
 
 ## Voice copier (`voice.py`, `vc_run.py`)
 Record yourself talking in the app (My voice: one line at a time, 48 kHz 24-bit clips in
-~/Music/Lyric Studio/Voices/<name>/clips). `voice prepare <dir>` picks the liveliest ~10 s as `ref.wav`.
-`voice convert <take> --voice <dir> --out-dir D --name N [--shift 0|±12] [--steps 30|50]` splits the take's vocal stem
+~/Music/Lyric Studio/Voices/<name>/clips). The app walks through 4 steps: set up + 6 s mic check (Bluetooth mic
+warning; room noise from the silent lead), record (each take checked for distortion / too quiet / noise, Redo goes back
+to that line), make the voice (hear `ref.wav`), try it on a take (`--preview` quick test, then the whole song).
+`voice prepare <dir>` picks the liveliest, cleanest ~10 s as `ref.wav` (clipped or noisy clips left out when there is
+enough clean talking; held vowels score higher; rumble under ~70 Hz cut); voice.json gets `notes`.
+`voice convert <take> --voice <dir> --out-dir D --name N [--shift auto|0|±12] [--steps 30|50] [--preview]` (auto: an
+octave down only when the take's sung pitch is >3x your speaking pitch, up when <0.8x; preview: only the ~24 s with the
+most singing, written as D/N.wav alone) splits the take's vocal stem
 at quiet points into ≤12 s pieces (10 s reference; peak ~6.4 GB, ~7x real time), runs Seed-VC (44.1 kHz singing model, f0-conditioned, auto-f0-adjust off) once
 for all pieces under the guard, levels each piece to the original, and writes a new take = mix − AI vocal + your
 voice (+ `.voice.wav`, the converted vocal alone). Seed-VC: `seed-vc/` + `.venv-vc` (Python 3.10, torch 2.5.1);
@@ -146,7 +195,16 @@ download into `seed-vc/checkpoints` on first use.
 Mixing: layers are added by plain addition; where a layer would push the mix over 0.94 a look-ahead limiter
 (`limiter.py`, zero latency) turns just that stretch down. (It replaced a per-sample soft knee, which distorted.)
 
-Tests (run after changes):
+Realism (`vocalpolish.py`, on by default; `--no-polish` to compare): the AI vocal is de-reverbed (Lebart late-reverb
+suppression) before conversion; after it the copy follows the source's 20 ms loudness (follow 0.75), breaths and
+S/T/K sounds blend 50 % of the source back in (like RVC protect), your own breaths (cut from your clips into
+<voice>/breaths/) go 50-200 ms before phrases at -14..-24 dB, then de-ess 5-8 kHz, -1.5 dB at 3.2 kHz, 2.5:1 slow
+compression and light tape. The watchdog measures air (6-12 kHz), fizz (10-16 kHz), loudness range and overall
+change, halves a step that goes past its limit (up to 3 times), and checks the CAMPPlus voice match to your reference
+(`vc_sim.py`): if polishing lowers it by > 0.02 everything is halved. A light room reverb (-18 dB) goes back on.
+Training clips are de-essed. Auto-tune (natural) leaves each held note's first 60 ms and last 150 ms free to scoop/drift.
+
+Tests (run after changes): `tests/test_voice.py` (voice copier, no model needed); `tests/test_polish_voice.py`;
 - `tests/test_units.py`: fast checks with synthetic audio (word-edit warp drift, song FX ranges, swears, export).
 - `tests/test_features.py`: 22 measured checks on real audio, about 20 s.
 - `tests/test_chat.py`: 10 typical requests, about 5 min.

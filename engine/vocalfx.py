@@ -316,11 +316,31 @@ def autotune(x, sr, key=None, strength=0.8, **_):
         else:
             i += 1
     use = voiced if hard else held
+    # humanize (natural tuning only): each held note scoops in over ~60 ms and drifts off over its
+    # last ~150 ms on its own, the way a singer does; only the middle of the note is pulled in tune
+    weight = np.ones(len(corr))
+    if not hard:
+        r_in, r_out = max(1, int(60 / period)), max(1, int(150 / period))
+        i = 0
+        while i < len(held):
+            if held[i]:
+                j = i
+                while j < len(held) and held[j]:
+                    j += 1
+                L = j - i
+                a_n, b_n = min(r_in, L // 3), min(r_out, L // 3)
+                if a_n:
+                    weight[i:i + a_n] = np.linspace(0, 1, a_n)
+                if b_n:
+                    weight[j - b_n:j] = np.minimum(weight[j - b_n:j], np.linspace(1, 0.2, b_n))
+                i = j
+            else:
+                i += 1
     tau = 0.005 + (1 - float(strength)) * 0.15
     a = np.exp(-period / 1000 / tau)
     sm = np.zeros_like(corr)
     for i in range(1, len(corr)):
-        sm[i] = a * sm[i - 1] + (1 - a) * (corr[i] if use[i] else 0.0)
+        sm[i] = a * sm[i - 1] + (1 - a) * (corr[i] * weight[i] if use[i] else 0.0)
     need = (np.abs(sm) > 0.04) & (use | (np.abs(sm) > 0.1))       # > 4 cents off on a note: worth fixing
     if not need.any():
         return x.copy()

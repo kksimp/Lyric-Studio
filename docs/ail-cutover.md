@@ -53,10 +53,6 @@ launcher shrinks to one `exec`.
    Lyric-Studio PR 86 moves the song models, lyric assistant, Whisper, FLUX and Real-ESRGAN to
    ail-llm, and PR 85 the voice weight conversion. Demucs, CLAP, the dereverb model and the
    wav2vec2 word aligner already run on ail-llm. Voice training has no ail-llm version yet.
-
-   The engine folder must come from `swift-legacy`'s `engine/`: the copy on `main` is older and
-   lacks files the AIL app calls (`vc_sim.py`, `vc_train.py`, `data/artist_names.txt`) and the
-   dereverb download in `setup.sh`.
 5. **Queue-done notification:** waits on AIL PR 2832.
 6. **Playback crackle.** Playback crackles, worse on AirPods. `.lyric` stays with the Swift app
    until that is fixed and the Finder-open packaging passes a Mac re-check.
@@ -68,8 +64,8 @@ Done in git on 2026-12-20: `main` is the AIL app, and the Swift app and Python e
 
 1. Use Lyric Studio AIL day to day for a while, with the Swift app still installed.
 2. On "go": rename it to Lyric Studio, take over `.lyric` (once items 2 and 6 above are fixed),
-   and move the Swift app out of `~/Applications`. It can be rebuilt from `swift-legacy` (or
-   `app/`) if it is needed again.
+   and move the Swift app out of `~/Applications`. It can be rebuilt from `app/` (or
+   `swift-legacy`) if it is needed again.
 
 ## Not done yet
 

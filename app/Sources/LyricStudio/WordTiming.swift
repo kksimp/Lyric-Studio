@@ -25,6 +25,19 @@ struct WordTiming: Codable, Equatable {
         var heard: String?
         /// Your pick for this word: "lyric" (your words) or "sung" (what the AI sang); nil = default.
         var use: String?
+        /// 0–1, how sure the word timing is (newer files only). Under 0.6 = "not sure".
+        var conf: Double? = nil
+        /// true once the word's timing was fixed by hand: nothing may move it later.
+        var locked: Bool? = nil
+        /// The note it is sung on (MIDI number, may be fractional); nil when spoken or unclear.
+        var note: Double? = nil
+        /// true when the word start was moved onto the real start of its sound.
+        var snapped: Bool? = nil
+
+        /// Timing you can trust: fixed by hand, or measured with enough confidence.
+        /// Files from before confidence existed have no `conf` and count as confirmed.
+        var isConfirmed: Bool { locked == true || (conf ?? 1) >= 0.6 }
+        var isLocked: Bool { locked == true }
 
         /// Does the AI's version differ from your lyric here? (a different word, left out, or added)
         var differs: Bool { isSkipped || isExtra || (heard != nil && !(heard ?? "").isEmpty) }
@@ -43,6 +56,20 @@ struct WordTiming: Codable, Equatable {
     var take: String
     /// Parts the AI re-sang (bake, redo) whose word timing is still the old take's: relearn them.
     var resung: [[Double]]?
+    /// 0–1: share of sung words whose timing is confirmed (newer files only).
+    var timing_score: Double? = nil
+    /// Absolute path of the take's track folder (`.stems/<Take>/`), newer files only.
+    var tracks: String? = nil
+
+    /// Words that are really sung (a word the AI left out has no timing of its own).
+    var sungIndices: [Int] { words.indices.filter { !words[$0].isSkipped } }
+    /// How many sung words have confirmed timing, out of how many.
+    var confirmedCount: (confirmed: Int, total: Int) {
+        let sung = sungIndices
+        return (sung.filter { words[$0].isConfirmed }.count, sung.count)
+    }
+    /// Does this file carry timing confidence at all? (older files don't)
+    var hasConfidence: Bool { words.contains { $0.conf != nil || $0.locked != nil } || timing_score != nil }
 
     static func url(for take: URL) -> URL {
         take.deletingPathExtension().appendingPathExtension("words.json")
