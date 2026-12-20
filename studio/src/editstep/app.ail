@@ -13,6 +13,8 @@ pub struct EditApp
     pub screen edit.Screen
     pub view edit.ViewState
     pub host LinesHost
+    ## The Beat page (score-first lane 6).
+    pub beat ScoreHost
     pub ui kit.Ui
     pub w float = 1680.0
     pub h float = 900.0
@@ -21,13 +23,16 @@ pub struct EditApp
     pub stems List[str] = []
 
 pub fn new_app(sc edit.Screen, dark bool) EditApp
-    EditApp(screen: sc, view: edit.new_view(), host: new_host(""), ui: theme.new_ui(dark))
+    EditApp(screen: sc, view: edit.new_view(), host: new_host(""), beat: new_score_host(), ui: theme.new_ui(dark))
 
 pub fn EditApp.area(self) kit.Rect
     kit.Rect(x: 20.0, y: 20.0, w: self.w - 40.0, h: self.h - 40.0)
 
 fn EditApp.showing_lines(self) bool
     self.screen.model.layout == edit.Layout.Lines and self.screen.model.word_timing != none
+
+fn EditApp.showing_beat(self) bool
+    self.screen.model.layout == edit.Layout.Beat and self.screen.model.take != none
 
 ## Draws the window; the line page goes into the Edit view's "lines-page" rect.
 pub fn EditApp.render(mut self) kit.Canvas
@@ -39,6 +44,10 @@ pub fn EditApp.render(mut self) kit.Canvas
     c.hits = d.hits
     c.miss = d.miss
     self.host.at = kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    self.beat.at = kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    if self.showing_beat()
+        if slot := d.hits.find(|h| h.id == "score-page")
+            self.beat.paint(mut c, self.screen, self.ui, kit.Rect(x: slot.x, y: slot.y, w: slot.w, h: slot.h))
     if self.showing_lines()
         if slot := d.hits.find(|h| h.id == "lines-page")
             self.host.read_tracks(self.screen)
@@ -79,7 +88,18 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
         Down =>
             if ev.text == "left"
                 c := self.render()
-                if self.host.has(ev.x, ev.y)
+                if self.beat.has(ev.x, ev.y)
+                    f := self.beat.frame(self.screen)
+                    reqs := self.beat.page.down(
+                        f,
+                        self.ui,
+                        ev.x - self.beat.at.x,
+                        ev.y - self.beat.at.y,
+                        ev.meta,
+                        ev.shift,
+                    )
+                    self.beat.apply(mut self.screen, reqs)
+                elif self.host.has(ev.x, ev.y)
                     f := self.host.frame(self.screen) else return true
                     reqs := self.host.page.down(
                         f,
@@ -93,17 +113,29 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
         Move =>
             if self.view.drag_word >= 0 or self.view.scrubbing
                 edit.drag(mut self.screen, mut self.view, ev.x, self.area())
+            elif self.beat.at.w > 0.0
+                f := self.beat.frame(self.screen)
+                reqs := self.beat.page.drag_to(f, ev.x - self.beat.at.x, ev.y - self.beat.at.y, ev.alt)
+                self.beat.apply(mut self.screen, reqs)
             elif self.host.at.w > 0.0
                 f := self.host.frame(self.screen) else return true
                 reqs := self.host.page.drag_to(f, ev.x - self.host.at.x, ev.alt)
                 self.page_apply(reqs)
         Up =>
             self.host.page.up()
+            if self.beat.at.w > 0.0
+                reqs := self.beat.page.up(self.beat.frame(self.screen))
+                self.beat.apply(mut self.screen, reqs)
             if self.view.drag_word >= 0 or self.view.scrubbing
                 edit.up(mut self.screen, mut self.view, ev.x, self.area())
                 self.ui.pressed = ""
                 return false
         Key =>
+            if self.beat.at.w > 0.0 and not self.view.chat.focused and not ev.meta
+                used, reqs := self.beat.page.key(self.beat.frame(self.screen), ev.text, ev.shift)
+                if used
+                    self.beat.apply(mut self.screen, reqs)
+                    return false
             edit.key(
                 mut self.screen,
                 mut self.view,
@@ -115,6 +147,9 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
             )
             return false
         Scroll =>
+            if self.beat.has(ev.x, ev.y)
+                self.beat.page.scrolled(self.beat.frame(self.screen), ev.dx, ev.dy)
+                return false
             if self.host.has(ev.x, ev.y)
                 f := self.host.frame(self.screen) else return false
                 self.host.page.scrolled(self.ui, f, ev.x - self.host.at.x, ev.dy, time.now_ms())
@@ -137,6 +172,10 @@ fn EditApp.act(mut self, a kit.Act, page Set[str])
         Value(i, _, _) => i
         Step(i, _) => i
         Pick(i, _) => i
+    if id.starts_with("sp:")
+        reqs := self.beat.page.act(self.beat.frame(self.screen), a)
+        self.beat.apply(mut self.screen, reqs)
+        return
     if page.contains(id)
         f := self.host.frame(self.screen) else return
         reqs := self.host.page.act(f, a)

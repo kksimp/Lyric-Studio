@@ -1,0 +1,202 @@
+# The Beat page's rows, drawn from a score take's score (`<Take>.score.json`, score-first
+# contract): one row per track. Drum and effect tracks are hit rows (one lane per sound,
+# kick at the bottom); pitched tracks are a small piano roll; audio tracks are a plain strip.
+# Score-first lane 6.
+
+use score
+
+## Lane order top to bottom on a drum row (kick at the bottom, as on the line cards).
+pub DRUM_LANES := ["crash", "openhat", "hat", "clap", "snare", "kick"]
+## Lanes a drum row always has, so a sound can be added where the beat has none yet.
+pub DRUM_ALWAYS := ["hat", "snare", "kick"]
+pub LANE_H := 14.0
+pub AUDIO_H := 26.0
+pub ROLL_MIN_H := 64.0
+pub ROLL_MAX_H := 150.0
+## Points per semitone in a piano roll (before the row's height limits).
+pub SEMI_H := 6.0
+
+## One drawn row.
+pub struct Row
+    pub track str
+    pub name str
+    pub kind str
+    pub mute bool = false
+    pub gain_db float = 0.0
+    ## Lane names, top to bottom, on hit rows; empty on piano rolls and audio.
+    pub lanes List[str] = []
+    ## A piano roll's lowest and highest MIDI pitch shown.
+    pub lo float = 0.0
+    pub hi float = 0.0
+    pub height float = 26.0
+    ## The audio file of an audio track.
+    pub file str = ""
+    ## Instrument type ("sampler", "808", "synth", "fx") or "" on audio.
+    pub instrument str = ""
+    pub notes int = 0
+
+pub fn Row.is_audio(self) bool
+    self.kind == "audio"
+
+## A pitched row draws a piano roll.
+pub fn Row.is_roll(self) bool
+    not self.is_audio() and self.lanes.is_empty()
+
+## The row of every track, in the score's order.
+pub fn rows(s score.Score) List[Row]
+    [row(t) for t in s.tracks]
+
+pub fn row(t score.Track) Row
+    ins := if i := t.instrument then i.type else ""
+    mut r := Row(
+        track: t.id,
+        name: t.name,
+        kind: t.kind,
+        mute: t.mute,
+        gain_db: t.gain_db,
+        instrument: ins,
+        notes: t.notes.len(),
+    )
+    if t.is_audio()
+        r.file = t.file else ""
+        r.height = AUDIO_H
+        return r
+    if is_hit_track(t)
+        r.lanes = hit_lanes(t)
+        r.height = r.lanes.len().to_float() * LANE_H
+        return r
+    lo, hi := pitch_range(t.notes)
+    r.lo = lo
+    r.hi = hi
+    r.height = ((hi - lo + 1.0) * SEMI_H).max(ROLL_MIN_H).min(ROLL_MAX_H)
+    r
+
+## Drums and effects play named hits; everything else plays pitches.
+pub fn is_hit_track(t score.Track) bool
+    if t.kind == "drums" or t.kind == "fx"
+        return true
+    t.notes.any(|n| n.name != none)
+
+## The lanes of a hit row: the sounds the track plays, and on drums kick, snare and hat
+## always; in DRUM_LANES order, then effect names, then any other name.
+pub fn hit_lanes(t score.Track) List[str]
+    mut names := Set[str]()
+    for n in t.notes
+        if x := n.name
+            names.add(x)
+    if t.kind == "drums"
+        for x in DRUM_ALWAYS
+            names.add(x)
+    if t.kind == "fx"
+        for x in score.FX_NAMES
+            names.add(x)
+    mut out := List[str]()
+    for x in DRUM_LANES
+        if names.contains(x) and not out.contains(x)
+            out.push(x)
+    for x in score.FX_NAMES
+        if names.contains(x) and not out.contains(x)
+            out.push(x)
+    mut rest := [x for x in names if not out.contains(x)]
+    rest.sort(by: |x| x)
+    out.extend(rest)
+    if out.is_empty()
+        out.push("hit")
+    out
+
+## A piano roll's pitch range: the notes' lowest and highest, two semitones of room on
+## each side, at least an octave; C3..C4 when there are no notes.
+pub fn pitch_range(notes List[score.Note])(float, float)
+    mut lo := 1000.0
+    mut hi := -1000.0
+    for n in notes
+        if m := n.midi
+            lo = lo.min(m)
+            hi = hi.max(m)
+    if lo > hi
+        return (48.0, 60.0)
+    lo = (lo - 2.0).floor()
+    hi = (hi + 2.0).ceil()
+    if hi - lo < 12.0
+        mid := ((lo + hi) / 2.0).floor()
+        lo = mid - 6.0
+        hi = mid + 6.0
+    (lo, hi)
+
+## Where a note sits in its row: top and height, from the row's top.
+pub fn Row.note_y(self, n score.Note)(float, float)
+    if self.is_audio()
+        return (0.0, self.height)
+    if not self.lanes.is_empty()
+        k := self.lane_index(n.name else "")
+        return (k.to_float() * LANE_H + 1.0, LANE_H - 2.0)
+    m := n.midi else self.lo
+    sh := self.semi_h()
+    (self.height - (m - self.lo + 1.0) * sh, sh)
+
+## Points per semitone in this row's piano roll.
+pub fn Row.semi_h(self) float
+    self.height / (self.hi - self.lo + 1.0).max(1.0)
+
+pub fn Row.lane_index(self, name str) int
+    self.lanes.index_of(name) else (self.lanes.len() - 1).max(0)
+
+## What a point `dy` below the row's top means: the lane's sound on a hit row, the pitch on a
+## piano roll (rounded to a semitone).
+pub fn Row.lane_at(self, dy float) str?
+    if self.lanes.is_empty()
+        return none
+    k := (dy / LANE_H).floor().to_int().max(0).min(self.lanes.len() - 1)
+    self.lanes[k]
+
+pub fn Row.pitch_at(self, dy float) float
+    sh := self.semi_h()
+    (self.lo + ((self.height - dy) / sh - 0.5).round()).max(0.0).min(127.0)
+
+## "C#2" for MIDI 37.
+pub fn note_name(midi float) str
+    names := ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    m := midi.round().to_int()
+    "{names[((m % 12) + 12) % 12]}{m / 12 - 1}"
+
+## A track's level for its row: "0 dB", "-4.5 dB", "+2 dB".
+pub fn db_text(db float) str
+    r := (db * 10.0).round() / 10.0
+    if r == 0.0
+        return "0 dB"
+    sign := if r > 0.0 then "+" else ""
+    whole := r.round()
+    if (r - whole).abs() < 0.001
+        return "{sign}{whole.to_int()} dB"
+    "{sign}{r} dB"
+
+@test fn drum_rows_have_kick_at_the_bottom_and_room_to_add()
+    t := score.note_track("drums", "Drums", "drums", score.sampler("synth:default"),
+        [score.hit(1.0, 0.0, "kick", 0.9), score.hit(1.5, 0.0, "clap", 0.8)])
+    r := row(t)
+    assert_eq(r.lanes, ["clap", "hat", "snare", "kick"])
+    assert_eq(r.height, 4.0 * LANE_H)
+    assert_eq(r.lane_at(1.0)?, "clap")
+    assert_eq(r.lane_at(1000.0)?, "kick")
+    y, _ := r.note_y(score.hit(1.0, 0.0, "kick", 0.9))
+    assert_eq(y, 3.0 * LANE_H + 1.0)
+
+@test fn piano_rolls_span_an_octave_at_least()
+    t := score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5),
+        [score.tone(1.0, 0.5, 26.0, 1.0), score.tone(2.0, 0.5, 29.0, 1.0)])
+    r := row(t)
+    assert(r.is_roll())
+    assert_eq((r.lo, r.hi), (21.0, 33.0))
+    assert_eq(r.pitch_at(r.height - 0.5 * r.semi_h()), 21.0)
+    top, h := r.note_y(score.tone(0.0, 1.0, 33.0, 1.0))
+    assert(top.abs() < 1e-9)
+    assert(h > 0.0)
+    assert_eq(note_name(26.0), "D1")
+
+@test fn audio_rows_and_levels()
+    r := row(score.audio_track("vocals", "Vocal", "vocals.wav"))
+    assert(r.is_audio())
+    assert_eq(r.file, "vocals.wav")
+    assert_eq(db_text(0.0), "0 dB")
+    assert_eq(db_text(-4.5), "-4.5 dB")
+    assert_eq(db_text(2.0), "+2 dB")
