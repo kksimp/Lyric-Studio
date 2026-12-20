@@ -58,7 +58,7 @@ pub fn read(file str) audio.Clip ! Fail
 
 ## `file` at `rate` Hz with `channels` channels (1 or 2), as ffmpeg's
 ## `-ar RATE -ac CHANNELS` gives it: band-limited resampling, stereo to mono
-## as the mean of the two, mono to stereo doubled, more channels than two cut
+## as the mean of the two, mono to stereo at -3 dB on each side, more channels than two cut
 ## to the first two (the front pair).
 pub fn read_at(file str, rate int, channels int) audio.Clip ! Fail
     c := read(file)?
@@ -67,6 +67,11 @@ pub fn read_at(file str, rate int, channels int) audio.Clip ! Fail
 ## `c` at `rate` Hz with `channels` channels (see `read_at`).
 pub fn convert(c audio.Clip, rate int, channels int) audio.Clip
     remix(resampler.to_rate(c, rate), channels)
+
+## ffmpeg's mono to stereo gain: the center channel goes to each side at -3 dB
+## (swresample's center_mix_level, 1/sqrt 2); measured: `-ac 2` of a mono WAV
+## gives each side 0.7071 of it.
+UPMIX := 0.7071067811865476
 
 pub fn remix(c audio.Clip, channels int) audio.Clip
     if c.channels == channels
@@ -79,7 +84,7 @@ pub fn remix(c audio.Clip, channels int) audio.Clip
         if channels == 1
             out.push(if ch == 1 then c.samples[i] else (c.samples[i * ch] + c.samples[i * ch + 1]) / 2.0)
         else
-            l := c.samples[i * ch]
+            l := if ch == 1 then c.samples[i] * UPMIX else c.samples[i * ch]
             r := if ch == 1 then l else c.samples[i * ch + 1]
             out.push(l)
             out.push(r)

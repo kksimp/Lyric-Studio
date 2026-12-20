@@ -88,8 +88,6 @@ elif s == "vc_train.py":
 elif s == "words_models.py":
     import hear
     print(json.dumps(hear.words(a[a.index("whisper") + 1])))
-elif s == "seedvc_convert.py":
-    open(a[0], "wb").write(b"weights")
 else:
     sys.exit("stand-in python: " + s)
 '''
@@ -112,8 +110,15 @@ if a[:2] == ["seedvc", "run"]:
         os.makedirs(out, exist_ok=True); x, sr = wavio.read(src)
         wavio.writef32(os.path.join(out, "vc_in_ref_1.0_30_0.7.wav"), x[:, 0] * 0.85, sr)
         print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
+elif a[:2] == ["seedvc", "weights"]:
+    assert all(os.path.exists(a[a.index(k) + 1]) for k in ["--dit", "--speaker", "--vocoder", "--pitch", "--content"])
+    open(a[2], "wb").write(b"weights")
 elif a[:2] == ["seedvc", "sim"]:
     print(json.dumps({"sims": [0.9, 0.88]}))
+elif a[0] == "demucs":   # audiomodels.separate: the stems straight into -o, as the demucs-mlx stand-in makes them
+    o = a[a.index("-o") + 1]; x, sr = wavio.read(a[2]); os.makedirs(o, exist_ok=True)
+    for s, g in (("vocals", 0.6), ("drums", 0.2), ("bass", 0.1), ("other", 0.1)):
+        wavio.write16(os.path.join(o, s + ".wav"), x * g, sr)
 elif a[0] == "dereverb":
     x, sr = wavio.read(a[2]); wavio.writef32(a[3], x[:, 0] * 0.95, sr)
 else:
@@ -136,8 +141,7 @@ def stand_ins():
     script(os.path.join(ENG, ".venv-llm/bin/python"), PYTHON)
     script(os.path.join(ENG, "acestep.cpp/build/ace-synth"), ACE)
     script(os.path.join(WORK, "ail-llm/build/ail-llm"), AIL_LLM)
-    os.makedirs(os.path.join(WORK, "ail-llm/tools/media"), exist_ok=True)
-    open(os.path.join(WORK, "ail-llm/tools/media/seedvc_convert.py"), "w").write("")
+    open(os.path.join(WORK, "htdemucs.safetensors"), "wb").write(b"stand-in")
     ck = os.path.join(ENG, "seed-vc/checkpoints")
     for f in ["models--Plachta--Seed-VC/snapshots/a/DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
               "models--funasr--campplus/snapshots/a/campplus_cn_common.bin",
@@ -209,6 +213,9 @@ def env_for(side):
     e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG, LYRIC_STUDIO_BRIDGE=BRIDGE,
              REQ_DUMP=os.path.join(DATA, side, "req"), AIL_LLM_LOG=os.path.join(WORK, "ail-llm.log"))
     e.pop("AIL_LLM", None)
+    # the splitter goes through ail-llm on the AIL side (audiomodels): found on the PATH, weights a stand-in file
+    e["PATH"] = os.path.join(WORK, "ail-llm/build") + os.pathsep + e.get("PATH", "")
+    e["AIL_LLM_DEMUCS"] = os.path.join(WORK, "htdemucs.safetensors")
     return e
 
 
@@ -243,6 +250,11 @@ def same_audio(f, min_db, what):
     check(sa == sb and same_len and s >= min_db, f"{what}: {f} {s:.1f} dB (want >= {min_db})")
 
 
+# Files that pass through a rate change (48 to 44.1 kHz and back) differ by the resampler: afile's (std.audio
+# resampler) in place of ffmpeg's swresample, about -55 to -75 dB. Same-rate audio still matches to >= 90 dB.
+RESAMPLED = 50
+
+
 def main():
     stand_ins()
     make_data(os.path.join(DATA, "base"))
@@ -258,13 +270,13 @@ def main():
         return a
 
     both(["voice", "prepare", "@/voice"], "prepare")
-    same_audio("voice/ref.wav", 90, "prepare")
+    same_audio("voice/ref.wav", RESAMPLED, "prepare")
     both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/np", "--name", "t", "--no-polish"],
          "convert, no polish")
-    same_audio("np/t.wav", 90, "convert, no polish")
-    same_audio("np/t.voice.wav", 90, "convert, no polish")
+    same_audio("np/t.wav", RESAMPLED, "convert, no polish")
+    same_audio("np/t.voice.wav", RESAMPLED, "convert, no polish")
     both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/out", "--name", "t"], "convert")
-    same_audio("out/t.voice.wav", 90, "convert")
+    same_audio("out/t.voice.wav", RESAMPLED, "convert")
     # the clean room added back is reverb on a noise impulse response: AIL draws other noise (fx_parity.py)
     same_audio("out/t.wav", 12, "convert (reverb noise differs)")
     for side in ("py", "ail"):
@@ -288,9 +300,9 @@ def main():
     e = dict(env_for("ail"), AIL_LLM=os.path.join(WORK, "ail-llm/build/ail-llm"))
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
     log = open(os.path.join(WORK, "ail-llm.log")).read()
-    check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log
+    check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log and "seedvc weights " in log
           and os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.pth.ail.safetensors")),
-          "ail-llm route: dereverb, seedvc run on the trained voice's converted weights, seedvc sim")
+          "ail-llm route: dereverb, seedvc weights, seedvc run on the trained voice's converted weights, seedvc sim")
     print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
     sys.exit(1 if FAILS else 0)
 

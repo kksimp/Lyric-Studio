@@ -4,10 +4,10 @@
 # the voice match (`seedvc sim`) when it is there; otherwise the engine's
 # PyTorch workers in engine/.venv-vc run them, as before.
 #
-# Still PyTorch either way: teaching the model a voice (vc_train.py; ail-llm has
-# no Seed-VC training) and turning a PyTorch checkpoint into the single
-# safetensors file ail-llm reads (ail-llm's tools/media/seedvc_convert.py), once
-# per checkpoint.
+# A PyTorch checkpoint becomes the single safetensors file ail-llm reads with
+# `ail-llm seedvc weights` (no PyTorch; kksimp/Ail-LLM PR 501), once per
+# checkpoint. Still PyTorch: teaching the model a voice (vc_train.py; ail-llm
+# has no Seed-VC training yet).
 use std.env
 use std.fs
 use std.path
@@ -68,15 +68,8 @@ pub fn sources(checkpoint str?) Map[str, str] ! Fail
         m[w.0] = first_match(w.1) else return Fail(msg: "Seed-VC's {w.0} model isn't downloaded yet ({w.1}).")
     m
 
-## ail-llm's converter script: $AIL_LLM_CONVERT, else tools/media/seedvc_convert.py
-## in the ail-llm checkout the program was built in (build/ail-llm).
-fn converter(ail str) str
-    if c := env.get("AIL_LLM_CONVERT")
-        return c
-    path.join(path.dir(path.dir(resolve(ail))), "tools/media/seedvc_convert.py")
-
 ## <checkpoint>.ail.safetensors, the weights `ail-llm seedvc` reads: made now
-## (PyTorch, a few seconds, 2 GB) when missing or older than the checkpoint.
+## (`ail-llm seedvc weights`, a few seconds, 2 GB) when missing or older than the checkpoint.
 pub fn seedvc_weights(ail str, checkpoint str?) str ! Fail
     src := sources(checkpoint)?
     dit := src["dit"]
@@ -84,18 +77,13 @@ pub fn seedvc_weights(ail str, checkpoint str?) str ! Fail
     real := resolve(dit)
     if fs.exists(out) and common_modified(out) >= common_modified(real)
         return out
-    conv := converter(ail)
-    if not fs.exists(conv)
-        return Fail(msg: "ail-llm's converter is not at {conv} (set AIL_LLM_CONVERT to tools/media/seedvc_convert.py).")
-    if not fs.exists(vc_python())
-        return Fail(msg: "Turning the voice model into ail-llm's file needs PyTorch (engine/.venv-vc), once.")
     tmp := "{out}.part"
-    mut args := [conv, tmp]
+    mut args := ["seedvc", "weights", tmp]
     for k in ["dit", "speaker", "vocoder", "pitch", "content"]
         args.push("--{k}")
         args.push(src[k])
-    r := proc.run(vc_python(), args, none, none) else err
-        return Fail(msg: "couldn't run the converter: {err}")
+    r := proc.run(ail, args, none, none) else err
+        return Fail(msg: "couldn't run ail-llm: {err}")
     if r.status != 0
         tail := r.err.trim().lines()
         return Fail(msg: "Converting the voice model failed: {tail[(tail.len() - 3).max(0)..].join(" ")}")
