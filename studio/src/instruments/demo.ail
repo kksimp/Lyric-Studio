@@ -64,19 +64,37 @@ pub fn demo_tracks(bars int, preset str = "punchy") List[(str, Opts, List[Note])
                 ))
         if b % 4 == 1
             drums.push(Note(t: t0 + 6.0 * s, name: "openhat", v: 0.6))
-        # 808: on the kicks, the chord's root; a slide up an octave into the last kick of bar 2 of 4
+        # 808: each sound played the way a song would use it (the composer
+        # picks both together), so the beats differ, not only the tone
         root := roots[b % 4]
-        for i, k in kicks.enumerate()
-            nxt := if i + 1 < kicks.len() then kicks[i + 1] else 16
-            len := (nxt - k).to_float() * s * 0.95
-            slide := b % 4 == 1 and i == kicks.len() - 1
+        if preset == "long"
+            # two held notes a bar: the root, then up a fifth, gliding there
+            # on every second bar
+            bass.push(Note(t: t0, d: 8.0 * s, pitch: root, v: 1.0))
             bass.push(Note(
-                t: t0 + k.to_float() * s,
-                d: len,
-                pitch: if slide then root + 12.0 else root,
+                t: t0 + 8.0 * s,
+                d: 8.0 * s * 0.98,
+                pitch: root + 7.0,
                 v: 1.0,
-                slide: slide,
+                slide: b % 2 == 1,
             ))
+        elif preset == "warm"
+            # one long note a bar, sliding up into the last bar of four
+            bass.push(Note(t: t0, d: bar * 0.98, pitch: root, v: 1.0, slide: b % 4 == 3))
+        else
+            # short hits on the kicks, the chord's root; a slide up an octave
+            # into the last kick of bar 2 of 4
+            for i, k in kicks.enumerate()
+                nxt := if i + 1 < kicks.len() then kicks[i + 1] else 16
+                len := (nxt - k).to_float() * s * 0.95
+                slide := b % 4 == 1 and i == kicks.len() - 1
+                bass.push(Note(
+                    t: t0 + k.to_float() * s,
+                    d: len,
+                    pitch: if slide then root + 12.0 else root,
+                    v: 1.0,
+                    slide: slide,
+                ))
         # keys: a dark pluck arpeggio, the pad holding the chord, a bell on bar 1 of 4
         ch := chords[b % 4]
         for st in [0, 3, 6, 10, 12]
@@ -116,7 +134,7 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
         return Fail(msg: "can't write {file}: {err}")
 
 # How loud each demo track sits in the demo mix (the 808 leads).
-DEMO_GAIN := {"drums": 3.4, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
+DEMO_GAIN := {"drums": 2.6, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
 
 ## `studio instruments demo OUT_DIR [--rate N] [--bars N] [--preset NAME]`: exit code.
 pub fn cli(args List[str]) int
