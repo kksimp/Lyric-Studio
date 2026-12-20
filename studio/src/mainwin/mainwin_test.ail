@@ -424,7 +424,9 @@ fn meta_key(k str) app.Event
         m.update(e)
         _ := m.ops()
     p := m.popup() else unreachable("no take menu")
-    assert_eq(p.id, "take")
+    # the hosts show it over the window's one canvas
+    assert_eq(p.id, "main")
+    assert_eq((m.raw_popup() else unreachable("menu")).id, "take")
 
 @needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
     mut m := demo_main("library")
@@ -439,3 +441,29 @@ fn meta_key(k str) app.Event
     assert_eq(m.ed.screen.duration, 1.5)
     m.update(app.external("tick", ""))
     assert_eq(m.ed.screen.duration, 1.5)
+
+@needs(fs) @test fn right_clicking_a_song_in_the_window_offers_its_menu()
+    mut m := demo_main("library")
+    _ := m.ops()
+    p := m.sh.lib.songs[1].path
+    hs := m.sh.cv.hits.filter(|h| h.id == "song:{p}")
+    assert(not hs.is_empty())
+    h := hs[0]
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Up]
+        mut e := app.event(k)
+        e.x = h.x + h.w / 2.0
+        e.y = h.y + h.h / 2.0
+        e.text = if k == app.EventKind.Move then "" else "right"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+    menu := m.popup() else unreachable("no song menu")
+    assert_eq(menu.id, "main")
+    assert(menu.items.contains("Show in Finder"))
+    # the host answers on the window's canvas
+    mut pick := app.event(app.EventKind.Popup)
+    pick.id = "main"
+    pick.text = "Mark as Released"
+    m.update(pick)
+    assert_eq((m.sh.lib.song_at(p) else unreachable("listed")).file.status, song.Status.Released)
+    assert(m.popup() == none)
