@@ -93,4 +93,10 @@ if [[ ! -x .venv-vc/bin/python ]]; then
     transformers==4.46.3 soundfile==0.12.1 numpy==1.26.4 pyyaml python-dotenv hydra-core==1.3.2 matplotlib
 fi
 
+# Dereverb model for the voice copier: anvuew's dereverb_room as ONNX (60 MB, GPL-3.0 weights; outputs are yours)
+.venv-llm/bin/python -c "import onnxruntime" 2>/dev/null || uv pip install --python .venv-llm/bin/python onnxruntime
+mkdir -p models
+[[ -f models/dereverb-room.fp16.onnx ]] || curl -sSL -o models/dereverb-room.fp16.onnx \
+  "https://huggingface.co/audiojs/dereverb-room/resolve/main/dereverb-room.fp16.onnx?download=true"
+
 .venv-llm/bin/python engine.py check

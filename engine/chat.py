@@ -141,6 +141,11 @@ def song_map(ctx):
         out += [f"  L{l['n']} {l['start']:.1f} {l['text'][:70]}" for l in ctx["lines"]]
     if ctx.get("take"):
         out.append(f"Take: {ctx['take']}  (anything after '+' in the name is already baked into its audio)")
+    if ctx.get("liked_effects"):
+        out.append("Effects the user likes (from their sound profile): " + ", ".join(ctx["liked_effects"]) + ". "
+                   "Lean on these when they ask for effects, flavor or 'make it hit', but use them TASTEFULLY: "
+                   "only where they serve the moment (hooks, transitions, a single standout word or line), at most "
+                   "one or two per section, never stacked all together and never over the whole song unless asked.")
     if ctx.get("presets"):
         out.append("Presets: " + ", ".join(ctx["presets"]))
     layers = ctx.get("layers") or []

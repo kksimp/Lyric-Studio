@@ -51,10 +51,6 @@ From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and 
    Lyric-Studio PR 86 moves the song models, lyric assistant, Whisper, FLUX and Real-ESRGAN to
    ail-llm, and PR 85 the voice weight conversion. Demucs, CLAP, the dereverb model and the
    wav2vec2 word aligner already run on ail-llm. Voice training has no ail-llm version yet.
-
-   The engine folder must come from `swift-legacy`'s `engine/`: the copy on `main` is older and
-   lacks files the AIL app calls (`vc_sim.py`, `vc_train.py`, `data/artist_names.txt`) and the
-   dereverb download in `setup.sh`.
 5. **Queue-done notification:** waits on AIL PR 2832.
 6. **Playback crackle.** Playback crackles, worse on AirPods. `.lyric` stays with the Swift app
    until that is fixed and the Finder-open packaging passes a Mac re-check.
@@ -69,7 +65,7 @@ Done in git on 2026-12-20: `main` is the AIL app, and the Swift app and Python e
    and set `LSHandlerRank` to Owner in `studio/macos/Info.plist` (once item 6 above is fixed),
    move the Swift app out of `~/Applications`, and run `./run.sh app --install`. Finder then opens
    songs with the AIL app. The AIL app's prefs, already carried over, stay. The Swift app can be
-   rebuilt from `swift-legacy` (or `app/`) if it is needed again.
+   rebuilt from `app/` (or `swift-legacy`) if it is needed again.
 
 ## Not done yet
 

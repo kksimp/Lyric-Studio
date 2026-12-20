@@ -151,11 +151,15 @@ fn window(demo str, step str, area str)
     jobs := Channel[str](4)
     inbox := app.new_inbox()
     stop := Mutex(0)
-    # The first start carries the Swift app's settings over (library/swiftprefs.ail).
-    mut prefs := library.load_or_import(shell.prefs_file(home))
-    # songs the Swift app opened from elsewhere since then come over too
-    if prefs.adopt_swift(library.swift_external())
-        prefs.save()
+    mut prefs := library.load_prefs(shell.prefs_file(home))
+    # A LYRIC_STUDIO_HOME sandbox starts clean: nothing from the Swift app's
+    # settings (its last song and outside songs are the real library's).
+    if not library.sandboxed()
+        # The first start carries the Swift app's settings over (library/swiftprefs.ail).
+        prefs = library.load_or_import(shell.prefs_file(home))
+        # songs the Swift app opened from elsewhere since then come over too
+        if prefs.adopt_swift(library.swift_external())
+            prefs.save()
     # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
     eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(

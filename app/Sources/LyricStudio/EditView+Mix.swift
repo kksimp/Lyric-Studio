@@ -17,7 +17,7 @@ extension EditView {
                 let lyrics = FileManager.default.temporaryDirectory.appendingPathComponent("LyricStudio-harm-\(UUID().uuidString).txt")
                 try? linesSung(fx.start, fx.end).write(to: lyrics, atomically: true, encoding: .utf8)
                 var args = ["harmonize", take!.path, "--start", "\(fx.start)", "--end", "\(fx.end)", "--lyrics", lyrics.path,
-                            "--style", song.file.style, "--out", out.path]
+                            "--style", song.file.renderStyle, "--out", out.path]
                 if let ranges = fx.ranges, let d = try? JSONSerialization.data(withJSONObject: ranges), let js = String(data: d, encoding: .utf8) {
                     args += ["--words", js, "--timing", WordTiming.url(for: take!).path]
                 }
@@ -301,7 +301,7 @@ extension EditView {
         let j = RenderJob(mode: .final)
         job = j
         busy = "bake"
-        j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--quality", quality, "--style", song.file.style,
+        j.run(args: ["bake", spec.path, "--strength", strength.rawValue, "--quality", quality, "--style", song.file.renderStyle,
                      "--name", name, "--out", folder.path]) { j in
             busy = nil
             guard let f = j.finishedFile else {
