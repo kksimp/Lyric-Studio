@@ -1,7 +1,7 @@
 # Running the engine pieces word timing still needs from outside: the vocal
-# splitter (htdemucs on ail-llm, src/audiomodels) and the Python model steps in
-# bridge/words_models.py (Whisper, the CTC aligner; onsets, notes and held
-# notes until std.audio.fft and vocalfx land).
+# splitter (htdemucs on ail-llm, src/audiomodels), the fine aligner (wav2vec2 on
+# ail-llm, fa_model.ail) and Whisper, which still runs in Python through
+# bridge/words_models.py until it moves to ail-llm too.
 
 use std.audio
 use audiomodels
@@ -24,14 +24,6 @@ pub fn find_engine(args List[str]) Engine
 ## The engine's Python for Whisper and the DSP steps (.venv-llm, as the app uses).
 pub fn Engine.python(self) str
     path.join(folder, ".venv-llm/bin/python")
-
-## The Python with PyTorch for the fine aligner, if installed.
-pub fn Engine.torch_python(self) str?
-    for p in ["ACE-Step-1.5/.venv/bin/python", ".venv-fa/bin/python"]
-        full := path.join(folder, p)
-        if fs.exists(full)
-            return full
-    none
 
 ## The value after `--name`, if given.
 pub fn opt(args List[str], name str) str?
@@ -116,7 +108,7 @@ pub fn remove_tree(p str)
 pub fn write_mono(p str, x List[float], sr int) ! fs.IoError
     fs.write_bytes(p, audio.encode_wav(audio.Clip(rate: sr, channels: 1, samples: x)))?
 
-## The fine aligner (fa.py's model) as a running process, one window at a time.
+## The fine aligner (`ail-llm fa-serve`) as a running process, one window at a time.
 pub struct FaServer
     pub stdin Channel[str]
     pub out Channel[str]
