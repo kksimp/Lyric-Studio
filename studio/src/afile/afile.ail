@@ -68,9 +68,10 @@ pub fn read_at(file str, rate int, channels int, float_mix bool = false) audio.C
     c := read(file)?
     convert(c, rate, channels, float_mix: float_mix)
 
-## `c` at `rate` Hz with `channels` channels (see `read_at`).
+## `c` at `rate` Hz with `channels` channels (see `read_at`); the rate
+## changes as ffmpeg's resampler changes it (swr.ail).
 pub fn convert(c audio.Clip, rate int, channels int, float_mix bool = false) audio.Clip
-    remix(resampler.to_rate(c, rate), channels, float_mix: float_mix)
+    swr_rate(remix(c, channels, float_mix: float_mix), rate)
 
 SQRT1_2 := 0.7071067811865476
 
@@ -129,7 +130,7 @@ pub fn write(file str, c audio.Clip, bits int, kbps int = 320, dither bool = fal
 
 pub fn encode(file str, c audio.Clip, bits int, kbps int, dither bool) bytes ! audio.AudioError
     if file.ends_with(".mp3")
-        x := if c.rate == 32000 or c.rate == 44100 or c.rate == 48000 then c else resampler.to_rate(c, 48000)
+        x := if c.rate == 32000 or c.rate == 44100 or c.rate == 48000 then c else convert(c, 48000, c.channels)
         return mp3.encode(remix(x, x.channels.min(2)), kbps)?
     if file.ends_with(".flac")
         return flac.encode(c, bits)?
