@@ -1,26 +1,26 @@
 # The one call from the score renderer into the instruments (lane 2,
 # studio/src/instruments): a note track's notes played on its instrument.
-# Until lane 2 lands this is a stub that plays silence; lane 2's PR swaps the
-# body for `instruments.render(ins, notes, rate, frames)`. The call's shape is
-# in the score-first contract ("The call between lanes 1 and 2").
+# The call's shape is in the score-first contract ("The call between lanes 1 and 2").
 use dsp
+use score
+use instruments
 
 ## The notes played on `ins`: planar stereo, exactly `frames` frames at `rate`.
 ## `tones` (tests only) plays a plain sine blip per note instead of the
 ## instrument, so the renderer's tests hear something before lane 2 lands.
 pub fn instrument_audio(
-    ins Instrument,
-    notes List[Note],
+    ins score.Instrument,
+    notes List[score.Note],
     rate int,
     frames int,
     tones bool = false,
 ) dsp.Audio ! Fail
     if tones
         return test_tones(notes, rate, frames)
-    dsp.silence(2, frames)
+    instruments.render(ins, notes, rate, frames)?
 
 ## A 60 ms sine per note (MIDI pitch, or 220 Hz for a named hit), at `v`, faded out: test sound only.
-pub fn test_tones(notes List[Note], rate int, frames int) dsp.Audio
+pub fn test_tones(notes List[score.Note], rate int, frames int) dsp.Audio
     mut out := dsp.silence(2, frames)
     sr := rate.to_float()
     for n in notes

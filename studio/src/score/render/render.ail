@@ -15,6 +15,7 @@
 # gives byte for byte what a full render would, and leaves every other track's
 # file and every group it isn't in untouched.
 use dsp
+use score
 use mixing
 use afile
 use words
@@ -55,7 +56,7 @@ pub GROUPS := [
 pub VOCAL_ID := "vocals"
 
 ## Which group a track sounds in: drums, bass, vocals or music.
-pub fn group_of(t Track) str
+pub fn group_of(t score.Track) str
     if t.id == VOCAL_ID
         return "vocals"
     match t.kind
@@ -142,7 +143,7 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
 # ---- the steps ----
 
 ## One track as played: its instrument (or its file), gain and mute, 16-bit.
-pub fn play_track(s Score, t Track, p Paths, o Options) dsp.Audio ! Fail
+pub fn play_track(s score.Score, t score.Track, p Paths, o Options) dsp.Audio ! Fail
     frames := (s.duration * s.sample_rate.to_float()).round().to_int()
     if t.mute
         return dsp.silence(2, frames)
@@ -157,7 +158,7 @@ pub fn play_track(s Score, t Track, p Paths, o Options) dsp.Audio ! Fail
     quantize(x)
 
 ## A group as its file holds it: the sum of its tracks' files.
-fn group_sum(s Score, p Paths, group str, frames int) dsp.Audio ! Fail
+fn group_sum(s score.Score, p Paths, group str, frames int) dsp.Audio ! Fail
     mut sum := dsp.silence(2, frames)
     for t in s.tracks
         if group_of(t) == group
@@ -165,7 +166,7 @@ fn group_sum(s Score, p Paths, group str, frames int) dsp.Audio ! Fail
     sum
 
 ## Every audio track's file must be one this render doesn't write.
-fn check_files(s Score, p Paths) ! Fail
+fn check_files(s score.Score, p Paths) ! Fail
     ours := [path.join(p.stems, g.1) for g in GROUPS if g.0 != "vocals"]
     for t in s.tracks
         if t.is_audio() and ours.contains(t.file_in(p.stems))
@@ -173,8 +174,8 @@ fn check_files(s Score, p Paths) ! Fail
 
 ## Plays the score: see the top of this file. The score must validate.
 pub fn render(file str, o Options) Result ! Fail
-    s := load_score(file)?
-    bad := validate(s)
+    s := score.load_score(file)?
+    bad := score.validate(s)
     if bad.len() > 0
         return Fail(msg: "The score has mistakes: {bad.join("; ")}")
     p := paths_of(file)
@@ -228,7 +229,7 @@ pub fn render(file str, o Options) Result ! Fail
     )
 
 ## The source take's loudness, when it can be read.
-fn source_lufs(s Score) float?
+fn source_lufs(s score.Score) float?
     if s.source_take == "" or not fs.exists(s.source_take)
         return none
     c := afile.read(s.source_take) else return none
@@ -258,8 +259,8 @@ pub fn residual_db(sum dsp.Audio, mix dsp.Audio) float
 
 # ---- tracks.json and rows.json ----
 
-## tracks.json (contract 09) for the score take: the grid from the score.
-pub fn tracks_json(s Score, p Paths, residual float) Json
+## tracks.json (contract 09) for the score take: the grid from the
+pub fn tracks_json(s score.Score, p Paths, residual float) Json
     g := s.grid
     beat := g.bar / g.beats_per_bar.to_float()
     phase := g.bar0 - (g.bar0 / beat).floor() * beat
@@ -280,7 +281,7 @@ pub fn tracks_json(s Score, p Paths, residual float) Json
         mem("score", Json.Str(p.score)),
     ])
 
-fn write_tracks_json(s Score, p Paths, residual float) ! Fail
+fn write_tracks_json(s score.Score, p Paths, residual float) ! Fail
     write_json(path.join(p.stems, "tracks.json"), tracks_json(s, p, residual))?
 
 fn write_json(file str, j Json) ! Fail
@@ -298,7 +299,7 @@ pub fn row_kind(name str) str
         _ => "hat"
 
 ## rows.json's drum hits, straight from the drums tracks' notes (muted tracks drawn empty).
-pub fn drum_rows(s Score) List[Json]
+pub fn drum_rows(s score.Score) List[Json]
     mut hits := List[(float, Json)]()
     for t in s.tracks
         if t.kind != "drums" or t.mute
@@ -311,7 +312,7 @@ pub fn drum_rows(s Score) List[Json]
     [h.1 for h in hits]
 
 ## rows.json's bass notes, straight from the bass tracks' notes, MIDI rounded.
-pub fn bass_rows(s Score) List[Json]
+pub fn bass_rows(s score.Score) List[Json]
     mut notes := List[(float, Json)]()
     for t in s.tracks
         if t.kind != "bass" or t.mute
@@ -324,7 +325,7 @@ pub fn bass_rows(s Score) List[Json]
 ## rows.json: waveforms from the group files, drums and bass from the notes,
 ## the melody kept from the rows.json already there (it follows the vocal,
 ## which a score render doesn't change), else measured from the vocal.
-fn write_rows(s Score, p Paths, sums Map[str, dsp.Audio]) ! Fail
+fn write_rows(s score.Score, p Paths, sums Map[str, dsp.Audio]) ! Fail
     out := path.join(p.stems, "rows.json")
     mut old := Json.Null
     if fs.exists(out)
@@ -389,3 +390,6 @@ pub fn render_cmd(args List[str]) int
         words.ev("seconds", Json.Num(words.r1(time.since_ms(t0).to_float() / 1000.0))),
     ])
     0
+
+fn mem(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
