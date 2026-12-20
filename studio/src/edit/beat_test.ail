@@ -109,6 +109,17 @@ fn bjs(text str) Json
     assert_eq(saves(es2), 1)
     assert_eq(engine_args(es2), [["score", "render", "/r/a (new beat 1).score.json", "--only", "drums"]])
 
+@test fn removing_a_track_renders_the_whole_score()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    mut after := before
+    after.tracks.remove_at(1)
+    sc.now_ms = 10000
+    sc.change_score(after, "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "render", "/r/a (new beat 1).score.json"]])
+    assert_eq(sc.renders_waiting(), ["every track"])
+
 @test fn a_rewrite_reloads_the_score_as_one_undo_step()
     mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
     before := written("/r/a.wav", 1)

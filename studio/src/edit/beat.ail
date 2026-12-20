@@ -35,6 +35,9 @@ pub fn BeatStep.quiet(self) bool
         Render(_) => true
         Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) => false
 
+## `beat_renders` entry for a whole `score render` (no --only).
+pub ALL_TRACKS := ""
+
 ## The take is a score take (its score is loaded).
 pub fn Screen.has_score(self) bool
     self.model.score != none
@@ -145,9 +148,13 @@ fn Screen.score_saved(mut self, ids List[str])
     file := self.model.score_file else return
     s := self.model.score else return
     self.emit(Effect.SaveScore(file: file, s: s))
-    for id in ids
-        if not self.beat_renders.contains(id) and s.track(id) != none
-            self.beat_renders.push(id)
+    if ids.any(|id| s.track(id) == none)
+        # a track was removed: only a whole render takes its sound out of the sums and the mix
+        self.beat_renders = [ALL_TRACKS]
+    elif not self.beat_renders.contains(ALL_TRACKS)
+        for id in ids
+            if not self.beat_renders.contains(id)
+                self.beat_renders.push(id)
     self.render_next()
 
 ## Re-render the next waiting track (one at a time: every render also rebuilds the mix).
@@ -157,7 +164,8 @@ fn Screen.render_next(mut self)
     file := self.model.score_file else return
     id := self.beat_renders.remove_at(0)
     self.beat_rendering = id
-    self.run(JobKind.Beat(BeatStep.Render(track: id)), ["score", "render", file, "--only", id], "")
+    args := if id == ALL_TRACKS then ["score", "render", file] else ["score", "render", file, "--only", id]
+    self.run(JobKind.Beat(BeatStep.Render(track: id)), args, "")
 
 ## Tracks still to re-render, the one running first.
 pub fn Screen.renders_waiting(self) List[str]
@@ -165,7 +173,7 @@ pub fn Screen.renders_waiting(self) List[str]
     if r := self.beat_rendering
         out.push(r)
     out.extend(self.beat_renders)
-    out
+    [if x == ALL_TRACKS then "every track" else x for x in out]
 
 ## A beat run ended.
 pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_kind str)
@@ -197,7 +205,8 @@ pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_ki
         Render(track) =>
             self.beat_rendering = none
             if failed
-                self.model.note = "Couldn't play the {track} track again: {err_}"
+                what := if track == ALL_TRACKS then "the beat" else "the {track} track"
+                self.model.note = "Couldn't play {what} again: {err_}"
             elif self.beat_renders.is_empty()
                 self.reload_player()
             self.render_next()
