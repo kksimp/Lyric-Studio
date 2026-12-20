@@ -1,7 +1,6 @@
 # Running the engine pieces word timing still needs from outside: the vocal
-# splitter (htdemucs on ail-llm, src/audiomodels) and the Python model steps in
-# bridge/words_models.py (Whisper, the CTC aligner; onsets, notes and held
-# notes until std.audio.fft and vocalfx land).
+# splitter (htdemucs on ail-llm, src/audiomodels), the fine aligner (wav2vec2 on
+# ail-llm, fa_model.ail) and Whisper (on ail-llm, whisper.ail).
 
 use std.audio
 use afile
@@ -10,7 +9,7 @@ use audiomodels
 ## Where the Python engine lives (its venvs, models and scripts).
 pub struct Engine
     pub folder str
-    ## studio/bridge, holding words_models.py.
+    ## studio/bridge (the engine bridge's folder).
     pub bridge str
 
 ## The engine folder: --engine DIR, else $LYRIC_ENGINE, else the app's default
@@ -25,14 +24,6 @@ pub fn find_engine(args List[str]) Engine
 ## The engine's Python for Whisper and the DSP steps (.venv-llm, as the app uses).
 pub fn Engine.python(self) str
     path.join(folder, ".venv-llm/bin/python")
-
-## The Python with PyTorch for the fine aligner, if installed.
-pub fn Engine.torch_python(self) str?
-    for p in ["ACE-Step-1.5/.venv/bin/python", ".venv-fa/bin/python"]
-        full := path.join(folder, p)
-        if fs.exists(full)
-            return full
-    none
 
 ## The value after `--name`, if given.
 pub fn opt(args List[str], name str) str?
@@ -61,15 +52,6 @@ pub error struct StepFailed "{what} failed (exit {code}): {tail}"
 fn last_lines(s str, n int) str
     ls := s.trim().lines()
     ls[(ls.len() - n).max(0)..].join(" | ")
-
-## Runs a bridge command with the engine's Python; its stdout's last line as JSON.
-pub fn Engine.bridge_json(self, python str, args List[str]) Json ! StepFailed | proc.ProcError | JsonError
-    full := [path.join(bridge, "words_models.py"), folder]
-    out := proc.run(python, full.concat(args), none, none)?
-    if out.status != 0
-        return StepFailed(what: args[0], code: out.status, tail: last_lines(out.err, 3))
-    ls := out.out.trim().lines()
-    parse_json(if ls.is_empty() then "null" else ls[ls.len() - 1])?
 
 ## What Whisper hears in a WAV file, as heard words (align._whisper_words), on
 ## ail-llm (whisper.ail).
@@ -127,7 +109,7 @@ pub fn remove_tree(p str)
 pub fn write_mono(p str, x List[float], sr int) ! fs.IoError
     fs.write_bytes(p, audio.encode_wav(audio.Clip(rate: sr, channels: 1, samples: x)))?
 
-## The fine aligner (fa.py's model) as a running process, one window at a time.
+## The fine aligner (`ail-llm fa-serve`) as a running process, one window at a time.
 pub struct FaServer
     pub stdin Channel[str]
     pub out Channel[str]
