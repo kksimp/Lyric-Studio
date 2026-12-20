@@ -10,6 +10,7 @@
 use std.audio
 use std.audio.device
 use std.app
+use afile
 
 ## Playback speeds offered in the menus.
 pub SPEEDS := [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
@@ -82,12 +83,21 @@ pub fn Player.now(self) State
     self.state.get()
 
 pub fn Player.play(self, path str, from float = 0.0)
+    # the length from the WAV's header now, so no clock shows the last take's
+    # length while the player's task opens this one
+    secs := header_seconds(path)
     with self.state as mut s
         s.url = path
         s.current_time = from.max(0.0)
+        s.duration = secs
         s.is_playing = true
         s.problem = none
     self.cmds.send(Play(path: path, from: from))
+
+## A take's length from its WAV header (the WAV beside an MP3), 0 when unknown.
+pub fn header_seconds(take str) float
+    w := open_wav(afile.source_of(take)) else return 0.0
+    w.duration()
 
 pub fn Player.toggle(self, path str)
     s := self.state.get()
