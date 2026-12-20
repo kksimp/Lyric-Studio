@@ -209,7 +209,7 @@ fn pitch_hz(x List[float], a int, b int) float
     o := Opts(kind: "sampler", texts: {"kit": dir})
     k := play(o, [Note(t: 0.0, name: "kick", v: 1.0)], RATE, RATE)?
     # resampled to 44.1 kHz: ~80 frames of click, then silence
-    assert(k.ch[0][40].abs() > 0.15)
+    assert(k.ch[0][40].abs() > 0.3)
     assert(k.ch[0][200].abs() < 0.01)
     s := play(o, [Note(t: 0.0, name: "snare", v: 1.0)], RATE, RATE)?
     assert(peak_of(s) > 0.15)
@@ -384,3 +384,50 @@ fn peak_in(x List[float], a int, b int) float
         play(Opts(kind: "808"), [Note(t: 0.0, d: 1.0, pitch: 29.0, v: 1.0)], RATE, RATE * 2)?,
     )
     assert(bass > d, "808 {bass} vs drums {d}")
+
+@test fn every_contract_setting_survives_both_readers() !
+    mut members := [JsonMember(key: "type", value: Json.Str("808"))]
+    mut settings := List[JsonMember]()
+    for i, k in SETTINGS_NUM.enumerate()
+        m := JsonMember(key: k, value: Json.Num(0.01 * (i + 1).to_float()))
+        members.push(m)
+        settings.push(m)
+    for k in SETTINGS_TEXT
+        m := JsonMember(key: k, value: Json.Str("x-{k}"))
+        members.push(m)
+        settings.push(m)
+    a := opts_of(Json.Obj(members))
+    b := opts_from(score.Instrument(type: "808", settings: settings))
+    for i, k in SETTINGS_NUM.enumerate()
+        assert_eq(a.num(k, -1.0), 0.01 * (i + 1).to_float())
+        assert_eq(b.num(k, -1.0), 0.01 * (i + 1).to_float())
+    for k in SETTINGS_TEXT
+        assert_eq(a.text(k, ""), "x-{k}")
+        assert_eq(b.text(k, ""), "x-{k}")
+    assert_eq(a.kind, "808")
+    assert_eq(b.kind, "808")
+
+@test fn the_long_808_is_heavy_and_long_down_low() !
+    o := Opts(kind: "808", texts: {"preset": "long"})
+    mut fund := List[float]()
+    for midi in [27.0, 25.0, 31.0]
+        a := play(o, [Note(t: 0.0, d: 1.5, pitch: midi, v: 1.0)], RATE, RATE * 2)?
+        x := a.ch[0]
+        f := midi_hz(midi)
+        # holds within 1 dB from 0.1 s to the note's end (peak per 0.1 s window)
+        first := peak_in(x, 4410, 8820)
+        mut w := 4410
+        while w + 4410 <= 66150
+            assert(db(peak_in(x, w, w + 4410) / first).abs() < 1.0, "{midi} at {w}")
+            w += 4410
+        # at least 70% of the energy in the fundamental (well under 60 Hz)
+        mut e := 0.0
+        for i in 4410..66150
+            e += x[i] * x[i]
+        e = e / (66150 - 4410).to_float()
+        l := level_at(x, 4410, 66150, f)
+        share := 2.0 * l * l / e
+        assert(share > 0.7, "{midi}: {share}")
+        fund.push(l)
+    # nothing eats the bottom: 34.6 Hz within 1 dB of 49 Hz
+    assert((db(fund[1]) - db(fund[2])).abs() < 1.0, "{db(fund[1]) - db(fund[2])}")

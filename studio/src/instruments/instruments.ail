@@ -55,34 +55,41 @@ fn Opts.num(self, key str, dflt float) float
 fn Opts.text(self, key str, dflt str) str
     self.texts.get(key) else dflt
 
-## The settings in a score track's `instrument` object.
+## The settings in a score track's `instrument` object: every number and
+## text it carries (`type` is the kind).
 pub fn opts_of(instrument Json) Opts
     mut o := Opts(kind: instrument.str("type") else "")
-    for key in KNOWN_NUMS
-        if v := instrument.num(key)
-            o.nums[key] = v
-    for key in KNOWN_TEXTS
-        if v := instrument.str(key)
-            o.texts[key] = v
+    members := instrument.as_obj() else List[JsonMember]()
+    for m in members
+        if m.key == "type"
+            continue
+        if v := m.value.as_num()
+            o.nums[m.key] = v
+        elif t := m.value.as_str()
+            o.texts[m.key] = t
     o
 
-## The settings the instruments read (see each instrument).
-pub KNOWN_NUMS := [
+## Every setting the instruments read, as the contract lists them
+## ("Instrument settings").
+pub SETTINGS_NUM := [
     "drive",
     "decay",
     "punch",
     "glide",
+    "legato",
     "tone",
-    "release",
-    "width",
     "h2",
     "h3",
     "h4",
-    "legato",
+    "attack",
+    "sustain",
+    "release",
+    "width",
+    "level",
     "pitch",
 ]
 
-pub KNOWN_TEXTS := ["kit", "patch", "preset"]
+pub SETTINGS_TEXT := ["preset", "patch", "kit"]
 
 ## The instrument types `play` knows.
 pub TYPES := ["sampler", "808", "synth", "fx"]
