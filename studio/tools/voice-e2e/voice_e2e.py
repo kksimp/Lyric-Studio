@@ -330,7 +330,10 @@ def main():
     check(open(os.path.join(DATA, "py/out/t.words.json")).read().replace(DATA + "/py", "")
           == open(os.path.join(DATA, "ail/out/t.words.json")).read().replace(DATA + "/ail", ""), "convert: same words.json")
     both(["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/pv", "--name", "p", "--preview"], "preview")
-    both(["voice", "train", "@/voice", "--steps", "30"], "train", drop=("trained",))
+    # the AIL side trains through ail-llm (`seedvc train`), the Python side through vc_train.py: the model files differ
+    a = both(["voice", "train", "@/voice", "--steps", "30"], "train", drop=("trained", "file", "model_mb"))
+    check(os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.ail.safetensors")),
+          "train: the AIL side keeps ail-llm's ft_model.ail.safetensors")
     both(["voice", "list", "@"], "list", drop=("voices",))
     both(["resing", "@/songs/take.wav", "--line", "1", "--timing", "@/songs/take.words.json", "--out", "@/rs", "--name", "r",
           "--plan", "@/songs/take.plan.json", "--seed", "5"], "resing, kept original", drop=("seconds",))
@@ -346,8 +349,8 @@ def main():
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
     log = open(os.path.join(WORK, "ail-llm.log")).read()
     check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log and "seedvc weights " in log
-          and os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.pth.ail.safetensors")),
-          "ail-llm route: dereverb, seedvc weights, seedvc run on the trained voice's converted weights, seedvc sim")
+          and f"seedvc run {os.path.join(DATA, 'ail/voice/model/ft_model.ail.safetensors')} " in log,
+          "ail-llm route: dereverb, seedvc weights, seedvc run on the trained voice's model, seedvc sim")
     # training through ail-llm (`seedvc train` on the shipped weights plus the training's converter), then converting
     # with the model it wrote, as it is
     d, _ = run("ail", ["voice", "train", "@/voice", "--steps", "30"], env=e)
