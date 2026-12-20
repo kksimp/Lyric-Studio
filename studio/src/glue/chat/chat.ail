@@ -160,3 +160,13 @@ fn same(msgs List[common.Message], j Json?)
     same(build_lyric_messages(lreq), g.get("chat_lyric_messages"))
     for pair in g.arr("chat_parse") else []
         assert_eq(py.dumps(parse(pair.at(0)?.as_str() else "")), py.dumps(py.from_json(pair.at(1) else Json.Null)))
+
+@test fn a_score_take_adds_the_score_actions()
+    req := parse_json("""\{"message": "no hats in the bridge", "context": \{"score": \{"map": "Score tracks (id: name, level, sound, notes):\\n  drums: Drums", "mode": "written"}}}""")?
+    msgs := build_messages(req)
+    assert(msgs[0].content.contains("score_hits"))
+    assert(msgs.last()?.content.contains("Score tracks (id: name"))
+    assert(msgs.any(|x| x.content.contains("no hats in the bridge") and x.role == "user"))
+    plain := build_messages(parse_json("""\{"message": "hi", "context": \{}}""")?)
+    assert(not plain[0].content.contains("score_hits"))
+    assert_eq(msgs.len(), plain.len() + 2 * SCORE_EXAMPLES.len())
