@@ -4,6 +4,9 @@
 # the asked rate and tuned for hard 808 rap. A sound a kit folder lacks comes
 # from `synth:default`. A closed hat cuts a ringing open hat (choke), as on a
 # drum machine.
+#
+# Settings: `kit` (a folder, or synth:default), `level` 0..1 (built-in kit 0.36,
+# about -9 dB: a dense bar stays near -3 dBFS, under the 808; kit folder 1).
 
 use std.fs
 use std.path
@@ -18,6 +21,10 @@ pub DRUMS := ["kick", "snare", "clap", "hat", "openhat", "crash"]
 struct Kit
     l Map[str, List[float]]
     r Map[str, List[float]]
+    ## kit.json `onset`: seconds of lead-in before each sound's hit (a kit cut from a take keeps the attack whole).
+    onset float = 0.0
+    ## kit.json `gain`: linear gain per sound (a cut sound louder than full scale is stored turned down).
+    gain Map[str, float] = {}
 
 ## The built-in kit at `rate`: punchy kick, a snare layered with a clap,
 ## tight hats that hold up in fast rolls. Each sound peaks at its level.
@@ -114,6 +121,11 @@ fn load_kit(kit str, rate int) Kit ! Fail
     doc := parse_json(doc_text) else
         return Fail(msg: "The drum kit at {kit} has a kit.json the app can't read.")
     sounds := doc.get("sounds") else return Fail(msg: "The drum kit at {kit} lists no sounds.")
+    k.onset = (doc.num("onset") else 0.0).max(0.0)
+    if gains := doc.get("gain")
+        for m in gains.as_obj() else []
+            if g := m.value.as_num()
+                k.gain[m.key] = g
     for name in DRUMS
         file := sounds.str(name) else continue
         full := if path.is_abs(file) then file else path.join(kit, file)
@@ -131,6 +143,12 @@ fn load_kit(kit str, rate int) Kit ! Fail
 fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
     kit := load_kit(o.text("kit", "synth:default"), rate)?
     choke := (0.006 * rate.to_float()).to_int().max(1)
+    # headroom: on the built-in kit a dense bar (kick, snare, clap, hats and
+    # a crash at once) stays near -3 dBFS, under the 808; a kit folder's
+    # sounds keep the level they were cut at (a kept beat matches its take)
+    name := o.text("kit", "synth:default")
+    builtin := name == "synth:default" or name == ""
+    level := clampf(o.num("level", if builtin then 0.36 else 1.0), 0.0, 1.0)
     for i, n in notes.enumerate()
         if not DRUMS.contains(n.name)
             return Fail(msg: "The drum \"{n.name}\" isn't one the sampler plays ({DRUMS.join(", ")}).")
@@ -138,7 +156,7 @@ fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
             continue
         xl := kit.l.get(n.name) else continue
         xr := kit.r.get(n.name) else continue
-        at := frame_of(n.t, rate)
+        at := frame_of(n.t - kit.onset, rate)
         mut len := xl.len()
         # an open hat rings until the next hat of either kind
         if n.name == "openhat"
@@ -148,7 +166,7 @@ fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
                     break
         if len <= 0
             continue
-        g := n.v.min(1.0)
+        g := n.v.min(1.0) * (kit.gain.get(n.name) else 1.0) * level
         if len < xl.len()
             # choked: fade the cut over 6 ms
             f := choke.min(len)
