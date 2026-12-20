@@ -18,8 +18,8 @@
 # vocals); lyrics go to Musixmatch, not Amuse. AI releases: at most 10 per 7
 # days, not sent to Meta or YouTube Content ID, no imitating real artists.
 #
-# Loudness and encoding are AIL (afile, std.audio). sips (macOS pictures) is still
-# a program; the image model (FLUX.2 klein, `flux_args`) and Real-ESRGAN x4 run on ail-llm.
+# Loudness and encoding are AIL (afile, std.audio); pictures are AIL (picture.ail). The
+# image model (FLUX.2 klein, `flux_args`) and Real-ESRGAN x4 run on ail-llm.
 # The cover lettering is drawn in AIL (letter.ail, std.font).
 
 use std.audio
@@ -122,33 +122,6 @@ pub struct WavInfo
 pub fn wav_info(file str) WavInfo
     i := afile.info(file)
     WavInfo(sample_rate: i.sample_rate, channels: i.channels, bits: i.bits, codec: i.codec, seconds: listen.round_to(i.seconds, 2))
-
-## A picture's size and format (macOS `sips`).
-pub struct ImageInfo
-    pub width int
-    pub height int
-    pub format str
-    pub space str
-
-pub fn image_info(file str) ImageInfo
-    empty := ImageInfo(width: 0, height: 0, format: "", space: "")
-    r := proc.run("sips", ["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", "-g", "space", file], none, none) else return empty
-    parse_sips(r.out)
-
-pub fn parse_sips(out str) ImageInfo
-    re := regex.compile(r"^\s+(\w+): (.+)$") else unreachable("pattern")
-    mut g := Map[str, str]()
-    for line in out.split("\n")
-        if c := re.captures(line)
-            k := c.groups[1] else ""
-            v := c.groups[2] else ""
-            g[k] = v
-    ImageInfo(
-        width: (g.get("pixelWidth") else "0").to_int() else 0,
-        height: (g.get("pixelHeight") else "0").to_int() else 0,
-        format: g.get("format") else "",
-        space: g.get("space") else "",
-    )
 
 # ---------------------------------------------------------------- export
 
@@ -401,11 +374,8 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
             big = up
     w_out := if width == height then size else (size.to_float() * width.to_float() / height.to_float()).round().to_int()
     h_out := size
-    fmt := if out.to_lower().ends_with(".jpg") or out.to_lower().ends_with(".jpeg") then "jpeg" else "png"
-    sized := path.join(tmp, "sized.png")
-    sips(["-z", "{h_out}", "{w_out}", big, "--out", sized])?
-    # 8-bit sRGB, as stores expect
-    sips(["-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", "-s", "format", fmt, "-s", "formatOptions", "92", sized, "--out", out])?
+    # 8-bit RGB, as stores expect
+    save_sized(big, out, w_out, h_out)?
     listen.remove_tree(tmp)
     Art(file: out, seed: s, info: image_info(out))
 
@@ -439,12 +409,6 @@ fn trim_end_dots(s str) str
     while t.ends_with(".")
         t = t.slice(0, t.len() - 1)
     t
-
-fn sips(args List[str]) ! Fail
-    r := proc.run("sips", args, none, none) else err
-        return Fail(msg: "sips failed: {err}")
-    if r.status != 0
-        return Fail(msg: "sips failed: {r.err.trim()}")
 
 ## A cover prompt from the song itself (the user can edit it in the app). The
 ## title is left out on purpose: named in the prompt, the model paints it as
@@ -632,7 +596,7 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
             dest := path.join(out_dir, "Cover.jpg")
             info := image_info(cv)
             size := if info.width == info.height then info.width.max(1400).min(6000) else 3000
-            sips(["-z", "{size}", "{size}", "-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", "-s", "format", "jpeg", "-s", "formatOptions", "92", cv, "--out", dest])?
+            save_sized(cv, dest, size, size)?
             got := image_info(dest)
             files.push(("cover", "Cover.jpg"))
             rec := if got.width >= 3000 then "" else " (3000x3000 recommended)"

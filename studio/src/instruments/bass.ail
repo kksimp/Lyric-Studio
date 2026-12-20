@@ -1,0 +1,124 @@
+# The 808: the lead instrument of hard 808 rap (the reference songs: about 64%
+# of the beat's energy, sounding ~72% of the time, MIDI 25-36, ~17% of its
+# movement sliding). Grown from the app's synthesized 808 (src/synth eight08):
+# a sine with a little second harmonic, a quick pitch knock at the attack, then
+# held for the note's length instead of a fixed ring.
+#
+# One voice (an 808 is monophonic): a new note cuts the one before on a 4 ms
+# fade. A note with `slide: true` doesn't restart: the pitch glides into it
+# from the previous note's, the phase and level carry on.
+#
+# Settings (instrument object):
+#   drive  0 = clean sub .. 1 = hard distorted (default 0.35)
+#   decay  seconds for a held note to fall to about a third (default 1.6;
+#          long = a sustained 808, short = a tight knock)
+#   punch  0..1: the pitch knock and click at the attack (default 0.5)
+#   glide  seconds a slide takes (default 0.09)
+#   tone   brightness: low-pass after the drive, Hz (default 3500)
+
+use synth
+
+## One run of notes the 808 plays without restarting: a note and the slides
+## after it.
+struct Phrase
+    first int
+    last int
+
+fn phrases(notes List[Note], release float) List[Phrase]
+    mut out := List[Phrase]()
+    for i, n in notes.enumerate()
+        if out.is_empty() or not n.slide
+            out.push(Phrase(first: i, last: i))
+            continue
+        # a slide continues the phrase if the voice is still sounding
+        mut p := out.pop() else Phrase(first: i, last: i)
+        prev := notes[p.last]
+        if n.t <= prev.t + note_len(prev) + release
+            p.last = i
+            out.push(p)
+        else
+            out.push(p)
+            out.push(Phrase(first: i, last: i))
+    out
+
+fn note_len(n Note) float
+    n.d.max(0.08)
+
+fn play_808(o Opts, notes List[Note], rate int, mut bus Bus)
+    drive := clampf(o.num("drive", 0.35), 0.0, 1.0)
+    decay := o.num("decay", 1.6).max(0.05)
+    punch := clampf(o.num("punch", 0.5), 0.0, 1.0)
+    glide := o.num("glide", 0.09).max(0.005)
+    tone := o.num("tone", 3500.0)
+    release := 0.06
+    sr := rate.to_float()
+    cut := (0.004 * sr).to_int().max(1)
+    live := notes.filter(|n| n.t >= 0.0)
+    ps := phrases(live, release)
+    for pi, p in ps.enumerate()
+        a := live[p.first]
+        z := live[p.last]
+        start := frame_of(a.t, rate)
+        natural := frame_of(z.t + note_len(z) + release, rate)
+        next := if pi + 1 < ps.len() then frame_of(live[ps[pi + 1].first].t, rate) else natural
+        stop := natural.min(next).min(bus.frames())
+        n := stop - start
+        if n <= 0
+            continue
+        # a slide that starts a phrase glides from the note before it
+        from := if a.slide
+            and p.first > 0 then midi_hz(live[p.first - 1].pitch) else midi_hz(a.pitch)
+        mut y := List[float]()
+        y.reserve(n)
+        mut ph := 0.0
+        mut lp := 0.0
+        lpk := 1.0 - (-2.0 * float.PI * clampf(tone, 200.0, 0.45 * sr) / sr).exp()
+        mut k := p.first
+        mut f_prev := from
+        mut gain := a.v
+        clicks := synth.noise((0.01 * sr).to_int() + 1, 808 + pi)
+        for i in 0..n
+            t := a.t + i.to_float() / sr
+            while k < p.last and t >= live[k + 1].t
+                f_prev = cur_hz(live, k, p.first, from, t, glide)
+                k += 1
+            nk := live[k]
+            # pitch: glide into a slid note, then the knock at the phrase's attack
+            target := midi_hz(nk.pitch)
+            mut f := target
+            if (k > p.first or a.slide) and nk.slide
+                x := ((t - nk.t) / glide).min(1.0)
+                f = f_prev * (target / f_prev).pow(rise(x))
+            tau := t - a.t
+            f = f * (1.0 + 2.2 * punch * (-tau / 0.022).exp())
+            ph = wrap(ph + f / sr)
+            x0 := ((2.0 * float.PI * ph).sin() + 0.18 * (4.0 * float.PI * ph).sin()) / 1.12
+            mut s := drive_curve(x0, drive)
+            if i < clicks.len()
+                s += 0.12 * punch * clicks[i] * (-tau / 0.002).exp()
+            lp += lpk * (s - lp)
+            # level: attack, the long fall, the note's own loudness eased
+            gain += (nk.v - gain) * 0.002
+            env := (tau / 0.003).min(1.0) * (-tau / decay).exp()
+            mut e := env * gain
+            # release after the last note's end, or the cut before the next phrase
+            hold_end := z.t + note_len(z)
+            if t > hold_end
+                e = e * fall((t - hold_end) / release)
+            if stop < natural and i >= n - cut
+                e = e * fall((i - (n - cut) + 1).to_float() / cut.to_float())
+            y.push(0.82 * lp * e)
+        bus.add(start, y, 1.0, 1.0)
+
+## The pitch sounding at time `t` while note `k` of the phrase plays (for the
+## start of the next slide).
+fn cur_hz(live List[Note], k int, first int, from float, t float, glide float) float
+    nk := live[k]
+    target := midi_hz(nk.pitch)
+    if k == first and not nk.slide
+        return target
+    prev := if k == first then from else midi_hz(live[k - 1].pitch)
+    if not nk.slide
+        return target
+    x := ((t - nk.t) / glide).min(1.0)
+    prev * (target / prev).pow(rise(x))
