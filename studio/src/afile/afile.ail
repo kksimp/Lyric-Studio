@@ -362,8 +362,6 @@ pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio
     n := audio.frames(song)
     len := w1 - w0
     bn := audio.frames(blended)
-    b := |i int, k int| if i < bn then blended.samples[i * ch + k] else 0.0
-    s := |i int, k int| song.samples[i * ch + k]
     head := w0 > cf
     tail := w1 < n - cf
     mut out := List[float]()
@@ -372,23 +370,23 @@ pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio
     if head
         for i in 0..w0
             for k in 0..ch
-                out.push(s(i, k))
+                out.push(song.samples[i * ch + k])
     # the window, crossfaded at its ends
     for j in 0..len
         for k in 0..ch
-            mut v := b(j, k)
+            mut v := if j < bn then blended.samples[j * ch + k] else 0.0
             if head and j < cf
                 g0 := (cf - 1 - j).to_float() / cf.to_float()
                 g1 := j.to_float() / cf.to_float()
-                v = s(w0 + j, k) * g0 + v * g1
+                v = song.samples[(w0 + j) * ch + k] * g0 + v * g1
             if tail and j >= len - cf
                 i := j - (len - cf)
                 g0 := (cf - 1 - i).to_float() / cf.to_float()
                 g1 := i.to_float() / cf.to_float()
-                v = v * g0 + s(w1 - cf + i, k) * g1
+                v = v * g0 + song.samples[(w1 - cf + i) * ch + k] * g1
             out.push(v)
     if tail
         for i in w1..n
             for k in 0..ch
-                out.push(s(i, k))
+                out.push(song.samples[i * ch + k])
     audio.Clip(rate: song.rate, channels: ch, samples: out)
