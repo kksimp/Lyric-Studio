@@ -1,20 +1,26 @@
-# Music
+# Lyric Studio
 
-A native macOS app for making music with AI, built to run entirely on an M2 Mac with 8 GB of RAM: paste lyrics, pick a style, and get a full song sung by an AI voice or a clone of your own. Then edit it word by word, give changes in plain English, and cut TikTok clips.
+A macOS app for making music with AI, built to run entirely on an M2 Mac with 8 GB of RAM: paste lyrics, pick a style, and get a full song sung by an AI voice or a clone of your own. Then edit it word by word, give changes in plain English, and cut TikTok clips.
 
-- Plan: [docs/plan/02-plan.md](docs/plan/02-plan.md)
-- Verified model picks and test results: [docs/plan/03-verified-stack.md](docs/plan/03-verified-stack.md)
-- Research and Q&A: [docs/plan/01-research-and-questions.md](docs/plan/01-research-and-questions.md)
+Since 2026-12-20 the app on `main` is written in [AIL](https://github.com/kksimp/ail) (`studio/`). The SwiftUI app and Python engine it replaced are on the `swift-legacy` branch.
 
 ## What's here
-- `app/`: **Lyric Studio**, the SwiftUI app. Songs sit in a sidebar under In progress and Released. A song opens on the lyric builder, where the AI suggests sections and you tap to accept. Next goes to the beat step: style, Draft or Final, progress, play, export. Songs are `.lyric` files, registered as the app's file type.
-  Build and install it with `app/build.sh --install` (to `~/Applications`). Tests: `cd app && swift test`.
-  Safety nets: every save keeps a copy of the version it replaces (History button, top right of a song, has Restore), and the Disk and models button in the sidebar toolbar shows what takes space and deletes it after asking. Edit step shortcuts: Space plays or pauses, ← and → step between words, ⌘B bakes (Best quality), ⇧⌘B bakes (Fast).
-- `engine/`: the local music engine, acestep.cpp on Metal plus a memory guard. Set it up with `engine/setup.sh`. See [engine/README.md](engine/README.md).
-- `.github/workflows/ci.yml`: on every push and pull request, `swift test` for the app (macOS runner) and `pytest` for the engine's fast checks (`engine/tests/test_fast.py` runs `test_units.py`; no models needed). `test_chat.py` and `test_features.py` need the real models and a rendered take, so they stay manual on the Mac.
-- `docs/engine-results.md`: every test run on the M2 with 8 GB: times, memory, Whisper lyric scores, and the fixes.
 
-Songs live in `~/Music/Lyric Studio/Songs/`, and their renders in `~/Music/Lyric Studio/Renders/`.
+- `studio/`: **Lyric Studio in AIL**, the app. See [studio/README.md](studio/README.md).
+  - Build and install on the Mac: `studio/run.sh app --install` puts `Lyric Studio AIL.app` in `~/Applications`, beside the Swift `Lyric Studio.app` (see [docs/ail-cutover.md](docs/ail-cutover.md)).
+  - Run it from the checkout: `studio/run.sh --window`. Tests: `studio/run.sh test`.
+  - The first run clones and builds the AIL commit pinned in `studio/.ail-version` (a few minutes).
+- `engine/`: an older copy of the Python engine. The AIL app still needs an engine folder for acestep.cpp, the models and the Python jobs not ported yet (listed in [docs/ail-cutover.md](docs/ail-cutover.md)); set it up from `swift-legacy`'s `engine/` (`engine/setup.sh` builds acestep.cpp and downloads the models), because this copy lacks files the AIL app calls. The app finds the folder through Settings (default `~/Documents/Projects/music/engine`). [engine/README.md](engine/README.md) describes the engine as the Swift app used it.
+- `app/`: the SwiftUI app the port replaced, kept so it can come back. It is no longer built or tested on `main`; work on it happens on `swift-legacy`.
+- `.github/workflows/ci.yml`: on `main` and pull requests into it, `studio/run.sh test` on Linux. The Swift and engine checks run only for `swift-legacy` and the old app branches.
+
+Songs live in `~/Music/Lyric Studio/Songs/`, and their renders in `~/Music/Lyric Studio/Renders/`. Both apps use the same folders.
+
+## Docs
+
+- Current: [studio/README.md](studio/README.md) (the code, module by module), [docs/ail-cutover.md](docs/ail-cutover.md) (installing the AIL app and what is left before it replaces the Swift app), [THIRD-PARTY.md](THIRD-PARTY.md).
+- The port: [docs/ail-port-plan.md](docs/ail-port-plan.md) (the bar, the lanes) and [docs/ail-rewrite-estimate.md](docs/ail-rewrite-estimate.md) (the estimate it started from).
+- History, written for the Swift app and kept as they were: [docs/plan/](docs/plan/) (01 research and Q&A, 02 plan, 03 verified models, 04 Amuse release rules, which still apply) and [docs/engine-results.md](docs/engine-results.md) (test runs on the M2).
 
 ## Third-party models and licenses
 
