@@ -1,0 +1,29 @@
+# `studio words fine T.words.json [--out O.json]`: the fine pass alone (fa.py's
+# main) over a timing file whose words already have rough times: the CTC
+# aligner on ail-llm, then the silent-edge trim, first-word cap and ordering.
+# Writes --out (default: the file itself) and prints {"event": "aligned", ...}.
+
+fn fine_cmd(args List[str]) int
+    if args.is_empty()
+        eprint_usage()
+        return 2
+    src := args[0]
+    out := opt(args, "--out") else src
+    mut t := load_timing(src) else err
+        error_line("Couldn't read the word timing file: {err}")
+        return 1
+    vocals := (t.doc.get("stems") else Json.Null).str("vocals") else
+        error_line("The timing file names no vocal track.")
+        return 1
+    mono := load_mono(vocals) else err
+        error_line("Couldn't read the vocal track: {err}")
+        return 1
+    fine(mut t, mono) else err
+        error_line("Fine alignment failed: {err}")
+        return 1
+    save_timing(t, out) else err
+        error_line("Couldn't write the word timing file: {err}")
+        return 1
+    emit([ev("event", Json.Str("aligned")), ev("aligned", t.doc.get("aligned") else Json.Null),
+        ev("of", Json.Num(t.words.len().to_float()))])
+    0

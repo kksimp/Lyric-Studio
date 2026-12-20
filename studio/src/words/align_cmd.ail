@@ -224,12 +224,11 @@ fn run_align(args List[str]) !
         ev("take", Json.Str(path.abs(take)))]))
     save_timing(t, out)?
 
-    # the fine pass: the CTC aligner puts each word on its syllables (needs PyTorch)
+    # the fine pass: the CTC aligner puts each word on its syllables (ail-llm)
     progress("words", 0.85, "Lining up every word")
-    if py := eng.torch_python()
-        fine(eng, py, mut t, mono) else
-            progress("words", 0.95, "Fine alignment failed; using rough timing")
-        save_timing(t, out)?
+    fine(mut t, mono) else err
+        progress("words", 0.95, "Fine alignment failed ({err}); using rough timing")
+    save_timing(t, out)?
     # held notes: follow each word until it stops (vocalfx.sung_end)
     if extend_held(mut t, mono.x, mono.sr) > 0
         save_timing(t, out)?
@@ -270,11 +269,12 @@ fn run_align(args List[str]) !
         ev("extra", Json.Num(extras.len().to_float())), ev("timing_score", t.doc.get("timing_score") else Json.Null),
         ev("sure", detail.get("sure") else Json.Null)])
 
-# The fine pass with the aligner running in the engine's PyTorch Python.
-fn fine(eng Engine, python str, mut t Timing, mono Mono) !
+# The fine pass with the aligner running on ail-llm (fa_model.ail).
+fn fine(mut t Timing, mono Mono) !
     stems := t.doc.get("stems") else return Fail(msg: "no stems in the timing file")
     vocals := stems.str("vocals") else return Fail(msg: "no vocal stem in the timing file")
-    mut child := proc.start(python, [path.join(eng.bridge, "words_models.py"), eng.folder, "fa-serve", vocals], none)?
+    exe, args := fa_command(vocals)?
+    mut child := proc.start(exe, args, none)?
     ready := child.out.recv() else
         child.stdin.close()
         _ := proc.wait(move child)?
@@ -290,6 +290,6 @@ fn fine(eng Engine, python str, mut t Timing, mono Mono) !
             fp.give(server.align(win))
     child.stdin.close()
     _ := proc.wait(move child)?
-    aligned := fp.finish(voiced_frames(mono.x, mono.sr))
+    aligned := fp.finish(voiced_frames(fa_audio(mono.x, mono.sr), 16000))
     t.words = fp.words
     t.set("aligned", Json.Num(aligned))

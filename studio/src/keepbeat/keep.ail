@@ -21,11 +21,12 @@ use std.io
 use std.path
 use std.time
 use dsp
+use keepbeat.tone as tonem
 use mixing
-use limiter
 use tracks
 use score
 use instruments
+use score.render as scorerender
 
 ## The design's starting rule: a replayed track stays notes when its tone is within this many dB...
 pub MAX_TONE_DB := 4.0
@@ -50,7 +51,7 @@ pub fn Closeness.close_enough(self) bool
 pub struct Matched
     pub audio dsp.Audio
     pub gain_db float
-    pub tone Tone
+    pub tone tonem.Tone
     pub close Closeness
 
 ## post.py's order: level-match, tone-match the levelled track, level-match again. The two
@@ -71,7 +72,7 @@ pub fn match_track(raw dsp.Audio, target dsp.Audio, sr int, way ToneWay) Matched
     g1 := level_gain_db(raw, target)
     lev := raw.scale(dsp.db_to_gain(g1))
     tone := tone_match(lev, target, sr, way)
-    toned := apply_tone(lev, tone, sr)
+    toned := tonem.apply_tone(lev, tone, sr)
     g2 := level_gain_db(toned, target)
     out := toned.scale(dsp.db_to_gain(g2))
     close := Closeness(
@@ -91,7 +92,7 @@ pub fn match_track(raw dsp.Audio, target dsp.Audio, sr int, way ToneWay) Matched
             tone_db_raw: close.tone_db_raw,
             loudness_raw: close.loudness_raw,
         )
-        return Matched(audio: lev, gain_db: g1, tone: Tone(hz: [], db: []), close: flat)
+        return Matched(audio: lev, gain_db: g1, tone: tonem.Tone(hz: [], db: []), close: flat)
     Matched(audio: out, gain_db: g1 + g2, tone: tone, close: close)
 
 fn kv(k str, v Json) JsonMember
@@ -210,7 +211,9 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
     bass, _ := read_audio(path.join(src, "bass.wav"))?
     n := drums.frames()
     new := "{name} (kept beat)"
-    dst := path.join(stems_dir, new)
+    score_path := path.join(renders, "{new}.score.json")
+    # the score take's track folder, where the score renderer writes (renders/.stems/<new>)
+    dst := scorerender.paths_of(score_path).stems
     kit_dir := path.join(dst, "kit")
     fs.make_dir(path.join(dst, "score")) else return Fail(msg: "Couldn't make {dst}.")
 
@@ -255,10 +258,6 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
     )
     tr.push(score.audio_track("music", "Music", path.join(src, "other.wav")))
     tr.push(score.audio_track("vocals", "Vocal", "vocals.wav"))
-    closeness := Json.Obj([
-        kv("drums", dm.close.to_json(if drums_notes then "notes" else "audio")),
-        kv("bass", bm.close.to_json(if bass_notes_ok then "notes" else "audio")),
-    ])
 
     plan_path := path.join(renders, "{name}.plan.json")
     key := if fs.exists(plan_path) then (read_json(plan_path)?.str("keyscale") else "") else ""
@@ -274,7 +273,6 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
     bad := score.validate(sc)
     if not bad.is_empty()
         return Fail(msg: "The kept beat's score didn't check out: {bad.join("; ")}")
-    score_path := path.join(renders, "{new}.score.json")
     score.save_score(sc, score_path)?
 
     progress(0.75, "Writing the new take's tracks")
@@ -290,47 +288,39 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
         [kv("take", Json.Str(new_take)), kv("stems", stems_json)],
     )?
     copy_json(plan_path, path.join(renders, "{new}.plan.json"), [])?
-    render_stand_in(src, dst, new_take, sr, drums_notes, dm, bass_notes_ok, bm)?
-    Result(take: new_take, score: score_path, closeness: closeness)
+    progress(0.8, "Playing the score")
+    r := scorerender.render(score_path, scorerender.Options())?
+    # how close the played score came, from the files the renderer wrote
+    dc := if drums_notes then rendered_closeness(
+        r.paths.track_file("drums"),
+        drums,
+        sr,
+        dm.close,
+    )? else dm.close
+    bc := if bass_notes_ok then rendered_closeness(
+        r.paths.track_file("bass"),
+        bass,
+        sr,
+        bm.close,
+    )? else bm.close
+    closeness := Json.Obj([
+        kv("drums", dc.to_json(if drums_notes then "notes" else "audio")),
+        kv("bass", bc.to_json(if bass_notes_ok then "notes" else "audio")),
+    ])
+    Result(take: r.paths.mix, score: score_path, closeness: closeness)
+
+## The closeness of a rendered track file to the original track (the before-match values kept).
+fn rendered_closeness(file str, target dsp.Audio, sr int, c Closeness) Closeness ! Fail
+    x, _ := read_audio(file)?
+    Closeness(
+        tone_db: mel_dist(x, target, sr),
+        loudness: env_corr(x, target),
+        tone_db_raw: c.tone_db_raw,
+        loudness_raw: c.loudness_raw,
+    )
 
 fn copy(from str, to str) ! Fail
     fs.copy(from, to) else return Fail(msg: "Couldn't copy {from} to {to}.")
-
-## Until lane 1's `score render` is in: the replayed tracks as `score/<id>.wav` and the compat
-## drums/bass/other.wav, tracks.json and rows.json (the source's: a kept beat has the same notes),
-## and the take's mix (the four tracks summed under the look-ahead limiter).
-fn put(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else return Fail(msg: "Couldn't write {p}.")
-
-fn render_stand_in(
-    src str,
-    dst str,
-    new_take str,
-    sr int,
-    drums_notes bool,
-    dm Matched,
-    bass_notes_ok bool,
-    bm Matched,
-) ! Fail
-    drums := if drums_notes then dm.audio else read_audio(path.join(src, "drums.wav"))?.0
-    bass := if bass_notes_ok then bm.audio else read_audio(path.join(src, "bass.wav"))?.0
-    if drums_notes
-        put(path.join(dst, "score/drums.wav"), drums, sr)?
-    if bass_notes_ok
-        put(path.join(dst, "score/bass.wav"), bass, sr)?
-    put(path.join(dst, "drums.wav"), drums, sr)?
-    put(path.join(dst, "bass.wav"), bass, sr)?
-    copy(path.join(src, "other.wav"), path.join(dst, "other.wav"))?
-    copy(path.join(src, "rows.json"), path.join(dst, "rows.json"))?
-    copy_json(
-        path.join(src, "tracks.json"),
-        path.join(dst, "tracks.json"),
-        [kv("take", Json.Str(new_take))],
-    )?
-    music, _ := read_audio(path.join(src, "other.wav"))?
-    vocals, _ := read_audio(path.join(src, "vocals.wav"))?
-    mix := vocals.plus(drums).plus(bass).plus(music)
-    put(new_take, limiter.limit(mix, sr), sr)?
 
 pub fn keep_cmd(args List[str]) int
     t0 := time.mono_ns()
