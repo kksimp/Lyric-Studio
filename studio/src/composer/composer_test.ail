@@ -1,0 +1,332 @@
+# Tests for the composer on a tiny synthetic song (no real lyrics or audio):
+# 8 bars of 2.0 s at 120 bpm: intro (bars 0-1), verse (2-5), chorus (6-7).
+
+use score
+
+fn sbar(b int, section str, density int, stress List[int], starts bool) MapBar
+    MapBar(
+        bar: b,
+        t: 0.5 + 2.0 * b.to_float(),
+        section: section,
+        density: density,
+        stress_steps: stress,
+        starts_section: starts,
+    )
+
+fn tiny_map() LyricMap
+    g := Grid(bpm: 120.0, bar0: 0.5, bar: 2.0)
+    LyricMap(
+        grid: g,
+        words: [
+            MapWord(t: 5.25, word: "go", stress: true, hit: false),
+            MapWord(t: 9.0, word: "boom", stress: true, hit: true),
+        ],
+        gaps: [Gap(start: 7.0, end: 7.8)],
+        bars: [
+            sbar(0, "intro", 3, [0], false),
+            sbar(1, "intro", 2, [], false),
+            sbar(2, "verse", 6, [0, 6, 9], true),
+            sbar(3, "verse", 14, [2, 4, 6, 8, 10, 14], false),
+            sbar(4, "verse", 5, [], false),
+            sbar(5, "verse", 7, [8], false),
+            sbar(6, "chorus", 9, [0, 6], true),
+            sbar(7, "chorus", 8, [10], false),
+        ],
+        sections: [
+            MapSection(name: "intro", bar: 0, bars: 2),
+            MapSection(name: "verse", bar: 2, bars: 4),
+            MapSection(name: "chorus", bar: 6, bars: 2),
+        ],
+    )
+
+fn dminor() Key
+    Key(tonic: 2, minor: true)
+
+fn beat(seed int, aware bool) Beat
+    compose(tiny_map(), builtin(), Plan(seed: seed, aware: aware, key: dminor()))
+
+fn named(b Beat, track str, name str) List[float]
+    [n.t for n in b.tracks[track] if n.name == name]
+
+fn in_bar(ts List[float], b int) List[float]
+    [t for t in ts if t >= 0.5 + 2.0 * b.to_float() - 1e-9 and t < 2.5 + 2.0 * b.to_float() - 1e-9]
+
+fn near(a float, b float) bool
+    (a - b).abs() < 1e-3
+
+@needs(fs) @test fn builtin_recipe_is_the_shipped_file()
+    # run from studio/, as ./run.sh test does
+    text := fs.read_text("src/composer/recipes/hard-808-rap.json")?
+    assert_eq(text.trim(), BUILTIN.trim())
+    r := builtin()
+    assert_eq(r.name, "hard-808-rap")
+    assert(r.minor.len() >= 3)
+    assert_eq([t.id for t in r.tracks], ["drums", "bass", "keys", "pad", "lead", "fx"])
+
+@test fn same_input_same_beat()
+    assert(beat(1, true) == beat(1, true))
+    assert(beat(7, false) == beat(7, false))
+
+@test fn three_seeds_three_beats()
+    a := beat(1, true)
+    b := beat(2, true)
+    c := beat(3, true)
+    for id in ["drums", "keys", "lead"]
+        assert(a.tracks[id] != b.tracks[id])
+        assert(b.tracks[id] != c.tracks[id])
+        assert(a.tracks[id] != c.tracks[id])
+    assert(a.choices["progression"] != b.choices["progression"])
+    assert(b.choices["hats"] != c.choices["hats"])
+
+@test fn kicks_land_on_stressed_words_off_the_snare()
+    b := beat(1, true)
+    kicks := in_bar(named(b, "drums", "kick"), 2)
+    # bar 2 starts at 4.5, a step is 0.125 s: the downbeat and step 6 (step 9 is odd, so left out)
+    assert_eq(kicks.len(), 2)
+    assert(near(kicks[0], 4.5))
+    assert(near(kicks[1], 4.5 + 6.0 * 0.125))
+
+@test fn the_808_follows_the_kick_on_the_root()
+    b := beat(1, true)
+    bass := [n for n in b.tracks["bass"] if n.t >= 4.5 and n.t < 6.5]
+    assert_eq(bass.len(), 2)
+    assert(near(bass[0].t, 4.5))
+    assert_eq(bass[0].p, 26.0)
+    assert(near(bass[0].d, 6.0 * 0.125 * 0.95))
+
+@test fn intro_has_no_drums_and_a_pad()
+    b := beat(1, true)
+    assert(in_bar(named(b, "drums", "kick"), 0).is_empty())
+    assert(in_bar(named(b, "drums", "hat"), 1).is_empty())
+    assert_eq([n for n in b.tracks["pad"] if n.t < 4.5].len(), 6)
+
+@test fn dropout_riser_and_crash_before_a_new_section()
+    b := beat(1, true)
+    # bar 5 is the last verse bar: nothing on the second half, a riser over it
+    half := 10.5 + 8.0 * 0.125
+    for id in ["bass", "keys"]
+        assert([n for n in b.tracks[id] if n.t >= half - 1e-9 and n.t < 12.5].is_empty())
+    assert(
+        [
+            n
+            for n in b.tracks["drums"] if n.t >= half - 1e-9 and n.t < 12.5 and n.name != "hat"
+        ].is_empty(),
+    )
+    risers := [n for n in b.tracks["fx"] if n.name == "riser"]
+    assert(risers.any(|n| near(n.t, half) and near(n.t + n.d, 12.5)))
+    crashes := named(b, "drums", "crash")
+    assert(crashes.any(|t| near(t, 12.5)))
+    assert(crashes.any(|t| near(t, 4.5)))
+
+@test fn hats_thin_under_a_fast_line()
+    b := beat(1, true)
+    # bar 3 has 14 words (dense): 8ths (outside the pause's roll); bar 4 has 5: 16ths
+    plain := [t for t in in_bar(named(b, "drums", "hat"), 3) if t <= 7.0 or t >= 7.8]
+    assert_eq(plain.len(), 5)
+    for t in plain
+        assert(near((t - 6.5) / 0.25, ((t - 6.5) / 0.25).round()))
+    assert_eq(in_bar(named(b, "drums", "hat"), 4).len(), 16)
+
+@test fn a_hat_roll_fills_the_pause()
+    b := beat(1, true)
+    roll := [t for t in named(b, "drums", "hat") if t > 7.0 and t < 7.8]
+    # 32nds (0.0625 s) from 7.03 to 7.78, aligned to the bar grid
+    assert(roll.len() >= 10)
+    for t in roll
+        k := (t - 0.5) / 0.0625
+        assert(near(k, k.round()))
+
+@test fn a_hit_on_the_hit_word()
+    b := beat(1, true)
+    assert(named(b, "drums", "kick").any(|t| near(t, 9.0)))
+    assert(named(b, "drums", "crash").any(|t| near(t, 9.0)))
+
+@test fn blind_ignores_the_words()
+    b := beat(1, false)
+    assert(b.tracks["fx"].is_empty())
+    assert(named(b, "drums", "crash").is_empty())
+    assert_eq(in_bar(named(b, "drums", "kick"), 0).len(), 3)
+    assert_eq(in_bar(named(b, "drums", "kick"), 2).len(), 3)
+    assert(not named(b, "drums", "kick").any(|t| near(t, 9.0)))
+
+@test fn rules_switch_off_in_the_recipe()
+    mut r := builtin()
+    r.rules["gap_rolls"] = false
+    r.rules["hit_words"] = false
+    b := compose(tiny_map(), r, Plan(seed: 1, key: dminor()))
+    assert(not named(b, "drums", "kick").any(|t| near(t, 9.0)))
+    assert([t for t in named(b, "drums", "hat") if t > 7.0 and t < 7.8].len() < 10)
+
+@test fn a_phrase_ends_with_a_pickup_and_an_808_slide()
+    b := beat(1, true)
+    # bar 5 is the 4th verse bar but ends in the drop-out; the chorus's 4-bar phrase is too short,
+    # so use a longer verse
+    mut m := tiny_map()
+    m.bars = [
+        sbar(0, "verse", 5, [], false),
+        sbar(1, "verse", 5, [], false),
+        sbar(2, "verse", 5, [], false),
+        sbar(3, "verse", 5, [], false),
+        sbar(4, "verse", 5, [], false),
+    ]
+    v := compose(m, builtin(), Plan(seed: 1, key: dminor()))
+    assert(in_bar(named(v, "drums", "kick"), 3).any(|t| near(t, 6.5 + 14.0 * 0.125)))
+    slid := [n for n in v.tracks["bass"] if n.slide]
+    assert_eq(slid.len(), 1)
+    # i i VI V: bar 3 is V (A), bar 4 back to i (D): the 808 slides into D
+    assert_eq(slid[0].p, 26.0)
+    assert(b.tracks["bass"].len() > 0)
+
+@test fn rewrite_changes_one_track_in_its_bars()
+    r := builtin()
+    p := Plan(seed: 1, key: dminor())
+    before := compose(tiny_map(), r, p)
+    o := Override(track: "drums", from_bar: 2, to_bar: 3, seed: 3)
+    after := compose(tiny_map(), r, Plan(seed: 1, key: dminor(), overrides: [o]))
+    for id in ["bass", "keys", "pad", "lead", "fx"]
+        assert(before.tracks[id] == after.tracks[id])
+    outside := |n Note| n.t < 4.5 or n.t >= 8.5
+    assert(before.tracks["drums"].filter(outside) == after.tracks["drums"].filter(outside))
+    assert(before.tracks["drums"] != after.tracks["drums"])
+
+@test fn swap_notes_keeps_the_rest_of_the_score()
+    r := builtin()
+    b := beat(1, true)
+    w := Written(
+        source_take: "/x/T.wav",
+        duration: 16.5,
+        grid: tiny_map().grid,
+        key: KeyChoice(key: dminor(), fit: 1.0, asked_fit: 1.0, how: "kept"),
+        asked_key: "D minor",
+        sections: tiny_map().sections,
+        recipe: r.name,
+        plan: Plan(seed: 1, key: dminor()),
+    )
+    s := written_score(w, r, b)
+    assert(score.validate(s).is_empty())
+    o := Override(track: "keys", from_bar: 2, to_bar: 3, seed: 5)
+    fresh := compose(tiny_map(), r, Plan(seed: 1, key: dminor(), overrides: [o])).tracks["keys"]
+    out := swap_notes(s, "keys", 4.5, 8.5, fresh, o)?
+    for i in 0..s.tracks.len()
+        if s.tracks[i].id != "keys"
+            assert(s.tracks[i] == out.tracks[i])
+    old_keys := s.track("keys")?
+    new_keys := out.track("keys")?
+    assert(
+        [
+            n
+            for n in old_keys.notes if n.t < 4.5 or n.t >= 8.5
+        ] == [n for n in new_keys.notes if n.t < 4.5 or n.t >= 8.5],
+    )
+    assert(old_keys.notes != new_keys.notes)
+    assert(out.grid == s.grid)
+    assert_eq(overrides_of(out), [o])
+    # the score survives a trip through its file text
+    back := score.parse_score(out.to_text())?
+    assert_eq(back.to_text(), out.to_text())
+    refused := if _ := swap_notes(s, "vocals", 0.0, 1.0, fresh, o) then false else true
+    assert(refused)
+
+@test fn keys_parse()
+    assert_eq(parse_key("D minor")?, Key(tonic: 2, minor: true))
+    assert_eq(parse_key("F# major")?, Key(tonic: 6, minor: false))
+    assert_eq(parse_key("Bbm")?, Key(tonic: 10, minor: true))
+    assert_eq(parse_key("eb min")?, Key(tonic: 3, minor: true))
+    assert_eq(parse_key("C")?, Key(tonic: 0, minor: false))
+    assert_eq(parse_key(""), none)
+    assert_eq(Key(tonic: 10, minor: true).name(), "Bb minor")
+
+@test fn the_sung_notes_check_the_key()
+    # sung on E minor's notes; asked for D minor (F and C are off E minor)
+    em := [64.0, 66.0, 67.0, 69.0, 71.0, 72.0, 74.0, 76.0, 79.0, 78.0]
+    mut notes := List[float]()
+    for _ in 0..3
+        notes.extend(em)
+    lens := [0.3 for _ in notes]
+    c := check_key(parse_key("D minor"), notes, lens)
+    assert_eq(c.how, "changed")
+    assert(c.key.scale().sorted() == Key(tonic: 4, minor: true).scale().sorted())
+    # the relative major has the same notes: the asked key stays
+    kept := check_key(parse_key("G major"), notes, lens)
+    assert_eq(kept.how, "kept")
+    assert_eq(kept.key, Key(tonic: 7, minor: false))
+    assert_eq(check_key(parse_key("D minor"), [62.0], [0.2]).how, "no notes")
+
+@test fn chords_sit_in_their_ranges()
+    k := dminor()
+    assert_eq(chord_notes(k, Chord(offset: 0, quality: "min"), 57), [62, 65, 69])
+    assert_eq(chord_notes(k, Chord(offset: 8, quality: "maj"), 57), [58, 62, 65])
+    assert_eq(chord_notes(k, Chord(offset: 7, quality: "maj"), 57), [57, 61, 64])
+    assert_eq(bass_root(k, Chord(offset: 8, quality: "maj"), 21), 22)
+
+@test fn section_names_map_to_roles()
+    r := builtin()
+    assert_eq(r.role_name("Verse 2"), "verse")
+    assert_eq(r.role_name("Hook"), "chorus")
+    assert_eq(r.role_name("Pre-Chorus"), "verse")
+    assert_eq(r.role_name("something"), "verse")
+
+@test fn bar_ranges()
+    assert_eq(parse_bars("12-15"), (12, 15))
+    assert_eq(parse_bars("4"), (4, 4))
+    assert_eq(parse_bars("5-2"), none)
+    assert_eq(map_beside("/a/T (new beat 1).score.json"), "/a/T (new beat 1).lyricmap.json")
+
+@test fn seed_one_golden()
+    b := beat(1, true)
+    mut lines := List[str]()
+    for id in TRACK_IDS
+        for n in b.tracks[id]
+            lines.push("{id} {n.t} {n.d} {if n.name != "" then n.name else "{n.p}"} {n.v}{if n.slide then " slide" else ""}")
+    test.golden("composer-seed1", lines.join("\n"))
+
+## The two commands end to end on a made-up take in a temp folder.
+@needs(fs) @test fn write_then_rewrite()
+    root := test.temp_dir()
+    dir := path.join(root, "Songs/S/Renders/S")
+    stems := path.join(dir, ".stems/Take")
+    fs.make_dir(stems)?
+    fs.write_text(path.join(stems, "vocals.wav"), "not really audio")?
+    fs.write_text(
+        path.join(dir, "Take.plan.json"),
+        r"""{"keyscale": "D minor", "duration": 16.5}""",
+    )?
+    m := tiny_map()
+    bars := [
+        Json.Obj([
+            JsonMember(key: "bar", value: Json.Num(b.bar.to_float())),
+            JsonMember(key: "section", value: Json.Str(b.section)),
+            JsonMember(key: "density", value: Json.Num(b.density.to_float())),
+            JsonMember(key: "starts_section", value: Json.Bool(b.starts_section)),
+            JsonMember(key: "stress_steps", value: Json.Arr([
+                Json.Num(s.to_float())
+                for s in b.stress_steps
+            ])),
+        ])
+        for b in m.bars
+    ]
+    lm := Json.Obj([
+        JsonMember(key: "version", value: Json.Num(1.0)),
+        JsonMember(key: "grid", value: m.grid.to_json()),
+        JsonMember(key: "bars", value: Json.Arr(bars)),
+    ])
+    mp := path.join(root, "Take.lyricmap.json")
+    fs.write_text(mp, lm.to_text())?
+    take := path.join(dir, "Take.wav")
+    assert_eq(write_cmd([take, "--lyricmap", mp, "--seed", "2", "--no-render"]), 0)
+    sp := path.join(dir, "Take (new beat 1).score.json")
+    assert(fs.exists(sp))
+    assert(fs.exists(path.join(dir, ".stems/Take (new beat 1)/vocals.wav")))
+    assert(fs.exists(path.join(dir, "Take (new beat 1).lyricmap.json")))
+    before := score.load_score(sp)?
+    assert_eq(before.seed, 2)
+    assert_eq(before.mode, "written")
+    assert(score.validate(before).is_empty())
+    assert_eq(rewrite_cmd([sp, "--track", "bass", "--bars", "2-3", "--no-render"]), 0)
+    after := score.load_score(sp)?
+    for i, t in before.tracks.enumerate()
+        if t.id != "bass"
+            assert(t == after.tracks[i])
+    assert_eq(rewrite_cmd([sp, "--track", "vocals", "--bars", "2-3", "--no-render"]), 1)
+    assert_eq(write_cmd([take, "--lyricmap", mp, "--no-render"]), 0)
+    assert(fs.exists(path.join(dir, "Take (new beat 2).score.json")))

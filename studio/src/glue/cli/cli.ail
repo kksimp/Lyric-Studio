@@ -38,6 +38,7 @@ use words
 use voicecopy
 use resing
 use keepbeat
+use composer
 
 pub struct Parsed
     pub pos List[str]
@@ -132,6 +133,8 @@ pub fn main(args List[str]) int
     cmd := args[0]
     rest := args[1..]
     match cmd
+        "score" if composer.handles(rest) => composer.score_cli(rest)
+        "score" if keepbeat.handles(rest) => keepbeat.score_cmd(rest)
         "render" =>
             p := parse_args(rest, [])
             if p.pos.is_empty() or opt(p, "out", "") == ""
@@ -204,7 +207,6 @@ pub fn main(args List[str]) int
         "wordedit" => words.run(["wordedit"].concat(rest))
         "voice" => voicecopy.voice_cmd(rest)
         "resing" => resing.resing_cmd(rest)
-        "score" => if rest.len() > 0 and (rest[0] == "keep" or rest[0] == "closeness") then keepbeat.score_cmd(rest) else pass_through(args)
         "tracks" => if rest.len() > 0 and (rest[0] == "rows" or rest[0] == "split") then words.run(rest) else pass_through(args)
         _ => pass_through(args)
 
