@@ -1,0 +1,469 @@
+# The lyric builder in a std.app window, and its demo states: the look check
+# compares these, drawn by the host (`AIL_APP_SHOT`), with the Swift app's
+# screenshots of the same states. The lyrics editor (src/textedit) draws inside
+# the screen's one canvas: its events are passed on with its own id and origin.
+# Until the shell hosts this step and runs the engine, effects wait in
+# `pending`. The chat box is the kit's text field (`field.Field`), up to 3 lines.
+
+use std.app
+use song
+use theme
+use std.kit
+use std.kit.field
+use std.kit.editor as keditor
+
+pub struct Window
+    pub screen Screen
+    pub ui kit.Ui
+    pub editor keditor.Editor
+    ## The chat box's text; the screen keeps a copy in `chat.input`.
+    pub chat_field field.Field
+    pub w float = 1000.0
+    pub h float = 680.0
+    ## Effects for the shell (lane 12), oldest first.
+    pub pending List[Effect] = []
+    ## A press that started in the editor: its drag stays the editor's.
+    in_editor bool = false
+
+## The editor's canvas id: events forwarded to it carry this id.
+EDITOR_ID := "lyrics-editor"
+
+## The chat field's id: its hit on the canvas and its popup.
+CHAT_ID := "chat-input"
+PLACEHOLDER := "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”"
+
+## The editor's gutter (LineNumberRuler.ruleThickness).
+GUTTER := 42.0
+
+## The lyric editor's line marks (LineNumberRuler): a number on each lyric
+## line (not tags or blank lines), the numbering the section suggestions and
+## the chat use ("line 12"); a bar in the section's color beside every
+## non-blank line of a section; `[Verse 1]` style tags bold in their
+## section's color.
+pub fn lyric_marks(text str, p kit.Palette) List[keditor.LineMark]
+    lines := text.split("\n")
+    sections := song.section_names(lines)
+    mut out := List[keditor.LineMark]()
+    mut n := 0
+    for i, l in lines.enumerate()
+        bar := if sec := sections[i] then (if l.trim() != "" then theme.section_color(p, sec) else -1) else -1
+        if t := song.tag_name(l)
+            out.push(keditor.LineMark(bar: bar, color: theme.section_color(p, t), bold: true))
+        elif l.trim() != "" and not song.is_tag(l)
+            n += 1
+            out.push(keditor.LineMark(label: "{n}", bar: bar))
+        else
+            out.push(keditor.LineMark(bar: bar))
+    out
+
+@test fn marks_number_lyric_lines_and_color_tags()
+    p := kit.Palette.light()
+    m := lyric_marks("intro?\n[Verse 1]\na\n\nb\n[Chorus]\nc", p)
+    assert_eq(m.map(|x| x.label), ["1", "", "2", "", "3", "", "4"])
+    assert(m[1].bold)
+    assert_eq(m[1].color, theme.section_color(p, "Verse 1"))
+    assert_eq(m[2].bar, theme.section_color(p, "Verse 1"))
+    assert_eq(m[3].bar, -1)
+
+pub fn window(s Screen) Window
+    mut ui := theme.new_ui(false)
+    ui.accent = theme.ACCENT
+    mut e := keditor.new_editor(EDITOR_ID, s.file.lyrics, ui.p)
+    e.placeholder = "Paste lyrics here…"
+    e.focused = s.editing
+    e.set_gutter(GUTTER)
+    e.set_marks(lyric_marks(s.file.lyrics, ui.p))
+    mut f := field.new_field(CHAT_ID, s.chat.input, 3)
+    f.placeholder = PLACEHOLDER
+    f.focused = not s.editing
+    mut w := Window(screen: s, ui: ui, editor: e, chat_field: f)
+    w.place_editor()
+    w
+
+pub fn Window.set_dark(mut self, dark bool)
+    self.ui.p = if dark then kit.Palette.dark() else kit.Palette.light()
+    self.editor.set_palette(self.ui.p)
+    self.editor.set_marks(lyric_marks(self.editor.text(), self.ui.p))
+
+pub fn Window.frame(self) Frame
+    draw(self.screen, self.ui, self.editor, self.chat_field, self.w, self.h)
+
+## Tells the editor its size (as a host `resize` on its own canvas would).
+fn Window.place_editor(mut self)
+    box := self.frame().editor
+    mut r := app.event(Resize)
+    r.id = EDITOR_ID
+    r.dx = box.w
+    r.dy = box.h
+    r.sans_line = self.ui.sans_line
+    _ := self.editor.handle(r)
+
+pub fn Window.send(mut self, m Msg)
+    before := self.screen.file.lyrics
+    self.pending.extend(self.screen.update(m))
+    if self.screen.file.lyrics != before
+        self.editor.set_text(self.screen.file.lyrics)
+        self.editor.set_marks(lyric_marks(self.screen.file.lyrics, self.ui.p))
+    if self.editor.focused != self.screen.editing
+        self.editor.set_focused(self.screen.editing)
+    if self.chat_field.text() != self.screen.chat.input
+        self.chat_field.set_text(self.screen.chat.input)
+    if self.chat_field.focused == self.screen.editing
+        self.chat_field.set_focused(not self.screen.editing)
+
+## `ev` for the editor's canvas: its id, and positions from the editor's corner.
+fn Window.to_editor(self, ev app.Event) app.Event
+    box := self.frame().editor
+    mut e := ev
+    e.id = EDITOR_ID
+    e.x = ev.x - box.x
+    e.y = ev.y - box.y
+    e
+
+fn Window.editor_event(mut self, ev app.Event)
+    if self.editor.handle(self.to_editor(ev))
+        self.send(Edited(self.editor.text()))
+
+fn Window.inside_editor(self, ev app.Event) bool
+    box := self.frame().editor
+    ev.x >= box.x and ev.x < box.x + box.w and ev.y >= box.y and ev.y < box.y + box.h
+
+## `ev` for the chat field, which answers with what changed.
+fn Window.field_event(mut self, ev app.Event, frame Frame)
+    r := frame.canvas.rect_of(CHAT_ID) else return
+    match self.chat_field.handle(ev, r, self.ui)
+        Changed => self.send(ChatInput(self.chat_field.text()))
+        Submit => self.send(ChatSend)
+        Focus(on) => self.send(ChatFocus(on))
+        Idle | Cancel | Next => return
+
+## Kit actions back to the screen's messages.
+fn Window.acts(mut self, acts List[kit.Act])
+    for a in acts
+        match a
+            Press(id) =>
+                if m := msg_of(self.screen, id, 0)
+                    self.send(m)
+            Pick(id, i) =>
+                if m := msg_of(self.screen, id, i)
+                    self.send(m)
+            Toggle | Value | Step => continue
+
+## A host event: events the screen doesn't use are ignored.
+@allow("expr.match.3") fn Window.handle(mut self, ev app.Event)
+    frame := self.frame()
+    hits := frame.canvas.hits
+    match ev.kind
+        Start =>
+            _ := self.ui.handle(ev, hits)
+            self.place_editor()
+            self.send(Appear)
+        Resize =>
+            _ := self.ui.handle(ev, hits)
+            if ev.dx > 0.0 and ev.dy > 0.0
+                self.w = ev.dx
+                self.h = ev.dy
+            self.place_editor()
+        Appearance => self.set_dark(ev.text == "dark")
+        Down | Click =>
+            if ev.kind == Down
+                self.field_event(ev, frame)
+            if self.inside_editor(ev)
+                self.in_editor = ev.kind == Down
+                if not self.screen.editing
+                    self.send(ChatFocus(false))
+                self.editor_event(ev)
+            else
+                self.acts(self.ui.handle(ev, hits))
+                if ev.kind == Down and self.ui.hover == "chatfield//0.0"
+                    self.send(ChatFocus(true))
+                elif ev.kind == Click and frame.canvas.at(ev.x, ev.y) == "chatfield"
+                    self.send(ChatFocus(true))
+        Move | Up =>
+            if self.in_editor
+                self.editor_event(ev)
+                if ev.kind == Up
+                    self.in_editor = false
+            else
+                self.field_event(ev, frame)
+                self.acts(self.ui.handle(ev, hits))
+        Leave => _ := self.ui.handle(ev, hits)
+        Scroll =>
+            if frame.canvas.at(ev.x, ev.y) == CHAT_ID
+                self.field_event(ev, frame)
+            elif self.inside_editor(ev)
+                self.editor_event(ev)
+            elif ev.x < self.w - SIDE
+                self.screen.scroll_cards = (self.screen.scroll_cards + ev.dy).max(0.0)
+            else
+                self.screen.scroll_side = (self.screen.scroll_side + ev.dy).max(0.0)
+        Key | KeyUp | Paste =>
+            if self.screen.editing
+                self.editor_event(ev)
+            elif ev.kind != KeyUp
+                self.field_event(ev, frame)
+        Popup =>
+            if ev.id == EDITOR_ID
+                if self.editor.handle(ev)
+                    self.send(Edited(self.editor.text()))
+            elif ev.id == CHAT_ID
+                self.field_event(ev, frame)
+            else
+                self.acts(self.ui.handle(ev, hits))
+        Close => self.send(Disappear)
+        _ => return
+
+impl app.App for Window
+    fn update(mut self, ev app.Event)
+        self.handle(ev)
+
+    fn view(self) app.Node
+        app.canvas("lyrics", self.w, self.h, self.frame().canvas.ops)
+
+    fn title(self) str
+        self.screen.file.title
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: self.w.to_int(), h: self.h.to_int())
+
+    fn hover(self) bool
+        true
+
+    fn measures(self) List[app.Measure]
+        mut out := self.ui.measures(self.frame().canvas)
+        out.extend(self.editor.wants())
+        out.extend(self.chat_field.wants())
+        out
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.editor.measured(runs, widths)
+        self.chat_field.measured(runs, widths)
+
+    fn lines(mut self) List[str]
+        mut out := self.editor.take_lines()
+        out.extend(self.chat_field.take_lines())
+        out
+
+    fn popup(self) app.Popup?
+        if p := self.editor.popup()
+            return p
+        if p := self.chat_field.popup()
+            return p
+        self.ui.popup
+
+# ---- Demo states ---------------------------------------------------------------
+
+DEMO_LYRICS := """
+    I been up all night, (yeah)
+    Chasing every light
+    Nothing in my pocket but a dream
+    Running down the street
+    Midnight on the highway, we don't stop
+    Turn it up and let the speakers drop
+    Midnight on the highway, we don't stop
+    Turn it up and let the speakers drop
+    Woke up with the sun in my eyes
+    Told my mama I'd be fine
+    """
+
+DEMO_SUGGEST := """
+    \{"source": "ai", "suggestions": [
+    \{"start": 0, "end": 3, "section": "Verse 1", "reason": "Sets the scene before the hook.", "first_line": "I been up all night, (yeah)", "last_line": "Running down the street"},
+    \{"start": 4, "end": 7, "section": "Chorus", "reason": "These four lines repeat, so they read as the hook.", "first_line": "Midnight on the highway, we don't stop", "last_line": "Turn it up and let the speakers drop"},
+    \{"start": 8, "end": 9, "section": "Verse 2", "reason": "", "first_line": "Woke up with the sun in my eyes", "last_line": "Told my mama I'd be fine"}]}
+    """
+
+DEMO_NOTES := """
+    \{"notes": [\{"line": 2, "kind": "long", "message": "This line has 9 syllables where its neighbours have about 5, so it may rush.", "word": null},
+    \{"line": 9, "kind": "rhyme", "message": "“fine” doesn't rhyme with “eyes” above it.", "word": "fine"}]}
+    """
+
+fn answer(text str) Outcome
+    j := parse_json(text) else unreachable("demo JSON")
+    Outcome.Ok(j, text)
+
+## Runs the effects `fx` asked for, answering engine runs with `replies` by job.
+fn settle(mut s Screen, fx List[Effect], fast str, ai str)
+    mut queue := fx
+    while not queue.is_empty()
+        e := queue.remove_at(0)
+        match e
+            Wait(job, g, _) => queue.extend(s.update(Due(job, g)))
+            Run(job, g, _) =>
+                reply := match job
+                    SuggestFast => answer(fast)
+                    SuggestAi => answer(ai)
+                    PolishCheck => answer(DEMO_NOTES)
+                    PolishFix | PolishRhymes | ChatAsk => Outcome.Failed("demo")
+                queue.extend(s.update(Done(job, g, reply)))
+            Next => continue
+
+fn demo_song(lyrics str) Screen
+    mut f := song.new_song()
+    f.title = "Midnight Highway"
+    f.style = "rap"
+    mut s := screen(f)
+    _ := s.update(Edited(lyrics))
+    s
+
+## The demo states, by name: empty, suggestions, accepted, flow, fixes, chat.
+pub fn demo(name str) Screen?
+    match name
+        "empty" => screen(song.new_song())
+        "suggestions" =>
+            mut s := demo_song(DEMO_LYRICS)
+            fx := s.update(SuggestAgain)
+            settle(mut s, fx, """\{"source": "repeats", "suggestions": []}""", DEMO_SUGGEST)
+            s
+        "thinking" =>
+            mut s := demo_song(DEMO_LYRICS)
+            g := s.builder.generation
+            _ := s.update(Due(SuggestFast, g))
+            _ := s.update(Done(
+                SuggestFast,
+                g,
+                answer("""\{"source": "repeats", "suggestions": []}"""),
+            ))
+            s
+        "accepted" =>
+            mut s := demo("suggestions") else return none
+            _ := s.update(Accept(1))
+            s
+        "flow" =>
+            mut s := demo("accepted") else return none
+            fx := s.update(ShowTab(Flow))
+            settle(mut s, fx, "\{}", "\{}")
+            _ := s.update(ToggleSyllables)
+            s
+        "fixes" =>
+            mut s := demo("flow") else return none
+            _ := s.update(ToggleSyllables)
+            _ := s.update(SuggestFix(0))
+            _ := s.update(Done(
+                PolishFix(2),
+                0,
+                answer("""\{"original": "", "options": [\{"text": "Empty pockets, big dream", "syllables": 6}, \{"text": "Nothing but a dream", "syllables": 5}]}"""),
+            ))
+            _ := s.update(FindRhymes(note: 1, word: "fine"))
+            _ := s.update(Done(
+                PolishRhymes(9, "fine"),
+                0,
+                answer("""\{"in_song": ["night", "light"], "ideas": ["shine", "line", "mine", "sign"]}"""),
+            ))
+            s
+        "chat" =>
+            mut s := demo("accepted") else return none
+            _ := s.update(ChatInput("give me two harder options for line 2"))
+            fx := s.update(ChatSend)
+            match fx[0]
+                Run(_, g, _) =>
+                    _ := s.update(Done(
+                        ChatAsk,
+                        g,
+                        answer("""\{"reply": "Two harder takes on line 2, and a tag for the outro.", "actions": [\{"type": "replace_line", "line": 2, "text": "Chasing every neon light"}, \{"type": "replace_line", "line": 2, "text": "Hunting down the city lights"}, \{"type": "add_section", "before_line": 9, "section": "Verse 2"}]}"""),
+                    ))
+                Wait | Next => return none
+            s
+        _ => none
+
+pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat"]
+
+## The text runs drawn.
+@allow("expr.match.3") fn texts(c kit.Canvas) List[str]
+    mut out := List[str]()
+    for op in c.ops
+        match op
+            Str(_, _, t, _, _, _, _, _, _) => out.push(t)
+            StrStyled(_, _, t, _, _, _, _, _, _, _, _) => out.push(t)
+            _ => continue
+    out
+
+fn shows(c kit.Canvas, want str) bool
+    texts(c).any(|t| t.contains(want))
+
+fn drawn(name str, dark bool) kit.Canvas
+    mut w := window(demo(name) else unreachable("no demo {name}"))
+    w.set_dark(dark)
+    w.frame().canvas
+
+@test fn every_demo_draws_in_light_and_dark()
+    for name in DEMOS
+        for dark in [false, true]
+            c := drawn(name, dark)
+            assert(c.ops.len() > 20)
+            assert(shows(c, "Lyrics"))
+            assert(shows(c, "Next: make the beat"))
+
+@test fn demo_states_show_what_they_should()
+    s := demo("suggestions") else unreachable("demo")
+    assert_eq(s.builder.suggestions.len(), 3)
+    c := drawn("suggestions", false)
+    assert(shows(c, "Make lines 5–8 the"))
+    assert(shows(c, "Accept all 3"))
+    # The editor's text is drawn inside the screen's canvas.
+    assert(shows(c, "Midnight on the highway"))
+    empty := drawn("empty", false)
+    assert(shows(empty, "Paste lyrics here…"))
+    assert(shows(empty, "No lyrics yet"))
+    chat := drawn("chat", true)
+    assert(shows(chat, "Two harder takes"))
+    assert(not shows(chat, "Use all"))
+    fixes := drawn("fixes", false)
+    assert(shows(fixes, "Empty pockets, big dream"))
+    assert(shows(fixes, "shine · line · mine · sign"))
+
+fn click(mut w Window, h kit.Hit)
+    mut e := app.event(Click)
+    e.text = "left"
+    e.x = h.x + 2.0
+    e.y = h.y + 2.0
+    w.update(e)
+
+@test fn clicks_reach_the_right_message()
+    mut w := window(demo("suggestions") else unreachable("demo"))
+    hits := w.frame().canvas.hits
+    click(mut w, hits.find(|h| h.id == "accept:0") else unreachable("no Accept hit"))
+    assert(w.screen.file.lyrics.starts_with("[Verse 1]\n"))
+    assert(w.editor.text().starts_with("[Verse 1]\n"))
+    hits2 := w.frame().canvas.hits
+    click(mut w, hits2.find(|h| h.id == "tab" and h.v == 1.0) else unreachable("no tab hit"))
+    assert_eq(w.screen.tab, Flow)
+    assert(w.pending.any(|e| e == Wait(
+        job: PolishCheck,
+        generation: w.screen.polish.generation,
+        ms: 0,
+    )))
+
+@test fn every_target_means_a_message()
+    for name in DEMOS
+        s := demo(name) else unreachable("demo")
+        w := window(s)
+        for h in w.frame().canvas.hits
+            if h.id != "editor"
+                assert(msg_of(s, h.id, h.v.to_int()) != none)
+
+@test fn typing_goes_to_the_editor_or_the_chat()
+    mut w := window(screen(song.new_song()))
+    for k in ["h", "i", "enter", "x", "backspace"]
+        w.update(app.key(k))
+    assert_eq(w.screen.file.lyrics, "hi\n")
+    hits := w.frame().canvas.hits
+    click(mut w, hits.find(|h| h.id == "chatfield") else unreachable("no field"))
+    assert(not w.screen.editing)
+    assert(not w.editor.focused)
+    for k in ["y", "z", "left", "x"]
+        w.update(app.key(k))
+    # The kit's field: the caret moves, so typing lands mid-text.
+    assert_eq(w.screen.chat.input, "yxz")
+    assert_eq(w.screen.file.lyrics, "hi\n")
+    w.update(app.key("enter"))
+    assert(w.screen.chat.thinking)
+    # A Use card puts its edit into the editor too.
+    _ := w.screen.update(Done(
+        ChatAsk,
+        w.screen.chat.generation,
+        answer("""\{"reply": "", "actions": [\{"type": "insert_after", "line": 1, "text": "there"}]}"""),
+    ))
+    w.send(ChatUse(0))
+    assert_eq(w.editor.text(), "hi\nthere\n")

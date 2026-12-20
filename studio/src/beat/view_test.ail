@@ -1,0 +1,249 @@
+# Tests of the Beat step screen without a window (std.app.11): the actions its
+# clicks give and what it draws. New in the port, 2026-12-19.
+use std.app
+use song
+
+fn demo() Beat
+    mut s := song.new_song()
+    s.title = "Rising"
+    s.lyrics = "[Verse 1]\nla la\n\n[Chorus]\noh"
+    mut b := open(s, "/songs/Rising.lyric")
+    b.now = 1792000000000
+    b.h = 2000.0 # tall enough that nothing is scrolled out of reach
+    b.cv = b.render()
+    b
+
+## The centre of the first hit with this id.
+fn at(b Beat, id str)(float, float)
+    for h in b.cv.hits
+        if h.id == id
+            return (h.x + h.w / 2.0, h.y + h.h / 2.0)
+    unreachable("no hit {id}")
+
+fn pick(id str, item str) app.Event
+    mut ev := app.event(Popup)
+    ev.id = id
+    ev.text = item
+    ev
+
+fn has_hit(b Beat, id str) bool
+    b.cv.hits.any(|h| h.id == id)
+
+## A click as the host sends it: press, release, click.
+fn tap(mut b Beat, id str)
+    x, y := at(b, id)
+    for k in [app.EventKind.Down, app.EventKind.Up, app.EventKind.Click]
+        mut ev := app.event(k)
+        ev.id = "beat"
+        ev.text = "left"
+        ev.x = x
+        ev.y = y
+        ev.clicks = 1
+        b.update(ev)
+
+fn texts(b Beat) List[str]
+    mut out := List[str]()
+    for op in b.cv.ops
+        match op
+            StrStyled(_, _, t, _, _, _, _, _, _, _, _) => out.push(t)
+            Str | StrSpaced | Fill | Stroke | Pic | Bitmap | Shade | Round | Poly | Line | Font | Clip | Unclip | ClipRound | StrFeatures | Cursor | Tip | Caret => out.push("")
+    out.filter(|t| t != "")
+
+@test fn new_song_starts_with_an_empty_style_and_no_genre()
+    b := demo()
+    assert_eq(b.file.style, "")
+    for g in CHIP_GROUPS
+        for item in g.items
+            assert(not has_style(b.file.style, item))
+    assert(texts(b).contains("Describe the sound in your own words: genre, instruments, mood, tempo."))
+
+@test fn chips_toggle_the_style()
+    mut b := demo()
+    tap(mut b, "chip:0:0")
+    assert_eq(b.file.style, "trap")
+    tap(mut b, "chip:1:0")
+    assert_eq(b.file.style, "trap, dark")
+    tap(mut b, "chip:0:0")
+    assert_eq(b.file.style, "dark")
+    assert(b.actions().contains(Changed))
+
+@test fn typing_in_the_style_box()
+    mut b := demo()
+    tap(mut b, "style")
+    for k in ["l", "o", "-", "f", "i", "x", "backspace"]
+        b.update(app.key(k))
+    assert_eq(b.file.style, "lo-fi")
+    # the caret goes anywhere: two left, then type in the middle
+    for k in ["left", "left", "w"]
+        b.update(app.key(k))
+    assert_eq(b.file.style, "lo-wfi")
+    b.update(app.key("escape"))
+    assert_eq(b.focus, "")
+    tap(mut b, "chip:0:0")
+    assert_eq(b.style_f.text(), "lo-wfi, trap")
+
+@test fn tempo_box_stepper_tap_slider_and_double_time()
+    mut b := demo()
+    tap(mut b, "bpm")
+    for k in ["9", "2"]
+        b.update(app.key(k))
+    b.update(app.key("enter"))
+    assert_eq(tempo_of(b.file), 92)
+    assert(has_hit(b, "tempo-auto"))
+    tap(mut b, "tempo-auto")
+    assert_eq(tempo_of(b.file), 0)
+    assert(not has_hit(b, "tempo-auto"))
+    tap(mut b, "switch:double_time_beat")
+    assert(double_time_beat(b.file))
+    assert(not double_time(b.file))
+    tap(mut b, "switch:double_time")
+    assert(double_time(b.file))
+    assert(song.text(b.file).contains("#double_time_beat: on\n#double_time: on"))
+    assert(texts(b).contains("Double time bass"))
+    assert(texts(b).any(|t| t.starts_with("Drums and 808s at double speed")))
+    tap(mut b, "switch:double_time_beat")
+    assert(not double_time_beat(b.file))
+    b.now += 1000
+    tap(mut b, "tap")
+    b.now += 750
+    tap(mut b, "tap")
+    assert_eq(tempo_of(b.file), 80)
+
+@test fn key_and_length_menus()
+    mut b := demo()
+    tap(mut b, "key")
+    m := b.popup() else unreachable("key menu")
+    assert_eq(m.items.len(), 25)
+    assert_eq(m.items[0], "Auto")
+    b.update(pick("key", "F# minor"))
+    assert_eq(song.header_value(b.file, "key"), "F# minor")
+    tap(mut b, "length")
+    b.update(pick("length", "2:30"))
+    assert_eq(song.header_value(b.file, "duration"), "150")
+    tap(mut b, "length")
+    b.update(pick("length", "Custom"))
+    assert(has_hit(b, "length-box"))
+    for k in ["backspace", "backspace", "backspace", "2", "0", "5"]
+        b.update(app.key(k))
+    assert_eq(song.header_value(b.file, "duration"), "205")
+
+@test fn render_and_queue()
+    mut b := demo()
+    tap(mut b, "render:final")
+    assert(b.actions().contains(Render(Final)))
+    tap(mut b, "queue-menu")
+    b.update(pick("queue-menu", "Queue 3 Finals (pick the best)"))
+    assert_eq(b.queue.waiting().len(), 3)
+    assert(texts(b).contains("Queue (3 waiting)"))
+    tap(mut b, "queue-menu")
+    b.update(pick("queue-menu", "Open the queue…"))
+    assert(texts(b).contains("Render queue"))
+    tap(mut b, "q-remove:0")
+    assert_eq(b.queue.items.len(), 2)
+    tap(mut b, "q-start")
+    assert(b.queue.running)
+    assert(b.actions().contains(QueueChanged))
+
+@test fn running_job_disables_render_and_shows_progress()
+    mut b := demo()
+    b.job = Job(
+        mode: Draft,
+        overall: 0.4,
+        message: "Planning the song",
+        started: b.now - 65000,
+        last_activity: b.now,
+    )
+    b.cv = b.render()
+    assert(not has_hit(b, "render:final"))
+    assert(has_hit(b, "job-cancel"))
+    assert(texts(b).contains("1:05"))
+    assert(texts(b).contains("Planning the song"))
+    b.job = Job(
+        mode: Final,
+        running: false,
+        error: "Ran out of memory",
+        can_try_draft: true,
+        error_detail: ["oom at step 3"],
+    )
+    b.cv = b.render()
+    tap(mut b, "job-try-draft")
+    assert(b.actions().contains(TryDraft))
+
+@test fn takes_play_rate_edit_and_trash()
+    mut b := demo()
+    assert(texts(b).contains("Nothing yet. Start with a Draft to hear how it's shaping up."))
+    assert(not has_hit(b, "next"))
+    b.takes = [
+        Take(
+            path: "/r/Final 2026-10-14 17.40.00 + Kaleb.mp3",
+            name: "Final 2026-10-14 17.40.00 + Kaleb",
+            created: b.now - 60000,
+            duration: 151.0,
+            plan: "92 BPM · F# minor",
+            peaks: [0.2, 1.0, 0.5],
+        ),
+        Take(
+            path: "/r/Draft 2026-10-13 09.05.00.mp3",
+            name: "Draft 2026-10-13 09.05.00",
+            created: b.now - 86400000,
+            rating: 1,
+        ),
+    ]
+    b.cv = b.render()
+    assert(texts(b).contains("Voice"))
+    assert(texts(b).contains("Today, 5:45 PM"))
+    assert(texts(b).contains("2:31"))
+    assert(texts(b).contains("+ Kaleb"))
+    tap(mut b, "take-play:0")
+    assert(b.actions().contains(PlayToggle("/r/Final 2026-10-14 17.40.00 + Kaleb.mp3")))
+    tap(mut b, "take-up:1")
+    assert(b.actions().contains(Rate("/r/Draft 2026-10-13 09.05.00.mp3", 0)))
+    tap(mut b, "take-more:1")
+    b.update(pick("take-more:1", "Move Take to Trash…"))
+    assert(texts(b).contains("Move this take to the Trash?"))
+    tap(mut b, "trash-yes")
+    assert(b.actions().contains(Trash("/r/Draft 2026-10-13 09.05.00.mp3")))
+    tap(mut b, "next")
+    assert(b.actions().contains(EditMix("/r/Final 2026-10-14 17.40.00 + Kaleb.mp3")))
+
+@test fn now_playing_bar_and_footer()
+    mut b := demo()
+    b.takes = [Take(path: "/r/a.mp3", name: "Draft 2026-10-13 09.05.00", peaks: [0.5, 1.0])]
+    b.player = Playing(path: "/r/a.mp3", playing: true, time: 30.0, duration: 120.0, heard: 30.0)
+    b.cv = b.render()
+    assert(texts(b).contains("0:30"))
+    assert(texts(b).contains("Verse 1 · Chorus"))
+    tap(mut b, "np-play")
+    assert(b.actions().contains(Pause))
+    tap(mut b, "np-speed")
+    b.update(pick("np-speed", "1.5×"))
+    assert(b.actions().contains(SetRate(1.5)))
+    tap(mut b, "back")
+    assert(b.actions().contains(Back))
+
+@test fn scrolled_out_rows_cant_be_clicked()
+    mut b := demo()
+    b.h = 500.0
+    b.takes = [Take(path: "/r/a.mp3", name: "Draft 2026-10-13 09.05.00")]
+    b.cv = b.render()
+    assert(not has_hit(b, "take-play:0"))
+    b.update(scroll(2000.0))
+    x2, y2 := at(b, "take-play:0")
+    assert(y2 < 500.0 - 46.0)
+    assert_eq(b.cv.at(x2, y2), "take-play:0")
+
+fn scroll(dy float) app.Event
+    mut ev := app.event(Scroll)
+    ev.id = "beat"
+    ev.dy = dy
+    ev
+
+@test fn demo_states_draw()
+    for name in ["empty", "takes", "job", "queue"]
+        b := demo_state(name, 1792000000000)
+        assert(b.cv.ops.len() > 50)
+    e := demo_state("empty", 0)
+    assert_eq(e.file.style, "")
+    q := demo_state("queue", 1792000000000)
+    assert(texts(q).contains("Render queue"))
+    assert(texts(q).contains("Rendering… 3 more waiting") or texts(q).contains("Start now"))

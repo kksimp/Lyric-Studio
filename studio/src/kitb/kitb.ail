@@ -1,0 +1,394 @@
+# Widget kit B's demo window: the song sidebar list, a long scrolled list,
+# a menu, a context menu, a sheet with an inset list, and an alert, for
+# comparing with the Swift app (`./run.sh --kit-b [--light] [sheet|alert]`,
+# `AIL_APP_SHOT=FILE.png` for a picture). New in the port, 2026-12-19.
+use std.app
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.list
+use std.kit.scroll
+use std.kit.menu as kmenu
+use std.kit.sheet as ksheet
+use std.kit.drag as kdrag
+
+pub struct KitB
+    ui kit.Ui
+    songs list.ListState
+    lines list.ListState
+    versions list.ListState
+    sheet ksheet.Sheet
+    alert ksheet.Alert?
+    menu kmenu.Menu?
+    drag kdrag.Drag
+    speed str = "1x"
+    w float = 980.0
+    h float = 680.0
+    now float = 0.0
+    log str = "Click, right-click, scroll or drag anything."
+
+pub fn KitB.new(dark bool, show str) KitB
+    mut k := KitB(
+        ui: theme.new_ui(dark),
+        songs: list.list_state(list.ListStyle.Sidebar),
+        lines: list.list_state(list.ListStyle.Inset),
+        versions: list.list_state(list.ListStyle.Inset),
+        sheet: ksheet.Sheet.new(),
+        alert: none,
+        menu: none,
+        drag: kdrag.Drag.new(),
+    )
+    k.songs.selected = "s1"
+    k.now = 1000000.0
+    if show == "sheet"
+        k.sheet.open("history", 460.0, 400.0, 0.0)
+    if show == "alert"
+        k.alert = trash_alert()
+    k
+
+SIDEBAR_W := 260.0
+TOOLBAR_H := 52.0
+
+TITLES := [
+    "Christmas in hollywood",
+    "Rising (test)",
+    "Night drive",
+    "von test",
+    "Song",
+    "Summer tape",
+]
+
+fn song_rows() List[list.Row]
+    mut rows := [list.header("wip", "In progress · 4")]
+    for i in 0..4
+        rows.push(list.row("s{i}", 48.0))
+    rows.push(list.header("done", "Released · 2"))
+    for i in 4..6
+        rows.push(list.row("s{i}", 48.0))
+    rows
+
+fn line_rows() List[list.Row]
+    [list.row("l{i}", 24.0) for i in 0..60]
+
+fn version_rows() List[list.Row]
+    [list.row("v{i}", 44.0) for i in 0..12]
+
+fn trash_alert() ksheet.Alert
+    ksheet.Alert(
+        title: "Move this take to the Trash?",
+        message: "“Take 3” and its plan, words and layers go to the Trash. You can put them back from there.",
+        buttons: [
+            ksheet.alert_button("trash", "Move to Trash", ksheet.Role.Destructive),
+            ksheet.alert_button("cancel", "Cancel", ksheet.Role.Cancel),
+        ],
+    )
+
+fn speed_menu(x float, y float, cur str) kmenu.Menu
+    mut items := [kmenu.menu_heading("Playback speed")]
+    for s in ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"]
+        items.push(kmenu.menu_checked(s, s.replace("x", "×"), s == cur))
+    kmenu.menu_at("kitb", x, y, items)
+
+fn row_menu(x float, y float) kmenu.Menu
+    kmenu.menu_at("kitb", x, y, [
+        kmenu.menu_item("released", "Mark as Released"),
+        kmenu.menu_item("finder", "Show in Finder"),
+        kmenu.menu_divider(),
+        kmenu.menu_destructive("trash", "Move to Trash"),
+    ])
+
+## The whole window as one canvas.
+pub fn KitB.draw(mut self) kit.Canvas
+    u := self.ui
+    p := u.p
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, p.window)
+    c.fill(0.0, 0.0, SIDEBAR_W, self.h, p.sidebar)
+    c.fill(SIDEBAR_W, 0.0, 1.0, self.h, p.separator)
+    # The sidebar.
+    fr := self.songs.layout(song_rows(), 0.0, TOOLBAR_H, SIDEBAR_W, self.h - TOOLBAR_H, self.now)
+    self.songs.draw_back(mut c, fr, p)
+    for r in fr.rows
+        if r.header != ""
+            continue
+        i := r.id.slice(1).to_int() else 0
+        x, _ := list.content_x(r)
+        theme.cover(mut c, x, r.y + 6.0, 36.0, TITLES[i])
+        fg := if r.selected then list.selected_text(p, self.songs.focused) else p.text
+        sub := if r.selected then list.selected_text(p, self.songs.focused) else p.secondary
+        u.text(mut c, x + 46.0, r.y + 8.0, TITLES[i], kit.BODY, fg, 400)
+        u.text(
+            mut c,
+            x + 46.0,
+            r.y + 26.0,
+            "{12 + i * 7} lines · {i % 3 + 1} take{if i % 3 == 0 then "" else "s"}",
+            kit.CAPTION,
+            sub,
+            400,
+        )
+    self.songs.draw_front(mut c, fr, p, self.now)
+    # The detail: a speed menu, buttons and a long list.
+    dx := SIDEBAR_W + 20.0
+    u.text(mut c, dx, 18.0, "Speed", kit.BODY, p.secondary, 400)
+    tw := u.text_w(mut c, self.speed.replace("x", "×"), kit.BODY, 400)
+    kmenu.draw_trigger(
+        mut c,
+        "speed",
+        dx + 48.0,
+        18.0,
+        self.speed.replace("x", "×"),
+        tw,
+        p,
+        u.hover.starts_with("speed/"),
+    )
+    b1 := controls.button(
+        mut c,
+        u,
+        kit.ControlSize.Regular,
+        "show-sheet",
+        dx + 160.0,
+        14.0,
+        "History…",
+        controls.Look.Bordered,
+    )
+    controls.button(
+        mut c,
+        u,
+        kit.ControlSize.Regular,
+        "show-alert",
+        b1.right() + 10.0,
+        14.0,
+        "Move Take to Trash…",
+        controls.Look.Bordered,
+    )
+    lf := self.lines.layout(
+        line_rows(),
+        dx,
+        TOOLBAR_H,
+        self.w - dx - 20.0,
+        self.h - TOOLBAR_H - 40.0,
+        self.now,
+    )
+    self.lines.draw_back(mut c, lf, p)
+    for r in lf.rows
+        x, _ := list.content_x(r)
+        fg := if r.selected then list.selected_text(p, self.lines.focused) else p.text
+        u.text(
+            mut c,
+            x,
+            u.text_top(r.y, r.h, kit.BODY),
+            "Line {r.index + 1}: the night is young and so are we",
+            kit.BODY,
+            fg,
+            400,
+        )
+    if self.drag.active and self.drag.id.starts_with("row:l")
+        st := scroll.Stack.of([24.0 for _ in 0..60], 0.0, list.LIST_PAD)
+        gap := kdrag.drop_index(st, self.drag.y - lf.y + self.lines.scroll.at(self.now))
+        gy := if gap < 60 then st.tops[gap] else st.total - list.LIST_PAD
+        kdrag.draw_drop_line(
+            mut c,
+            lf.x + list.SEL_INSET,
+            lf.y + gy - self.lines.scroll.at(self.now),
+            lf.w - 2.0 * list.SEL_INSET,
+            u.accent,
+        )
+    self.lines.draw_front(mut c, lf, p, self.now)
+    u.text(mut c, dx, self.h - 28.0, self.log, 12.0, p.secondary, 400)
+    # The sheet, over everything.
+    if self.sheet.begin(mut c, self.w, self.h, TOOLBAR_H, p, self.now)
+        sx, sy, sw, sh := self.sheet.rect(self.w, TOOLBAR_H, self.now)
+        u.text(mut c, sx + 18.0, sy + 18.0, "Version history", kit.HEADLINE, p.text, 700)
+        u.text(
+            mut c,
+            sx + 18.0,
+            sy + 40.0,
+            "The app keeps a copy of this song as you work.",
+            kit.CAPTION,
+            p.secondary,
+            400,
+        )
+        vf := self.versions.layout(
+            version_rows(),
+            sx + 18.0,
+            sy + 62.0,
+            sw - 36.0,
+            sh - 120.0,
+            self.now,
+        )
+        self.versions.draw_back(mut c, vf, p)
+        for r in vf.rows
+            x, w := list.content_x(r)
+            fg := if r.selected then list.selected_text(p, self.versions.focused) else p.text
+            u.text(mut c, x, r.y + 6.0, "{r.index + 2} hours ago", kit.CALLOUT, fg, 600)
+            u.text(
+                mut c,
+                x,
+                r.y + 24.0,
+                "“Line one of version {r.index + 1}”",
+                kit.CAPTION,
+                p.secondary,
+                400,
+            )
+            controls.button(
+                mut c,
+                u,
+                kit.ControlSize.Small,
+                "restore:{r.id}",
+                x + w - 70.0,
+                r.y + 12.0,
+                "Restore…",
+                controls.Look.Bordered,
+            )
+        self.versions.draw_front(mut c, vf, p, self.now)
+        controls.button(
+            mut c,
+            u,
+            kit.ControlSize.Regular,
+            "done",
+            sx + sw - 80.0,
+            sy + sh - 44.0,
+            "Done",
+            controls.Look.Prominent,
+        )
+        ksheet.end_sheet(mut c)
+    if a := self.alert
+        aw := ksheet.ALERT_W
+        ah := a.height(u, mut c)
+        ax := ((self.w - aw) / 2.0).round()
+        c.hit("sheet:block", 0.0, 0.0, self.w, self.h)
+        ksheet.sheet_shadow(mut c, ax, TOOLBAR_H, aw, ah, ksheet.SHEET_RADIUS, p.dark)
+        c.round(ax, TOOLBAR_H, aw, ah, ksheet.SHEET_RADIUS, p.window)
+        a.draw(u, mut c, ax, TOOLBAR_H)
+    c
+
+impl app.App for KitB
+    fn update(mut self, ev app.Event)
+        self.now = time.now_ms().to_float()
+        self.sheet.tick(self.now)
+        if ev.kind == Resize or ev.kind == Start
+            if ev.dx > 0.0
+                self.w = ev.dx
+                self.h = ev.dy
+        hits := self.draw().hits
+        id := top(hits, ev.x, ev.y)
+        if ev.kind == Scroll
+            if self.sheet.is_open()
+                self.versions.scroll.wheel(ev.dy, self.now)
+            elif ev.x < SIDEBAR_W
+                self.songs.scroll.wheel(ev.dy, self.now)
+            else
+                self.lines.scroll.wheel(ev.dy, self.now)
+        elif ev.kind == Popup
+            if m := self.menu
+                if chosen := m.chosen(ev.text)
+                    self.log = "menu: {chosen}"
+                    if chosen.ends_with("x")
+                        self.speed = chosen
+                self.menu = none
+        elif ev.kind == Key
+            if a := self.alert
+                if b := a.key(ev.text)
+                    self.log = "alert: {b}"
+                    self.alert = none
+            elif ev.text == "escape" and self.sheet.is_open()
+                self.sheet.close(self.now)
+            elif not self.sheet.is_open()
+                _ := self.songs.key(song_rows(), ev.text, self.now)
+        elif ev.kind == Down
+            if kmenu.is_context_click(ev) and id.starts_with("row:s")
+                self.menu = row_menu(ev.x, ev.y)
+            elif id.starts_with("row:l")
+                self.drag.press(id, ev.x, ev.y, 3.0, 0.0)
+        elif ev.kind == Move
+            if self.drag.moved(ev.x, ev.y)
+                self.log = "dragging {self.drag.id}"
+        elif ev.kind == Up
+            did, tap := self.drag.release()
+            if did != "" and not tap
+                self.log = "dropped {did}"
+        if ev.kind == Click and ev.text == "left" and not ev.ctrl
+            if id.starts_with("alert:")
+                self.log = "alert: {id.slice(6)}"
+                self.alert = none
+            elif id == "speed"
+                self.menu = speed_menu(ev.x, ev.y + 12.0, self.speed)
+            elif self.songs.click(id) or self.versions.click(id) or self.lines.click(id)
+                self.log = "selected {id}"
+        for act in self.ui.handle(ev, hits)
+            match act
+                Press(bid) =>
+                    self.log = "pressed {bid}"
+                    if bid == "show-sheet"
+                        self.sheet.open("history", 460.0, 400.0, self.now)
+                    elif bid == "show-alert"
+                        self.alert = trash_alert()
+                    elif bid == "done"
+                        self.sheet.close(self.now)
+                _ => continue
+
+    fn view(self) app.Node
+        mut k := self
+        app.canvas("kitb", 0.0, 0.0, k.draw().ops)
+
+    fn title(self) str
+        "Lyric Studio widgets: lists, menus and sheets"
+
+    fn measures(self) List[app.Measure]
+        mut k := self
+        self.ui.measures(k.draw())
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+
+    fn hover(self) bool
+        true
+
+    fn popup(self) app.Popup?
+        if m := self.menu
+            return m.popup()
+        self.ui.popup
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 980, h: 680)
+
+fn top(hits List[kit.Hit], x float, y float) str
+    mut i := hits.len() - 1
+    while i >= 0
+        if hits[i].has(x, y)
+            return hits[i].id
+        i -= 1
+    ""
+
+## Opens the demo window; a ticker keeps animations running.
+pub fn run(dark bool, show str) ! app.AppError
+    mut k := KitB.new(dark, show)
+    host := app.host_path()?
+    inbox := app.new_inbox()
+    stop := Mutex(0)
+    g := TaskGroup()
+    g.add(spawn tick(inbox, stop))
+    app.run_with(mut k, host, [], inbox) else err
+        stop.set(1)
+        g.wait_all() else return err
+        return err
+    stop.set(1)
+    g.wait_all() else return
+
+fn tick(inbox app.Inbox, stop Mutex[int])
+    while stop.get() == 0
+        time.sleep_ms(16)
+        inbox.post(app.external("tick", ""))
+
+@test fn the_demo_draws_every_state()
+    for show in ["", "sheet", "alert"]
+        mut k := KitB.new(true, show)
+        assert(k.draw().ops.len() > 50, show)
+        screens := app.script(mut k, [app.event(Start)])
+        assert(screens[0].contains("canvas #kitb"), show)
+
+@test fn the_alert_answers_escape()
+    mut k := KitB.new(false, "alert")
+    _ := app.script(mut k, [app.key("escape")])
+    assert_eq(k.alert, none)
+    assert_eq(k.log, "alert: cancel")

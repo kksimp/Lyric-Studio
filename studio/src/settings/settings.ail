@@ -1,0 +1,355 @@
+# The Settings window: the library folder, the engine folder and
+# notifications, as a grouped form 560 points wide. Ported from the Swift
+# app's SettingsView.swift (claude/project-thread-iqdd3z at 84610786,
+# 2026-12-19). Folder choices go out as `Action`s; `run_window` carries them
+# out itself, saving to the prefs file the window reads.
+use std.app
+use std.fs
+use std.path
+use std.proc
+use std.time
+use std.kit
+use std.kit.controls
+use std.kit.icons
+use std.kit.sheet as ksheet
+use library
+use engine
+use theme
+
+## The window's width (`.frame(width: 560)`); the height follows the form.
+pub W := 560.0
+## A grouped form's margins, gaps and row insets (macOS 14).
+MARGIN := 20.0
+HEAD_GAP := 6.0
+SECTION_GAP := 18.0
+ROW_X := 10.0
+ROW_Y := 10.0
+BOX_R := 8.0
+BUTTON_GAP := 8.0
+
+pub LIBRARY_NOTE := "Your songs live here as plain .lyric files. Renders, backups and releases are kept next to this folder."
+pub NOTIFY_NOTE := "Lyric Studio tells you when a render queue finishes, even if you have switched to another app."
+pub ENGINE_FOUND := "Engine found."
+pub ENGINE_MISSING := "Engine not found in that folder (needs engine.py and .venv-llm)."
+## macOS's Notifications pane.
+pub NOTIFY_URL := "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+
+## What the form asks the app to do.
+pub enum Action
+    ## Use this library folder (library.Library.set_folder).
+    LibraryFolder(path str)
+    ## Use this engine folder (Prefs.engine_folder).
+    EngineFolder(path str)
+    ## Select this file or folder in Finder.
+    Reveal(path str)
+    ## Open a URL (System Settings).
+    OpenUrl(url str)
+    ## Ask macOS for permission to notify.
+    AskNotifications
+
+pub struct View
+    ## The library folder in use.
+    pub library str
+    ## The engine folder in use (the setting, else the default).
+    pub engine_folder str
+    pub engine_found bool
+    ## Whether the host can post notifications. std.app has no notifications
+    ## yet, so the button is disabled, as the Swift app's is without a bundle.
+    pub can_notify bool = false
+    pub ui kit.Ui
+    pub w float = 560.0
+    pub h float = 400.0
+    pub cv kit.Canvas
+    ## The folder chooser waiting to open: "library" or "engine".
+    pub choosing str = ""
+    out List[Action] = []
+
+## The form for these folders.
+pub fn open(library_folder str, engine_folder str, dark bool) View
+    mut v := View(
+        library: library_folder,
+        engine_folder: engine_folder,
+        engine_found: engine.Config(folder: engine_folder).is_installed(),
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
+    )
+    v.cv = v.render()
+    v
+
+## The form for the saved settings (the library default when none is chosen).
+pub fn from_prefs(p library.Prefs, dark bool) View
+    lib := if p.library_folder != "" then p.library_folder else library.default_folder()
+    open(lib, engine.Config(folder: p.engine_folder).dir(), dark)
+
+pub fn View.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+## Another engine folder: shows it and checks for the engine there.
+pub fn View.set_engine(mut self, folder str)
+    self.engine_folder = folder
+    self.engine_found = engine.Config(folder: folder).is_installed()
+
+# ---- Drawing ---------------------------------------------------------------
+
+pub fn View.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, form_back(self.ui.p))
+    self.h = self.draw(mut c, 0.0, 0.0, self.w)
+    c.ops[0] = app.Op.Fill(x: 0.0, y: 0.0, w: self.w, h: self.h, color: form_back(self.ui.p))
+    c
+
+## A grouped form's background and its sections' boxes.
+fn form_back(p kit.Palette) int
+    if p.dark then 0x1e1e1e else 0xf2f2f2
+
+fn box_fill(p kit.Palette) int
+    if p.dark then 0x2a2a2a else 0xffffff
+
+## One row of a section: what it shows.
+enum Row
+    ## LabeledContent: the label left, the value right, cut in the middle.
+    Labeled(label str, value str)
+    ## Buttons side by side: (id, title, enabled).
+    Buttons(items List[(str, str, bool)])
+    ## A caption, wrapped; an icon in front when `icon` is set.
+    Note(text str, icon str, color int)
+
+fn View.sections(self) List[(str, List[Row])]
+    p := self.ui.p
+    engine_color := if self.engine_found then p.secondary else p.orange
+    [
+        (
+            "Library folder",
+            [
+                Row.Labeled(label: "Songs", value: self.library),
+                Row.Buttons(items: [("library-finder", "Show in Finder", true), ("library-choose", "Choose…", true)]),
+                Row.Note(text: LIBRARY_NOTE, icon: "", color: p.secondary),
+            ],
+        ),
+        (
+            "Engine folder",
+            [
+                Row.Labeled(label: "Music engine", value: self.engine_folder),
+                Row.Buttons(items: [("engine-finder", "Show in Finder", true), ("engine-choose", "Choose…", true)]),
+                Row.Note(
+                    text: if self.engine_found then ENGINE_FOUND else ENGINE_MISSING,
+                    icon: if self.engine_found then "checkmark.circle.fill" else "exclamationmark.triangle.fill",
+                    color: engine_color,
+                ),
+            ],
+        ),
+        (
+            "Notifications",
+            [
+                Row.Buttons(items: [("notify-allow", "Allow Notifications", self.can_notify), ("notify-settings", "Open System Settings", true)]),
+                Row.Note(text: NOTIFY_NOTE, icon: "", color: p.secondary),
+            ],
+        ),
+    ]
+
+## Draws the form from (x, y), `w` wide; returns its height. Hits are the
+## buttons' ids (`library-finder`, `library-choose`, `engine-finder`,
+## `engine-choose`, `notify-allow`, `notify-settings`).
+pub fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
+    u := self.ui
+    p := u.p
+    bx := x + MARGIN
+    bw := w - 2.0 * MARGIN
+    mut cy := y + MARGIN
+    for i, sec in self.sections().enumerate()
+        title, rows := sec
+        if i > 0
+            cy += SECTION_GAP
+        u.text(mut c, bx + ROW_X, cy, title, kit.BODY, p.text, 700)
+        cy += u.line(kit.BODY) + HEAD_GAP
+        hs := [self.row_h(mut c, r, bw) for r in rows]
+        mut total := 0.0
+        for rh in hs
+            total += rh
+        c.round(bx, cy, bw, total, BOX_R, box_fill(p))
+        c.outline_a(bx, cy, bw, total, BOX_R, if p.dark then 0xffffff else 0x000000, if p.dark then 0.08 else 0.06, 1.0)
+        for j, r in rows.enumerate()
+            if j > 0
+                c.fill(bx + ROW_X, cy, bw - 2.0 * ROW_X, 1.0, p.separator)
+            self.draw_row(mut c, r, bx + ROW_X, cy, bw - 2.0 * ROW_X, hs[j])
+            cy += hs[j]
+    cy + MARGIN - y
+
+fn View.row_h(self, mut c kit.Canvas, r Row, w float) float
+    u := self.ui
+    match r
+        Labeled => u.line(kit.BODY) + 2.0 * ROW_Y
+        Buttons => controls.bezel_h(kit.ControlSize.Regular) + 2.0 * ROW_Y - 2.0
+        Note(text, icon, _) =>
+            n := ksheet.wrap(u, mut c, text, note_w(w - 2.0 * ROW_X, icon), kit.CAPTION).len().max(1)
+            n.to_float() * u.line(kit.CAPTION) + 2.0 * ROW_Y - 2.0
+
+fn note_w(w float, icon str) float
+    if icon == "" then w else w - controls.icon_box(kit.CAPTION) - 5.0
+
+fn View.draw_row(self, mut c kit.Canvas, r Row, x float, y float, w float, h float)
+    u := self.ui
+    p := u.p
+    match r
+        Labeled(label, value) =>
+            ty := u.text_top(y, h, kit.BODY)
+            u.text(mut c, x, ty, label, kit.BODY, p.text, 400)
+            lw := u.text_w(mut c, label, kit.BODY, 400)
+            room := w - lw - 24.0
+            shown := fit_middle(u, mut c, value, room, kit.BODY)
+            vw := u.text_w(mut c, shown, kit.BODY, 400)
+            u.text(mut c, x + w - vw, ty, shown, kit.BODY, p.secondary, 400)
+            if shown != value
+                c.tip(x + w - vw, y, vw, h, value)
+        Buttons(items) =>
+            mut bx := x
+            by := y + ((h - controls.bezel_h(kit.ControlSize.Regular)) / 2.0).round()
+            for it in items
+                id, title, enabled := it
+                b := controls.button(
+                    mut c,
+                    u,
+                    kit.ControlSize.Regular,
+                    id,
+                    bx,
+                    by,
+                    title,
+                    controls.Look.Bordered,
+                    enabled: enabled,
+                )
+                bx = b.right() + BUTTON_GAP
+        Note(text, icon, color) =>
+            mut tx := x
+            mut ty := y + ROW_Y - 1.0
+            if icon != ""
+                ib := controls.icon_box(kit.CAPTION)
+                icons.draw_icon(mut c, icon, x, ty + (u.line(kit.CAPTION) - ib) / 2.0, ib, color)
+                tx += ib + 5.0
+            for l in ksheet.wrap(u, mut c, text, note_w(w, icon), kit.CAPTION)
+                u.text(mut c, tx, ty, l, kit.CAPTION, color, 400)
+                ty += u.line(kit.CAPTION)
+
+## `text` cut in the middle with "…" to fit `width` (`.truncationMode(.middle)`),
+## from the host's measured width of the whole text.
+pub fn fit_middle(u kit.Ui, mut c kit.Canvas, text str, width float, size float) str
+    full := u.text_w(mut c, text, size, 400)
+    if full <= width
+        return text
+    dots := u.text_w(mut c, "…", size, 400)
+    n := text.chars().len()
+    keep := (n.to_float() * (width - dots) / full).floor().to_int().max(0)
+    head := (keep + 1) / 2
+    tail := keep - head
+    "{text.slice(0, head)}…{text.slice(n - tail, n)}"
+
+# ---- Events ----------------------------------------------------------------
+
+pub fn View.press(mut self, id str)
+    match id
+        "library-finder" => self.out.push(Action.Reveal(path: self.library))
+        "engine-finder" => self.out.push(Action.Reveal(path: self.engine_folder))
+        "library-choose" => self.choosing = "library"
+        "engine-choose" => self.choosing = "engine"
+        "notify-allow" => self.out.push(Action.AskNotifications)
+        "notify-settings" => self.out.push(Action.OpenUrl(url: NOTIFY_URL))
+        _ => return
+
+## The folder chooser's answer: the folder, or "" when cancelled.
+pub fn View.picked(mut self, which str, folder str)
+    self.choosing = ""
+    if folder == ""
+        return
+    if which == "library"
+        self.library = folder
+        self.out.push(Action.LibraryFolder(path: folder))
+    elif which == "engine"
+        self.set_engine(folder)
+        self.out.push(Action.EngineFolder(path: folder))
+
+@allow("expr.match.3") pub fn View.handle(mut self, ev app.Event)
+    match ev.kind
+        Start | Resize =>
+            if ev.dx > 0.0
+                self.w = ev.dx
+        Picked => self.picked(ev.id, ev.text)
+        PickError => self.choosing = ""
+        _ => self.ui = self.ui
+    for a in self.ui.handle(ev, self.cv.hits)
+        match a
+            Press(id) => self.press(id)
+            _ => continue
+    self.cv = self.render()
+
+## The folder chooser to show, if one was asked for (NSOpenPanel, folders only).
+pub fn View.picker(self) app.Picker?
+    if self.choosing == ""
+        return none
+    start := if self.choosing == "library" then self.library else self.engine_folder
+    app.Picker(id: self.choosing, prompt: "Choose", folders: true, start: start)
+
+# ---- Its own window ----------------------------------------------------------
+
+## The Settings window on its own, saving to `prefs` (`studio settings`).
+pub struct Window
+    pub view View
+    pub prefs library.Prefs
+
+impl app.App for Window
+    fn update(mut self, ev app.Event)
+        self.view.handle(ev)
+        for a in self.view.actions()
+            self.carry_out(a)
+
+    fn view(self) app.Node
+        app.canvas("settings", 0.0, 0.0, self.view.cv.ops)
+
+    fn title(self) str
+        "Lyric Studio Settings"
+
+    fn measures(self) List[app.Measure]
+        self.view.ui.measures(self.view.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.view.ui.measured(runs, widths)
+        self.view.cv = self.view.render()
+
+    fn hover(self) bool
+        true
+
+    fn pick(self) app.Picker?
+        self.view.picker()
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: W.to_int(), h: self.view.h.to_int())
+
+## Does what the form asked: saves a folder choice, reveals, opens a URL.
+pub fn Window.carry_out(mut self, a Action)
+    match a
+        LibraryFolder(f) =>
+            self.prefs.library_folder = f
+            self.prefs.save()
+        EngineFolder(f) =>
+            self.prefs.engine_folder = f
+            self.prefs.save()
+        Reveal(p) => reveal(p)
+        OpenUrl(u) => open_url(u)
+        AskNotifications => return
+
+## Selects `p` in Finder (xdg-open its folder elsewhere).
+pub fn reveal(p str)
+    if fs.exists("/System/Library/CoreServices/Finder.app")
+        _ := proc.run("open", ["-R", p], none, 5000) else return
+    else
+        _ := proc.run("xdg-open", [path.dir(p)], none, 5000) else return
+
+pub fn open_url(u str)
+    if fs.exists("/System/Library/CoreServices/Finder.app")
+        _ := proc.run("open", [u], none, 5000) else return
+
+## Opens the Settings window on the prefs file.
+pub fn run_window(prefs_file str, dark bool) ! app.AppError
+    p := library.load_prefs(prefs_file)
+    mut w := Window(view: from_prefs(p, dark), prefs: p)
+    app.run(mut w)?

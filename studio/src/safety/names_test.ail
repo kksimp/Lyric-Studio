@@ -1,0 +1,68 @@
+# Tests for the artist-name block: the checks of engine/tests/test_safety.py, and
+# the app's own answers for 35 phrases (testdata/names.json, written by
+# tools/parity/gen_safety.py from the Python engine).
+
+NAMES_FILE := "src/safety/artist_names.txt"
+
+fn names() Map[str, Name]
+    load_names(NAMES_FILE)
+
+fn home_in_temp()
+    test.env({"LYRIC_STUDIO_HOME": test.temp_dir()})
+
+@test @needs(fs) fn list_loads()
+    assert(names().len() > 1000)
+
+@test @needs(fs) fn same_answers_as_the_python_engine() !
+    home_in_temp()
+    n := names()
+    doc := parse_json(fs.read_text("src/safety/testdata/names.json")?)?
+    assert_eq(n.len(), doc.int("count")?)
+    for p in doc.arr("phrases")?
+        text := p.str("text")?
+        assert_eq(norm(text), p.str("norm")?)
+        got, found := clean(text, [], n)
+        assert_eq(got, p.str("clean")?)
+        assert_eq(found, [x.as_str() else "" for x in p.arr("names")?])
+        hits := find_names(text, [], n)
+        want := p.arr("hits")?
+        assert_eq(hits.len(), want.len())
+        for i, h in hits.enumerate()
+            assert_eq(h.text, want[i].str("text")?)
+            assert_eq(h.start, want[i].int("start")?)
+            assert_eq(h.end, want[i].int("end")?)
+    fa := doc.get("filename_artists")?
+    stems := [s.as_str() else "" for s in fa.arr("stems")?]
+    got := filename_artists(stems)
+    want := fa.get("artists")?
+    for s in stems
+        assert_eq(got[s], [x.as_str() else "" for x in want.arr(s)?])
+    split := doc.get("split")?.as_obj()?
+    for m in split
+        assert_eq(split_artists(m.key), [x.as_str() else "" for x in m.value.as_arr()?])
+
+@test @needs(fs) fn style_stays_name_goes()
+    home_in_temp()
+    n := names()
+    assert_eq(clean("dark trap, 808s, like Drake, future bass, melodic", [], n), ("dark trap, 808s, future bass, melodic", ["Drake"]))
+    plain := "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic"
+    assert_eq(clean(plain, [], n), (plain, List[str]()))
+    assert_eq(clean("like Future, dark", [], n).1, ["Future"])
+    assert_eq(clean("Lil Peep vibes, sad", ["lil peep"], n).1, List[str]())
+    assert_eq(clean("Fearful Avoidant, emo", [], n).1, List[str]())
+
+@test @needs(fs) fn allow_is_remembered() !
+    home_in_temp()
+    allow("Polo G")?
+    assert(find_names("Polo G flow", [], names()).is_empty())
+    assert(allowed([]).contains("polo g"))
+
+@test @needs(fs) fn catalog_file_names_add_their_artists() !
+    home_in_temp()
+    cat := test.temp_files({"Some Unknown Band - Their Song.mp3": "", "Another Act feat. Third Person - Track.m4a": "", "untitled.wav": "", "notes.txt": ""})
+    cn := catalog_names(cat, false)
+    assert_eq(cn.keys().sorted(), ["another act", "some unknown band", "third person"])
+    mut n := names()
+    for k, v in cn
+        n[k] = v
+    assert_eq(clean("heavy, some unknown band energy", [], n).1, ["Some Unknown Band"])

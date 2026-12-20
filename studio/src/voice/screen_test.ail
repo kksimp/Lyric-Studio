@@ -1,0 +1,293 @@
+# Tests of the voice screen's flows: each drives `Screen` the way the window
+# and the app shell would, and checks the state and the effects it asks for.
+use song
+
+fn good() ClipCheck
+    ClipCheck(seconds: 3.0, peak: 0.5, clipped: 0, voice_db: -20.0, noise_db: -70.0)
+
+fn fresh() Screen
+    dir := path.join(test.temp_dir(), "Voices")
+    mut v := open(dir, none, "", "", true)
+    v.today = "2026-12-19"
+    v
+
+fn kinds(effects List[Effect]) List[str]
+    mut out := List[str]()
+    for e in effects
+        out.push(kind_text(e))
+    out
+
+fn kind_text(e Effect) str
+    match e
+        StartRecording(p, _, _, _) => if p == Purpose.Take then "record take" else "record check"
+        StopRecording => "stop recording"
+        StartListening => "listen"
+        StopListening => "stop listening"
+        Play(_) => "play"
+        StopPlaying => "stop playing"
+        RunEngine(_, args, _) => "engine {args[1]}"
+        CancelJob => "cancel"
+        Trash(_) => "trash"
+        WriteText(p, _) => "write {path.base(p)}"
+        OpenUrl(_) => "open url"
+        CheckMic => "check mic"
+        Close => "close"
+
+@allow("expr.match.3") fn engine_args(effects List[Effect]) List[str]
+    for e in effects
+        match e
+            RunEngine(_, args, _) => return args
+            _ => continue
+    []
+
+## Records one take of the current line with what the tracker heard.
+fn take(mut v Screen, heard List[Heard], check ClipCheck) List[Effect]
+    v.press("record")
+    for h in heard
+        v.tracker.samples.push(h)
+    v.press("record")
+    _ := v.take_effects()
+    file := path.join(v.voice_dir(), "clips/{v.clips.len() + 1:03}.wav")
+    v.recorded(Purpose.Take, file, check.seconds, check, "")
+    v.take_effects()
+
+@test fn a_new_voice_starts_at_set_up()
+    v := fresh()
+    assert_eq(v.step, Step.Setup)
+    assert_eq(v.prompt, 0)
+    assert(not v.ready)
+    assert(not v.step_done(Step.Setup))
+    assert_eq(v.voice_dir().ends_with("Voices/My voice"), true)
+
+@test fn the_mic_check_marks_set_up_done()
+    mut v := fresh()
+    v.press("mic_check")
+    assert(v.checking)
+    assert(v.locked())
+    assert_eq(kinds(v.take_effects()), ["check mic", "record check"])
+    assert_eq(v.check_label(), "Stay quiet… 2")
+    v.tick(2.5)
+    assert_eq(v.check_label(), "Now talk!")
+    v.press("next")
+    assert_eq(v.step, Step.Setup)
+    v.recorded(Purpose.MicCheck, "x.wav", 6.0, good(), "")
+    assert(v.step_done(Step.Setup))
+    v.press("next")
+    assert_eq(v.step, Step.Record)
+
+@test fn a_good_take_moves_to_the_next_line()
+    mut v := fresh()
+    v.step = Step.Record
+    v.press("record")
+    fx := v.take_effects()
+    assert_eq(kinds(fx), ["record take", "listen"])
+    match fx[0]
+        StartRecording(_, p, _, _) => assert(p.ends_with("My voice/clips/001.wav"))
+        _ => assert(false)
+    v.press("record")
+    assert_eq(kinds(v.take_effects()), ["stop listening", "stop recording"])
+    v.recorded(Purpose.Take, path.join(v.voice_dir(), "clips/001.wav"), 3.0, good(), "")
+    assert_eq(v.prompt, 1)
+    assert_eq(v.clips.len(), 1)
+    assert_eq(v.total_seconds, 3.0)
+    assert(v.grade?.passed())
+    assert_eq(kinds(v.take_effects()), ["write coverage.json"])
+
+@test fn a_mis_tap_is_dropped()
+    mut v := fresh()
+    v.press("record")
+    v.press("record")
+    _ := v.take_effects()
+    v.recorded(Purpose.Take, "001.wav", 0.3, good(), "")
+    assert_eq(kinds(v.take_effects()), ["trash"])
+    assert_eq(v.clips.len(), 0)
+    assert_eq(v.prompt, 0)
+
+@test fn the_first_clean_sentence_sets_todays_baseline()
+    mut v := fresh()
+    v.prompt = 2
+    fx := take(mut v, [], good())
+    assert_eq(kinds(fx), ["write baseline.json", "write coverage.json"])
+
+@test fn a_missed_held_note_stays_put_until_cant_do()
+    mut v := fresh()
+    held := 2 + 30 + 8
+    v.prompt = held
+    _ := take(mut v, [Heard(note: 50.0, seconds: 0.5)], good())
+    assert_eq(v.prompt, held)
+    assert(not v.grade?.passed())
+    assert(v.failed_clip != "")
+    v.press("cant_do")
+    # the audio was fine, so the take is kept
+    assert_eq(kinds(v.take_effects()), ["write coverage.json"])
+    assert_eq(v.prompt, held + 1)
+    assert_eq(v.clips.len(), 1)
+
+@test fn a_retry_drops_the_failed_take()
+    mut v := fresh()
+    loud := ClipCheck(seconds: 3.0, peak: 1.0, clipped: 99, voice_db: -5.0, noise_db: -70.0)
+    _ := take(mut v, [], loud)
+    assert_eq(v.prompt, 0)
+    v.press("record")
+    assert_eq(kinds(v.take_effects())[0], "trash")
+    assert_eq(v.clips.len(), 0)
+
+@test fn redo_goes_back_to_the_line()
+    mut v := fresh()
+    _ := take(mut v, [], good())
+    assert_eq(v.prompt, 1)
+    v.press("redo")
+    assert_eq(v.prompt, 0)
+    assert_eq(v.clips.len(), 0)
+    assert_eq(kinds(v.take_effects()), ["trash", "write coverage.json"])
+
+@test fn the_range_finder_stops_after_ten_seconds()
+    mut v := fresh()
+    v.press("find_range")
+    assert(v.finding)
+    for i in 0..40
+        v.tracker.samples.push(Heard(note: 40.0 + i.to_float() * 0.5, seconds: 0.25))
+    v.tick(10.0)
+    assert(not v.finding)
+    assert_eq(v.range?.text(), "F2 to B3")
+    assert_eq(kinds(v.take_effects()), ["listen", "stop listening", "write range.txt"])
+
+@test fn the_range_finder_says_why_it_failed()
+    mut v := fresh()
+    v.press("find_range")
+    v.press("find_range")
+    assert(v.message.starts_with("Didn't hear a clear note."))
+    assert_eq(v.range, none)
+
+@test fn making_the_voice_needs_ten_seconds()
+    mut v := fresh()
+    v.press("prepare")
+    assert_eq(v.take_effects(), [])
+    v.total_seconds = 12.0
+    v.press("prepare")
+    assert_eq(engine_args(v.take_effects()), ["voice", "prepare", v.voice_dir()])
+    assert(v.busy())
+    v.job_done(parse_json("\{\"ref_seconds\": 9.6, \"talking_seconds\": 80}")?, "", "", "")
+    assert(not v.busy())
+    assert_eq(
+        v.ready_text(),
+        "Voice ready: copying from 10 s of your best takes (80 s of talking recorded).",
+    )
+    assert_eq(v.message, "Voice ready. Press “Hear what it will copy” to check it.")
+
+@test fn teaching_it_runs_heavy_with_the_chosen_steps()
+    mut v := fresh()
+    v.total_seconds = 120.0
+    v.choose("train_steps", "400")
+    v.press("train")
+    fx := v.take_effects()
+    match fx[0]
+        RunEngine(k, args, heavy) =>
+            assert_eq(k, JobKind.Train)
+            assert(heavy)
+            assert_eq(args.slice(3), ["--steps", "400"])
+        _ => assert(false)
+
+fn ready_screen() Screen ! fs.IoError
+    root := test.temp_dir()
+    renders := path.join(root, "Renders")
+    fs.make_dir(renders)?
+    fs.write_text(path.join(renders, "Take 1.mp3"), "")?
+    fs.write_text(path.join(renders, "Take 1 + My voice.mp3"), "")?
+    voices := path.join(root, "Voices")
+    fs.make_dir(path.join(voices, "My voice"))?
+    fs.write_text(path.join(voices, "My voice/ref.wav"), "")?
+    mut v := open(voices, none, path.join(renders, "Take 1.mp3"), renders, false)
+    v.today = "2026-12-19"
+    v
+
+@test fn opened_from_a_take_with_a_voice_goes_to_the_song_step()
+    v := ready_screen()?
+    assert(v.ready)
+    assert_eq(v.step, Step.TrySong)
+
+@test fn the_quick_test_plays_when_ready()
+    mut v := ready_screen()?
+    v.press("quick_test")
+    args := engine_args(v.take_effects())
+    assert_eq(args[2], v.take)
+    assert_eq(args.slice(5, 9), [
+        "--out-dir",
+        path.join(v.voice_dir(), "previews"),
+        "--name",
+        "preview",
+    ])
+    assert_eq(args.slice(9), [
+        "--shift",
+        "auto",
+        "--steps",
+        "30",
+        "--model",
+        "trained",
+        "--preview",
+    ])
+    v.job_done(parse_json("\{\"shift\": -12, \"breaths\": 3}")?, "/p/preview.wav", "", "")
+    assert_eq(
+        v.message,
+        "Test ready (sung an octave down to fit your voice). Playing it now.\n3 of your breaths added.",
+    )
+    assert_eq(kinds(v.take_effects()), ["play"])
+    assert_eq(v.playing, "/p/preview.wav")
+    v.press("play_preview")
+    assert_eq(v.playing, "")
+
+@test fn the_whole_song_gets_a_free_name()
+    mut v := ready_screen()?
+    v.choose("shift", "-12")
+    v.choose("quality", "20")
+    v.press("use_trained")
+    v.press("whole_song")
+    args := engine_args(v.take_effects())
+    assert_eq(args[8], "Take 1 + My voice 2")
+    assert_eq(args.slice(9), ["--shift", "-12", "--steps", "20", "--model", "base"])
+    v.job_done(parse_json("\{}")?, "/r/x.mp3", "", "")
+    assert_eq(v.message, "Made “Take 1 + My voice 2”. It's in your takes.")
+
+@test fn before_and_after_runs_twice()
+    mut v := ready_screen()?
+    v.press("compare")
+    assert_eq(engine_args(v.take_effects())[8], "before")
+    v.job_done(parse_json("\{}")?, "/p/before.wav", "", "")
+    assert_eq(v.compare_base, "/p/before.wav")
+    assert_eq(engine_args(v.take_effects())[8], "after")
+    v.job_done(parse_json("\{}")?, "/p/after.wav", "", "")
+    assert_eq(v.message, "Both ready: play Before, then After.")
+
+@test fn a_cancelled_job_keeps_what_you_had()
+    mut v := ready_screen()?
+    v.press("quick_test")
+    v.press("cancel")
+    assert_eq(kinds(v.take_effects()), ["engine convert", "cancel"])
+    v.job_done(parse_json("\{}")?, "", "cancelled", "cancelled")
+    assert_eq(v.preview, "")
+    assert_eq(v.job?.error_kind, "cancelled")
+
+@test fn folder_names_are_safe()
+    assert_eq(folder_name("  ../x/y "), "-x-y")
+    assert_eq(folder_name("..."), "My voice")
+    assert_eq(folder_name("Kaleb"), "Kaleb")
+
+@test fn takes_of_lists_newest_names_first()
+    root := test.temp_dir()
+    dir := path.join(root, "S")
+    fs.make_dir(dir)?
+    for f in ["a.wav", "a.mp3", "b.wav", "b.voice.wav", "notes.txt"]
+        fs.write_text(path.join(dir, f), "")?
+    t := takes_of([("", dir)])
+    assert_eq([x.label for x in t], ["Untitled: b", "Untitled: a"])
+    assert_eq(path.base(t[1].path), "a.mp3")
+
+@test fn the_step_bar_is_locked_while_recording()
+    mut v := fresh()
+    v.press("record")
+    v.press("step:3")
+    assert_eq(v.step, Step.Setup)
+    v.press("record")
+    v.recorded(Purpose.Take, "001.wav", 2.0, good(), "")
+    v.press("step:3")
+    assert_eq(v.step, Step.TrySong)

@@ -1,0 +1,154 @@
+# Text drawn the way the engine's Pillow code draws it, in AIL (std.font, ADR for
+# std.font.12-15): `ImageDraw.text` at (x, y) with a fill and a stroke, and
+# `textlength`. Lyric Studio letters its covers with it; the TikTok frames (lane 19)
+# can use the same helpers.
+#
+# Ported from add_title in the app's engine/release.py (claude/project-thread-iqdd3z,
+# 8461078, 2026-12-19). Pillow draws through FreeType with hinting; this draws the
+# unhinted outline, so stems can sit a fraction of a pixel apart. Covers are big
+# enough that it doesn't show.
+
+use std.image
+use std.image.jpeg
+use std.image.png
+
+## A font file read once (Pillow's `ImageFont.truetype(path, size)` without the size).
+pub fn read_font(file str) font.Font ! Fail
+    data := fs.read_bytes(file) else err
+        return Fail(msg: "can't read the font {file}: {err}")
+    font.parse(data) else err
+        return Fail(msg: "{file} isn't a font Lyric Studio can draw with: {err.why}")
+
+## `ImageDraw.textlength(text, font)` at `size` pixels to the em.
+pub fn text_length(f font.Font, text str, size int) float
+    f.measure(text, size.to_float())
+
+## The line's ascent in pixels, as FreeType rounds it (up) for Pillow's top-left anchor.
+fn ascent_px(f font.Font, size int) int
+    (f.ascent.to_float() * size.to_float() / f.units.to_float()).ceil().to_int()
+
+## One coverage mask to blend at a place, in a color (0xRRGGBBAA).
+pub struct TextLayer
+    m font.Mask
+    x int
+    y int
+    color int
+
+## `ImageDraw.text((x, y), text, fill=fill, stroke_width=stroke, stroke_fill=edge)` as
+## layers, stroke first: (x, y) is the left of the text and the top of its ascent. A
+## stroke of 0 draws none.
+pub fn text_layers(f font.Font, text str, x float, y float, size int, fill int, stroke int, edge int) List[TextLayer]
+    xi := x.floor()
+    m := f.mask_at(text, size.to_float(), x - xi)
+    base := y.floor().to_int() + ascent_px(f, size)
+    mut out := List[TextLayer]()
+    if stroke > 0
+        out.push(TextLayer(m: font.stroke(m, stroke.to_float()), x: xi.to_int(), y: base, color: edge))
+    out.push(TextLayer(m: m, x: xi.to_int(), y: base, color: fill))
+    out
+
+## `ImageDraw.text` on `img` (see `text_layers`).
+pub fn draw_text(img image.Image, f font.Font, text str, x float, y float, size int, fill int, stroke int, edge int) image.Image
+    mut out := img
+    for l in text_layers(f, text, x, y, size, fill, stroke, edge)
+        out = font.paint(out, l.m, l.x, l.y, l.color)
+    out
+
+## The biggest size (from `frac` of the height, down by 8% steps) at which `text` fits in
+## `max_w` pixels, as the engine's `fit` picks it; 10 when none does.
+pub fn fit(f font.Font, text str, height int, frac float, max_w float) int
+    mut size := (height.to_float() * frac).to_int()
+    while size > 10
+        if text_length(f, text, size) <= max_w
+            return size
+        size = (size.to_float() * 0.92).to_int()
+    10
+
+## The cover with its artist and title written on it: a soft dark band over the bottom
+## 30% so the text reads on any picture, the title in capitals at 80% of the height
+## (white, black stroke), the artist above it (light grey). Amuse allows text on a cover
+## only when it is the exact artist and title. One pass over the rows draws it all.
+pub fn letter(img image.Image, f font.Font, artist str, title str) image.Image
+    w := img.width
+    h := img.height
+    t := title.to_upper()
+    a := artist.to_upper()
+    y := (h.to_float() * 0.80).to_int()
+    mut layers := List[TextLayer]()
+    if artist != ""
+        fa := fit(f, a, h, 0.045, w.to_float() * 0.7)
+        aw := text_length(f, a, fa)
+        layers.extend(text_layers(f, a, (w.to_float() - aw) / 2.0, y.to_float() - fa.to_float() * 1.25, fa, 0xebebebff, (fa / 18).max(2), 0x000000ff))
+    ft := fit(f, t, h, 0.085, w.to_float() * 0.86)
+    tw := text_length(f, t, ft)
+    layers.extend(text_layers(f, t, (w.to_float() - tw) / 2.0, y.to_float(), ft, 0xffffffff, (ft / 16).max(2), 0x000000ff))
+    # the band: black over the picture, 0 at 70% of the height to 170/255 at the bottom
+    top := (h.to_float() * 0.70).to_int()
+    mut first := top
+    for l in layers
+        first = first.min(l.y + l.m.top)
+    first = first.max(0).min(h)
+    rows := [letter_row(img, r, top, layers) par for r in first..h]
+    mut px := List[u8]()
+    px.push_bytes(img.pixels[0..first * w * 4])
+    for r in rows
+        px.push_bytes(r)
+    image.Image(width: w, height: h, pixels: bytes.from_list(px))
+
+fn letter_row(img image.Image, r int, top int, layers List[TextLayer]) bytes
+    at := r * img.width * 4
+    line := img.pixels[at..at + img.width * 4]
+    mut px := line.to_list()
+    if r >= top
+        m := 170 * (r - top) / (img.height - top)
+        for i in 0..img.width
+            for c in 0..3
+                v := px[i * 4 + c].to_int()
+                # Image.composite(black, im, band): im * (255 - m) / 255, rounded
+                px[i * 4 + c] = ((v * (255 - m) + 127) / 255).to_u8()
+            px[i * 4 + 3] = 255
+    for l in layers
+        blend_text_row(mut px, img.width, l, r)
+    bytes.from_list(px)
+
+# Source-over onto an opaque picture, as font.paint blends (std.font.15).
+fn blend_text_row(mut px List[u8], width int, l TextLayer, r int)
+    my := r - l.y - l.m.top
+    if my < 0 or my >= l.m.height
+        return
+    ox := l.x + l.m.left
+    ca := (l.color & 255).to_float() / 255.0
+    for c in 0..3
+        cv := ((l.color >> (24 - 8 * c)) & 255).to_float()
+        for mx in 0..l.m.width
+            col := ox + mx
+            if col < 0 or col >= width
+                continue
+            sa := ca * l.m.cover[my * l.m.width + mx]
+            if sa <= 0.0
+                continue
+            i := col * 4 + c
+            v := cv * sa + px[i].to_float() * (1.0 - sa)
+            px[i] = v.round().max(0.0).min(255.0).to_int().to_u8()
+
+## Letters the cover file in place (JPEG at quality 92, as the engine saved it, or PNG).
+pub fn letter_file(file str, font_file str, artist str, title str) ! Fail
+    data := fs.read_bytes(file) else err
+        return Fail(msg: "can't read {file}: {err}")
+    is_png := data.len() > 8 and data[1] == 0x50 and data[2] == 0x4e and data[3] == 0x47
+    img := if is_png
+        png.decode(data) else err
+            return Fail(msg: "{file} isn't a picture: {err}")
+    else
+        jpeg.decode_upright(data) else err
+            return Fail(msg: "{file} isn't a picture: {err}")
+    f := read_font(font_file)?
+    out := letter(img, f, artist, title)
+    bytes_out := if file.to_lower().ends_with(".png")
+        png.encode(out) else err
+            return Fail(msg: "can't save {file}: {err}")
+    else
+        jpeg.encode(out, quality: 92) else err
+            return Fail(msg: "can't save {file}: {err}")
+    fs.write_bytes(file, bytes_out) else err
+        return Fail(msg: "can't save {file}: {err}")

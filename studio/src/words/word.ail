@@ -1,0 +1,221 @@
+# A timed word and the take's word timing file (`<take>.words.json`), written
+# by align.py and read by the app's WordTiming.swift. Ported from
+# engine/align.py (claude/project-thread-iqdd3z at 8461078, 2026-12-19).
+#
+# A word's keys are kept exactly: flags are written only when true, optional
+# numbers only when known, and keys this code doesn't know are carried over.
+
+## One sung word of a take.
+pub struct Word
+    ## Lyric line (sung lines only); for an added word, the line it resembles.
+    pub line int
+    ## Place in the line; ad-libs count inside their (...); added words are negative.
+    pub index int
+    pub word str
+    pub start float
+    pub end float
+    ## The listener heard this word (not something else).
+    pub matched bool = false
+    ## How sure the timing is, 0..1 (SURE and up is sure).
+    pub conf float? = none
+    ## Median sung pitch as a fractional MIDI number; none when spoken or unvoiced.
+    pub note float? = none
+    ## How clearly the fine aligner heard the word's letters, 0..1.
+    pub ctc float? = none
+    ## What the listener heard instead ("Englewood" for "Inglewood").
+    pub heard str? = none
+    ## The user's pick, the file's "use": "lyric" or "heard".
+    pub pick str? = none
+    pub adlib bool = false
+    pub extra bool = false
+    pub skipped bool = false
+    pub locked bool = false
+    pub snapped bool = false
+    pub backing bool = false
+    pub wide bool = false
+    pub echo bool = false
+    ## Keys this code doesn't know, as they were.
+    pub rest List[JsonMember] = []
+
+## A lyric word, a word the AI added, or one it left out (`skipped`): the
+## main stream. Ad-libs and added words are side words.
+pub fn Word.side(self) bool
+    self.adlib or self.extra
+
+## A word of the lyrics that was sung: not a side word, not left out.
+pub fn Word.main(self) bool
+    not (self.adlib or self.extra or self.skipped)
+
+## Sorts like align.py's `key=lambda w: (w["start"], 1 if adlib or extra else 0)`.
+pub fn sort_words(mut ws List[Word])
+    ws.sort(by: |w| (w.start, if w.side() then 1 else 0))
+
+## Python's round() to a whole number: halves go to the even side (220.5 -> 220).
+pub fn round_half_even(x float) int
+    f := x.floor()
+    d := x - f
+    n := f.to_int()
+    if d > 0.5 or (d == 0.5 and n % 2 != 0) then n + 1 else n
+
+## Python's round(x, 3): the exact binary value rounded, ties to even.
+pub fn r3(x float) float
+    round_exact(x, 1000.0)
+
+pub fn r2(x float) float
+    round_exact(x, 100.0)
+
+pub fn r1(x float) float
+    round_exact(x, 10.0)
+
+# x * scale rounded to a whole number as Python's round() does, then divided back:
+# the product's rounding error is recovered exactly (Dekker's two-product), so a
+# value like 2.8085 (really 2.80849999...) rounds down as it does in Python.
+pub fn round_exact(x float, scale float) float
+    if x.is_nan() or x.is_infinite()
+        return x
+    p := x * scale
+    xh, xl := split(x)
+    sh, sl := split(scale)
+    err := ((xh * sh - p) + xh * sl + xl * sh) + xl * sl
+    f := p.floor()
+    d := (p - f) + err
+    r := if d > 0.5
+        f + 1.0
+    elif d < 0.5
+        f
+    elif (f / 2.0).floor() * 2.0 == f
+        f
+    else
+        f + 1.0
+    r / scale
+
+fn split(a float) (float, float)
+    c := 134217729.0 * a
+    hi := c - (c - a)
+    (hi, a - hi)
+
+KNOWN := {"line", "index", "word", "start", "end", "matched", "conf", "note", "ctc", "heard", "use", "adlib", "extra",
+    "skipped", "locked", "snapped", "backing", "wide", "echo"}
+
+fn truthy(j Json?) bool
+    v := j else return false
+    match v
+        Bool(b) => b
+        Num(n) => n != 0.0
+        Str(s) => s != ""
+        Null => false
+        Arr(items) => items.len() > 0
+        Obj(members) => members.len() > 0
+
+fn need_int(j Json, key str) int ! JsonError
+    v := j.need(key)?
+    v.need_int()?
+
+fn need_num(j Json, key str) float ! JsonError
+    v := j.need(key)?
+    v.need_num()?
+
+## A word from its JSON object.
+pub fn Word.from_json(j Json) Word ! JsonError
+    mut rest := List[JsonMember]()
+    for m in j.need_obj()?
+        if not KNOWN.contains(m.key)
+            rest.push(m)
+    Word(line: need_int(j, "line")?, index: need_int(j, "index")?, word: j.text("word", ""),
+        start: need_num(j, "start")?, end: need_num(j, "end")?, matched: truthy(j.get("matched")),
+        conf: j.num("conf"), note: j.num("note"), ctc: j.num("ctc"), heard: j.str("heard"), pick: j.str("use"),
+        adlib: truthy(j.get("adlib")), extra: truthy(j.get("extra")), skipped: truthy(j.get("skipped")),
+        locked: truthy(j.get("locked")), snapped: truthy(j.get("snapped")), backing: truthy(j.get("backing")),
+        wide: truthy(j.get("wide")), echo: truthy(j.get("echo")), rest: rest)
+
+fn flag(mut ms List[JsonMember], key str, on bool)
+    if on
+        ms.push(JsonMember(key: key, value: Json.Bool(true)))
+
+fn num(mut ms List[JsonMember], key str, v float?)
+    if x := v
+        ms.push(JsonMember(key: key, value: Json.Num(x)))
+
+## The word as a JSON object, keys in align.py's order.
+pub fn Word.to_json(self) Json
+    mut ms := [
+        JsonMember(key: "line", value: Json.Num(line.to_float())),
+        JsonMember(key: "index", value: Json.Num(index.to_float())),
+        JsonMember(key: "word", value: Json.Str(word)),
+        JsonMember(key: "start", value: Json.Num(start)),
+        JsonMember(key: "end", value: Json.Num(end)),
+        JsonMember(key: "matched", value: Json.Bool(matched)),
+    ]
+    flag(mut ms, "adlib", adlib)
+    flag(mut ms, "extra", extra)
+    flag(mut ms, "backing", backing)
+    flag(mut ms, "echo", echo)
+    flag(mut ms, "wide", wide)
+    if h := heard
+        ms.push(JsonMember(key: "heard", value: Json.Str(h)))
+    if u := pick
+        ms.push(JsonMember(key: "use", value: Json.Str(u)))
+    flag(mut ms, "skipped", skipped)
+    flag(mut ms, "locked", locked)
+    flag(mut ms, "snapped", snapped)
+    num(mut ms, "ctc", ctc)
+    num(mut ms, "conf", conf)
+    num(mut ms, "note", note)
+    for m in rest
+        ms.push(m)
+    Json.Obj(ms)
+
+## A take's word timing file: its words, its other members kept as they are.
+pub struct Timing
+    pub words List[Word]
+    ## The whole file; `words` replaces its "words" member when saved.
+    pub doc Json
+
+## Reads a timing file's text.
+pub fn parse_timing(text str) Timing ! JsonError
+    doc := parse_json(text)?
+    mut ws := List[Word]()
+    arr := doc.need("words")?
+    for w in arr.need_arr()?
+        ws.push(Word.from_json(w)?)
+    Timing(words: ws, doc: doc)
+
+## The file's lyric lines.
+pub fn Timing.lines(self) List[str]
+    mut out := List[str]()
+    for l in doc.arr("lines") else []
+        out.push(l.as_str() else "")
+    out
+
+## A top-level number of the file.
+pub fn Timing.num(self, key str) float?
+    doc.num(key)
+
+pub fn Timing.set(mut self, key str, value Json)
+    doc.set(key, value)
+
+## The file's text (indented by one space, as align.py writes it).
+pub fn Timing.to_text(self) str
+    mut d := doc
+    d.set("words", Json.Arr([w.to_json() for w in words]))
+    d.pretty(1)
+
+## Reads `<take>.words.json`.
+pub fn load_timing(path str) Timing ! JsonError | fs.IoError
+    parse_timing(fs.read_text(path)?)?
+
+## Writes the file whole, through a temporary file, so a reader never sees half of it.
+pub fn save_timing(t Timing, path str) ! fs.IoError
+    tmp := "{path}.tmp"
+    fs.write_text(tmp, t.to_text())?
+    fs.rename(tmp, path)?
+
+@test fn word_json_round_trip_keeps_unknown_keys()
+    j := parse_json(r"""{"line": 2, "index": -1, "word": "yeah", "start": 1.5, "end": 1.75, "matched": true, "extra": true, "color": "red", "note": null}""")?
+    w := Word.from_json(j)?
+    assert(w.extra and not w.adlib)
+    assert_eq(w.note, none)
+    back := w.to_json()
+    assert_eq(back.str("color"), "red")
+    assert_eq(back.get("adlib"), none)
+    assert_eq(back.num("index"), -1.0)

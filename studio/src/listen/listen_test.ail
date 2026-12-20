@@ -1,0 +1,94 @@
+# The listening pieces against the app's Python engine and numpy
+# (testdata/listen.json, written by tools/parity/gen_listen.py).
+
+use std.audio.fft
+
+## Beat clicks plus a held triad: the formula of gen_listen.py's `song`.
+fn song(bpm float, seconds float, root float, minor bool) List[float]
+    n := (seconds * SR.to_float()).to_int()
+    third := if minor then 1.189207115 else 1.259921050
+    beat := 60.0 / bpm
+    [song_at(i.to_float() / SR.to_float(), root, third, beat) for i in 0..n]
+
+fn fmod(a float, b float) float
+    a - (a / b).floor() * b
+
+fn song_at(t float, root float, third float, beat float) float
+    tau := 2.0 * float.PI
+    mut x := 0.2 * ((tau * root * t).sin() + (tau * root * third * t).sin() + (tau * root * 1.498307077 * t).sin())
+    ph := fmod(t, beat)
+    x += 0.8 * (-ph / 0.01).exp() * (tau * 60.0 * ph).sin()
+    x += 0.3 * (-fmod(t + beat / 2.0, beat) / 0.004).exp() * (tau * 3000.0 * t).sin()
+    x
+
+fn ramp(n int) List[float]
+    [(0.37 * k.to_float()).sin() + 0.5 * (0.011 * (k * k).to_float()).cos() + 0.001 * k.to_float() for k in 0..n]
+
+fn floats(j Json) List[float]
+    [v.as_num() else float.NAN for v in (j.as_arr() else List[Json]())]
+
+fn close(a float, b float, tol float) bool
+    (a - b).abs() <= tol * (1.0 + b.abs())
+
+fn doc() Json ! str
+    text := fs.read_text("src/listen/testdata/listen.json") else return "no testdata"
+    parse_json(text) else return "bad testdata"
+
+@test @needs(fs) fn ffts_match_numpy() !
+    d := doc()?
+    for c in d.arr("fft")?
+        n := c.int("n")?
+        x := ramp(n)
+        s := fft.rfft(x, n)
+        re := floats(c.get("re")?)
+        im := floats(c.get("im")?)
+        assert_eq(s.re.len(), re.len())
+        for k in 0..re.len()
+            assert(close(s.re[k], re[k], 1e-9))
+            assert(close(s.im[k], im[k], 1e-9))
+        back := fft.irfft(s, n)
+        want := floats(c.get("back")?)
+        for k in 0..n
+            assert(close(back[k], want[k], 1e-9))
+
+@test @needs(fs) fn helpers_match_numpy() !
+    d := doc()?
+    p := floats(d.get("percentile")?)
+    xs := [3.0, 1.0, 4.0, 1.5, 9.0, 2.6]
+    for i, q in [0.0, 10.0, 50.0, 90.0, 95.0, 100.0].enumerate()
+        assert(close(percentile(xs, q), p[i], 1e-12))
+    g := floats(d.get("gradient")?)
+    assert_eq(gradient([1.0, 4.0, 9.0, 16.0, 30.0]), g)
+    h := floats(d.get("hanning")?)
+    for i, v in fft.hanning(7).enumerate()
+        assert(close(v, h[i], 1e-12))
+
+@test @needs(fs) fn tempo_key_tone_words_match_the_engine() !
+    d := doc()?
+    for c in d.arr("songs")?
+        x := song(c.num("bpm_in")?, c.num("seconds")?, c.num("root")?, c.bool("minor")?)
+        tp := tempo(x)?
+        assert_eq(tp.bpm, c.int("bpm")?)
+        want_conf := c.num("bpm_conf")?
+        if not close(tp.confidence, want_conf, 1e-6)
+            assert_eq("{tp.bpm} {tp.confidence}", "{tp.bpm} {want_conf}")
+        k := key(x)?
+        assert_eq(k.name, c.str("key")?)
+        assert_eq(k.confidence, c.num("key_conf")?)
+        t := tone(x)?
+        want := c.get("tone")?
+        assert_eq(t.loudness_db, want.num("loudness_db")?)
+        assert_eq(t.dynamics_db, want.num("dynamics_db")?)
+        assert_eq(t.bass_share, want.num("bass_share")?)
+        assert_eq(t.centroid_hz, want.num("centroid_hz")?)
+        key_name := if k.confidence >= 0.1 then k.name else none
+        assert_eq(words_for(tp.bpm, key_name, t), [w.as_str() else "" for w in c.arr("words")?])
+
+@test fn delivery_reads_held_notes()
+    # 2 s of one held note at 100 frames a second: sung
+    held := [220.0 for _ in 0..200]
+    assert_eq(delivery(-20.0, held, 0.01)?.0, "sung vocals")
+    # a pitch that slides every frame: rapped
+    slide := [200.0 + 5.0 * (i % 7).to_float() for i in 0..200]
+    assert_eq(delivery(-20.0, slide, 0.01)?.0, "rapped vocals")
+    assert_eq(delivery(-60.0, held, 0.01), none)

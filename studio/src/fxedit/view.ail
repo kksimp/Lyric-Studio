@@ -1,0 +1,914 @@
+# The effect editor (560 wide): pick a vocal or whole-song effect, put it on a time range (or the
+# word spots it was opened on), tune it, preview it in the mix, and add or update the layer;
+# plus the Presets menu and AI harmonies. Ported from VocalFXEditorView.swift (`body`, `knob`,
+# `generate`, `runPreview`) at claude/project-thread-iqdd3z 8461078 (2026-12-19). The settings
+# are fxedit.Editor; the mix, the player and the harmony job go out as `Action`s.
+use std.app
+use layers
+use engine
+use forms
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+
+PAD := 20.0
+LABEL_W := 70.0
+SAVE_PRESET := "Save this effect as a preset…"
+
+pub enum Action
+    ## Mix the take with this layer (and the other visible ones) for a preview; the file comes
+    ## back in `preview_ready`, a failure in `preview_failed`.
+    Preview(fx layers.VocalFX)
+    Play(path str, from float)
+    StopPlayer
+    ## `engine.py harmonize` for the layer's range into `stem`; progress through `job_update`.
+    Harmonize(fx layers.VocalFX, stem str)
+    ## The layer to add or update; then close.
+    Done(fx layers.VocalFX)
+    ## A preset's effects, already on this range; then close.
+    PresetPicked(layers List[layers.VocalFX])
+    Close
+
+pub struct View
+    pub ed Editor
+    ## The lyric line around the scrubber, for "This line" (none without word timing).
+    pub line(float, float)?
+    pub presets layers.PresetStore
+    ## The preset menu is offered (opened from the Layers panel).
+    pub offers_presets bool = true
+    ## Where generated harmony stems go (one file per layer id).
+    pub stem_dir str
+    pub preset_list List[layers.Preset] = []
+    pub busy bool = false
+    pub error str? = none
+    pub playing bool = false
+    pub job engine.Job? = none
+    ## The harmony stem being made and the range it is for.
+    pub making str = ""
+    pub making_range(float, float) = (0.0, 0.0)
+    pub making_spots List[List[float]]? = none
+    ## Naming a new preset (the NSAlert with a text field), and the name typed.
+    pub naming bool = false
+    pub preset_name str = ""
+    pub ui kit.Ui
+    pub w float = 560.0
+    pub h float = 560.0
+    cv kit.Canvas
+    out List[Action] = []
+
+pub fn view_of(
+    ed Editor,
+    line (float, float)?,
+    presets layers.PresetStore,
+    stem_dir str,
+    dark bool,
+) View
+    mut v := View(
+        ed: ed,
+        line: line,
+        presets: presets,
+        stem_dir: stem_dir,
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
+    )
+    v.preset_list = presets.all()
+    v.cv = v.render()
+    v
+
+pub fn View.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+fn View.emit(mut self, a Action)
+    self.out.push(a)
+
+## Every effect the picker offers: the vocal ones, then the beat and whole-song ones.
+pub fn View.kinds(self) List[layers.FxKind]
+    mut all := self.ed.vocal_kinds()
+    all.extend(layers.SONG_KINDS)
+    all
+
+fn View.preset_items(self) List[str]
+    mut items := [p.name for p in self.preset_list]
+    if self.ed.can_save_preset()
+        items.push(SAVE_PRESET)
+    items
+
+fn View.job_running(self) bool
+    if j := self.job then j.is_running else false
+
+# ---- Drawing ---------------------------------------------------------------------
+
+pub fn View.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
+    hgt := self.draw(mut c, PAD, PAD, self.w - 2.0 * PAD)
+    self.h = hgt + 2.0 * PAD
+    c.ops[0] = app.Op.Fill(x: 0.0, y: 0.0, w: self.w, h: self.h, color: self.ui.p.window)
+    if self.naming
+        self.name_alert(mut c)
+    c
+
+fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    e := self.ed
+    rs := kit.ControlSize.Regular
+    mut yy := y
+    ui.text(mut c, x, yy, e.title(), kit.TITLE2, p.text, 600)
+    if self.offers_presets
+        pw, ph := controls.button_size(ui, mut c, rs, "Presets  ", controls.Look.Bordered)
+        px := x + w - pw - 10.0
+        r := controls.button(
+            mut c,
+            ui,
+            rs,
+            "presets-button",
+            px,
+            yy,
+            "Presets",
+            controls.Look.Bordered,
+            w: pw + 10.0,
+        )
+        # the menu opens from the button (SwiftUI's Menu)
+        c.hits.push(kit.Hit(
+            id: "presets",
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            part: "popup",
+            items: self.preset_items(),
+        ))
+        cx := r.right() - 11.0
+        cy := yy + ph / 2.0
+        c.line([cx - 3.0, cy - 1.5, cx, cy + 1.5, cx + 3.0, cy - 1.5], p.secondary, 1.3)
+    yy += ui.line(kit.TITLE2) + 12.0
+    kinds := self.kinds()
+    kr := controls.popup(
+        mut c,
+        ui,
+        rs,
+        "kind",
+        x,
+        yy,
+        [layers.kind_title(k) for k in kinds],
+        kinds.index_of(e.fx.kind) else 0,
+        label: "Effect",
+        w: 320.0,
+    )
+    yy += kr.h + 12.0
+    yy += forms.caption(mut c, ui, x, yy, layers.kind_help(e.fx.kind), w) + 12.0
+    mut probe := kit.Canvas.new()
+    probe.miss = c.miss
+    gh := self.settings(mut probe, 0.0, 0.0, w - 24.0)
+    c.miss = probe.miss
+    inner := panels.group_box(mut c, ui, kit.Rect(x: x, y: yy, w: w, h: gh + 24.0), "")
+    _ := self.settings(mut c, inner.x + 4.0, inner.y + 4.0, inner.w - 8.0)
+    yy += gh + 24.0 + 12.0
+    pr := controls.button(
+        mut c,
+        ui,
+        rs,
+        "preview",
+        x,
+        yy,
+        "Preview",
+        controls.Look.Bordered,
+        icon: "play.fill",
+        enabled: not self.busy,
+    )
+    mut bx := pr.right() + 8.0
+    if self.playing
+        sr := controls.button(mut c, ui, rs, "stop", bx, yy, "Stop", controls.Look.Bordered)
+        bx = sr.right() + 8.0
+    if self.busy
+        sd := controls.spinner_d(kit.ControlSize.Small)
+        _ := controls.spinner(mut c, ui, kit.ControlSize.Small, bx, yy + (pr.h - sd) / 2.0, 0)
+        ui.text(
+            mut c,
+            bx + sd + 6.0,
+            ui.text_top(yy, pr.h, kit.CAPTION),
+            "Mixing…",
+            kit.CAPTION,
+            p.secondary,
+            400,
+        )
+    yy += pr.h + 12.0
+    if err := self.error
+        yy += forms.status(mut c, ui, x, yy, err, true, w) + 12.0
+    cr := controls.button(mut c, ui, rs, "cancel", x, yy, "Cancel", controls.Look.Bordered)
+    filled := controls.Look.Filled(color: ui.accent)
+    st := e.save_title()
+    sw, _ := controls.button_size(ui, mut c, rs, st, filled)
+    _ := controls.button(mut c, ui, rs, "save", x + w - sw, yy, st, filled, enabled: e.can_save())
+    if not e.can_save()
+        help := e.save_help()
+        hw := ui.text_w(mut c, help, kit.CAPTION, 400)
+        ui.text(
+            mut c,
+            x + w - sw - 8.0 - hw,
+            ui.text_top(yy, cr.h, kit.CAPTION),
+            help,
+            kit.CAPTION,
+            p.secondary,
+            400,
+        )
+    yy + cr.h - y
+
+## The range (or word spots), then the effect's own controls, then its amount knob.
+fn View.settings(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    e := self.ed
+    fx := e.fx
+    rs := kit.ControlSize.Regular
+    sm := kit.ControlSize.Small
+    mut yy := y
+    if spots := e.spots_label()
+        b := "Use a time range instead"
+        bw, bh := controls.button_size(ui, mut c, sm, b, controls.Look.Bordered)
+        ui.text(mut c, x, ui.text_top(yy, bh, kit.BODY), "On", kit.BODY, p.text, 400)
+        ui.text(
+            mut c,
+            x + LABEL_W,
+            ui.text_top(yy, bh, kit.CALLOUT),
+            spots,
+            kit.CALLOUT,
+            p.text,
+            600,
+        )
+        _ := controls.button(mut c, ui, sm, "time-range", x + w - bw, yy, b, controls.Look.Bordered)
+        yy += bh + 9.0
+    else
+        top := e.duration.max(1.0)
+        yy += self.row_slider(
+            mut c,
+            x,
+            yy,
+            w,
+            "start",
+            "From",
+            fx.start,
+            0.0,
+            top,
+            time_text(fx.start),
+            56.0,
+            kit.BODY,
+            p.text,
+        ) + 9.0
+        yy += self.row_slider(
+            mut c,
+            x,
+            yy,
+            w,
+            "end",
+            "To",
+            fx.end,
+            0.0,
+            top,
+            time_text(fx.end),
+            56.0,
+            kit.BODY,
+            p.text,
+        ) + 9.0
+        mut bx := x + LABEL_W
+        lr := controls.button(
+            mut c,
+            ui,
+            sm,
+            "line",
+            bx,
+            yy,
+            "This line",
+            controls.Look.Bordered,
+            enabled: self.line != none,
+        )
+        bx = lr.right() + 6.0
+        nr := controls.button(mut c, ui, sm, "bars", bx, yy, "Next 4 bars", controls.Look.Bordered)
+        bx = nr.right() + 6.0
+        _ := controls.button(mut c, ui, sm, "whole", bx, yy, "Whole song", controls.Look.Bordered)
+        rl := e.range_label()
+        rw := ui.text_w(mut c, rl, kit.CAPTION, 400)
+        ui.text(
+            mut c,
+            x + w - rw,
+            ui.text_top(yy, lr.h, kit.CAPTION),
+            rl,
+            kit.CAPTION,
+            p.secondary,
+            400,
+        )
+        yy += lr.h + 9.0
+    controls.divider(mut c, ui, x, yy, w)
+    yy += 1.0 + 9.0
+    match fx.kind
+        Reverb => yy += self.knob(
+            mut c,
+            x,
+            yy,
+            w,
+            "size",
+            "Room size",
+            fx.size,
+            0.0,
+            1.0,
+            room_label(fx.size),
+        ) + 9.0
+        Echo =>
+            ui.text(
+                mut c,
+                x,
+                ui.text_top(yy, 22.0, kit.BODY),
+                "Repeat every",
+                kit.BODY,
+                p.text,
+                400,
+            )
+            tags := [t.0 for t in ECHO_CHOICES]
+            er := controls.popup(
+                mut c,
+                ui,
+                rs,
+                "echo",
+                x + LABEL_W + 20.0,
+                yy,
+                [t.1 for t in ECHO_CHOICES],
+                tags.index_of(e.echo_choice()) else 2,
+                w: 150.0,
+            )
+            ui.text(
+                mut c,
+                er.right() + 8.0,
+                ui.text_top(yy, er.h, kit.CAPTION),
+                e.echo_ms_label(),
+                kit.CAPTION,
+                p.secondary,
+                400,
+            )
+            yy += er.h + 9.0
+            if ms := fx.delay_ms
+                yy += self.knob(
+                    mut c,
+                    x,
+                    yy,
+                    w,
+                    "delay",
+                    "Delay",
+                    ms,
+                    40.0,
+                    1500.0,
+                    "{ms:.0} ms",
+                ) + 9.0
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "feedback",
+                "Repeats",
+                fx.feedback,
+                0.1,
+                0.8,
+                repeats_label(fx.feedback),
+            ) + 9.0
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "wash",
+                "Wash",
+                fx.wash else 0.0,
+                0.0,
+                1.0,
+                wash_label(fx.wash),
+            ) + 9.0
+        Backup =>
+            ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "Harmony", kit.BODY, p.text, 400)
+            tags := [t.0 for t in layers.INTERVALS]
+            hr := controls.popup(
+                mut c,
+                ui,
+                rs,
+                "interval",
+                x + LABEL_W,
+                yy,
+                [t.1 for t in layers.INTERVALS],
+                tags.index_of(fx.interval) else 0,
+                w: 180.0,
+            )
+            yy += hr.h + 9.0
+        Autotune =>
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "retune",
+                "Retune",
+                fx.strength else 0.8,
+                0.0,
+                1.0,
+                retune_label(fx.strength),
+            ) + 9.0
+            yy += forms.caption(mut c, ui, x, yy, "Snaps to the song's key from its plan.", w) + 9.0
+        Stutter =>
+            ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "Slice", kit.BODY, p.text, 400)
+            tags := [t.0 for t in STUTTER_CHOICES]
+            sr := controls.segmented(
+                mut c,
+                ui,
+                rs,
+                "slice",
+                x + LABEL_W,
+                yy,
+                [t.1 for t in STUTTER_CHOICES],
+                tags.index_of(fx.note) else 1,
+                w: 260.0,
+            )
+            yy += sr.h + 9.0
+        Swell => yy += self.knob(
+            mut c,
+            x,
+            yy,
+            w,
+            "size",
+            "Size",
+            fx.size,
+            0.0,
+            1.0,
+            swell_label(fx.size),
+        ) + 9.0
+        Pan =>
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "position",
+                "Side",
+                fx.position else -0.6,
+                -1.0,
+                1.0,
+                side_label(fx.position),
+            ) + 9.0
+            on := fx.auto_pan else false
+            tr := controls.checkbox(
+                mut c,
+                ui,
+                rs,
+                "sweep",
+                x + LABEL_W,
+                yy + 3.0,
+                on,
+                "Sweep side to side",
+            )
+            mut rh := tr.h + 3.0
+            if on
+                tags := [t.0 for t in PAN_SWEEP_CHOICES]
+                pr := controls.popup(
+                    mut c,
+                    ui,
+                    rs,
+                    "sweep-speed",
+                    tr.right() + 12.0,
+                    yy,
+                    [t.1 for t in PAN_SWEEP_CHOICES],
+                    tags.index_of(fx.note) else 1,
+                    w: 130.0,
+                )
+                rh = rh.max(pr.h)
+            yy += rh + 9.0
+        Tone =>
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "bass",
+                "Bass",
+                fx.bass else 0.0,
+                -12.0,
+                12.0,
+                signed_db_label(fx.bass else 0.0),
+            ) + 9.0
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "treble",
+                "Treble",
+                fx.treble else 0.0,
+                -12.0,
+                12.0,
+                signed_db_label(fx.treble else 0.0),
+            ) + 9.0
+        FilterSweep =>
+            lw := ui.text_w(mut c, "Direction", kit.BODY, 400) + 8.0
+            ui.text(
+                mut c,
+                x,
+                ui.text_top(yy, 22.0, kit.BODY),
+                "Direction",
+                kit.BODY,
+                p.text,
+                400,
+            )
+            fr := controls.segmented(
+                mut c,
+                ui,
+                rs,
+                "filter",
+                x + lw,
+                yy,
+                ["Opens up (build-up)", "Closes down (fade into muffled)"],
+                if e.filter_opens() then 0 else 1,
+                w: 420.0,
+            )
+            yy += fr.h + 9.0
+        AiBackup => yy += self.harmonies(mut c, x, yy, w) + 9.0
+        Double | Radio | TapeStop | FadeIn | FadeOut | BeatPump | Volume | VocalGain | BeatMute => yy += 0.0
+    if k := e.amount_knob()
+        title, lo, hi, label := k
+        yy += self.knob(mut c, x, yy, w, "amount", title, fx.amount, lo, hi, label) + 9.0
+    if fx.kind == layers.FxKind.Volume
+        vr := controls.segmented(
+            mut c,
+            ui,
+            rs,
+            "part",
+            x,
+            yy,
+            ["The whole song", "Just the beat"],
+            if (fx.part else "all") == "beat" then 1 else 0,
+            w: 320.0,
+        )
+        yy += vr.h + 9.0
+    yy - 9.0 - y
+
+fn View.harmonies(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    e := self.ed
+    sm := kit.ControlSize.Small
+    ui.text(mut c, x, ui.text_top(y, 20.0, kit.BODY), "Harmonies", kit.BODY, p.text, 400)
+    mut bx := x + LABEL_W + 10.0
+    mut h := 20.0
+    if j := self.job
+        if j.is_running
+            _ := controls.progress_bar(mut c, ui, kit.ControlSize.Regular, bx, y + 7.0, 160.0, j.overall)
+            mx := bx + 170.0
+            c.clip(mx, y, x + w - mx, h)
+            ui.text(
+                mut c,
+                mx,
+                ui.text_top(y, h, kit.CAPTION),
+                j.message,
+                kit.CAPTION,
+                p.secondary,
+                400,
+            )
+            c.unclip()
+            return h
+    if e.fx.stem_is_current()
+        ib := controls.icon_box(kit.CALLOUT)
+        _ := icons.draw_icon(mut c, "checkmark.circle.fill", bx, y + (h - ib) / 2.0, ib, p.green)
+        ui.text(
+            mut c,
+            bx + ib + 4.0,
+            ui.text_top(y, h, kit.CALLOUT),
+            "Ready",
+            kit.CALLOUT,
+            p.green,
+            400,
+        )
+        bx += ib + 4.0 + ui.text_w(mut c, "Ready", kit.CALLOUT, 400) + 10.0
+        r := controls.button(mut c, ui, sm, "generate", bx, y, "Make new ones", controls.Look.Bordered)
+        bx = r.right() + 10.0
+        h = h.max(r.h)
+    else
+        r := controls.button(
+            mut c,
+            ui,
+            sm,
+            "generate",
+            bx,
+            y,
+            e.generate_title(),
+            controls.Look.Filled(color: ui.accent),
+        )
+        bx = r.right() + 10.0
+        h = h.max(r.h)
+        if e.stem_stale()
+            ui.text(
+                mut c,
+                bx,
+                ui.text_top(y, h, kit.CAPTION),
+                "Range changed: make them again",
+                kit.CAPTION,
+                p.orange,
+                400,
+            )
+    if j := self.job
+        if err := j.error_text
+            h += 4.0 + forms.para(
+                mut c,
+                ui,
+                x + LABEL_W + 10.0,
+                y + h + 4.0,
+                err,
+                kit.CAPTION,
+                p.red,
+                400,
+                w - LABEL_W - 10.0,
+            )
+    h
+
+fn View.row_slider(
+    self,
+    mut c kit.Canvas,
+    x float,
+    y float,
+    w float,
+    id str,
+    title str,
+    v float,
+    lo float,
+    hi float,
+    label str,
+    box float,
+    fs float,
+    color int,
+) float
+    ui := self.ui
+    ui.text(mut c, x, ui.text_top(y, 20.0, kit.BODY), title, kit.BODY, ui.p.text, 400)
+    r := controls.slider(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        id,
+        x + LABEL_W,
+        y,
+        w - LABEL_W - box - 8.0,
+        v,
+        lo,
+        hi,
+    )
+    tw := ui.text_w(mut c, label, fs, 400).min(box)
+    ui.text(mut c, x + w - tw, ui.text_top(y, r.h, fs), label, fs, color, 400)
+    r.h
+
+fn View.knob(
+    self,
+    mut c kit.Canvas,
+    x float,
+    y float,
+    w float,
+    id str,
+    title str,
+    v float,
+    lo float,
+    hi float,
+    label str,
+) float
+    self.row_slider(
+        mut c,
+        x,
+        y,
+        w,
+        id,
+        title,
+        v,
+        lo,
+        hi,
+        label,
+        80.0,
+        kit.CAPTION,
+        self.ui.p.secondary,
+    )
+
+## "Save this effect as a preset": the name, Save and Cancel, over the editor.
+fn View.name_alert(self, mut c kit.Canvas)
+    ui := self.ui
+    p := ui.p
+    c.round_a(0.0, 0.0, self.w, self.h, 0.0, 0x000000, 0.25)
+    c.hit("bg", 0.0, 0.0, self.w, self.h)
+    aw := 300.0
+    ax := (self.w - aw) / 2.0
+    ay := 120.0
+    ah := 20.0 + ui.line(kit.BODY) + 10.0 + forms.FIELD_H + 16.0 + 24.0 + 16.0
+    c.round_a(ax, ay + 4.0, aw, ah, 12.0, 0x000000, 0.25)
+    c.round(ax, ay, aw, ah, 12.0, p.card)
+    mut y := ay + 20.0
+    ui.text(mut c, ax + 20.0, y, "Name this preset", kit.BODY, p.text, 700)
+    y += ui.line(kit.BODY) + 10.0
+    _ := forms.field(
+        mut c,
+        ui,
+        "preset-name",
+        ax + 20.0,
+        y,
+        aw - 40.0,
+        self.preset_name,
+        layers.kind_title(self.ed.fx.kind),
+        true,
+    )
+    y += forms.FIELD_H + 16.0
+    half := (aw - 48.0) / 2.0
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "name-cancel",
+        ax + 20.0,
+        y,
+        "Cancel",
+        controls.Look.Bordered,
+        w: half,
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "name-save",
+        ax + 28.0 + half,
+        y,
+        "Save",
+        controls.Look.Prominent,
+        w: half,
+    )
+
+# ---- Acting -----------------------------------------------------------------------
+
+fn View.press(mut self, id str)
+    if self.naming
+        match id
+            "name-save" => self.save_preset()
+            "name-cancel" => self.naming = false
+            _ => return
+        return
+    match id
+        "time-range" => self.ed.use_time_range()
+        "line" =>
+            if r := self.line
+                self.ed.use_line(r)
+        "bars" => self.ed.next_four_bars()
+        "whole" => self.ed.whole_song()
+        "preview" =>
+            self.error = none
+            self.busy = true
+            self.emit(Action.Preview(fx: self.ed.fx))
+        "stop" =>
+            self.playing = false
+            self.emit(Action.StopPlayer)
+        "generate" => self.generate()
+        "cancel" =>
+            self.emit(Action.StopPlayer)
+            self.emit(Action.Close)
+        "save" =>
+            if self.ed.can_save()
+                self.emit(Action.StopPlayer)
+                self.emit(Action.Done(fx: self.ed.fx))
+        _ => return
+
+fn View.generate(mut self)
+    if not self.ed.can_harmonize
+        return
+    fx := self.ed.fx
+    self.making = path.join(self.stem_dir, "{fx.id}.wav")
+    self.making_range = (fx.start, fx.end)
+    self.making_spots = fx.ranges
+    self.job = engine.Job.new("harmonize", engine.Mode.Final)
+    self.emit(Action.Harmonize(fx: fx, stem: self.making))
+
+pub fn View.job_update(mut self, j engine.Job)
+    self.job = j
+    if not j.is_running and j.error_text == none and self.making != ""
+        self.ed.harmonies_made(
+            self.making,
+            self.making_range.0,
+            self.making_range.1,
+            self.making_spots,
+        )
+        self.making = ""
+
+pub fn View.preview_ready(mut self, file str)
+    self.busy = false
+    self.playing = true
+    self.emit(Action.Play(path: file, from: self.ed.preview_from()))
+
+pub fn View.preview_failed(mut self, why str)
+    self.busy = false
+    self.error = why
+
+fn View.save_preset(mut self)
+    name := if self.preset_name.trim()
+        == "" then layers.kind_title(self.ed.fx.kind) else self.preset_name.trim()
+    self.naming = false
+    self.presets.save(self.ed.as_preset(name)) else err
+        self.error = "Couldn't save the preset: {err}"
+        return
+    self.preset_list = self.presets.all()
+
+fn View.pick_preset(mut self, i int)
+    items := self.preset_items()
+    if i >= items.len()
+        return
+    if items[i] == SAVE_PRESET
+        self.naming = true
+        self.preset_name = layers.kind_title(self.ed.fx.kind)
+        return
+    p := self.preset_list[i]
+    self.emit(Action.PresetPicked(layers: self.ed.apply_preset(p)))
+    self.emit(Action.Close)
+
+pub fn View.key(mut self, k str, cmd bool)
+    if self.naming
+        match forms.type_key(self.preset_name, k, cmd, false)
+            Text(s) => self.preset_name = s
+            Done =>
+                if k == "escape"
+                    self.naming = false
+                else
+                    self.save_preset()
+            Ignored => return
+        return
+    if k == " " or k == "space"
+        self.press("preview")
+    elif k == "escape"
+        self.press("cancel")
+
+fn View.act(mut self, a kit.Act)
+    match a
+        Press(id) => self.press(id)
+        Toggle(id, on) =>
+            if id == "sweep"
+                self.ed.set_auto_pan(on)
+        Value(id, v, _) =>
+            match id
+                "start" => self.ed.set_start(v)
+                "end" => self.ed.set_end(v)
+                "size" => self.ed.fx.size = v
+                "delay" => self.ed.fx.delay_ms = v
+                "feedback" => self.ed.fx.feedback = v
+                "wash" => self.ed.set_wash(v)
+                "retune" => self.ed.fx.strength = v
+                "position" => self.ed.fx.position = v
+                "bass" => self.ed.fx.bass = v
+                "treble" => self.ed.fx.treble = v
+                "amount" => self.ed.fx.amount = v
+                _ => return
+        Step(_, _) => return
+        Pick(id, i) =>
+            match id
+                "kind" => self.ed.set_kind(self.kinds()[i])
+                "echo" => self.ed.set_echo_choice(ECHO_CHOICES[i].0)
+                "interval" => self.ed.fx.interval = layers.INTERVALS[i].0
+                "slice" => self.ed.fx.note = STUTTER_CHOICES[i].0
+                "sweep-speed" => self.ed.fx.note = PAN_SWEEP_CHOICES[i].0
+                "filter" => self.ed.set_filter_opens(i == 0)
+                "part" => self.ed.fx.part = if i == 1 then "beat" else "all"
+                "presets" => self.pick_preset(i)
+                _ => return
+
+impl app.App for View
+    fn update(mut self, ev app.Event)
+        match ev.kind
+            Start | Resize =>
+                if ev.dx > 0.0
+                    self.w = ev.dx
+            Key => self.key(ev.text, ev.meta or ev.ctrl)
+            Paste =>
+                if self.naming
+                    self.preset_name = "{self.preset_name}{ev.text.replace("\n", " ")}"
+            Press | Edit | Submit | Toggle | Click | Down | Up | Move | Leave | KeyUp | Scroll | External | Popup | Appearance | Close | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Compose | Other => self.busy = self.busy
+        for a in self.ui.handle(ev, self.cv.hits)
+            self.act(a)
+        self.cv = self.render()
+
+    fn view(self) app.Node
+        app.canvas("fx", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        self.ed.title()
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.cv = self.render()
+
+    fn hover(self) bool
+        true
+
+    fn popup(self) app.Popup?
+        self.ui.popup
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 560, h: self.h.to_int())

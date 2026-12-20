@@ -1,0 +1,271 @@
+# Tests for screen.ail: what each control asks the shell to do, and how the
+# shell's answers land.
+
+use layers
+use song
+use timing
+
+fn wd(i int, line int, word str, a float) timing.Word
+    timing.Word(line: line, index: i, word: word, start: a, end: a + 0.3, matched: true)
+
+fn timing_of(take str) timing.WordTiming
+    timing.WordTiming(
+        words: [wd(0, 0, "hey", 1.0), wd(1, 0, "you", 1.5), wd(2, 1, "hold", 4.0), wd(3, 1, "on", 4.5)],
+        lines: ["hey you", "hold on"],
+        match_rate: 1.0,
+        duration: 20.0,
+        take: take,
+    )
+
+fn opened() Screen
+    s := song.parse("#title: T\n\n[Verse]\nhey you\nhold on")
+    mut sc := open(s, "/s/T.lyric", "/r", ["/r/a.wav"], none)
+    _ := sc.take_effects()
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), timing_of("/r/a.wav"), [], none, 120.0)
+    _ := sc.take_effects()
+    sc.player_at(0.0, false, 20.0)
+    sc
+
+fn kinds(es List[Effect]) List[str]
+    mut out := List[str]()
+    for e in es
+        out.push(kind_name(e))
+    out
+
+fn kind_name(e Effect) str
+    match e
+        Play(_, _, p) => if p then "play" else "load"
+        Pause => "pause"
+        Resume => "resume"
+        Seek(_) => "seek"
+        Stop => "stop"
+        RunEngine(_, args, _) => "engine {args[0]}"
+        CancelJob => "cancel"
+        SaveStack(_, _) => "save-stack"
+        SaveTiming(_, _) => "save-timing"
+        SaveSong => "save-song"
+        LoadTake(_) => "load-take"
+        ReloadTiming(_) => "reload-timing"
+        Confirm(_, _, _, _) => "confirm"
+        EditSound(_) => "edit-sound"
+        EditEffect(_) => "edit-effect"
+        CopyPlan(_) => "copy-plan"
+        Back => "back"
+
+@test fn opening_loads_the_newest_take_paused_and_asks_for_the_beat_grid()
+    s := song.parse("[Verse]\nhey")
+    mut sc := open(s, "/s/T.lyric", "/r", ["/r/a.wav", "/r/b.wav"], none)
+    assert_eq(kinds(sc.take_effects()), ["stop", "load-take"])
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), timing_of("/r/a.wav"), [], none, 120.0)
+    assert_eq(kinds(sc.take_effects()), ["load", "engine beatgrid"])
+    assert_eq(sc.model.note?, "4 words, 100% heard clearly. Dimmed words are best guesses between their neighbours.")
+
+@test fn a_loaded_take_for_another_pick_is_ignored()
+    mut sc := opened()
+    sc.pick("/r/b.wav")
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), none, [], none, none)
+    assert(sc.model.loaded_take == none)
+
+@test fn space_plays_from_before_the_selected_word()
+    mut sc := opened()
+    sc.select(2)
+    assert_eq(kinds(sc.take_effects()), ["seek"])
+    sc.toggle_play()
+    assert_eq(kinds(sc.take_effects()), ["resume"])
+    sc.step_word(true)
+    assert_eq(sc.model.selected, 3)
+
+@test fn stretching_saves_the_stack_and_undo_too()
+    mut sc := opened()
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    assert_eq(kinds(sc.take_effects()), ["save-stack"])
+    sc.undo()
+    assert_eq(kinds(sc.take_effects()), ["save-stack"])
+    assert(sc.model.stack.is_empty())
+
+@test fn hiding_a_layer_rebuilds_the_mix_from_before_it()
+    mut sc := opened()
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    _ := sc.take_effects()
+    sc.now_ms = 5000
+    sc.toggle_layer(RowKind.WordEdit(group: 0))
+    # everything hidden now: just the take, from 1.5 s before the word
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["save-stack", "play"])
+    match es[1]
+        Play(p, from, _) =>
+            assert_eq(p, "/r/a.wav")
+            assert_eq(from, 0.0)
+        _ => assert(false)
+    sc.toggle_layer(RowKind.WordEdit(group: 0))
+    assert_eq(kinds(sc.take_effects()), ["save-stack", "engine compose"])
+    assert_eq(sc.model.busy?, "Updating the mix…")
+
+@test fn the_mix_plays_when_compose_is_done()
+    mut sc := opened()
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    sc.hear_mix()
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Mix(play_from: -1.0), parse_json("\{\"regions\": [[2.0, 3.0]]}") else Json.Null, "/tmp/mix.wav", "", "")
+    assert(sc.model.busy == none)
+    assert_eq(sc.model.preview?, "/tmp/mix.wav")
+    assert_eq(kinds(sc.take_effects()), ["play"])
+    # the mix's word times are the edited ones
+    sc.player_at(1.35, true, 20.0)
+    assert_eq(sc.sung_word(), 0)
+
+@test fn bake_makes_a_new_take_with_the_edited_timing()
+    mut sc := opened()
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    _ := sc.take_effects()
+    sc.save(true, "best", ["a.wav"], [])
+    assert_eq(kinds(sc.take_effects()), ["pause", "engine bake"])
+    assert(not sc.idle())
+    sc.job_done(JobKind.Bake(name: "a + layers (AI blend, best)"), parse_json("\{\"regions\": [[1.0, 2.0]]}") else Json.Null,
+        "/r/a + layers (AI blend, best).mp3", "", "")
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["save-timing", "stop", "load-take"])
+    match es[0]
+        SaveTiming(take, t) =>
+            assert_eq(take, "/r/a + layers (AI blend, best).wav")
+            assert_eq(t.words[0].end, 1.4)
+            assert_eq(t.resung?, [[1.0, 2.0]])
+        _ => assert(false)
+    assert_eq(sc.renders[0], "/r/a + layers (AI blend, best).wav")
+    assert_eq(sc.model.pending_note?,
+        "Baked “a + layers (AI blend, best)”. The original take and its layers are untouched: pick it under Take to go back.")
+
+@test fn a_cancelled_bake_saves_nothing()
+    mut sc := opened()
+    sc.job_done(JobKind.Bake(name: "x"), Json.Null, "", "stopped", "cancelled")
+    assert_eq(sc.model.note?, "Bake cancelled. Nothing was saved.")
+
+@test fn relearning_everything_asks_first_when_there_is_something_to_lose()
+    mut sc := opened()
+    sc.relearn(none, none)
+    assert_eq(kinds(sc.take_effects()), ["save-song", "engine words"])
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    _ := sc.take_effects()
+    sc.relearn(none, none)
+    assert_eq(kinds(sc.take_effects()), ["confirm"])
+    sc.confirmed("relearn-all")
+    assert_eq(kinds(sc.take_effects()), ["save-song", "engine words"])
+
+@test fn a_resung_line_is_retimed_on_the_new_take()
+    mut sc := opened()
+    sc.resing(1, ["a.wav"], [])
+    assert_eq(kinds(sc.take_effects()), ["save-timing", "pause", "engine resing"])
+    res := parse_json("\{\"words_right\": 2, \"words\": 2, \"tries\": 1, \"region\": [3.5, 5.2]}") else Json.Null
+    sc.job_done(JobKind.Resing(line: 1), res, "/r/a + line 2 re-sung.mp3", "", "")
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["save-timing", "engine words"])
+    match es[1]
+        RunEngine(_, args, _) => assert_eq(args.slice(args.len() - 3), ["--region", "3.50", "5.20"])
+        _ => assert(false)
+    sc.job_done(JobKind.Retime(line: 1, take: "/r/a + line 2 re-sung.wav", summary: "ok"), Json.Null, "", "", "")
+    assert_eq(sc.model.take?, "/r/a + line 2 re-sung.wav")
+    assert_eq(sc.model.pending_note?, "ok")
+
+@test fn a_resing_that_kept_the_line_changes_nothing()
+    mut sc := opened()
+    res := parse_json("\{\"kept_original\": true, \"tries\": 3, \"words\": 2, \"words_right\": 1, \"was_right\": 1}") else Json.Null
+    sc.job_done(JobKind.Resing(line: 0), res, "/r/x.mp3", "", "")
+    assert(sc.model.note?.starts_with("Line 1: 3 tries, none came out better"))
+    assert_eq(sc.model.take?, "/r/a.wav")
+
+@test fn chat_asks_the_model_and_shows_its_plan()
+    mut sc := opened()
+    sc.send_chat("add a bass drop at line 2")
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["engine chat"])
+    match es[0]
+        RunEngine(_, _, stdin) => assert(stdin.contains("\"message\":\"add a bass drop at line 2\""))
+        _ => assert(false)
+    out := "\{\"reply\": \"\", \"actions\": [\{\"type\": \"add_sound\", \"sound\": \"bassdrop\", \"where\": \{\"line\": 2}}, \{\"type\": \"adjust_layer\", \"layer\": \"snare\"}]}"
+    sc.job_done(JobKind.Chat(request: "add a bass drop at line 2"), Json.Null, out, "", "")
+    assert_eq(sc.chat.proposal.len(), 1)
+    assert(sc.chat.messages.last()?.text.starts_with("Here's the plan:\nThere's no “snare” layer"))
+    sc.now_ms = 1000
+    sc.do_it()
+    assert_eq(sc.model.stack.sounds.len(), 1)
+    assert_eq(kinds(sc.take_effects()), ["save-stack", "engine compose"])
+    sc.send_chat("undo")
+    assert(sc.model.stack.sounds.is_empty())
+
+@test fn a_bass_match_waits_for_the_note()
+    mut sc := opened()
+    sc.send_chat("808 in the same note at line 2")
+    _ := sc.take_effects()
+    out := "\{\"reply\": \"Sure\", \"actions\": [\{\"type\": \"add_sound\", \"sound\": \"808\", \"where\": \{\"line\": 2}, \"match_bass_at\": true}]}"
+    sc.job_done(JobKind.Chat(request: "808 in the same note at line 2"), Json.Null, out, "", "")
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["engine bassnote"])
+    match es[0]
+        RunEngine(kind, _, _) =>
+            sc.job_done(kind, parse_json("\{\"note_hz\": 49.0, \"note\": \"G1\"}") else Json.Null, "", "", "")
+        _ => assert(false)
+    assert_eq(sc.chat.proposal[0].text, "Add 808 in G1 (matched to the bass at that spot) at the start of L2 (0:04.0)")
+
+@test @needs(fs) fn harmonies_land_on_the_take_they_were_made_for()
+    mut sc := opened()
+    fx := layers.new_fx(layers.FxKind.AiBackup, 1.0, 2.0)
+    sc.harmonize(fx)
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["engine harmonize"])
+    sc.now_ms = 1000
+    sc.job_done(JobKind.Harmonize(fx: fx, take: "/r/a.wav"), Json.Null, "/r/a.harmony-x.wav", "", "")
+    assert_eq(sc.model.stack.vocal_fx[0].stem_path?, "/r/a.harmony-x.wav")
+    assert_eq(sc.chat.messages.last()?.text, "Harmonies added. Playing them now.")
+
+@test fn hearing_one_line_stops_at_its_end()
+    mut sc := opened()
+    sc.hear_line(1)
+    assert_eq(kinds(sc.take_effects()), ["play"])
+    sc.player_at(5.1, true, 20.0)
+    assert_eq(kinds(sc.take_effects()), ["pause"])
+
+@test fn my_lyric_or_what_was_sung_is_saved()
+    mut sc := opened()
+    sc.set_use(1, true)
+    assert_eq(sc.model.word_timing?.words[1].use_?, "sung")
+    assert_eq(kinds(sc.take_effects()), ["save-timing"])
+
+@test fn a_locked_word_reloads_the_timing_and_keeps_the_edits()
+    mut sc := opened()
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    sc.select(2)
+    _ := sc.take_effects()
+    sc.confirm_word()
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["engine words-lock"])
+    sc.job_done(JobKind.LockWord(word: 2, done: "Timing of “hold” confirmed and locked."), Json.Null, "", "", "")
+    assert_eq(kinds(sc.take_effects()), ["reload-timing"])
+    assert_eq(sc.model.note?, "Timing of “hold” confirmed and locked.")
+    mut t := timing_of("/r/a.wav")
+    t.words[2].start = 3.9
+    sc.timing_reloaded("/r/a.wav", t)
+    assert_eq(sc.model.edits?.original[2].start, 3.9)
+    assert(((sc.model.edits?.spans[0].end) - 1.4).abs() < 0.001)
+
+@test fn picking_another_take_for_a_line_reloads_the_take()
+    mut sc := opened()
+    _ := sc.take_effects()
+    sc.pick_line_take(1, "t2")
+    assert_eq(kinds(sc.take_effects()), ["save-song", "engine resing-pick"])
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "", "")
+    assert_eq(kinds(sc.take_effects()), ["stop", "load-take"])
+    assert_eq(sc.model.pending_note?, "Line 2 now uses another take. Only its vocal changed.")
+
+@test fn hearing_a_range_stops_at_its_end()
+    mut sc := opened()
+    _ := sc.take_effects()
+    sc.hear_range(3.75, 5.15)
+    assert_eq(kinds(sc.take_effects()), ["seek", "resume"])
+    sc.player_at(5.2, true, 20.0)
+    assert_eq(kinds(sc.take_effects()), ["pause"])

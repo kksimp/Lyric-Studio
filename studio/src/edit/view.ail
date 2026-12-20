@@ -1,0 +1,1756 @@
+# Drawing the Edit step on a std.app canvas with the widget kit (lane 2), and
+# turning clicks and drags into screen actions. Ported from the Swift app's
+# EditView.swift body, EditView+Timeline.swift, EditView+Controls.swift,
+# EditPieces.swift (LyricSheet, EditTransport), TimelinePieces.swift
+# (KaraokeLine, WordBlock, Waveform, TimeRuler), LayersPanel.swift and Chat.swift
+# (ChatBar), claude/project-thread-iqdd3z @ 8461078, 2026-12-19. Sizes are the
+# SwiftUI ones, checked against the Swift app's Edit screenshot (r3-edit.png).
+#
+# The Lines page (one card per lyric line) is lane 9's LineEditorView: when it
+# is chosen, `draw` leaves its rectangle to `lines_page`.
+
+use layers
+use theme
+use timing
+use std.kit
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+use std.kit.field
+
+## What the view holds between frames that isn't the screen's state.
+pub struct ViewState
+    ## The word timeline's horizontal scroll, in points.
+    pub tl_x float = 0.0
+    ## The lyric sheet's and the chat's vertical scroll.
+    pub sheet_y float = 0.0
+    pub follow bool = true
+    ## The chat bar's text field (the kit's, one to three rows).
+    pub chat field.Field
+    ## A word edge being dragged: word, end edge?, and the time it started at.
+    pub drag_word int = -1
+    pub drag_end bool = true
+    pub drag_base float = 0.0
+    pub drag_x float = 0.0
+    ## Scrubbing on the ruler and waveform.
+    pub scrubbing bool = false
+    ## The layer row under the pointer (edit and remove show on hover).
+    pub hover_row str = ""
+
+pub RIGHT_W := 300.0
+pub GAP := 16.0
+pub SPACING := 12.0
+pub TIMELINE_H := 194.0
+pub CHAT_H := 34.0
+
+## A fresh view with an empty chat field.
+pub fn new_view() ViewState
+    mut f := field.new_field("chat", "", 3)
+    f.placeholder = "Tell me what to change… e.g. “add a bass drop at the start of chorus 2 and reverb on the hook”"
+    ViewState(chat: f)
+
+## The chat field's text area width in a bar `w` wide: sparkles on the left, send on the right.
+fn chat_text_w(w float) float
+    (w - 34.0 - 40.0).max(40.0)
+
+## The chat field's box: 34 points for one row, taller as it grows to three.
+fn chat_box_h(v ViewState, ui kit.Ui, w float) float
+    CHAT_H.max(v.chat.height(ui, chat_text_w(w)) + 18.0)
+
+fn ink(p kit.Palette) int
+    if p.dark then 0xffffff else 0x000000
+
+## The text background (NSColor.textBackgroundColor) at `alpha` over the window.
+fn field_bg(p kit.Palette, alpha float) int
+    kit.blend(if p.dark then 0x1e1e1e else 0xffffff, p.window, alpha)
+
+## The word timeline's rectangle, so drags and scrolls know where it is.
+pub fn timeline_rect(r kit.Rect) kit.Rect
+    left := r.w - RIGHT_W - GAP
+    y := r.y + 24.0 + SPACING + 40.0 + SPACING
+    kit.Rect(x: r.x, y: y, w: left, h: TIMELINE_H)
+
+## Draws the Edit step into `r` (the detail area under the song's header).
+pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
+    mut c := kit.Canvas.new()
+    left := kit.Rect(x: r.x, y: r.y, w: r.w - RIGHT_W - GAP, h: r.h)
+    right := kit.Rect(x: left.right() + GAP, y: r.y, w: RIGHT_W, h: r.h)
+    mut y := r.y
+    y = header(mut c, sc, ui, left, y) + SPACING
+    bottom := r.bottom() - 22.0
+    chat_top := bottom - SPACING - chat_height(sc, v, ui, left.w)
+    if sc.model.word_timing != none and sc.model.edits != none
+        if sc.model.layout == Layout.Timeline
+            y = karaoke(mut c, sc, ui, left.x, y, left.w) + SPACING
+            tl := kit.Rect(x: left.x, y: y, w: left.w, h: TIMELINE_H)
+            timeline(mut c, sc, v, ui, tl)
+            y = tl.bottom() + SPACING
+            y = controls_card(mut c, sc, ui, left.x, y, left.w) + SPACING
+            lyric_sheet(mut c, sc, v, ui, kit.Rect(
+                x: left.x,
+                y: y,
+                w: left.w,
+                h: (chat_top - SPACING - y).max(140.0),
+            ))
+        else
+            # lane 9's line page fills the space above the mix controls
+            mix_h := 86.0
+            page := kit.Rect(
+                x: left.x,
+                y: y,
+                w: left.w,
+                h: (chat_top - SPACING - mix_h - SPACING - y).max(0.0),
+            )
+            c.hit("lines-page", page.x, page.y, page.w, page.h)
+            card_y := page.bottom() + SPACING
+            panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_h), false)
+            _ := mix_controls(
+                mut c,
+                sc,
+                ui,
+                left.x + kit.CARD_PADDING,
+                card_y + kit.CARD_PADDING,
+                left.w - 2.0 * kit.CARD_PADDING,
+            )
+    else
+        y = empty_state(mut c, sc, ui, left.x, y, left.w) + SPACING
+        card_y := y
+        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: 86.0), false)
+        _ := mix_controls(
+            mut c,
+            sc,
+            ui,
+            left.x + kit.CARD_PADDING,
+            card_y + kit.CARD_PADDING,
+            left.w - 2.0 * kit.CARD_PADDING,
+        )
+    chat_bar(mut c, sc, v, ui, left.x, chat_top, left.w)
+    # Back to beat, and the note
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "back",
+        left.x,
+        bottom,
+        "Back to beat",
+        controls.Look.Bordered,
+        icon: "arrow.left",
+    )
+    if note := sc.model.note
+        fs := kit.CAPTION
+        tw := ui.text_w(mut c, note, fs, 400).min(left.w - 140.0)
+        c.clip(left.right() - tw, bottom, tw, 22.0)
+        ui.text(
+            mut c,
+            left.right() - tw,
+            ui.text_top(bottom, 22.0, fs),
+            note,
+            fs,
+            ui.p.secondary,
+            400,
+        )
+        c.unclip()
+    layers_panel(mut c, sc, v, ui, right)
+    c
+
+# ---- Header and empty state -------------------------------------------------------------
+
+fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
+    h := 24.0
+    _ := icons.draw_icon(mut c, "waveform", r.x, y + 4.0, 16.0, ui.p.text)
+    ui.text(
+        mut c,
+        r.x + 22.0,
+        ui.text_top(y, h, kit.HEADLINE),
+        "Take",
+        kit.HEADLINE,
+        ui.p.text,
+        700,
+    )
+    names := [path.stem(t) for t in sc.renders]
+    sel := if t := sc.model.take then sc.renders.index_of(t) else none
+    px := r.x + 22.0 + ui.text_w(mut c, "Take", kit.HEADLINE, 700) + 8.0
+    pw := (r.w * 0.4).min(520.0)
+    pop := controls.popup(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "take",
+        px,
+        y + 2.0,
+        names,
+        sel else 0,
+        enabled: sc.idle(),
+        w: pw,
+    )
+    seg := controls.segmented(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "layout",
+        pop.right() + 8.0,
+        y + 2.0,
+        ["Lines", "Timeline"],
+        if sc.model.layout == Layout.Lines then 0 else 1,
+    )
+    if sc.model.word_timing != none and sc.model.layout == Layout.Timeline
+        zx := r.right() - 14.0 - 140.0 - 14.0 - 8.0
+        _ := icons.draw_icon(mut c, "minus.magnifyingglass", zx, y + 5.0, 14.0, ui.p.secondary)
+        _ := controls.slider(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "zoom",
+            zx + 18.0,
+            y + 4.0,
+            140.0,
+            sc.model.pps,
+            MIN_PPS,
+            MAX_PPS,
+        )
+        _ := icons.draw_icon(
+            mut c,
+            "plus.magnifyingglass",
+            zx + 18.0 + 144.0,
+            y + 5.0,
+            14.0,
+            ui.p.secondary,
+        )
+    _ := seg
+    y + h
+
+fn empty_state(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
+    # why the last Find the words failed, over its button (as Swift's red label)
+    failed := words_error(sc)
+    h := if failed != none then 196.0 else 170.0
+    r := kit.Rect(x: x, y: y, w: w, h: h)
+    panels.card(mut c, ui, r, false)
+    if sc.model.take == none
+        empty_tile(
+            mut c,
+            sc,
+            ui,
+            r,
+            "music.note.list",
+            "Make a take on the Beat step first, then come back to edit it.",
+        )
+    elif sc.song.lyrics.trim() == ""
+        empty_tile(
+            mut c,
+            sc,
+            ui,
+            r,
+            "text.alignleft",
+            "This song has no lyrics yet. Add some on the Lyrics step so I can line the words up.",
+        )
+    elif job_is(sc, "words")
+        ix := x + 20.0
+        mut yy := y + 20.0
+        _ := panels.section_title(mut c, ui, ix, yy, "Finding when each word is sung…", "")
+        yy += 22.0
+        j := sc.job else return y + h
+        _ := controls.progress_bar(mut c, ui, kit.ControlSize.Regular, ix, yy, w - 40.0, j.overall)
+        yy += 14.0
+        ui.text(mut c, ix, yy, j.message, kit.CAPTION, ui.p.secondary, 400)
+        yy += 16.0
+        ui.text(
+            mut c,
+            ix,
+            yy,
+            "First time per take only: about a minute (splits the vocals, then lines up every word).",
+            kit.CAPTION,
+            ui.p.tertiary,
+            400,
+        )
+    else
+        empty_tile(
+            mut c,
+            sc,
+            ui,
+            r,
+            "waveform.badge.magnifyingglass",
+            "To edit words, I first need to find when each one is sung in this take. (Sound layers work without it.)",
+        )
+        if e := failed
+            fs := kit.CAPTION
+            ew := ui.text_w(mut c, e, fs, 400).min(w - 60.0)
+            ex := x + (w - ew - 18.0) / 2.0
+            ey := y + 112.0
+            _ := icons.draw_icon(mut c, "exclamationmark.triangle", ex, ey + 1.0, 12.0, ui.p.red)
+            c.clip(ex + 18.0, ey - 2.0, ew, 20.0)
+            ui.text(mut c, ex + 18.0, ey, e, fs, ui.p.red, 400)
+            c.unclip()
+        bw := 220.0
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "find-words",
+            x + (w - bw) / 2.0,
+            y + h - 44.0,
+            "Find the words (about 1 min)",
+            controls.Look.Filled(color: ui.accent),
+            enabled: sc.idle(),
+            w: bw,
+        )
+    y + h
+
+## The last Find the words run's error, when nothing is running now.
+fn words_error(sc Screen) str?
+    if sc.model.busy != none
+        return none
+    j := sc.job else return none
+    if j.running or j.error == "" or j.kind != JobKind.FindWords
+        return none
+    j.error
+
+fn job_is(sc Screen, busy str) bool
+    if b := sc.model.busy
+        if b == busy
+            if j := sc.job
+                return j.running
+    false
+
+fn empty_tile(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, icon str, text str)
+    s := 52.0
+    tx := r.x + (r.w - s) / 2.0
+    ty := r.y + 20.0
+    a, b := theme.placeholder_gradient(sc.song.title)
+    panels.diagonal_gradient(mut c, tx, ty, s, s, 14.0, a, b)
+    _ := icons.draw_icon(mut c, icon, tx + 15.0, ty + 15.0, 22.0, 0xffffff)
+    tw := ui.text_w(mut c, text, kit.BODY, 400)
+    ui.text(mut c, r.x + (r.w - tw) / 2.0, ty + s + 10.0, text, kit.BODY, ui.p.secondary, 400)
+
+# ---- Karaoke line ---------------------------------------------------------------------
+
+fn karaoke(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
+    h := 40.0
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
+    t := sc.model.word_timing else return y + h
+    spans := sc.model.active_spans(sc.playing)
+    lines := [wd.line for wd in t.words]
+    time := if sc.playing != none then sc.time else none
+    cur := sc.sung_word()
+    sel := sc.model.selected
+    f := focus(spans, lines, time, cur, sel)
+    ui.text(
+        mut c,
+        x + 12.0,
+        ui.text_top(y, h, kit.CAPTION),
+        "L{f.line + 1}",
+        kit.CAPTION,
+        ui.p.secondary,
+        600,
+    )
+    mut tx := x + 12.0 + 34.0 + 10.0
+    if p := f.pause
+        for k in 0..3
+            lit := pause_dot(p, k)
+            d := 9.0 * (0.8 + 0.25 * lit)
+            c.round_a(
+                tx + k.to_float() * 14.0 + (9.0 - d) / 2.0,
+                y + (h - d) / 2.0,
+                d,
+                d,
+                d / 2.0,
+                ui.accent,
+                0.25 + 0.75 * lit,
+            )
+        tx += 3.0 * 14.0 + 6.0
+    fs := kit.TITLE3
+    ty := ui.text_top(y, h, fs)
+    for i in 0..t.words.len()
+        wd := t.words[i]
+        if wd.line != f.line or not wd.is_shown()
+            continue
+        text := "{wd.display_text()} "
+        mut color := ui.p.secondary
+        mut weight := 400
+        if cur == i
+            color = ui.accent
+            weight = 700
+        elif c2 := cur
+            if i < c2
+                color = ui.p.text
+        tw := ui.text_w(mut c, text, fs, weight)
+        if tx + tw > x + w - 12.0
+            break
+        ui.text(mut c, tx, ty, text, fs, color, weight)
+        if sel == i and time == none
+            c.fill(tx, ty + ui.line(fs) - 1.0, tw - 4.0, 1.0, color)
+        tx += tw
+    y + h
+
+# ---- Word timeline -----------------------------------------------------------------------
+
+fn timeline(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
+    t := sc.model.word_timing else return
+    e := sc.model.edits else return
+    pps := sc.model.pps
+    c.round(r.x, r.y, r.w, r.h, kit.CARD_RADIUS, field_bg(ui.p, 0.5))
+    c.outline_a(r.x, r.y, r.w, r.h, kit.CARD_RADIUS, ink(ui.p), 0.06, 1.0)
+    c.clip_round(r.x, r.y, r.w, r.h, kit.CARD_RADIUS)
+    ox := r.x - v.tl_x
+    oy := r.y
+    width := (t.duration * pps).max(1.0)
+    # the ruler
+    for tick in ruler_ticks(t.duration, pps)
+        x := ox + tick.0
+        if x < r.x - 40.0 or x > r.right()
+            continue
+        c.fill(x, oy + 10.0, 1.0, 6.0, ui.p.secondary)
+        ui.text(mut c, x + 2.0, oy - 1.0, tick.1, kit.CAPTION2, ui.p.secondary, 400)
+    # section bands
+    gs := groups(sc.song.lyrics, t.lines, [wd.line for wd in t.words])
+    for b in bands(gs, e.spans)
+        col := theme.section_color(ui.p, b.name)
+        bx := ox + b.start * pps
+        bw := ((b.end - b.start) * pps).max(6.0)
+        c.round_a(bx, oy + 18.0, bw, 15.0, 4.0, col, 0.28)
+        c.outline_a(bx, oy + 18.0, bw, 15.0, 4.0, col, 0.6, 0.5)
+        c.clip(bx, oy + 18.0, bw, 15.0)
+        ui.text(
+            mut c,
+            bx + 5.0,
+            ui.text_top(oy + 18.0, 15.0, kit.CAPTION2),
+            b.label,
+            kit.CAPTION2,
+            col,
+            700,
+        )
+        c.unclip()
+    # the waveform
+    for bar in waveform_bars(sc.model.peaks, PEAK_STEP, pps)
+        x := ox + bar.0
+        if x + bar.1 < r.x or x > r.right()
+            continue
+        mid := oy + 40.0 + 35.0
+        hh := (bar.2 * 35.0).max(0.5)
+        c.round_a(x, mid - hh, bar.1, 2.0 * hh, 0.0, ui.accent, 0.7)
+    # scrub area over the ruler and waveform
+    c.hits.push(kit.Hit(id: "scrub", x: r.x, y: oy, w: r.w, h: 112.0, part: "scrub"))
+    # line marks
+    for m in line_starts([wd.line for wd in t.words], e.spans, pps)
+        ui.text(mut c, ox + m.x + 2.0, oy + 33.0, "L{m.line + 1}", 9.0, ui.p.tertiary, 600)
+    # words
+    cur := sc.sung_word()
+    for i in 0..e.spans.len()
+        sp := e.spans[i]
+        x := ox + sp.start * pps
+        w := ((sp.end - sp.start) * pps).max(4.0)
+        if x + w < r.x or x > r.right()
+            continue
+        word_block(
+            mut c,
+            ui,
+            t.words[i],
+            i,
+            x,
+            oy,
+            w,
+            cur == i,
+            sc.model.selected == i,
+            e.is_changed(i),
+        )
+    # sound and effect bands
+    for l in sc.model.stack.sounds
+        if not l.enabled
+            continue
+        start, len := sound_span(l)
+        bx := ox + start * pps
+        bw := (len * pps).max(4.0)
+        c.round_a(bx, oy + 152.0, bw, 10.0, 4.0, ui.p.purple, 0.35)
+        c.clip(bx, oy + 152.0, bw, 10.0)
+        ui.text(
+            mut c,
+            bx + 3.0,
+            oy + 152.0,
+            l.title(kind_title, rhythm_or_raw),
+            8.0,
+            ui.p.text,
+            400,
+        )
+        c.unclip()
+        c.hit("sound:{l.id}", bx, oy + 152.0, bw, 10.0)
+    for f in sc.model.stack.vocal_fx
+        if not f.enabled
+            continue
+        for sp in f.spans()
+            bx := ox + sp.0 * pps
+            bw := ((sp.1 - sp.0) * pps).max(6.0)
+            c.round_a(bx, oy + 162.0, bw, 10.0, 4.0, ui.p.teal, 0.35)
+            c.clip(bx, oy + 162.0, bw, 10.0)
+            ui.text(mut c, bx + 3.0, oy + 162.0, f.title(), 8.0, ui.p.text, 400)
+            c.unclip()
+            c.hit("fx:{f.id}", bx, oy + 162.0, bw, 10.0)
+    # the playhead
+    if sc.playing != none
+        px := ox + sc.time * pps
+        c.fill(px - 1.0, oy + 16.0, 2.0, 150.0, ui.accent)
+        c.poly([px - 5.0, oy + 12.0, px + 5.0, oy + 12.0, px, oy + 19.0], ui.accent)
+    # the scroll bar
+    if width > r.w
+        f := r.w / width
+        sx := r.x + (v.tl_x / width) * r.w
+        c.round_a(sx + 2.0, r.bottom() - 9.0, (r.w * f - 4.0).max(20.0), 6.0, 3.0, ink(ui.p), 0.25)
+    c.unclip()
+
+fn word_block(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    wd timing.Word,
+    i int,
+    x float,
+    oy float,
+    w float,
+    current bool,
+    selected bool,
+    changed bool,
+)
+    adlib := wd.is_adlib()
+    extra := wd.is_extra()
+    skipped := not wd.is_shown()
+    guess := not wd.matched
+    y := oy + (if adlib then 100.0 else 118.0)
+    h := if adlib then 18.0 else 30.0
+    r := 6.0.min(w / 2.0)
+    color, alpha := if current
+        (ui.accent, 0.9)
+    elif changed
+        (ui.accent, 0.5)
+    elif adlib
+        (ui.p.purple, 0.32)
+    elif extra
+        (ui.p.green, 0.3)
+    elif skipped
+        (ui.p.red, 0.1)
+    elif guess
+        (ui.p.gray, 0.22)
+    else
+        (ui.accent, 0.26)
+    c.round_a(x, y, w, h, r, color, alpha)
+    if selected
+        c.outline_a(x, y, w, h, r, ui.p.text, 1.0, 2.0)
+    elif skipped
+        c.outline_a(x, y, w, h, r, ui.p.red, 0.7, 1.0)
+    elif extra
+        c.outline_a(x, y, w, h, r, ui.p.green, 0.7, 1.0)
+    elif changed
+        c.outline_a(x, y, w, h, r, ui.accent, 1.0, 1.5)
+    if wd.differs() and not extra and not skipped
+        c.round(x + w - 7.0, y + 2.0, 5.0, 5.0, 2.5, ui.p.orange)
+    text := if extra then "+{wd.display_text()}" else wd.display_text()
+    fg := if current then kit.blend(
+        0x000000,
+        ui.accent,
+        0.85,
+    ) elif guess or skipped then ui.p.secondary else ui.p.text
+    c.clip(x, y, w, h)
+    ui.text(mut c, x + 4.0, ui.text_top(y, h, kit.CAPTION), text, kit.CAPTION, fg, 400)
+    if skipped
+        c.fill(
+            x + 4.0,
+            y + h / 2.0,
+            (ui.text_w(mut c, text, kit.CAPTION, 400)).min(w - 8.0),
+            1.0,
+            fg,
+        )
+    c.unclip()
+    c.hit("word:{i}", x, y, w, h)
+    if selected
+        # the edge handles: drag to stretch or shorten
+        c.round_a(x + 1.0, y + 5.0, 5.0, h - 10.0, 2.5, ui.p.text, 0.85)
+        c.round_a(x + w - 6.0, y + 5.0, 5.0, h - 10.0, 2.5, ui.p.text, 0.85)
+        c.hits.push(kit.Hit(id: "edge:{i}", x: x, y: y, w: 7.0, h: h, part: "edge", v: 0.0))
+        c.hits.push(kit.Hit(
+            id: "edge:{i}",
+            x: x + w - 7.0,
+            y: y,
+            w: 7.0,
+            h: h,
+            part: "edge",
+            v: 1.0,
+        ))
+
+# ---- Controls -----------------------------------------------------------------------------
+
+fn controls_card(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
+    p := kit.CARD_PADDING
+    h := p + 28.0 + 10.0 + 22.0 + 10.0 + 1.0 + 10.0 + mix_height(sc) + p
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
+    ix := x + p
+    iw := w - 2.0 * p
+    mut yy := y + p
+    transport(mut c, sc, ui, ix, yy, iw)
+    yy += 28.0 + 10.0
+    selection_row(mut c, sc, ui, ix, yy, iw)
+    yy += 22.0 + 10.0
+    controls.divider(mut c, ui, ix, yy, iw)
+    yy += 1.0 + 10.0
+    _ := mix_controls(mut c, sc, ui, ix, yy, iw)
+    y + h
+
+fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
+    s := kit.ControlSize.Regular
+    mut xx := x
+    b1 := controls.button(
+        mut c,
+        ui,
+        s,
+        "back10",
+        xx,
+        y + 4.0,
+        "",
+        controls.Look.Borderless,
+        icon: "gobackward.10",
+        h: 20.0,
+    )
+    xx = b1.right() + 10.0
+    icon := if sc.is_playing then "pause.circle.fill" else "play.circle.fill"
+    _ := icons.draw_icon(mut c, icon, xx, y, 28.0, ui.accent)
+    c.hit("play", xx, y, 28.0, 28.0)
+    xx += 28.0 + 10.0
+    b3 := controls.button(
+        mut c,
+        ui,
+        s,
+        "fwd10",
+        xx,
+        y + 4.0,
+        "",
+        controls.Look.Borderless,
+        icon: "goforward.10",
+        h: 20.0,
+    )
+    xx = b3.right() + 10.0
+    now := clock(sc.time)
+    ui.text(
+        mut c,
+        xx + 36.0 - ui.text_w(mut c, now, kit.CAPTION, 400),
+        ui.text_top(y, 28.0, kit.CAPTION),
+        now,
+        kit.CAPTION,
+        ui.p.text,
+        400,
+    )
+    xx += 36.0 + 10.0
+    speed := speed_label(sc.rate)
+    sw := ui.text_w(mut c, speed, kit.CAPTION, 400) + 14.0
+    end_x := x + w - sw - 10.0 - 36.0 - 10.0
+    _ := controls.slider(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "scrubber",
+        xx,
+        y + 6.0,
+        end_x - xx,
+        sc.time,
+        0.0,
+        sc.duration.max(0.1),
+        enabled: sc.playing != none,
+    )
+    ui.text(
+        mut c,
+        end_x + 10.0,
+        ui.text_top(y, 28.0, kit.CAPTION),
+        clock(sc.duration),
+        kit.CAPTION,
+        ui.p.secondary,
+        400,
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "speed",
+        x + w - sw,
+        y + 6.0,
+        speed,
+        controls.Look.Borderless,
+    )
+
+fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
+    s := kit.ControlSize.Small
+    b := controls.Look.Bordered
+    mut xx := x
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "prev-word",
+        xx,
+        y,
+        "Previous word",
+        b,
+        icon: "chevron.left",
+    ).right() + 8.0
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "next-word",
+        xx,
+        y,
+        "Next word",
+        b,
+        icon: "chevron.right",
+    ).right() + 8.0
+    t := sc.model.word_timing else return
+    e := sc.model.edits else return
+    right_end := x + w - diff_nav_w(mut c, sc, ui)
+    if i := sc.model.selected
+        if i >= 0 and i < t.words.len()
+            wd := t.words[i]
+            q := "“{wd.display_text()}”"
+            ui.text(
+                mut c,
+                xx,
+                ui.text_top(y, 22.0, kit.CALLOUT),
+                q,
+                kit.CALLOUT,
+                ui.p.text,
+                600,
+            )
+            xx += ui.text_w(mut c, q, kit.CALLOUT, 600) + 8.0
+            sp := e.spans[i]
+            times := "{stamp(sp.start)}–{stamp(sp.end)}  ({sp.end - sp.start:.2} s)"
+            ui.text(
+                mut c,
+                xx,
+                ui.text_top(y, 22.0, kit.CAPTION),
+                times,
+                kit.CAPTION,
+                ui.p.secondary,
+                400,
+            )
+            xx += ui.text_w(mut c, times, kit.CAPTION, 400) + 8.0
+            xx = controls.button(mut c, ui, s, "shorter", xx, y, "", b, icon: "minus").right() + 8.0
+            xx = controls.button(mut c, ui, s, "longer", xx, y, "", b, icon: "plus").right() + 8.0
+            if wd.differs()
+                mine := if wd.is_extra() then "(not in my lyrics)" else "“{wd.word}”"
+                heard := if h := wd.heard then h else wd.word
+                sung := if wd.is_skipped() then "(not sung)" elif wd.is_extra() then "“{wd.word}”" else "“{heard}”"
+                xx = controls.segmented(
+                    mut c,
+                    ui,
+                    s,
+                    "use",
+                    xx,
+                    y,
+                    ["My lyric: {mine}", "What was sung: {sung}"],
+                    if wd.uses_sung() then 1 else 0,
+                ).right() + 8.0
+            flagged := line_is_flagged(t, wd.line)
+            if flagged
+                _ := controls.button(
+                    mut c,
+                    ui,
+                    s,
+                    "resing",
+                    xx,
+                    y,
+                    "Sing this line again",
+                    controls.Look.Filled(color: ui.p.orange),
+                    icon: "arrow.clockwise",
+                    enabled: sc.idle(),
+                )
+            else
+                _ := controls.button(
+                    mut c,
+                    ui,
+                    s,
+                    "resing",
+                    xx,
+                    y,
+                    "",
+                    b,
+                    icon: "arrow.clockwise",
+                    enabled: sc.idle(),
+                )
+    else
+        hint := "Click a word or a lyric line. Drag a word's edge to stretch it."
+        ui.text(
+            mut c,
+            xx,
+            ui.text_top(y, 22.0, kit.CAPTION),
+            hint,
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+    diff_nav(mut c, sc, ui, right_end, y)
+
+fn diff_nav_w(mut c kit.Canvas, sc Screen, ui kit.Ui) float
+    t := sc.model.word_timing else return 0.0
+    n := differences(t).len()
+    if n == 0
+        return 0.0
+    bw, _ := panels.badge_size(ui, mut c, diff_badge(n), "arrow.triangle.2.circlepath")
+    bw + 2.0 * 22.0 + 8.0
+
+fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
+    t := sc.model.word_timing else return
+    n := differences(t).len()
+    if n == 0
+        return
+    s := kit.ControlSize.Small
+    mut xx := x
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "diff-prev",
+        xx,
+        y,
+        "",
+        controls.Look.Bordered,
+        icon: "chevron.left",
+    ).right() + 4.0
+    badge := panels.badge(
+        mut c,
+        ui,
+        xx,
+        y + 2.0,
+        diff_badge(n),
+        ui.p.orange,
+        icon: "arrow.triangle.2.circlepath",
+    )
+    c.hit("diff-next", badge.x, badge.y, badge.w, badge.h)
+    xx = badge.right() + 4.0
+    _ := controls.button(mut c, ui, s, "diff-next", xx, y, "", controls.Look.Bordered, icon: "chevron.right")
+
+fn mix_height(sc Screen) float
+    if show_job(sc) then 22.0 + 8.0 + 22.0 + 8.0 + 4.0 + 4.0 + 14.0 else 22.0 + 8.0 + 22.0
+
+fn show_job(sc Screen) bool
+    j := sc.job else return false
+    b := sc.model.busy else ""
+    b == "bake"
+        or b == "resing"
+        or (b == "words" and sc.model.word_timing != none)
+        or (j.error != "" and b == "" and j.heavy)
+
+## Undo, Redo, Relearn words, the mix line; Hear mix, Save, Strength, Bake Fast, Bake Best.
+fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
+    s := kit.ControlSize.Small
+    b := controls.Look.Bordered
+    idle := sc.idle()
+    mix := sc.can_mix()
+    mut xx := x
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "undo",
+        xx,
+        y,
+        "Undo",
+        b,
+        icon: "arrow.uturn.backward",
+        enabled: sc.model.can_undo(),
+    ).right() + 8.0
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "redo",
+        xx,
+        y,
+        "Redo",
+        b,
+        icon: "arrow.uturn.forward",
+        enabled: sc.model.can_redo(),
+    ).right() + 8.0
+    resung := if t := sc.model.word_timing then not (t.resung else []).is_empty() else false
+    ricon := if resung then "exclamationmark.triangle" else "text.word.spacing"
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "relearn",
+        xx,
+        y,
+        "Relearn words",
+        b,
+        icon: ricon,
+        enabled: sc.model.take != none and idle,
+    ).right() + 8.0
+    if bz := sc.model.busy
+        if bz != "words" and bz != "bake" and bz != "resing"
+            _ := controls.spinner(mut c, ui, s, xx, y + 3.0, 0)
+            xx += controls.spinner_d(s) + 6.0
+            ui.text(
+                mut c,
+                xx,
+                ui.text_top(y, 22.0, kit.CAPTION),
+                bz,
+                kit.CAPTION,
+                ui.p.secondary,
+                400,
+            )
+            xx += ui.text_w(mut c, bz, kit.CAPTION, 400) + 8.0
+        elif (bz == "bake" or bz == "resing") and not idle
+            label := if bz == "bake" then "Cancel bake" else "Cancel"
+            xx = controls.button(
+                mut c,
+                ui,
+                s,
+                "cancel",
+                xx,
+                y,
+                label,
+                b,
+                icon: "xmark.circle",
+            ).right() + 8.0
+    line := mix_line(sc.model.stack)
+    c.clip(xx, y, (x + w - xx).max(0.0), 22.0)
+    ui.text(
+        mut c,
+        xx,
+        ui.text_top(y, 22.0, kit.CAPTION),
+        line,
+        kit.CAPTION,
+        ui.p.secondary,
+        400,
+    )
+    c.unclip()
+    yy := y + 22.0 + 8.0
+    xx = x
+    xx = controls.button(
+        mut c,
+        ui,
+        s,
+        "hear-mix",
+        xx,
+        yy,
+        "Hear mix",
+        b,
+        icon: "headphones",
+        enabled: mix and sc.model.busy == none,
+    ).right() + 8.0
+    _ := controls.button(
+        mut c,
+        ui,
+        s,
+        "save",
+        xx,
+        yy,
+        "Save without AI",
+        b,
+        icon: "square.and.arrow.down",
+        enabled: mix and idle,
+    )
+    # right side, from the right edge
+    best_w, _ := controls.button_size(
+        ui,
+        mut c,
+        s,
+        "Bake Best",
+        controls.Look.Filled(color: ui.accent),
+        icon: "sparkles",
+    )
+    fast_w, _ := controls.button_size(ui, mut c, s, "Bake Fast", b, icon: "bolt")
+    bx := x + w - best_w
+    _ := controls.button(
+        mut c,
+        ui,
+        s,
+        "bake-best",
+        bx,
+        yy,
+        "Bake Best",
+        controls.Look.Filled(color: ui.accent),
+        icon: "sparkles",
+        enabled: mix and idle,
+    )
+    fx := bx - 8.0 - fast_w
+    _ := controls.button(
+        mut c,
+        ui,
+        s,
+        "bake-fast",
+        fx,
+        yy,
+        "Bake Fast",
+        b,
+        icon: "bolt",
+        enabled: mix and idle,
+    )
+    px := fx - 8.0 - 100.0
+    strengths := ["Light", "Medium", "Strong"]
+    si := ["light", "medium", "strong"].index_of(sc.strength) else 0
+    _ := controls.popup(mut c, ui, s, "strength", px, yy, strengths, si, w: 100.0)
+    _ := icons.draw_icon(mut c, "dial.medium", px - 22.0, yy + 4.0, 14.0, ui.p.secondary)
+    mut bottom := yy + 22.0
+    if show_job(sc)
+        j := sc.job else return bottom
+        bottom += 8.0
+        _ := controls.progress_bar(mut c, ui, kit.ControlSize.Small, x, bottom, w, j.overall)
+        bottom += 8.0
+        text := if j.error != "" then j.error else j.message
+        ui.text(
+            mut c,
+            x,
+            bottom,
+            text,
+            kit.CAPTION,
+            if j.error != "" then ui.p.red else ui.p.secondary,
+            400,
+        )
+        bottom += 14.0
+    bottom
+
+# ---- Lyric sheet ------------------------------------------------------------------------------
+
+fn lyric_sheet(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
+    panels.card(mut c, ui, r, false)
+    t := sc.model.word_timing else return
+    p := kit.CARD_PADDING
+    ix := r.x + p
+    iw := r.w - 2.0 * p
+    gs := groups(sc.song.lyrics, t.lines, [wd.line for wd in t.words])
+    n := gs.fold(0, |acc, g| acc + g.lines.len())
+    title := panels.section_title(mut c, ui, ix, r.y + p, "Lyric sheet", "")
+    _ := panels.badge_plain(mut c, ui, title.right() + 8.0, r.y + p - 1.0, "{n} lines")
+    fw, _ := controls.button_size(
+        ui,
+        mut c,
+        kit.ControlSize.Small,
+        "Follow",
+        controls.Look.Bordered,
+        icon: "scope",
+    )
+    _ := controls.toggle_button(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "follow",
+        ix + iw - fw,
+        r.y + p - 2.0,
+        v.follow,
+        "Follow",
+        icon: "scope",
+    )
+    top := r.y + p + 24.0
+    c.clip(r.x, top, r.w, r.bottom() - p - top)
+    spans := sc.model.active_spans(sc.playing)
+    wl := [wd.line for wd in t.words]
+    pos := if sc.playing != none then position(sc.time, [s.start for s in spans], wl) else none
+    current_line := if q := pos then q.line else -1
+    sel_line := if s := sc.model.selected then (if s < t.words.len() then t.words[s].line else -1) else -1
+    cur := sc.sung_word()
+    mut y := top - v.sheet_y
+    for g in gs
+        col := if n2 := g.name then theme.section_color(ui.p, n2) else ui.p.secondary
+        if g.name != none
+            y += 8.0
+            bw, bh := panels.badge_size(ui, mut c, g.label, "")
+            c.round_a(ix, y, bw, bh, bh / 2.0, col, 0.15)
+            ui.text(
+                mut c,
+                ix + 7.0,
+                ui.text_top(y, bh, kit.CAPTION),
+                g.label,
+                kit.CAPTION,
+                col,
+                700,
+            )
+            mut lx := ix + bw + 8.0
+            mut have := false
+            mut a := 0.0
+            mut b := 0.0
+            for l in g.lines
+                rr := range_of(l, spans) else continue
+                if not have
+                    a = rr.0
+                    b = rr.1
+                    have = true
+                else
+                    a = a.min(rr.0)
+                    b = b.max(rr.1)
+            if have
+                times := "{clock(a)} – {clock(b)}"
+                ui.text(
+                    mut c,
+                    lx,
+                    ui.text_top(y, bh, kit.CAPTION2),
+                    times,
+                    kit.CAPTION2,
+                    ui.p.tertiary,
+                    400,
+                )
+                lx += ui.text_w(mut c, times, kit.CAPTION2, 400) + 8.0
+            c.round_a(lx, y + bh / 2.0, (ix + iw - lx).max(0.0), 1.0, 0.0, col, 0.25)
+            y += bh + 2.0
+        for l in g.lines
+            rh := 26.0
+            mine := current_line == l.id
+            if y + rh >= top and y <= r.bottom()
+                sheet_row(
+                    mut c,
+                    sc,
+                    ui,
+                    l,
+                    t,
+                    spans,
+                    ix,
+                    y,
+                    iw,
+                    rh,
+                    col,
+                    mine,
+                    if mine then pos else none,
+                    if mine then cur else none,
+                    if sel_line == l.id then sc.model.selected else none,
+                    g.name == none,
+                )
+            y += rh + 1.0
+    c.unclip()
+
+fn sheet_row(
+    mut c kit.Canvas,
+    sc Screen,
+    ui kit.Ui,
+    l Line,
+    t timing.WordTiming,
+    spans List[timing.Span],
+    x float,
+    y float,
+    w float,
+    h float,
+    color int,
+    current bool,
+    reached Position?,
+    active int?,
+    selected int?,
+    untagged bool,
+)
+    empty := l.words.is_empty()
+    if current
+        c.round_a(x, y, w, h, 8.0, ui.accent, 0.16)
+    bar := if untagged then ui.p.secondary else color
+    c.round_a(x, y + 4.0, 3.0, h - 8.0, 1.5, bar, if current then 1.0 else 0.55)
+    start := if rr := range_of(l, spans) then clock(rr.0) else "–"
+    tx := x + 8.0
+    ui.text(
+        mut c,
+        tx + 34.0 - ui.text_w(mut c, start, kit.CAPTION, 400),
+        ui.text_top(y, h, kit.CAPTION),
+        start,
+        kit.CAPTION,
+        if current then ui.accent else ui.p.secondary,
+        400,
+    )
+    mut xx := tx + 34.0 + 10.0
+    fs := kit.BODY
+    ty := ui.text_top(y, h, fs)
+    dim := if empty then 0.5 else 1.0
+    for i in l.words
+        if i < 0 or i >= t.words.len()
+            continue
+        wd := t.words[i]
+        skipped := wd.is_skipped() and not wd.is_shown()
+        extra := wd.is_extra()
+        text := if extra then "+{wd.display_text()} " elif skipped then "{wd.word} " else "{wd.display_text()} "
+        mut fg := ui.p.text
+        mut weight := 400
+        if active == i
+            fg = ui.accent
+            weight = 700
+        elif skipped
+            fg = ui.p.secondary
+        elif extra
+            fg = ui.p.green
+        elif current
+            if q := reached
+                fg = if i <= q.word then ui.p.text else ui.p.secondary
+        if selected == i
+            weight = 700
+        tw := ui.text_w(mut c, text, fs, weight)
+        if xx + tw > x + w
+            break
+        ui.text(
+            mut c,
+            xx,
+            ty,
+            text,
+            fs,
+            if dim < 1.0 then kit.blend(fg, ui.p.window, dim) else fg,
+            weight,
+        )
+        if skipped
+            c.fill(xx, ty + ui.line(fs) / 2.0, tw - 4.0, 1.0, fg)
+        if selected == i
+            c.fill(xx, ty + ui.line(fs) - 1.0, tw - 4.0, 1.0, ui.accent)
+        xx += tw
+    if not empty
+        c.hit("line:{l.id}", x, y, w, h)
+
+# ---- Chat bar ----------------------------------------------------------------------------------
+
+fn chat_height(sc Screen, v ViewState, ui kit.Ui, w float) float
+    mut h := chat_box_h(v, ui, w)
+    if not sc.chat.messages.is_empty()
+        h += 150.0 + 8.0
+    if not sc.chat.proposal.is_empty()
+        h += 10.0 + 22.0 + sc.chat.proposal.len().to_float() * 32.0 + 28.0 + 10.0 + 8.0
+    if sc.chat.last_change_line() != none
+        h += 22.0 + 8.0
+    h
+
+fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 float, w float)
+    mut y := y0
+    if not sc.chat.messages.is_empty()
+        bubbles(mut c, sc, ui, x, y, w, 150.0)
+        y += 150.0 + 8.0
+    if not sc.chat.proposal.is_empty()
+        h := 10.0 + 22.0 + sc.chat.proposal.len().to_float() * 32.0 + 28.0 + 10.0
+        panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), true)
+        mut yy := y + 10.0
+        _ := panels.section_title(mut c, ui, x + 10.0, yy, "Here's what I'll do", "")
+        yy += 22.0
+        for s in sc.chat.proposal
+            c.round_a(x + 10.0, yy, w - 20.0, 28.0, 8.0, ink(ui.p), 0.05)
+            _ := icons.draw_icon(mut c, "checkmark.circle", x + 20.0, yy + 7.0, 14.0, ui.p.text)
+            ui.text(
+                mut c,
+                x + 40.0,
+                ui.text_top(yy, 28.0, kit.CALLOUT),
+                s.text,
+                kit.CALLOUT,
+                ui.p.text,
+                400,
+            )
+            yy += 32.0
+        dw, _ := controls.button_size(
+            ui,
+            mut c,
+            kit.ControlSize.Regular,
+            "Do it",
+            controls.Look.Filled(color: ui.accent),
+        )
+        cw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Cancel", controls.Look.Bordered)
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "do-it",
+            x + w - 10.0 - dw,
+            yy,
+            "Do it",
+            controls.Look.Filled(color: ui.accent),
+        )
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "cancel-plan",
+            x + w - 10.0 - dw - 8.0 - cw,
+            yy,
+            "Cancel",
+            controls.Look.Bordered,
+        )
+        y += h + 8.0
+    if line := sc.chat.last_change_line()
+        _ := icons.draw_icon(mut c, "sparkles", x, y + 5.0, 12.0, ui.accent)
+        ui.text(
+            mut c,
+            x + 18.0,
+            ui.text_top(y, 22.0, kit.CAPTION),
+            line,
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+        uw, _ := controls.button_size(ui, mut c, kit.ControlSize.Small, "Undo it", controls.Look.Bordered)
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "undo-chat",
+            x + w - uw,
+            y,
+            "Undo it",
+            controls.Look.Bordered,
+        )
+        y += 22.0 + 8.0
+    # the field
+    h := chat_box_h(v, ui, w)
+    c.round(x, y, w, h, 14.0, field_bg(ui.p, 1.0))
+    if v.chat.focused
+        c.outline_a(x, y, w, h, 14.0, ui.accent, 1.0, 1.5)
+    else
+        c.outline_a(x, y, w, h, 14.0, ink(ui.p), 0.12, 1.0)
+    _ := icons.draw_icon(mut c, "sparkles", x + 12.0, y + 10.0, 14.0, ui.accent)
+    tx := x + 34.0
+    v.chat.draw(mut c, ui, kit.Rect(x: tx, y: y + 9.0, w: chat_text_w(w), h: h - 18.0))
+    empty := v.chat.text().trim() == ""
+    if sc.chat.thinking
+        ui.text(
+            mut c,
+            x + w - 70.0,
+            y + h - 9.0 - ui.line(kit.CAPTION),
+            "Thinking…",
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+    else
+        _ := icons.draw_icon(
+            mut c,
+            "arrow.up.circle.fill",
+            x + w - 30.0,
+            y + h - 27.0,
+            20.0,
+            if empty then ui.p.tertiary else ui.accent,
+        )
+        if not empty
+            c.hit("chat-send", x + w - 34.0, y, 34.0, h)
+
+fn bubbles(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float, h float)
+    c.clip(x, y, w, h)
+    # newest at the bottom: lay out from the end upwards
+    mut yy := y + h
+    mut i := sc.chat.messages.len() - 1
+    while i >= 0 and yy > y
+        m := sc.chat.messages[i]
+        lines := m.text.split("\n")
+        lh := ui.line(kit.CALLOUT)
+        bh := lines.len().to_float() * lh + 14.0
+        mut bw := 0.0
+        for l in lines
+            bw = bw.max(ui.text_w(mut c, l, kit.CALLOUT, 400))
+        bw = (bw + 24.0).min(w - 60.0)
+        yy -= bh
+        bx := if m.from_user then x + w - bw else x
+        if m.from_user
+            c.round_a(bx, yy, bw, bh, 14.0, ui.accent, 0.22)
+        else
+            c.round_a(bx, yy, bw, bh, 14.0, ink(ui.p), 0.07)
+        for k, l in lines.enumerate()
+            ui.text(
+                mut c,
+                bx + 12.0,
+                yy + 7.0 + k.to_float() * lh,
+                l,
+                kit.CALLOUT,
+                ui.p.text,
+                400,
+            )
+        yy -= 8.0
+        i -= 1
+    c.unclip()
+
+# ---- Layers panel -------------------------------------------------------------------------------
+
+fn dot_color(ui kit.Ui, name str) int
+    match name
+        "purple" => ui.p.purple
+        "teal" => ui.p.teal
+        _ => ui.accent
+
+fn row_id(k RowKind) str
+    match k
+        WordEdit(g) => "w{g}"
+        Sound(id) => "s{id}"
+        Effect(id) => "f{id}"
+
+fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
+    panels.card(mut c, ui, r, false)
+    p := kit.CARD_PADDING
+    ix := r.x + p
+    iw := r.w - 2.0 * p
+    st := sc.model.stack
+    title := panels.section_title(mut c, ui, ix, r.y + p, "Layers", "")
+    n := layer_count(st)
+    if n > 0
+        _ := panels.badge_plain(mut c, ui, title.right() + 8.0, r.y + p - 1.0, "{n}")
+    aw, _ := controls.button_size(
+        ui,
+        mut c,
+        kit.ControlSize.Small,
+        "Add",
+        controls.Look.Borderless,
+        icon: "plus",
+    )
+    add := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "add-layer",
+        ix + iw - aw,
+        r.y + p - 2.0,
+        "Add",
+        controls.Look.Borderless,
+        icon: "plus",
+    )
+    c.hits[c.hits.len() - 1] = kit.Hit(
+        id: "add-layer",
+        x: add.x,
+        y: add.y,
+        w: add.w,
+        h: add.h,
+        part: "popup",
+        items: [
+            "Sound (drum, pattern, effect)…",
+            "Effect (reverb, echo, backup vocals, beat drop-out, tape stop, fades…)…",
+        ],
+    )
+    foot := "Layers are rough and switchable: nothing is baked in until you press Save or Bake."
+    foot_y := r.bottom() - p - 2.0 * ui.line(kit.CAPTION2)
+    top := r.y + p + 28.0
+    if n == 0
+        s := 52.0
+        cy := (top + foot_y) / 2.0 - 40.0
+        panels.diagonal_gradient(
+            mut c,
+            ix + (iw - s) / 2.0,
+            cy,
+            s,
+            s,
+            14.0,
+            ui.accent,
+            kit.blend(ui.p.pink, ui.p.window, 0.8),
+        )
+        _ := icons.draw_icon(
+            mut c,
+            "square.3.layers.3d",
+            ix + (iw - 22.0) / 2.0,
+            cy + 15.0,
+            22.0,
+            0xffffff,
+        )
+        msg := "Stretch a word, add a sound, or ask the chat"
+        mw := ui.text_w(mut c, msg, kit.CALLOUT, 400)
+        ui.text(mut c, ix + (iw - mw) / 2.0, cy + s + 12.0, msg, kit.CALLOUT, ui.p.secondary, 400)
+    else
+        c.clip(r.x, top, r.w, foot_y - 8.0 - top)
+        mut y := top
+        for sec in layer_rows(
+            st,
+            sc.model.word_timing,
+            sc.chat.made_ids(),
+            kind_title,
+            rhythm_or_raw,
+            is_drum,
+        )
+            ui.text(mut c, ix, y + 4.0, sec.0, kit.CAPTION, ui.p.secondary, 600)
+            y += 4.0 + ui.line(kit.CAPTION) + 6.0
+            for row in sec.1
+                y = layer_card(mut c, ui, row, v.hover_row == row_id(row.kind), ix, y, iw) + 6.0
+        c.unclip()
+    _ := wrap(mut c, ui, ix, foot_y, iw, foot, kit.CAPTION2, ui.p.secondary)
+
+fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y float, w float) float
+    h := 46.0
+    id := row_id(row.kind)
+    c.round_a(x, y, w, h, 10.0, ink(ui.p), if hover then 0.08 else 0.04)
+    c.hit("row:{id}", x, y, w, h)
+    on := if row.enabled then 1.0 else 0.3
+    dot := dot_color(ui, row.dot)
+    c.round_a(x + 8.0, y + (h - 8.0) / 2.0, 8.0, 8.0, 4.0, dot, on)
+    _ := icons.draw_icon(
+        mut c,
+        row.icon,
+        x + 24.0,
+        y + (h - 16.0) / 2.0,
+        16.0,
+        kit.blend(dot, ui.p.window, if row.enabled then 1.0 else 0.4),
+    )
+    tx := x + 48.0
+    eye_w := 26.0
+    tools := if hover then 2.0 * 24.0 else 0.0
+    tw := w - (tx - x) - eye_w - tools - 8.0
+    fade := if row.enabled then 1.0 else 0.45
+    c.clip(tx, y, tw, h)
+    ui.text(
+        mut c,
+        tx,
+        y + 7.0,
+        row.title,
+        kit.CALLOUT,
+        kit.blend(ui.p.text, ui.p.window, fade),
+        500,
+    )
+    ui.text(
+        mut c,
+        tx,
+        y + 7.0 + ui.line(kit.CALLOUT) + 1.0,
+        row.subtitle,
+        kit.CAPTION2,
+        kit.blend(ui.p.secondary, ui.p.window, fade),
+        400,
+    )
+    c.unclip()
+    c.hit("open:{id}", tx, y, tw, h)
+    mut bx := x + w - eye_w - tools
+    if hover
+        if id.starts_with("w")
+            bx += 24.0
+        else
+            _ := controls.button(
+                mut c,
+                ui,
+                kit.ControlSize.Small,
+                "tune:{id}",
+                bx,
+                y + 12.0,
+                "",
+                controls.Look.Borderless,
+                icon: "slider.horizontal.3",
+            )
+            bx += 24.0
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "remove:{id}",
+            bx,
+            y + 12.0,
+            "",
+            controls.Look.Borderless,
+            icon: "trash",
+        )
+        bx += 24.0
+    eye := if row.enabled then "eye" else "eye.slash"
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "eye:{id}",
+        x + w - eye_w,
+        y + 12.0,
+        "",
+        controls.Look.Borderless,
+        icon: eye,
+    )
+    y + h
+
+# ---- Input --------------------------------------------------------------------------------------
+
+fn row_kind(id str) RowKind?
+    if id.starts_with("w")
+        g := id.slice(1, id.len()).to_int() else return none
+        return RowKind.WordEdit(group: g)
+    if id.starts_with("s")
+        return RowKind.Sound(id: id.slice(1, id.len()))
+    if id.starts_with("f")
+        return RowKind.Effect(id: id.slice(1, id.len()))
+    none
+
+fn after(id str, prefix str) str?
+    rest := id.strip_prefix(prefix) else return none
+    rest
+
+## What a press on a hit does to the screen.
+pub fn press(mut sc Screen, mut v ViewState, id str, files List[str], stems List[str])
+    match id
+        "back" => sc.effects.push(Effect.Back)
+        "find-words" => sc.find_words()
+        "play" => sc.toggle_play()
+        "back10" => sc.skip(-10.0)
+        "fwd10" => sc.skip(10.0)
+        "prev-word" => sc.step_word(false)
+        "next-word" => sc.step_word(true)
+        "shorter" => nudge(mut sc, -0.05)
+        "longer" => nudge(mut sc, 0.05)
+        "resing" =>
+            if i := sc.model.selected
+                if t := sc.model.word_timing
+                    sc.resing(t.words[i].line, files, stems)
+        "diff-prev" => jump(mut sc, false)
+        "diff-next" => jump(mut sc, true)
+        "undo" => sc.undo()
+        "redo" => sc.redo()
+        "relearn" => sc.relearn(none, none)
+        "cancel" => sc.cancel()
+        "hear-mix" => sc.hear_mix()
+        "save" => sc.save(false, "best", files, stems)
+        "bake-fast" => sc.save(true, "fast", files, stems)
+        "bake-best" => sc.save(true, "best", files, stems)
+        "follow" => v.follow = not v.follow
+        "do-it" => sc.do_it()
+        "cancel-plan" => sc.cancel_proposal()
+        "undo-chat" => sc.undo_chat()
+        "chat-send" =>
+            send(mut sc, mut v)
+        "speed" =>
+            speeds := [0.5, 0.75, 1.0, 1.25, 1.5]
+            k := speeds.index_of(sc.rate) else 2
+            sc.rate = speeds[(k + 1) % speeds.len()]
+        _ =>
+            if w := after(id, "word:")
+                i := w.to_int() else return
+                sc.select(i)
+            elif l := after(id, "line:")
+                n := l.to_int() else return
+                t := sc.model.word_timing else return
+                line := Line(id: n, text: "", words: [
+                    i
+                    for i in 0..t.words.len() if t.words[i].line == n
+                ])
+                shown := {i for i in line.words if t.words[i].is_shown()}
+                first := first_word(line, shown) else return
+                sc.select(first)
+            elif s := after(id, "sound:")
+                sc.open_layer(RowKind.Sound(id: s))
+            elif f := after(id, "fx:")
+                sc.open_layer(RowKind.Effect(id: f))
+            elif r := after(id, "eye:")
+                k := row_kind(r) else return
+                sc.toggle_layer(k)
+            elif r := after(id, "remove:")
+                k := row_kind(r) else return
+                sc.remove_layer(k)
+            elif r := after(id, "tune:")
+                k := row_kind(r) else return
+                sc.open_layer(k)
+            elif r := after(id, "open:")
+                k := row_kind(r) else return
+                sc.open_layer(k)
+
+fn nudge(mut sc Screen, d float)
+    i := sc.model.selected else return
+    if sc.model.nudge_end(i, d, sc.now_ms)
+        if t := sc.model.take
+            sc.effects.push(Effect.SaveStack(take: t, stack: sc.model.stack))
+
+fn jump(mut sc Screen, forward bool)
+    t := sc.model.word_timing else return
+    e := sc.model.edits else return
+    from := if s := sc.model.selected then e.spans[s].start else sc.time
+    i := jump_diff(differences(t), e.spans, from, forward) else return
+    sc.model.selected = i
+    sc.effects.push(Effect.Seek(t: (e.spans[i].start - 0.5).max(0.0)))
+
+## A pop-up or segmented choice.
+pub fn choose(mut sc Screen, id str, index int)
+    match id
+        "take" =>
+            if index >= 0 and index < sc.renders.len()
+                sc.pick(sc.renders[index])
+        "layout" => sc.model.layout = if index == 1 then Layout.Timeline else Layout.Lines
+        "strength" => sc.strength = ["light", "medium", "strong"][index.max(0).min(2)]
+        "use" =>
+            if i := sc.model.selected
+                sc.set_use(i, index == 1)
+        "add-layer" =>
+            if index == 0
+                sc.effects.push(Effect.EditSound(layer: none))
+            else
+                sc.effects.push(Effect.EditEffect(fx: none))
+        _ => return
+
+## A slider moved.
+pub fn slide(mut sc Screen, mut v ViewState, id str, value float, done bool, r kit.Rect)
+    if id == "zoom"
+        sc.model.zoom(value)
+        v.tl_x = follow_x(sc.time, sc.model.pps, timeline_rect(r).w, duration_width(sc))
+    elif id == "scrubber"
+        sc.time = value
+        if done
+            sc.effects.push(Effect.Seek(t: value))
+
+fn duration_width(sc Screen) float
+    t := sc.model.word_timing else return 0.0
+    t.duration * sc.model.pps
+
+## The pointer went down at (x, y): start a word-edge drag or a scrub.
+pub fn down(mut sc Screen, mut v ViewState, h kit.Hit, x float)
+    if h.part == "edge"
+        rest := h.id.strip_prefix("edge:") else return
+        i := rest.to_int() else return
+        e := sc.model.edits else return
+        v.drag_word = i
+        v.drag_end = h.v == 1.0
+        v.drag_base = if v.drag_end then e.spans[i].end else e.spans[i].start
+        v.drag_x = x
+    elif h.part == "scrub" and sc.playing != none
+        v.scrubbing = true
+        scrub_to(mut sc, v, x, h, false)
+
+fn scrub_to(mut sc Screen, v ViewState, x float, h kit.Hit, done bool)
+    t := ((x - h.x + v.tl_x) / sc.model.pps).max(0.0).min(sc.duration)
+    sc.time = t
+    if done
+        sc.effects.push(Effect.Seek(t: t))
+
+## The pointer moved with the button down.
+pub fn drag(mut sc Screen, mut v ViewState, x float, r kit.Rect)
+    if v.drag_word >= 0
+        sc.resize(v.drag_word, v.drag_end, v.drag_base + (x - v.drag_x) / sc.model.pps)
+    elif v.scrubbing
+        tl := timeline_rect(r)
+        scrub_to(mut sc, v, x, kit.Hit(id: "scrub", x: tl.x, y: tl.y, w: tl.w, h: 112.0), false)
+
+pub fn up(mut sc Screen, mut v ViewState, x float, r kit.Rect)
+    if v.scrubbing
+        tl := timeline_rect(r)
+        scrub_to(mut sc, v, x, kit.Hit(id: "scrub", x: tl.x, y: tl.y, w: tl.w, h: 112.0), true)
+    v.scrubbing = false
+    v.drag_word = -1
+
+## A key while the Edit step has the window: Space plays, ← → step words, ⌘Z undoes,
+## ⇧⌘Z redoes, ⌘B bakes.
+pub fn key(
+    mut sc Screen,
+    mut v ViewState,
+    name str,
+    cmd bool,
+    shift bool,
+    files List[str],
+    stems List[str],
+)
+    # the chat field takes every key while it has the focus (the window passes them to it)
+    if v.chat.focused
+        return
+    if cmd
+        k := name.to_lower()
+        if k == "z" and shift
+            sc.redo()
+        elif k == "z"
+            sc.undo()
+        elif k == "b"
+            sc.save(true, if shift then "fast" else "best", files, stems)
+        elif (k == "enter" or k == "return") and not sc.chat.proposal.is_empty()
+            sc.do_it()
+        return
+    if name == " " or name == "space"
+        sc.toggle_play()
+    elif name == "left"
+        sc.step_word(false)
+    elif name == "right"
+        sc.step_word(true)
+
+## Send what the chat field holds, and empty it.
+pub fn send(mut sc Screen, mut v ViewState)
+    t := v.chat.text()
+    if t.trim() == "" or sc.chat.thinking
+        return
+    sc.send_chat(t)
+    v.chat.set_text("")
+
+## Keep the playhead in the middle of the timeline while it plays.
+pub fn follow_playhead(sc Screen, mut v ViewState, r kit.Rect)
+    if v.scrubbing or v.drag_word >= 0
+        return
+    v.tl_x = follow_x(sc.time, sc.model.pps, timeline_rect(r).w, duration_width(sc))
+
+## Draws `text` word-wrapped to `w` and returns the y under it.
+fn wrap(mut c kit.Canvas, ui kit.Ui, x float, y float, w float, text str, fs float, color int) float
+    mut line := ""
+    mut yy := y
+    for word in text.split(" ")
+        next := if line == "" then word else "{line} {word}"
+        if line != "" and ui.text_w(mut c, next, fs, 400) > w
+            ui.text(mut c, x, yy, line, fs, color, 400)
+            yy += ui.line(fs)
+            line = word
+        else
+            line = next
+    if line != ""
+        ui.text(mut c, x, yy, line, fs, color, 400)
+        yy += ui.line(fs)
+    yy

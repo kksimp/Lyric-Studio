@@ -2,13 +2,15 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/ail-port, swift-legacy]
   pull_request:
 
 jobs:
   swift-tests:
     name: App tests (swift test)
     runs-on: macos-15
+    # main is the AIL app (studio/); the Swift app lives on swift-legacy and the app branches.
+    if: github.base_ref != 'main' && github.base_ref != 'claude/ail-port' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/claude/ail-port'
     steps:
       - uses: actions/checkout@v4
       - name: swift test
@@ -18,6 +20,7 @@ jobs:
   engine-checks:
     name: Engine fast checks (pytest)
     runs-on: ubuntu-latest
+    if: github.base_ref != 'main' && github.base_ref != 'claude/ail-port' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/claude/ail-port'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,3 +33,18 @@ jobs:
       - name: pytest
         working-directory: engine
         run: python -m pytest -q
+
+  studio:
+    name: AIL port tests (studio)
+    runs-on: ubuntu-latest
+    if: github.base_ref == 'main' || github.base_ref == 'claude/ail-port' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ail-port'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the pinned AIL build
+        uses: actions/cache@v4
+        with:
+          path: studio/.ail-src
+          key: ail-${{ runner.os }}-${{ hashFiles('studio/.ail-version') }}
+      - name: ./run.sh test
+        working-directory: studio
+        run: ./run.sh test
