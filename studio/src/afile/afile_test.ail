@@ -104,3 +104,25 @@ fn crossings(x List[float], ch int) int
     up := remix(audio.Clip(rate: 10, channels: 1, samples: [0.5]), 2)
     assert_eq(up.samples[0], up.samples[1])
     assert((up.samples[0] - 0.5 * 0.7071067811865476).abs() < 1e-12)
+
+fn swr_input() audio.Clip
+    s := [(8000.0 * (i.to_float() * 0.3).sin() + 3000.0 * (i.to_float() * 1.7).sin()).round() / 32768.0 for i in 0..300]
+    audio.Clip(rate: 44100, channels: 1, samples: s)
+
+## Samples ffmpeg 6.1 gave for `swr_input` (`-ar RATE`, s16 and f32 in and out): within a 16-bit step.
+@test fn rates_change_as_ffmpeg()
+    c := swr_input()
+    a := convert(c, 48000, 1)
+    assert_eq(audio.frames(a), 327)
+    for kv in [[1, 4909], [2, 4554], [5, 10648], [100, 2890], [200, -10846], [320, 1017], [325, 5416], [326, 6641]]
+        assert((a.samples[kv[0]] * 32768.0 - kv[1].to_float()).abs() <= 1.0)
+    f := audio.Clip(rate: 44100, channels: 1, samples: [v + 0.0000001 for v in c.samples])
+    b := convert(f, 48000, 1)
+    want := [0.14980773627758026, 0.13896334171295166, 0.32495078444480896, 0.08819916844367981, -0.3309828042984009, 0.031036376953125, 0.16527971625328064, 0.2026578187942505]
+    at := [1, 2, 5, 100, 200, 320, 325, 326]
+    for j in 0..at.len()
+        assert((b.samples[at[j]] - want[j]).abs() < 0.00002)
+    d := convert(c, 22050, 1)
+    assert_eq(audio.frames(d), 150)
+    for kv in [[0, 3313], [1, 3463], [50, -7882], [100, -2398], [149, 7659]]
+        assert((d.samples[kv[0]] * 32768.0 - kv[1].to_float()).abs() <= 1.0)

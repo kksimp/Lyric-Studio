@@ -67,7 +67,7 @@ def test_cli_without_model():
 def test_ideas_use_the_model_but_never_change_the_line():
     asked = []
 
-    def fake(prompt, limit_gb=7.0, max_tokens=900, sampler=False, system=None):
+    def fake(prompt, limit_gb=7.0, max_tokens=900, sampler=False, system=None, **_):
         asked.append(prompt)
         return 'Sure: ["Kept it small, never let a stranger near at all", "I keep my circle small"]'
     old = polish.ask_llm

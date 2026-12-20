@@ -162,3 +162,22 @@ fn wait_until(p Player, ms int, ok fn(State) bool) bool
     assert(p.now().problem == none)
     p.quit()
     g.wait_all()?
+
+## The clock the window sees runs in real time and leans toward the device's count:
+## a late count (target behind) never moves it back, a burst (target ahead) is
+## closed a little each tick, and a big gap is taken at once.
+@test fn the_clock_runs_smooth_and_never_backwards()
+    hz := 48000.0
+    step := hz * 0.01
+    mut c := 0.0
+    mut prev := 0.0
+    for i in 1..200
+        # the device counts 40 ms pieces, sometimes two at once
+        played := (i / 8 * 8).to_float() * step
+        c = smooth(c, step, played, hz)
+        assert(c >= prev)
+        assert(c - prev < step * 1.2)
+        prev = c
+    assert((c - 199.0 * step).abs() < hz * 0.06)
+    assert_eq(smooth(100.0, 480.0, 100000.0, hz), 100000.0)
+    assert_eq(smooth(50000.0, 480.0, 100.0, hz), 50000.0)

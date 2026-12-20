@@ -2,7 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(Library.self) private var library
-    @State private var showVoice = false
+    enum Area: String, CaseIterable { case songs = "Songs", voice = "My voice", profiles = "Sound profiles" }
+    @State private var area: Area = .songs
     @State private var showQueue = false
     @State private var showDisk = false
     @State private var query = ""
@@ -29,9 +30,17 @@ struct ContentView: View {
                 group("In progress", .inProgress)
                 group("Released", .released)
             }
+            .safeAreaInset(edge: .top) {
+                Picker("", selection: $area) {
+                    ForEach(Area.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 10).padding(.top, 6)
+                .help("Songs, your voice, and your sound: each works on its own")
+            }
             .searchable(text: $query, placement: .sidebar, prompt: "Search titles and lyrics")
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .sheet(isPresented: $showVoice) { VoiceView(song: library.selectedSong) }
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showDisk) { DiskView() }
             .toolbar {
@@ -47,7 +56,7 @@ struct ContentView: View {
                     .help("Render queue: renders lined up to run one after another (overnight is fine)")
                 }
                 ToolbarItem {
-                    Button { showVoice = true } label: { Label("My voice", systemImage: "waveform.badge.mic") }
+                    Button { area = .voice } label: { Label("My voice", systemImage: "waveform.badge.mic") }
                         .help("Voice copier: record yourself talking so takes can be sung in your voice")
                 }
                 ToolbarItem {
@@ -63,6 +72,29 @@ struct ContentView: View {
                 }
             }
         } detail: {
+            switch area {
+            case .voice:
+                ScrollView {
+                    VoiceView(song: library.selectedSong, embedded: true)
+                        .frame(maxWidth: .infinity)
+                }
+            case .profiles:
+                ProfilesView()
+            case .songs:
+                songDetail
+            }
+        }
+        .onChange(of: library.selection) { _, s in if s != nil, area == .profiles { area = .songs } }
+        .tint(Theme.accent)
+        .alert("Something went wrong",
+               isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
+            Button("OK") { library.lastError = nil }
+        } message: {
+            Text(library.lastError ?? "")
+        }
+    }
+
+    @ViewBuilder private var songDetail: some View {
             if let song = library.selectedSong {
                 SongView(song: song).id(song.id)
             } else if library.songs.isEmpty {
@@ -72,14 +104,6 @@ struct ContentView: View {
                 EmptyHero(title: "Pick a song", hint: "Choose one from the list, or start a fresh one.",
                           buttonTitle: "New Song") { library.newSong() }
             }
-        }
-        .tint(Theme.accent)
-        .alert("Something went wrong",
-               isPresented: Binding(get: { library.lastError != nil }, set: { if !$0 { library.lastError = nil } })) {
-            Button("OK") { library.lastError = nil }
-        } message: {
-            Text(library.lastError ?? "")
-        }
     }
 }
 
