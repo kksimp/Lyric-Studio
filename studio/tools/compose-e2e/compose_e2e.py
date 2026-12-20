@@ -53,6 +53,12 @@ y = np.zeros(n, "<i2"); y[:len(x)] = x // 2
 with wave.open(req[:-5] + "0.wav", "wb") as w:
     w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000); w.writeframes(y.tobytes())
 """)
+# the AIL side runs ace-synth as `ail-llm ace-synth ...`: the same stand-in behind it
+ail_llm = os.path.join(work, "ail-llm")
+script(ail_llm, f"""import os, sys
+assert sys.argv[1] == "ace-synth", sys.argv
+os.execv({os.path.join(acebin, "ace-synth")!r}, [{os.path.join(acebin, "ace-synth")!r}] + sys.argv[2:])
+""")
 
 # --- the take: kicks at 120 bpm (grid 0.13 s late), a sung line, and a harmony stem
 t = np.arange(16 * SR) / SR
@@ -118,7 +124,7 @@ CASES = {
 
 
 def run(cmd, cwd):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LYRIC_STUDIO_ENGINE=eng))
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LYRIC_STUDIO_ENGINE=eng, AIL_LLM=ail_llm))
     events = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     return r.returncode, events, r.stderr
 

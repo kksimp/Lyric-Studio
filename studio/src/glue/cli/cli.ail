@@ -88,8 +88,7 @@ fn usage() int
 ## `check`: are the music engine's programs and models in place?
 pub fn check() int
     models := common.models_dir()
-    bin := common.bin_dir()
-    mut need := [path.join(bin, "ace-lm"), path.join(bin, "ace-synth")]
+    mut need := List[str]()
     for m in [common.draft(), common.final()]
         need.push(path.join(models, m.lm))
         need.push(path.join(models, m.synth))
@@ -99,7 +98,10 @@ pub fn check() int
     for p in need.sorted()
         if not uniq.contains(p)
             uniq.push(p)
-    missing := [p for p in uniq if not fs.exists(p)]
+    mut missing := [p for p in uniq if not fs.exists(p)]
+    # the planner and the renderer are ail-llm's (`ail-llm ace-lm`, `ail-llm ace-synth`)
+    if what := common.ace_missing()
+        missing.insert(0, what)
     llm := if md := fs.metadata(common.llm_dir()) then md.is_dir else false
     # no "ffmpeg" any more: audio files are read and written in AIL (afile)
     print(py.dumps(py.obj([py.kv("ok", py.bool_(missing.is_empty())), py.kv("missing", py.strs(missing)), py.kv("llm", py.bool_(llm))])))

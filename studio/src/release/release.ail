@@ -18,12 +18,13 @@
 # vocals); lyrics go to Musixmatch, not Amuse. AI releases: at most 10 per 7
 # days, not sent to Meta or YouTube Content ID, no imitating real artists.
 #
-# Loudness and encoding are AIL (afile, std.audio). sips (macOS pictures), the
-# image model (FLUX.2 klein via mflux) and Real-ESRGAN stay programs for now.
+# Loudness and encoding are AIL (afile, std.audio). sips (macOS pictures) is still
+# a program; the image model (FLUX.2 klein, `flux_args`) and Real-ESRGAN x4 run on ail-llm.
 # The cover lettering is drawn in AIL (letter.ail, std.font).
 
 use std.audio
 use afile
+use glue.common
 use listen
 use safety
 use song
@@ -369,7 +370,7 @@ pub struct Art
     pub info ImageInfo
 
 ## Paints a picture locally (FLUX.2 klein 4B, Apache-2.0: free for commercial
-## use), upscales it (Real-ESRGAN x4) and saves it at `size` (square) or width x
+## use), upscales it (Real-ESRGAN x4; both on ail-llm) and saves it at `size` (square) or width x
 ## height scaled up to fit `size`. No artist names in the prompt either.
 pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int, width int, height int, seed int?, limit_gb float, progress fn(float, str)) Art ! Fail
     model := path.join(e.dir, "models/image/flux2-klein-4b-q4")
@@ -377,27 +378,26 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
         return Fail(msg: "The image model isn't installed (engine/models/image). See README.md.")
     tmp := temp_folder()?
     raw := path.join(tmp, "raw.png")
-    gen := path.join(path.dir(img_python(e)), "mflux-generate-flux2")
+    exe := common.ail_llm() else
+        return Fail(msg: "The image model needs ail-llm. Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.")
     s := seed else (random.int(0, 65536))
     cleaned := safety.clean_caption(prompt, names)
     p := if cleaned == "" then "abstract album cover" else cleaned
     lead := trim_end_dots(p.trim())
     full := if width == height then "{lead}. {ART_RULES}" else "{lead}. no text, no letters, no logo, no watermark, vertical"
     progress(0.05, "Painting the picture")
-    r := proc.run(e.python, [path.join(e.dir, "guard.py"), "--limit-gb", "{limit_gb}", "--", gen, "--model", model, "--base-model", "flux2-klein-4b", "--prompt", full, "--steps", "4", "--guidance", "1.0", "--width", "{width}", "--height", "{height}", "--seed", "{s}", "--low-ram", "--output", raw], none, none) else err
-        return Fail(msg: "The image model failed: {err}")
+    r := paint(exe, flux_args(model, full, width, height, s, raw, common.on_mac()), limit_gb)
     if r.status != 0 or not fs.exists(raw)
-        tail := "{r.out}{r.err}".trim().split("\n")
-        return Fail(msg: "The image model failed: {tail.slice((tail.len() - 3).max(0), tail.len()).join(" ")}")
+        why := if r.killed_for_memory then "it ran out of memory" else r.tail
+        return Fail(msg: "The image model failed: {why}")
     progress(0.75, "Sharpening it up to full size")
     mut big := raw
-    esrgan := path.join(e.dir, "tools/realesrgan/realesrgan-ncnn-vulkan")
-    if fs.exists(esrgan)
+    # Real-ESRGAN x4 on ail-llm, from the ncnn model files the engine's realesrgan folder holds
+    esr := path.join(e.dir, "tools/realesrgan/models/realesrgan-x4plus")
+    if fs.exists("{esr}.param") and fs.exists("{esr}.bin")
         up := path.join(tmp, "up.png")
-        mut opts := proc.options()
-        opts.cwd = path.dir(esrgan)
-        status := (proc.run_with(esrgan, ["-i", raw, "-o", up, "-n", "realesrgan-x4plus"], opts) else proc.Output(status: 1, out: "", err: "")).status
-        if status == 0 and fs.exists(up)
+        u := paint(exe, ["esrgan", esr, raw, up], limit_gb)
+        if u.status == 0 and fs.exists(up)
             big = up
     w_out := if width == height then size else (size.to_float() * width.to_float() / height.to_float()).round().to_int()
     h_out := size
@@ -408,6 +408,31 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
     sips(["-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc", "-s", "format", fmt, "-s", "formatOptions", "92", sized, "--out", out])?
     listen.remove_tree(tmp)
     Art(file: out, seed: s, info: image_info(out))
+
+## `ail-llm flux` for one picture: FLUX.2 klein 4B from mflux's 4-bit folder, the
+## 4 steps of the model, MLX's own noise for the seed (the same picture as mflux
+## for a seed); on a Mac the transformer runs on the GPU (`--gpu`).
+pub fn flux_args(model str, prompt str, width int, height int, seed int, out str, mac bool) List[str]
+    mut a := ["flux", model, prompt, "-o", out, "--seed", "{seed}", "--width", "{width}", "--height", "{height}", "--steps", "4"]
+    if mac
+        a.push("--gpu")
+    a
+
+struct Painted
+    status int
+    killed_for_memory bool
+    tail str
+
+## ail-llm under the memory guard (common.run_guarded), its last lines kept.
+fn paint(exe str, args List[str], limit_gb float) Painted
+    lines := Channel[str](1024)
+    t := spawn common.run_guarded(exe, args, Map[str, str](), none, (limit_gb * 1073741824.0).to_int(), none, lines)
+    mut last := List[str]()
+    for l in lines
+        if l.trim() != ""
+            last.push(l.trim())
+    r := t.wait() else return Painted(status: 1, killed_for_memory: false, tail: "its runner stopped")
+    Painted(status: r.status, killed_for_memory: r.killed_for_memory, tail: last[(last.len() - 3).max(0)..].join(" "))
 
 fn trim_end_dots(s str) str
     mut t := s
@@ -752,3 +777,8 @@ pub fn release_text(i ReleaseInfo, checks List[Check]) str
         l.push("  {mark} {c.name}: {c.detail}")
     l.extend(["", "Made with Lyric Studio (local AI: ACE-Step 1.5 music, FLUX.2 klein art)."])
     "{l.join("\n")}\n"
+
+@test fn cover_art_runs_on_ail_llm()
+    a := flux_args("/m", "a fox", 1024, 768, 7, "/t/raw.png", true)
+    assert_eq(a, ["flux", "/m", "a fox", "-o", "/t/raw.png", "--seed", "7", "--width", "1024", "--height", "768", "--steps", "4", "--gpu"])
+    assert(not flux_args("/m", "a fox", 1024, 768, 7, "/t/raw.png", false).contains("--gpu"))

@@ -76,6 +76,21 @@ def transcribe(path, **kw):
         return {{"segments": [], "text": ""}}
     return {{"segments": [{{"words": json.load(open(os.path.join({work!r}, name)))}}]}}
 ''')
+# The same stand-in as ail-llm's `whisper MODEL WAV --json ...` for the AIL side (AIL_LLM)
+ail = os.path.join(work, "ail-llm")
+open(ail, "w").write(f'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+assert a[0] == "whisper", a
+name = {{"vocals.wav": "heard.json", "backing.wav": "backing.json"}}.get(os.path.basename(a[2]))
+ws = json.load(open(os.path.join({work!r}, name))) if name else []
+print(json.dumps({{"text": "", "segments": [{{"start": 0.0, "end": 0.0, "text": "",
+    "words": [[w["word"], w["start"], w["end"], w.get("probability", 0.9)] for w in ws]}}] if ws else []}}))
+''')
+os.chmod(ail, 0o755)
+os.makedirs(os.path.join(work, "whisper-model"), exist_ok=True)
+open(os.path.join(work, "whisper-model", "config.json"), "w").write("{}")
+open(os.path.join(work, "whisper-model", "multilingual.tiktoken"), "w").write("")
 # Demucs stand-in: copies the prepared vocal (and silence for the rest) into -o DIR/<take name>/
 demucs = os.path.join(eng, ".venv-llm", "bin", "demucs-mlx")
 open(demucs, "w").write(f'''#!/bin/sh

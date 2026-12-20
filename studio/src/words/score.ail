@@ -92,10 +92,9 @@ pub fn score_cmd(args List[str]) int
         if f == (opt(args, "--engine") else "")
             continue
         t0 := time.mono_ns()
-        j := eng.bridge_json(eng.python(), ["transcribe", f]) else err
+        text := eng.transcribe(f) else err
             emit([ev("event", Json.Str("error")), ev("message", Json.Str("Couldn't listen to {f}: {err}"))])
             return 1
-        text := j.text("text", "")
         s := lyric_score(lyrics, text)
         emit([ev("file", Json.Str(f)), ev("wer", Json.Num(s.wer)), ev("word_recall", Json.Num(s.recall)),
             ev("ref_words", Json.Num(s.ref_words.to_float())), ev("hyp_words", Json.Num(s.hyp_words.to_float())),
