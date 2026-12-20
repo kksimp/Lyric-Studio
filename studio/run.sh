@@ -89,6 +89,9 @@ case "${1:-}" in
             cp -R "$app" "$HOME/Applications/"
             dest="$HOME/Applications/Lyric Studio AIL.app"
         fi
+        # Tell Launch Services now, so Finder's Open With and drops on the Dock icon know the
+        # .lyric type at once (the Swift app's build.sh does the same).
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister" -f "$dest" || true
         echo "Built: $dest" ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
