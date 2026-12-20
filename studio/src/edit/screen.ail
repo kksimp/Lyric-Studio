@@ -733,7 +733,9 @@ pub fn Screen.send_chat(mut self, text str)
     self.chat.thinking = true
     self.chat.proposal = []
     self.chat.request = t
-    payload := chat_payload(self.chat, t, song_context(self.model, self.view()), none)
+    self.chat.sync_score(self.model)
+    ctx := self.chat.score_context(self.model, song_context(self.model, self.view()))
+    payload := chat_payload(self.chat, t, ctx, none)
     self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
 
 ## The model answered (its stdout in `out`).
@@ -753,8 +755,19 @@ fn Screen.chat_done(mut self, request str, out str, err_ str)
         return
     mut steps := List[Step]()
     mut skipped := List[str]()
+    mut whys := List[str]()
     mut waiting := 0
+    self.chat.sync_score(self.model)
     for a in reply.actions
+        if is_score_action(a)
+            step, why_not_, why := self.chat.score_step(self.model, a)
+            if s := step
+                steps.push(s)
+            if w := why_not_
+                skipped.push(w)
+            if w := why
+                whys.push(w)
+            continue
         if q := bass_query(self.model, self.view(), a)
             if take := self.model.take
                 self.run(JobKind.BassNote(action: a), ["bassnote", take, "--at", "{q}"], "")
@@ -764,7 +777,15 @@ fn Screen.chat_done(mut self, request str, out str, err_ str)
             steps.push(s)
         else
             skipped.push(why_not(self.model, self.view(), a))
-    self.chat.say(answer_text(reply.text, steps.len() + waiting, skipped))
+    if whys.is_empty()
+        self.chat.say(answer_text(reply.text, steps.len() + waiting, skipped))
+    elif steps.is_empty() and waiting == 0
+        # only a "why": the picks and their reasons, nothing to do
+        mut lines := whys
+        lines.extend(skipped)
+        self.chat.say(lines.join("\n"))
+    else
+        self.chat.say("{answer_text(reply.text, steps.len() + waiting, skipped)}\n{whys.join("\n")}")
     self.chat.proposal = steps
 
 ## A step that waited for a bass note joins the proposal.
