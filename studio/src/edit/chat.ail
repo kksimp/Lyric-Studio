@@ -261,10 +261,10 @@ fn ChatModel.apply_score(mut self, mut m EditModel, steps List[Step], now_ms int
     if sc != sb
         m.score = sc
         m.commit_score(sb, now_ms)
-        queue_rerender(mut m, scorechat.changed_tracks(sb, sc))
+        queue_rerender(mut m, changed_tracks(sb, sc))
     (made, failed)
 
-## Queues tracks to play again ("" = the whole score), once each.
+## Queues tracks to play again and the score to be saved (the screen's `score_restored` takes them).
 fn queue_rerender(mut m EditModel, ids List[str])
     for id in ids
         if not m.rerender.contains(id)
@@ -526,14 +526,14 @@ pub fn ChatModel.undo(mut self, mut m EditModel) bool
         if st.words == c.after.words and st.hidden_words == c.after.hidden_words
             st.words = c.before.words
             st.hidden_words = c.before.hidden_words
-    m.future.push(Snapshot(stack: m.stack, score: m.score)) # like ⌘Z: ⇧⌘Z brings it back
+    m.future.push(m.snapshot()) # like ⌘Z: ⇧⌘Z brings it back
     m.restore(st)
     if now := m.score
         if b := c.score_before
             back := put_back_score(now, b, c.score_after else b)
             if back != now
                 m.score = back
-                queue_rerender(mut m, scorechat.changed_tracks(now, back))
+                queue_rerender(mut m, changed_tracks(now, back))
     self.changes[k].undone = true
     what := if c.made.is_empty() then "" else ": {c.made.join("; ")}"
     self.say("Undid “{c.request}”{what}. ⌘⇧Z brings it back.")

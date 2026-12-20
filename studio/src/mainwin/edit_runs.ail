@@ -12,6 +12,7 @@ use edit
 use engine
 use layers
 use timing
+use score
 use listen
 use shell
 use beat
@@ -142,6 +143,10 @@ fn Main.edit_effect(mut self, e edit.Effect)
                 if text != ""
                     fs.write_text(plan_file(to), text) else
                         self.sh.lib.last_error = "Couldn't copy the take's plan."
+        SaveScore(file, s) =>
+            score.save_score(s, file) else err
+                self.sh.lib.last_error = "Couldn't save the beat's notes: {err}"
+        ReloadScore(take) => self.load_score(take)
         EditSound(layer) =>
             if take := sc.model.take
                 self.open_sound(take, layer, true)
@@ -160,11 +165,26 @@ fn Main.load_take(mut self, take str)
     bpm := j.num("bpm")
     ps := self.peaks_for(take)
     self.ed.screen.take_loaded(take, st, t, ps, plan, bpm)
+    self.load_score(take)
+
+## A score take's score (`<Take>.score.json`), when the take has one.
+fn Main.load_score(mut self, take str)
+    file := score_file(take)
+    if not fs.exists(file)
+        return
+    s := score.load_score(file) else err
+        self.ed.screen.model.note = "Couldn't read this take's notes: {err}"
+        return
+    self.ed.screen.score_loaded(take, file, s)
+
+pub fn score_file(take str) str
+    path.join(path.dir(take), "{path.stem(take)}.score.json")
 
 fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     self.next_id += 1
     heavy := match kind
         Bake(_) | Resing(_) | Harmonize(_, _) => true
+        Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy

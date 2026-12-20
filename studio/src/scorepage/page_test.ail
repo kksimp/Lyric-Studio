@@ -1,0 +1,79 @@
+# Tests for page.ail: clicks and drags on the rows become exact score edits.
+
+use score
+use std.kit
+
+fn page_score() score.Score
+    drums := score.note_track("drums", "Drums", "drums", score.sampler("synth:default"),
+        [score.hit(0.0, 0.0, "kick", 0.9), score.hit(0.5, 0.0, "snare", 0.7)])
+    bass := score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), [score.tone(0.0, 0.5, 26.0, 1.0)])
+    score.Score(mode: "written", seed: 1, grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0), duration: 20.0, tracks: [drums, bass])
+
+fn page_frame() Frame
+    Frame(score: page_score(), take_name: "a (new beat 1)", has_words: true, has_tracks: true, duration: 20.0)
+
+## The canvas point of time `t` in lane `lane` of the drum row (rows start at TOP_H + RULER_H).
+fn drum_point(t float, lane int)(float, float)
+    (HEAD_W + t * 60.0 + 2.0, TOP_H + RULER_H + lane.to_float() * LANE_H + 5.0)
+
+@test fn dragging_a_hit_moves_it_on_the_grid_as_one_edit()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    x, y := drum_point(0.0, 2)
+    assert(p.down(f, ui, x, y, false, false).is_empty())
+    assert_eq(p.sel?.notes, [0])
+    assert(p.drag_to(f, x + 61.0, y, false).is_empty())
+    # while dragging the page shows the moved note, the take's score is untouched
+    assert_eq(p.shown(f)?.tracks[0].notes[1].t, 1.0)
+    reqs := p.up(f)
+    assert_eq(reqs.len(), 1)
+    match reqs[0]
+        Change(ch) =>
+            assert_eq(ch.track, "drums")
+            assert_eq([n.t for n in ch.score.tracks[0].notes], [0.5, 1.0])
+            assert_eq(ch.score.tracks[1], f.score?.tracks[1])
+        _ => assert(false)
+    assert(p.shown(f)? == f.score?)
+
+@test fn a_click_without_a_drag_only_selects()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    x, y := drum_point(0.5, 1)
+    _ := p.down(f, ui, x, y, false, false)
+    assert(p.up(f).is_empty())
+    assert_eq(p.sel?.notes, [1])
+    used, reqs := p.key(f, "backspace", false)
+    assert(used)
+    match reqs[0]
+        Change(ch) => assert_eq(ch.score.tracks[0].notes.len(), 1)
+        _ => assert(false)
+
+@test fn command_click_adds_a_note_at_the_pitch_under_the_pointer()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    rs, tops, _ := placed(f.score?)
+    bass := rs[1]
+    dy := bass.height - 9.0 * bass.semi_h() + bass.semi_h() / 2.0
+    reqs := p.down(f, ui, HEAD_W + 3.0 * 60.0, TOP_H + RULER_H + tops[1] + dy, true, false)
+    match reqs[0]
+        Change(ch) =>
+            n := ch.score.tracks[1].notes[1]
+            assert_eq(n.midi?, bass.lo + 8.0)
+            assert_eq(n.t, 3.0)
+        _ => assert(false)
+
+@test fn mute_and_level_are_edits_and_the_switch_buttons_ask()
+    f := page_frame()
+    mut p := new_page()
+    match p.act(f, kit.Act.Toggle(id: "sp:mute:bass", on: true))[0]
+        Change(ch) => assert(ch.score.tracks[1].mute)
+        _ => assert(false)
+    assert(p.act(f, kit.Act.Value(id: "sp:gain:drums", v: -6.0, done: false)).is_empty())
+    match p.act(f, kit.Act.Value(id: "sp:gain:drums", v: -6.0, done: true))[0]
+        Change(ch) => assert_eq(ch.score.tracks[0].gain_db, -6.0)
+        _ => assert(false)
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:again")), [Request.TryAnother])
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:keep")), [Request.Keep])

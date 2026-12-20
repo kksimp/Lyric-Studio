@@ -1,0 +1,130 @@
+# Tests for beat.ail: the beat switch's runs and a score take's edits, undo and re-renders.
+
+use layers
+use score
+use song
+use timing
+
+fn bw(i int, line int, a float) timing.Word
+    timing.Word(line: line, index: i, word: "w{i}", start: a, end: a + 0.3, matched: true)
+
+fn beat_take(take str) timing.WordTiming
+    timing.WordTiming(words: [bw(0, 0, 1.0), bw(1, 0, 1.5)], lines: ["a"], match_rate: 1.0, duration: 20.0, take: take)
+
+fn beat_screen(renders List[str]) Screen
+    s := song.parse("#title: T\n\n[Verse]\na")
+    mut sc := open(s, "/s/T.lyric", "/r", renders, none)
+    _ := sc.take_effects()
+    sc.take_loaded(renders[0], layers.LayerStack(), beat_take(renders[0]), [], none, none)
+    _ := sc.take_effects()
+    sc
+
+fn engine_args(es List[Effect]) List[List[str]]
+    mut out := List[List[str]]()
+    for e in es
+        match e
+            RunEngine(_, args, _) => out.push(args)
+            _ => continue
+    out
+
+fn saves(es List[Effect]) int
+    mut n := 0
+    for e in es
+        match e
+            SaveScore(_, _) => n += 1
+            _ => continue
+    n
+
+fn written(source str, seed int) score.Score
+    drums := score.note_track("drums", "Drums", "drums", score.sampler("synth:default"),
+        [score.hit(0.0, 0.0, "kick", 0.9), score.hit(0.5, 0.0, "snare", 0.7)])
+    bass := score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), [score.tone(0.0, 0.5, 26.0, 1.0)])
+    score.Score(
+        source_take: source,
+        mode: "written",
+        seed: seed,
+        grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+        duration: 20.0,
+        tracks: [drums, bass],
+    )
+
+## JSON for a test, written with single quotes so it fits in a raw string.
+fn bjs(text str) Json
+    parse_json(text.replace("'", "\"")) else unreachable("bad test JSON")
+
+@test fn keep_this_beat_runs_score_keep_and_opens_the_new_take()
+    mut sc := beat_screen(["/r/a.wav"])
+    sc.keep_beat()
+    assert_eq(engine_args(sc.take_effects()), [["score", "keep", "/r/a.wav", "--stems-dir", "/r/.stems"]])
+    assert(not sc.idle())
+    j := bjs(r"{'take': '/r/a (kept beat).wav', 'closeness': {'drums': {'tone_db': 2.36, 'as': 'notes'}, 'bass': {'tone_db': 5.1, 'as': 'audio'}}}")
+    sc.job_done(JobKind.Beat(BeatStep.Keep), j, "", "", "")
+    assert_eq(sc.renders[0], "/r/a (kept beat).wav")
+    assert_eq(sc.model.take?, "/r/a (kept beat).wav")
+    assert_eq(sc.model.pending_note?, "Kept this beat as notes you can change (drums 2.4 dB, bass kept as audio from the original).")
+
+@test fn a_new_beat_reads_the_lyrics_first_then_writes()
+    mut sc := beat_screen(["/r/a.wav"])
+    sc.write_beat(none, "/s/T.lyric")
+    args := engine_args(sc.take_effects())
+    assert_eq(args, [["lyricmap", "/r/a.wav", "--timing", "/r/a.words.json", "--lyrics", "/s/T.lyric", "--out", "/r/a.lyricmap.json"]])
+    j := bjs(r"{'lyricmap': '/r/a.lyricmap.json'}")
+    sc.job_done(JobKind.Beat(BeatStep.Map(source: "/r/a.wav", out: "/r/a.lyricmap.json", seed: 1)), j, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "write", "/r/a.wav", "--lyricmap", "/r/a.lyricmap.json", "--seed", "1", "--stems-dir", "/r/.stems"]])
+
+@test fn try_another_takes_the_next_seed_from_the_source()
+    mut sc := beat_screen(["/r/a (new beat 2).wav", "/r/a (new beat 1).wav", "/r/a.wav"])
+    sc.score_loaded("/r/a (new beat 2).wav", "/r/a (new beat 2).score.json", written("/r/a.wav", 2))
+    assert_eq(sc.beat_source()?, "/r/a.wav")
+    sc.write_beat("/r/a.lyricmap.json", "/s/T.lyric")
+    assert_eq(engine_args(sc.take_effects())[0][7], "3")
+
+@test fn an_edit_saves_rerenders_its_track_and_undoes()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    mut after := before
+    after.tracks[1].gain_db = -3.0
+    sc.now_ms = 10000
+    sc.change_score(after, "808 at -3 dB.")
+    es := sc.take_effects()
+    assert_eq(saves(es), 1)
+    assert_eq(engine_args(es), [["score", "render", "/r/a (new beat 1).score.json", "--only", "bass"]])
+    assert(sc.idle())
+    # a second edit while bass renders waits for it
+    mut again := after
+    again.tracks[0].mute = true
+    sc.now_ms = 20000
+    sc.change_score(again, "")
+    assert(engine_args(sc.take_effects()).is_empty())
+    assert_eq(sc.renders_waiting(), ["bass", "drums"])
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass")), Json.Null, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "render", "/r/a (new beat 1).score.json", "--only", "drums"]])
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums")), Json.Null, "", "", "")
+    _ := sc.take_effects()
+    # ⌘Z: the mute comes off, drums render again
+    sc.undo()
+    assert(not sc.model.score?.tracks[0].mute)
+    es2 := sc.take_effects()
+    assert_eq(saves(es2), 1)
+    assert_eq(engine_args(es2), [["score", "render", "/r/a (new beat 1).score.json", "--only", "drums"]])
+
+@test fn a_rewrite_reloads_the_score_as_one_undo_step()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    sc.rewrite_bars("drums", "0-1")
+    assert_eq(engine_args(sc.take_effects()), [["score", "rewrite", "/r/a (new beat 1).score.json", "--track", "drums", "--bars", "0-1"]])
+    sc.job_done(JobKind.Beat(BeatStep.Rewrite(track: "drums", bars: "0-1")), Json.Null, "", "", "")
+    mut after := before
+    after.tracks[0].notes = [score.hit(0.25, 0.0, "kick", 0.9)]
+    sc.now_ms = 50000
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", after)
+    assert(sc.model.can_undo())
+    sc.undo()
+    assert_eq(sc.model.score?, before)
+
+@test fn the_beat_layout_round_trips()
+    assert_eq(layout_from(layout_name(Layout.Beat)), Layout.Beat)
+    assert_eq(layout_at(layout_index(Layout.Beat)), Layout.Beat)
+    assert_eq(layout_at(7), Layout.Lines)
