@@ -4,6 +4,9 @@
 # the asked rate and tuned for hard 808 rap. A sound a kit folder lacks comes
 # from `synth:default`. A closed hat cuts a ringing open hat (choke), as on a
 # drum machine.
+#
+# Settings: `kit` (a folder, or synth:default), `level` 0..1 (built-in kit 0.36,
+# about -9 dB: a dense bar stays near -3 dBFS, under the 808; kit folder 1).
 
 use std.fs
 use std.path
@@ -140,6 +143,12 @@ fn load_kit(kit str, rate int) Kit ! Fail
 fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
     kit := load_kit(o.text("kit", "synth:default"), rate)?
     choke := (0.006 * rate.to_float()).to_int().max(1)
+    # headroom: on the built-in kit a dense bar (kick, snare, clap, hats and
+    # a crash at once) stays near -3 dBFS, under the 808; a kit folder's
+    # sounds keep the level they were cut at (a kept beat matches its take)
+    name := o.text("kit", "synth:default")
+    builtin := name == "synth:default" or name == ""
+    level := clampf(o.num("level", if builtin then 0.36 else 1.0), 0.0, 1.0)
     for i, n in notes.enumerate()
         if not DRUMS.contains(n.name)
             return Fail(msg: "The drum \"{n.name}\" isn't one the sampler plays ({DRUMS.join(", ")}).")
@@ -157,7 +166,7 @@ fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
                     break
         if len <= 0
             continue
-        g := n.v.min(1.0) * (kit.gain.get(n.name) else 1.0)
+        g := n.v.min(1.0) * (kit.gain.get(n.name) else 1.0) * level
         if len < xl.len()
             # choked: fade the cut over 6 ms
             f := choke.min(len)
