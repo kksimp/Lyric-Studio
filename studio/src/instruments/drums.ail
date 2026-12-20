@@ -21,6 +21,10 @@ pub DRUMS := ["kick", "snare", "clap", "hat", "openhat", "crash"]
 struct Kit
     l Map[str, List[float]]
     r Map[str, List[float]]
+    ## kit.json `onset`: seconds of lead-in before each sound's hit (a kit cut from a take keeps the attack whole).
+    onset float = 0.0
+    ## kit.json `gain`: linear gain per sound (a cut sound louder than full scale is stored turned down).
+    gain Map[str, float] = {}
 
 ## The built-in kit at `rate`: punchy kick, a snare layered with a clap,
 ## tight hats that hold up in fast rolls. Each sound peaks at its level.
@@ -117,6 +121,11 @@ fn load_kit(kit str, rate int) Kit ! Fail
     doc := parse_json(doc_text) else
         return Fail(msg: "The drum kit at {kit} has a kit.json the app can't read.")
     sounds := doc.get("sounds") else return Fail(msg: "The drum kit at {kit} lists no sounds.")
+    k.onset = (doc.num("onset") else 0.0).max(0.0)
+    if gains := doc.get("gain")
+        for m in gains.as_obj() else []
+            if g := m.value.as_num()
+                k.gain[m.key] = g
     for name in DRUMS
         file := sounds.str(name) else continue
         full := if path.is_abs(file) then file else path.join(kit, file)
@@ -144,7 +153,7 @@ fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
             continue
         xl := kit.l.get(n.name) else continue
         xr := kit.r.get(n.name) else continue
-        at := frame_of(n.t, rate)
+        at := frame_of(n.t - kit.onset, rate)
         mut len := xl.len()
         # an open hat rings until the next hat of either kind
         if n.name == "openhat"
@@ -154,7 +163,7 @@ fn play_drums(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
                     break
         if len <= 0
             continue
-        g := n.v.min(1.0) * level
+        g := n.v.min(1.0) * (kit.gain.get(n.name) else 1.0) * level
         if len < xl.len()
             # choked: fade the cut over 6 ms
             f := choke.min(len)
