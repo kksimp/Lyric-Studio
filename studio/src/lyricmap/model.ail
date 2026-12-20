@@ -40,6 +40,7 @@ pub fn prompt(lyrics str) str
 
         For a beat maker, answer in JSON only, no other text:
         \{"sections": [\{"label": "<section label exactly as above>", "mood": "<2 to 4 words>", "energy": <0.0 to 1.0>}],
+         "song": \{"mood": "<2 to 4 words for the whole song>", "energy": <0.0 to 1.0>},
          "hit_words": ["<sound words in these lyrics a drum hit should land on, like boom or bang; at most 8>"]}
         """
 
@@ -71,7 +72,16 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
         c := clean(w)
         if c != "" and sung.contains(c) and not hits.contains(c) and hits.len() < 8
             hits.push(c)
-    ModelNotes(key: key, moods: moods, hit_words: hits)
+    sg := j.get("song") else Json.Null
+    song_mood := if t := sg.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
+    song_energy := if e := sg.num("energy") then e.max(0.0).min(1.0) else none
+    ModelNotes(
+        key: key,
+        moods: moods,
+        hit_words: hits,
+        song_mood: song_mood,
+        song_energy: song_energy,
+    )
 
 ## Asks the model (once), or none when it isn't installed or answered nothing usable.
 pub fn ask(lyrics str, limit_gb float) ModelNotes?

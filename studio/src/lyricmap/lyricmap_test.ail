@@ -132,7 +132,8 @@ fn small_map() LyricMap
     back := from_json(parse_json(text)?)?
     assert_eq(back.to_text(), text)
     assert_eq(back.sections[1].mood, "dark, cocky")
-    assert_eq(back.sections[0].mood, none)
+    assert_eq(back.sections[0].mood_from, "measured")
+    assert_eq(back.sections[1].mood_from, "model")
 
 @test fn grid_moves_onto_the_drums()
     # the real downbeat is at 0.25 s; tracks.json's bar phase sits a beat and a half late
@@ -199,3 +200,43 @@ fn small_map() LyricMap
     assert_eq(p.count("[Chorus]"), 1)
     assert_eq(key_of(p), key_of(prompt(LYRICS)))
     assert(key_of(p) != key_of(prompt("[Verse]\nother words")))
+
+@test fn every_section_has_mood_and_energy()
+    m := small_map()
+    for s in m.sections
+        assert(s.mood != none)
+        assert(s.energy != none)
+        assert_eq(s.mood_from, "measured")
+        assert_eq(s.energy_from, "measured")
+    # chorus: 10 words in 2 bars (4 s), 7 of them stressed, the 1.1 s gap before the verse
+    c := m.sections[1]
+    assert_eq(c.pace, 5.0)
+    assert_eq(c.stress_share, 0.7)
+    assert((c.gap_share - 0.275).abs() < 1e-9)
+    assert_eq(c.energy, 0.46)
+    assert_eq(c.mood, "{mood_of(c.energy else 0.0)}, hard hits")
+    assert_eq(m.song.words_per_bar_median, 4.0)
+    assert_eq(m.song.dense_bar_share, 0.0)
+    assert_eq(m.song.mood_from, "measured")
+
+@test fn model_mood_replaces_the_measured_one()
+    mut m := small_map()
+    measured := m.sections[0].energy
+    m.apply_notes(ModelNotes(
+        key: "k",
+        moods: {"Chorus": ("menacing", 0.9), "Intro": ("eerie", none)},
+        song_mood: "dark story",
+    ))
+    assert_eq(m.sections[1].mood, "menacing")
+    assert_eq(m.sections[1].energy_from, "model")
+    assert_eq(m.sections[0].mood_from, "model")
+    assert_eq(m.sections[0].energy_from, "measured")
+    assert_eq(m.sections[0].energy, measured)
+    assert_eq(m.song.mood, "dark story")
+    assert_eq(m.song.energy_from, "measured")
+
+@test fn energy_and_mood_scale()
+    assert_eq(energy_of(0.0, 0.0, 0.0), 0.15)
+    assert_eq(energy_of(32.0, 1.0, 0.0), 1.0)
+    assert_eq(mood_of(0.1), "sparse and open")
+    assert_eq(mood_of(0.8), "intense")

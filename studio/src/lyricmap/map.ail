@@ -50,8 +50,27 @@ pub struct Section
     pub label str
     pub bar int
     pub bars int
+    ## Always set by `build` (measured), replaced by the language model's when it answered.
     pub mood str? = none
     pub energy float? = none
+    ## "model" or "measured".
+    pub mood_from str = "measured"
+    pub energy_from str = "measured"
+    ## Measured: words per bar, share of stressed words, share of the section's time in gaps.
+    pub pace float = 0.0
+    pub stress_share float = 0.0
+    pub gap_share float = 0.0
+
+## The whole song in a few numbers (top-level `song`).
+pub struct Summary
+    ## Median words per bar, over the bars that have words.
+    pub words_per_bar_median float = 0.0
+    ## Share of the bars with words that are dense (DENSE_BAR words or more).
+    pub dense_bar_share float = 0.0
+    pub mood str = ""
+    pub energy float = 0.0
+    pub mood_from str = "measured"
+    pub energy_from str = "measured"
 
 ## What the language model added: cached in the map so a rebuild doesn't ask again.
 pub struct ModelNotes
@@ -60,6 +79,9 @@ pub struct ModelNotes
     ## Section label -> mood and energy.
     pub moods Map[str, (str?, float?)] = {}
     pub hit_words List[str] = []
+    ## The whole song's mood and energy.
+    pub song_mood str? = none
+    pub song_energy float? = none
 
 pub struct LyricMap
     pub take str
@@ -68,6 +90,7 @@ pub struct LyricMap
     pub gaps List[Gap]
     pub bars List[Bar]
     pub sections List[Section]
+    pub song Summary
     pub model ModelNotes? = none
 
 ## What `build` reads.
@@ -232,7 +255,17 @@ pub fn build(inp Input) LyricMap
             ))
         secs[secs.len() - 1].bars += 1
         bars[b].part = secs.len() - 1
-    LyricMap(take: inp.take, grid: g, words: ws, gaps: gaps, bars: bars, sections: secs)
+    mut out := LyricMap(
+        take: inp.take,
+        grid: g,
+        words: ws,
+        gaps: gaps,
+        bars: bars,
+        sections: secs,
+        song: Summary(),
+    )
+    measure(mut out)
+    out
 
 ## For every line, the index of the sheet section it is in: a new index at every tag.
 fn line_parts(labels List[str]) List[(int, str)]
@@ -279,9 +312,20 @@ pub fn stressed_syllable_time(start float, end float, pattern List[int]) float?
 pub fn LyricMap.apply_notes(mut self, notes ModelNotes)
     for mut s in self.sections
         if got := notes.moods.get(s.label)
-            s.mood = got.0
-            s.energy = got.1
+            if mood := got.0
+                s.mood = mood
+                s.mood_from = "model"
+            if e := got.1
+                s.energy = e
+                s.energy_from = "model"
     self.model = notes
+    summarize(mut self)
+    if mood := notes.song_mood
+        self.song.mood = mood
+        self.song.mood_from = "model"
+    if e := notes.song_energy
+        self.song.energy = e
+        self.song.energy_from = "model"
 
 # ---- JSON ------------------------------------------------------------------------
 
@@ -335,6 +379,21 @@ pub fn Section.to_json(self) Json
         m("bars", int_j(self.bars)),
         m("mood", opt_str(self.mood)),
         m("energy", opt_num(self.energy)),
+        m("mood_from", Json.Str(self.mood_from)),
+        m("energy_from", Json.Str(self.energy_from)),
+        m("pace", num(self.pace)),
+        m("stress_share", num(self.stress_share)),
+        m("gap_share", num(self.gap_share)),
+    ])
+
+pub fn Summary.to_json(self) Json
+    Json.Obj([
+        m("words_per_bar_median", num(self.words_per_bar_median)),
+        m("dense_bar_share", num(self.dense_bar_share)),
+        m("mood", Json.Str(self.mood)),
+        m("energy", num(self.energy)),
+        m("mood_from", Json.Str(self.mood_from)),
+        m("energy_from", Json.Str(self.energy_from)),
     ])
 
 pub fn ModelNotes.to_json(self) Json
@@ -345,6 +404,10 @@ pub fn ModelNotes.to_json(self) Json
             for k, v in self.moods
         ])),
         m("hit_words", Json.Arr([Json.Str(w) for w in self.hit_words])),
+        m("song", Json.Obj([
+            m("mood", opt_str(self.song_mood)),
+            m("energy", opt_num(self.song_energy)),
+        ])),
     ])
 
 pub fn LyricMap.to_json(self) Json
@@ -359,6 +422,7 @@ pub fn LyricMap.to_json(self) Json
         ])),
         m("bars", Json.Arr([b.to_json() for b in self.bars])),
         m("sections", Json.Arr([s.to_json() for s in self.sections])),
+        m("song", self.song.to_json()),
     ]
     if n := self.model
         ms.push(m("model", n.to_json()))
@@ -387,7 +451,14 @@ pub fn notes_from_json(j Json) ModelNotes?
     for s in mj.arr("sections") else []
         lab := s.str("label") else continue
         moods[lab] = (s.str("mood"), s.num("energy"))
-    ModelNotes(key: key, moods: moods, hit_words: mj.strs("hit_words") else [])
+    sg := mj.get("song") else Json.Null
+    ModelNotes(
+        key: key,
+        moods: moods,
+        hit_words: mj.strs("hit_words") else [],
+        song_mood: sg.str("mood"),
+        song_energy: sg.num("energy"),
+    )
 
 ## Reads a map file back (the composer's side). Unknown fields are ignored.
 pub fn from_json(j Json) LyricMap ! Fail
@@ -430,6 +501,11 @@ pub fn from_json(j Json) LyricMap ! Fail
             bars: s.int("bars") else 0,
             mood: s.str("mood"),
             energy: s.num("energy"),
+            mood_from: s.str("mood_from") else "measured",
+            energy_from: s.str("energy_from") else "measured",
+            pace: s.num("pace") else 0.0,
+            stress_share: s.num("stress_share") else 0.0,
+            gap_share: s.num("gap_share") else 0.0,
         ))
     LyricMap(
         take: j.str("take") else "",
@@ -438,7 +514,18 @@ pub fn from_json(j Json) LyricMap ! Fail
         gaps: gaps,
         bars: bars,
         sections: secs,
+        song: summary_from_json(j.get("song") else Json.Null),
         model: notes_from_json(j),
+    )
+
+fn summary_from_json(j Json) Summary
+    Summary(
+        words_per_bar_median: j.num("words_per_bar_median") else 0.0,
+        dense_bar_share: j.num("dense_bar_share") else 0.0,
+        mood: j.str("mood") else "",
+        energy: j.num("energy") else 0.0,
+        mood_from: j.str("mood_from") else "measured",
+        energy_from: j.str("energy_from") else "measured",
     )
 
 fn ints(xs List[Json]) List[int]
