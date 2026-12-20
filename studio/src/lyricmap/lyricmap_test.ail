@@ -1,0 +1,306 @@
+# Tests for the lyric map on a small made-up take (120 bpm, 2 s bars, 0.125 s steps).
+use std.test
+use timing
+use tracks
+use score
+
+LYRICS := """
+    #title: test
+    #status: in-progress
+
+    [Intro]
+    yeah uh
+    [Chorus]
+    Boom boom go the drums tonight
+    we ride (we ride)
+    [Verse 1]
+    I bust a really U
+    """
+
+fn w(line int, index int, word str, start float, end float) timing.Word
+    timing.Word(line: line, index: index, word: word, start: start, end: end, matched: true)
+
+fn take() timing.WordTiming
+    mut ws := [
+        w(0, 0, "yeah", 0.5, 0.75),
+        w(0, 1, "uh", 1.0, 1.2),
+        w(1, 0, "Boom", 2.0, 2.2),
+        w(1, 1, "boom", 2.25, 2.45),
+        w(1, 2, "go", 2.5, 2.6),
+        w(1, 3, "the", 2.75, 2.8),
+        w(1, 4, "drums,", 3.0, 3.3),
+        w(1, 5, "tonight", 3.5, 3.95),
+        # sung a little before the bar line: belongs to the next bar's downbeat
+        w(2, 0, "we", 3.95, 4.1),
+        w(2, 1, "ride", 4.25, 4.5),
+        w(2, 2, "(we", 4.5, 4.6),
+        w(2, 3, "ride)", 4.75, 4.9),
+        w(3, 0, "I", 6.0, 6.2),
+        w(3, 1, "bust", 6.25, 6.45),
+        w(3, 2, "a", 6.5, 6.6),
+        w(3, 3, "really", 0.0, 0.0),
+        w(3, 4, "U", 6.75, 7.2),
+    ]
+    ws[10].adlib = true
+    ws[11].adlib = true
+    ws[15].skipped = true
+    timing.WordTiming(
+        words: ws,
+        lines: [
+            "yeah uh",
+            "Boom boom go the drums tonight",
+            "we ride (we ride)",
+            "I bust a really U",
+        ],
+        match_rate: 1.0,
+        duration: 9.0,
+        take: "/songs/test.wav",
+    )
+
+fn grid() score.Grid
+    make_grid(120.0, 0.0, 2.0, 4, "tracks")
+
+fn small_map() LyricMap
+    build(Input(take: "/songs/test.wav", timing: take(), lyrics: LYRICS, grid: grid()))
+
+@test fn cleans_words()
+    assert_eq(clean("Kankakee,"), "kankakee")
+    assert_eq(clean("Don\u{2019}t"), "don't")
+    assert_eq(clean("thinkin',"), "thinkin'")
+    assert_eq(clean("(we"), "we")
+    assert_eq(clean("yo'"), "yo'")
+    assert_eq(clean("\"Shit\","), "shit")
+
+@test fn small_words_and_hits()
+    assert(not is_stressed("the"))
+    assert(not is_stressed("yo'"))
+    assert(not is_stressed("o"))
+    assert(is_stressed("glock"))
+    assert(is_hit("boom", []))
+    assert(is_hit("boom-boom", []))
+    assert(is_hit("shots", []))
+    assert(not is_hit("banger", []))
+    assert(not is_hit("power", []))
+    assert(not is_hit("damn-damn-damn", []))
+    assert(is_hit("damn-damn-damn", ["damn"]))
+
+@test fn section_kinds()
+    assert_eq(section_kind("Verse 1"), "verse")
+    assert_eq(section_kind("Chorus x2"), "chorus")
+    assert_eq(section_kind("Pre-Chorus"), "pre-chorus")
+    assert_eq(section_kind(""), "verse")
+    assert_eq(line_sections(LYRICS), ["Intro", "Chorus", "Chorus", "Verse 1"])
+
+@test fn bars_steps_gaps_and_sections()
+    m := small_map()
+    assert_eq(m.words.len(), 16)
+    assert(not m.words.any(|x| x.word == "really"))
+    assert_eq(m.bars.len(), 5)
+    assert_eq([b.density for b in m.bars], [2, 6, 4, 4, 0])
+    assert_eq(m.bars[0].stress_steps, [8])
+    assert_eq(m.bars[1].stress_steps, [0, 2, 4, 8, 12])
+    assert_eq(m.bars[2].stress_steps, [2, 6])
+    assert_eq(m.bars[3].stress_steps, [2, 6])
+    assert_eq(m.bars[1].hit_steps, [0, 2])
+    assert_eq([b.section for b in m.bars], ["intro", "chorus", "chorus", "verse", "verse"])
+    assert_eq([b.starts_section for b in m.bars], [false, true, false, true, false])
+    assert_eq([b.part for b in m.bars], [0, 1, 1, 2, 2])
+    assert_eq([(s.name, s.label, s.bar, s.bars) for s in m.sections], [
+        ("intro", "Intro", 0, 1),
+        ("chorus", "Chorus", 1, 2),
+        ("verse", "Verse 1", 3, 2),
+    ])
+    assert_eq([(g.start, g.end) for g in m.gaps], [(1.2, 2.0), (4.9, 6.0)])
+    # the rhyme is the line's last sung word, not its ad-lib echo
+    rhymes := [(x.word, x.t) for x in m.words if x.rhyme]
+    assert_eq(rhymes, [("uh", 1.0), ("tonight", 3.5), ("ride", 4.25), ("u", 6.75)])
+
+@test fn golden_small_map()
+    test.golden("lyricmap_small", small_map().to_text())
+
+@test fn deterministic()
+    assert_eq(small_map().to_text(), small_map().to_text())
+
+@test fn reads_back_what_it_writes()
+    mut m := small_map()
+    m.apply_notes(ModelNotes(
+        key: "k",
+        moods: {"Chorus": ("dark, cocky", 0.8)},
+        hit_words: ["boom"],
+    ))
+    text := m.to_text()
+    back := from_json(parse_json(text)?)?
+    assert_eq(back.to_text(), text)
+    assert_eq(back.sections[1].mood, "dark, cocky")
+    assert_eq(back.sections[0].mood_from, "measured")
+    assert_eq(back.sections[1].mood_from, "model")
+
+@test fn grid_moves_onto_the_drums()
+    # the real downbeat is at 0.25 s; tracks.json's bar phase sits a beat and a half late
+    info := tracks.info_from_json(parse_json("\{\"bpm\": 120, \"beat\": 0.5, \"beat_phase\": 0.0, \"bar_phase\": 1.0, \"beats_per_bar\": 4}")?)
+    mut hits := List[tracks.Hit]()
+    for b in 0..6
+        t0 := 0.25 + 2.0 * b.to_float()
+        hits.push(tracks.Hit(t: t0 + 0.004, kind: "kick", level: 1.0))
+        hits.push(tracks.Hit(t: t0 + 0.5 + 0.004, kind: "snare", level: 0.9))
+        hits.push(tracks.Hit(t: t0 + 1.5 + 0.004, kind: "snare", level: 0.9))
+        for k in 0..8
+            hits.push(tracks.Hit(t: t0 + 0.25 * k.to_float(), kind: "hat", level: 0.5))
+    rows := tracks.TrackRows(drums: hits)
+    g := derive(info, rows)?
+    assert_eq(grid_from(g), "drums")
+    assert((g.bar0 - 0.254).abs() < 1e-9)
+    assert_eq(g.bar, 2.0)
+    # too few drum hits: tracks.json as it is
+    few := tracks.TrackRows(drums: hits[0..3])
+    g2 := derive(info, few)?
+    assert_eq(grid_from(g2), "tracks")
+    assert_eq(g2.bar0, 1.0)
+    # no tempo: no grid
+    assert_eq(derive(tracks.info_from_json(parse_json("\{}")?), none), none)
+
+@test fn steps_split_into_bars()
+    g := grid()
+    assert_eq(split_step(g, global_step(g, 3.95)), (2, 0))
+    assert_eq(split_step(g, global_step(g, -0.3)), (-1, 14))
+    assert_eq(split_step(g, global_step(g, 2.0)), (1, 0))
+
+@test fn dictionary_moves_a_late_stress()
+    d := parse_dict("# comment\ntonight T AH0 N AY1 T\ntonight(2) T UW0 N AY1 T\nkankakee K AE1 NG K IH0 K IY0\n")
+    assert_eq(d["tonight"], [0, 1])
+    assert_eq(d.len(), 2)
+    assert_eq(stressed_syllable_time(3.5, 3.95, [0, 1]), 3.725)
+    assert_eq(stressed_syllable_time(1.0, 2.0, [1, 0, 0]), none)
+    m := build(Input(take: "t", timing: take(), lyrics: LYRICS, grid: grid(), dict: d))
+    tn := m.words.find(|x| x.word == "tonight")?
+    assert_eq(tn.stress_t, 3.725)
+    assert_eq(m.bars[1].stress_steps, [0, 2, 4, 8, 14])
+
+@test fn model_answer_is_checked()
+    ans := "Sure! \{\"sections\": [\{\"label\": \"Chorus\", \"mood\": \"menacing\", \"energy\": 1.4}, \{\"label\": \"Bridge\", \"mood\": \"x\", \"energy\": 0.2}], \"hit_words\": [\"Boom\", \"bang\", \"ride\"]}"
+    n := parse_answer("key", ans, LYRICS)?
+    assert_eq(n.moods.len(), 1)
+    assert_eq(n.moods["Chorus"], ("menacing", 1.0))
+    # only words that are in the lyrics
+    assert_eq(n.hit_words, ["boom", "ride"])
+    assert_eq(parse_answer("key", "no json here", LYRICS), none)
+    m := build(Input(
+        take: "t",
+        timing: take(),
+        lyrics: LYRICS,
+        grid: grid(),
+        extra_hits: n.hit_words,
+    ))
+    assert_eq(m.bars[2].hit_steps, [2, 6])
+
+@test fn prompt_names_each_section_once()
+    p := prompt(LYRICS, small_map(), "likes dark piano")
+    assert(p.contains("[Intro] (measured: ") and p.contains("\nyeah uh"))
+    assert(p.contains("\nBoom boom go the drums tonight\nwe ride (we ride)"))
+    assert_eq(p.count("[Chorus]"), 1)
+    assert_eq(key_of(p), key_of(prompt(LYRICS, small_map(), "likes dark piano")))
+    assert(key_of(p) != key_of(prompt(LYRICS, small_map(), "")))
+
+@test fn every_section_has_mood_and_energy()
+    m := small_map()
+    for s in m.sections
+        assert(s.mood != none)
+        assert(s.energy != none)
+        assert_eq(s.mood_from, "measured")
+        assert_eq(s.energy_from, "measured")
+    # chorus: 10 words in 2 bars (4 s), 7 of them stressed, the 1.1 s gap before the verse
+    c := m.sections[1]
+    assert_eq(c.pace, 5.0)
+    assert_eq(c.stress_share, 0.7)
+    assert((c.gap_share - 0.275).abs() < 1e-9)
+    assert_eq(c.energy, 0.46)
+    assert_eq(c.mood, "{mood_of(c.energy else 0.0)}, hard hits")
+    assert_eq(m.song.words_per_bar_median, 4.0)
+    assert_eq(m.song.dense_bar_share, 0.0)
+    assert_eq(m.song.mood_from, "measured")
+
+@test fn model_mood_replaces_the_measured_one()
+    mut m := small_map()
+    measured := m.sections[0].energy
+    m.apply_notes(ModelNotes(
+        key: "k",
+        moods: {"Chorus": ("menacing", 0.9), "Intro": ("eerie", none)},
+        song_mood: "dark story",
+    ))
+    assert_eq(m.sections[1].mood, "menacing")
+    assert_eq(m.sections[1].energy_from, "model")
+    assert_eq(m.sections[0].mood_from, "model")
+    assert_eq(m.sections[0].energy_from, "measured")
+    assert_eq(m.sections[0].energy, measured)
+    assert_eq(m.song.mood, "dark story")
+    assert_eq(m.song.energy_from, "measured")
+
+@test fn energy_and_mood_scale()
+    assert_eq(energy_of(0.0, 0.0, 0.0), 0.15)
+    assert_eq(energy_of(32.0, 1.0, 0.0), 1.0)
+    assert_eq(mood_of(0.1), "sparse and open")
+    assert_eq(mood_of(0.8), "intense")
+
+@test fn prompt_lists_measures_taste_and_palette()
+    p := prompt(LYRICS, small_map(), "likes dark piano")
+    assert(p.contains("[Chorus] (measured: 5.0 words a bar"))
+    assert(p.contains("The artist's taste: likes dark piano"))
+    assert(p.contains("pad | pluck | stabs | arp | bell | none"))
+
+@test fn flow_on_the_small_take()
+    m := small_map()
+    f := m.sections[1].flow?
+    # chorus starts: all on 16ths, none on triplets only
+    assert_eq(f.triplet_fit, 0.0)
+    assert_eq(f.label, "choppy")
+    assert_eq(f.lag, 0.0)
+    assert_eq(f.rhyme_steps, [2, 12])
+    sf := m.song.flow?
+    assert_eq(sf.double_time, 0.0)
+    assert(sf.syllables_per_beat > 0.0)
+
+@test fn triplet_flow_is_seen()
+    # 12 words a bar on the triplet grid (a third of a 0.5 s beat), 3 bars
+    mut ws := List[timing.Word]()
+    for k in 0..36
+        t := k.to_float() * 0.5 / 3.0
+        ws.push(w(k / 12, k % 12, "word", t, t + 0.1))
+    tm := timing.WordTiming(
+        words: ws,
+        lines: ["a", "b", "c"],
+        match_rate: 1.0,
+        duration: 6.0,
+        take: "t",
+    )
+    m := build(Input(take: "t", timing: tm, lyrics: "", grid: grid()))
+    f := m.song.flow?
+    assert(f.triplet_fit >= 0.6)
+    assert_eq(f.label, "triplet")
+
+@test fn measured_brief_uses_only_palette_names()
+    m := small_map()
+    b := m.brief?
+    assert_eq(b.source, "measured")
+    assert_eq(b.sections.len(), m.sections.len())
+    for s in b.sections
+        for name in PICKS
+            assert(options(name).contains(s.picks[name].value))
+            assert(s.picks[name].why != "")
+    assert(options("intro").contains(b.intro.value))
+
+@test fn model_brief_keeps_valid_picks_only()
+    ans := """\{"sections": [\{"label": "Chorus", "mood": "menacing", "energy": 0.9, "808": "gliding", "808 sound": "huge", "drums": "Busy", "music": "pad", "brightness": "dark", "why": "a threat"}], "intro": "808-alone", "hit_words": []}"""
+    n := parse_answer("k", ans, LYRICS)?
+    mut m := small_map()
+    m.apply_notes(n)
+    b := m.brief?
+    assert_eq(b.source, "model")
+    c := b.sections[1]
+    assert_eq(c.picks["808"].value, "gliding")
+    assert_eq(c.picks["808"].from, "model")
+    assert_eq(c.picks["808"].why, "a threat")
+    assert_eq(c.picks["drums"].value, "busy")
+    # "huge" is no palette name: the measured pick stays
+    assert_eq(c.picks["808 sound"].from, "measured")
+    assert_eq(b.intro.value, "808-alone")
+    assert_eq(b.sections[0].picks["808"].from, "measured")
