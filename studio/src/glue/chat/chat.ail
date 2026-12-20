@@ -56,6 +56,9 @@ pub fn song_map(ctx Json) str
     layers := truthy_arr(ctx, "layers")
     names := [("{l.str("name") else ""} ({if l.flag("visible", false) then "on" else "off"})") for l in layers]
     out.push("Current layers: {if names.is_empty() then "none (this take has no layers yet)" else names.join(", ")}")
+    if sc := ctx.get("score")
+        if text := sc.str("map")
+            out.push(text)
     out.join("\n")
 
 fn msg(role str, content str) common.Message
@@ -72,12 +75,20 @@ fn context(req Json) Json
     req.get("context") else Json.Obj([])
 
 ## The mix-edit chat: system rules, the worked examples, the last 4 turns, then the request.
+## On a score take the score actions and their examples are added (score_text.ail).
 pub fn build_messages(req Json) List[common.Message]
-    mut msgs := [msg("system", "You edit songs in a music app by choosing actions.\n{TOOLS}")]
+    scored := context(req).get("score") != none
+    tools := if scored then "{TOOLS}{SCORE_TOOLS}" else TOOLS
+    mut msgs := [msg("system", "You edit songs in a music app by choosing actions.\n{tools}")]
     for ex in EXAMPLES
         q, a := ex
         msgs.push(msg("user", q))
         msgs.push(msg("assistant", a))
+    if scored
+        for ex in SCORE_EXAMPLES
+            q, a := ex
+            msgs.push(msg("user", q))
+            msgs.push(msg("assistant", a))
     add_history(mut msgs, req)
     msgs.push(msg("user", "SONG MAP\n{song_map(context(req))}\n\nREQUEST: {req.str("message") else ""}"))
     msgs

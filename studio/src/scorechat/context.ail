@@ -1,0 +1,117 @@
+# What the chat's model sees of a score take, the files the score steps read
+# beside it, and "why" answers from the composer's recorded picks.
+
+use score
+use composer
+
+## Loads what the steps need beside `<Take>.score.json`: the lyric map
+## (`<Take>.lyricmap.json`), the recipe (written beats) and the section labels.
+## Missing files leave their part empty; the steps that need them say so.
+pub fn load_ctx(score_path str, s score.Score) Ctx
+    mut ctx := Ctx()
+    mp := composer.map_beside(score_path)
+    if fs.exists(mp)
+        ctx.map = composer.read_map(mp) else none
+        text := fs.read_text(mp) else ""
+        j := parse_json(text) else Json.Null
+        ctx.labels = [x.text("label", "") for x in j.arr("sections") else []]
+    if name := s.recipe
+        home := path.dir(path.dir(path.dir(score_path)))
+        ctx.recipe = composer.load_recipe(name, home) else none
+    ctx
+
+fn m(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
+
+fn settings_line(ins score.Instrument) str
+    mut out := [ins.type]
+    for x in ins.settings
+        v := if t := x.value.as_str() then t else num_text(x.value.as_num() else 0.0)
+        out.push("{x.key} {v}")
+    out.join(", ")
+
+## The score as the model reads it: tracks with level, mute, sound and what
+## they play; sections with bars; the palette and the current picks.
+pub fn score_map(s score.Score, ctx Ctx) str
+    mut out := ["This take's beat is a score ({if s.mode == "written" then "written from the recipe {s.recipe else "?"}" else "kept from the take"}), key {s.key else "?"}, {num_text(s.grid.bpm)} BPM."]
+    out.push("Score tracks (id: name, level, sound, notes):")
+    for t in s.tracks
+        state := if t.mute then ", muted" else ""
+        if t.is_audio()
+            out.push("  {t.id}: {t.name}, {t.gain_db:+.1} dB{state}, a recording")
+            continue
+        what := if ins := t.instrument then settings_line(ins) else "?"
+        mut names := List[str]()
+        for n in t.notes
+            if nm := n.name
+                if not names.contains(nm)
+                    names.push(nm)
+        plays := if names.is_empty() then "{t.notes.len()} notes" else "{t.notes.len()} hits ({names.join(", ")})"
+        out.push("  {t.id}: {t.name}, {t.gain_db:+.1} dB{state}, {what}; {plays}")
+    ps := parts(s, ctx)
+    if not ps.is_empty()
+        out.push("Score sections: {[(p.label + " bars " + "{p.bars.from}-{p.bars.to}") for p in ps].join(", ")}")
+    if r := ctx.recipe
+        mut pal := List[str]()
+        for part in PARTS
+            opts := r.options(part)
+            if not opts.is_empty()
+                pal.push("{part}: {[o.name for o in opts].join("/")}")
+        out.push("Palette: {pal.join("; ")}")
+        spare := [x.id for x in r.tracks if s.track(x.id) == none]
+        if not spare.is_empty()
+            out.push("Recipe tracks not in the beat (can be added): {spare.join(", ")}")
+    out.join("\n")
+
+## The `score` member of the chat's song context.
+pub fn context_json(s score.Score, ctx Ctx) Json
+    Json.Obj([m("map", Json.Str(score_map(s, ctx))), m("mode", Json.Str(s.mode))])
+
+fn composer_choices(s score.Score) List[Json]
+    for x in s.rest
+        if x.key == "composer"
+            return x.value.arr("choices") else []
+    []
+
+fn part_of(raw str) str
+    p := raw.to_lower().trim()
+    match p
+        "bass" | "808s" => "808"
+        "sound" | "808 tone" => "808 sound"
+        "hats" | "beat" | "drum" => "drums"
+        "keys" | "melody" | "chords" | "pad" | "bell" => "music"
+        _ => p
+
+## "Why did you pick …?": the recorded picks and their reasons, nothing changed.
+## `part` and `section` narrow it ("" = all).
+pub fn why_text(s score.Score, ctx Ctx, part str, section str) str
+    if s.mode != "written"
+        mut lines := ["This beat was kept from the take: its drums and 808 were turned into notes so you can edit them, so nothing was picked."]
+        for t in s.tracks
+            for x in t.rest
+                if x.key == "closeness"
+                    tone := x.value.num("tone_db") else 0.0
+                    loud := x.value.num("loudness") else 0.0
+                    lines.push("{t.name} replays the original within {tone:.1} dB of tone (loudness match {loud:.2}).")
+        return lines.join("\n")
+    want := if part == "" then "" else part_of(part)
+    base := if section == "" then "" else role(split_name(section).0)
+    mut lines := List[str]()
+    for c in composer_choices(s)
+        p := c.text("part", "")
+        sec := c.text("section", "")
+        if want != "" and p != want
+            continue
+        if base != "" and sec != "" and role(split_name(sec).0) != base and not sec.to_lower().starts_with(base)
+            continue
+        if base != "" and sec == "" and want == ""
+            continue
+        where := if sec == "" then "For the whole song" else "In the {sec}"
+        lines.push("{where}, {p} is “{c.text("value", "")}”: {c.text("why", "")}.")
+    if lines.is_empty()
+        return "I didn't record a pick for that. The picks I keep are: {PARTS.join(", ")}, the progression and the groove."
+    if lines.len() > 10
+        n := lines.len()
+        lines = lines.slice(0, 10)
+        lines.push("…and {n - 10} more.")
+    lines.join("\n")

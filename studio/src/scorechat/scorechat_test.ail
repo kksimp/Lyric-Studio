@@ -1,0 +1,270 @@
+# Tests for the chat's score steps on a tiny synthetic written beat (no real
+# lyrics or audio): 8 bars of 2.0 s at 120 bpm, intro (bars 0-1), verse (2-5),
+# chorus (6-7), written by the built-in recipe with the prototype's picks.
+
+use score
+use composer
+
+fn sbar(b int, section str, density int, stress List[int], starts bool) composer.MapBar
+    composer.MapBar(
+        bar: b,
+        t: 0.5 + 2.0 * b.to_float(),
+        section: section,
+        density: density,
+        stress_steps: stress,
+        starts_section: starts,
+    )
+
+fn tiny_map() composer.LyricMap
+    composer.LyricMap(
+        grid: composer.Grid(bpm: 120.0, bar0: 0.5, bar: 2.0),
+        words: [
+            composer.MapWord(t: 5.25, word: "go", stress: true, hit: false),
+            composer.MapWord(t: 6.0, word: "the", stress: false, hit: false),
+            composer.MapWord(t: 7.3, word: "far", stress: true, hit: false),
+            composer.MapWord(t: 9.0, word: "boom", stress: true, hit: true),
+        ],
+        gaps: [composer.Gap(start: 7.5, end: 8.3)],
+        bars: [
+            sbar(0, "intro", 3, [0], false),
+            sbar(1, "intro", 2, [], false),
+            sbar(2, "verse", 6, [0, 6, 9], true),
+            sbar(3, "verse", 14, [2, 4, 6, 8, 10, 14], false),
+            sbar(4, "verse", 5, [], false),
+            sbar(5, "verse", 7, [8], false),
+            sbar(6, "chorus", 9, [0, 6], true),
+            sbar(7, "chorus", 8, [10], false),
+        ],
+        sections: [
+            composer.MapSection(name: "intro", bar: 0, bars: 2),
+            composer.MapSection(name: "verse", bar: 2, bars: 4),
+            composer.MapSection(name: "chorus", bar: 6, bars: 2),
+        ],
+    )
+
+fn picks() Map[str, str]
+    {"808": "punchy", "drums": "steady", "music": "pluck", "brightness": "medium", "intro": "music-alone"}
+
+fn ctx() Ctx
+    Ctx(map: tiny_map(), recipe: composer.builtin(), labels: ["Intro", "Verse 1", "Chorus"])
+
+fn written() score.Score
+    r := composer.builtin()
+    key := composer.Key(tonic: 2, minor: true)
+    p := composer.Plan(seed: 1, key: key, force: picks())
+    w := composer.Written(
+        source_take: "/x/T.wav",
+        duration: 16.5,
+        grid: tiny_map().grid,
+        key: composer.KeyChoice(key: key, fit: 1.0, asked_fit: 1.0, how: "kept"),
+        asked_key: "D minor",
+        sections: tiny_map().sections,
+        recipe: r.name,
+        plan: p,
+    )
+    composer.written_score(w, r, composer.compose(tiny_map(), r, p))
+
+fn act(text str) Json
+    parse_json(text) else unreachable("test action isn't JSON: {text}")
+
+## Resolves and applies one action; fails the test when it is refused.
+fn run(s score.Score, text str) Applied
+    e := resolve(s, ctx(), act(text)) else err
+        unreachable("refused {text}: {err.msg}")
+    apply(s, ctx(), e) else err
+        unreachable("failed {text}: {err.msg}")
+
+## The refusal for an action (fails the test when it is accepted).
+fn refusal(s score.Score, text str) str
+    e := resolve(s, ctx(), act(text)) else err
+        return err.msg
+    _ := apply(s, ctx(), e) else err
+        return err.msg
+    unreachable("accepted {text}")
+
+fn track(s score.Score, id str) score.Track
+    s.track(id) else unreachable("no track {id}")
+
+fn names_in(t score.Track, name str, t0 float, t1 float) List[float]
+    [n.t for n in t.notes if n.name == name and n.t >= t0 - 1e-6 and n.t < t1 - 1e-6]
+
+## Every track but `ids` is exactly as before.
+fn others_same(a score.Score, b score.Score, ids List[str])
+    for t in a.tracks
+        if ids.contains(t.id)
+            continue
+        assert_eq(b.track(t.id), t)
+
+## Bars 2-5 (the verse) are 4.5 s to 12.5 s; bars 6-7 (the chorus) 12.5 s to 16.5 s.
+VERSE := (4.5, 12.5)
+CHORUS := (12.5, 16.5)
+
+@test fn level_and_mute_change_one_track()
+    s := written()
+    a := run(s, """\{"type": "score_level", "track": "keys", "change_db": -2}""")
+    assert_eq(a.changed, ["keys"])
+    assert_eq(track(a.score, "keys").gain_db, ((track(s, "keys").gain_db - 2.0) * 10.0).round() / 10.0)
+    others_same(s, a.score, ["keys"])
+    m := run(s, """\{"type": "score_mute", "track": "808", "mute": true}""") # by the track's name
+    assert_eq(m.changed, ["bass"])
+    assert(track(m.score, "bass").mute)
+    assert(refusal(s, """\{"type": "score_level", "track": "keys", "gain_db": 40}""").contains("-30 to +12 dB"))
+    assert(refusal(s, """\{"type": "score_level", "track": "strings", "gain_db": 0}""").contains("It has: drums, bass"))
+
+@test fn a_sound_setting_stays_in_its_range()
+    s := written()
+    a := run(s, """\{"type": "score_sound", "track": "bass", "setting": "decay", "value": 2.5}""")
+    assert_eq(a.changed, ["bass"])
+    ins := track(a.score, "bass").instrument else unreachable("808")
+    assert_eq(ins.num("decay", 0.0), 2.5)
+    assert_eq(track(a.score, "bass").notes, track(s, "bass").notes)
+    others_same(s, a.score, ["bass"])
+    assert(refusal(s, """\{"type": "score_sound", "track": "bass", "setting": "decay", "value": 9}""").contains("0 to 8"))
+    assert(refusal(s, """\{"type": "score_sound", "track": "bass", "setting": "reverb", "value": 1}""").contains("drive 0-1"))
+    assert(refusal(s, """\{"type": "score_sound", "track": "keys", "setting": "patch", "value": "organ"}""").contains("pluck, pad, bell"))
+    assert(refusal(s, """\{"type": "score_sound", "track": "vocals", "setting": "tone", "value": 1}""").contains("recording"))
+
+@test fn a_preset_is_the_whole_sound()
+    s := written()
+    a := run(s, """\{"type": "score_sound", "track": "bass", "setting": "preset", "value": "long"}""")
+    ins := track(a.score, "bass").instrument else unreachable("808")
+    assert_eq(ins.text("preset", ""), "long")
+    for x in ins.settings
+        assert(["preset"].contains(x.key) or x.key == "kit")
+
+@test fn picking_music_in_the_chorus_changes_only_the_music_there()
+    s := written()
+    a := run(s, """\{"type": "score_pick", "part": "music", "option": "pad", "section": "chorus"}""")
+    assert(not a.changed.is_empty())
+    for id in a.changed
+        assert(["keys", "pad", "lead"].contains(id))
+    others_same(s, a.score, ["keys", "pad", "lead"])
+    for id in ["keys", "pad", "lead"]
+        before := track(s, id).notes.filter(|n| n.t < CHORUS.0 - 1e-6)
+        after := track(a.score, id).notes.filter(|n| n.t < CHORUS.0 - 1e-6)
+        assert_eq(after, before)
+    assert(a.score.to_text().contains("\"music@6-7\":\"pad\""))
+    # the same request again gives the same score
+    assert_eq(run(s, """\{"type": "score_pick", "part": "music", "option": "pad", "section": "chorus"}""").score.to_text(), a.score.to_text())
+
+@test fn the_808_sound_pick_changes_the_sound_not_the_notes()
+    s := written()
+    a := run(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm"}""")
+    assert_eq(a.changed, ["bass"])
+    assert_eq(track(a.score, "bass").notes, track(s, "bass").notes)
+    ins := track(a.score, "bass").instrument else unreachable("808")
+    assert_eq(ins.text("preset", ""), "warm")
+    assert(refusal(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm", "section": "chorus"}""").contains("whole song"))
+    assert(refusal(s, """\{"type": "score_pick", "part": "music", "option": "kazoo"}""").contains("pad, pluck"))
+
+@test fn rewriting_the_drums_in_the_verse_leaves_the_rest()
+    s := written()
+    a := run(s, """\{"type": "score_rewrite", "track": "drums", "section": "verse", "seed": 7}""")
+    assert_eq(a.changed, ["drums"])
+    others_same(s, a.score, ["drums"])
+    out := [n for n in track(a.score, "drums").notes if n.t < VERSE.0 - 1e-6 or n.t >= VERSE.1 - 1e-6]
+    was := [n for n in track(s, "drums").notes if n.t < VERSE.0 - 1e-6 or n.t >= VERSE.1 - 1e-6]
+    assert_eq(out, was)
+    assert_eq(composer.overrides_of(a.score).len(), 1)
+
+@test fn no_hats_in_the_chorus()
+    s := written()
+    assert(not names_in(track(s, "drums"), "hat", CHORUS.0, CHORUS.1).is_empty())
+    a := run(s, """\{"type": "score_hits", "track": "drums", "hit": "hi-hats", "op": "remove", "section": "Chorus"}""")
+    assert_eq(a.changed, ["drums"])
+    d := track(a.score, "drums")
+    assert(names_in(d, "hat", CHORUS.0, CHORUS.1).is_empty())
+    assert_eq(names_in(d, "hat", 0.0, CHORUS.0), names_in(track(s, "drums"), "hat", 0.0, CHORUS.0))
+    assert_eq(names_in(d, "kick", 0.0, 20.0), names_in(track(s, "drums"), "kick", 0.0, 20.0))
+
+@test fn a_kick_on_every_stressed_word_in_the_verse()
+    s := written()
+    a := run(s, """\{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "stressed", "section": "Verse 1"}""")
+    kicks := names_in(track(a.score, "drums"), "kick", VERSE.0, VERSE.1)
+    # the stressed words at 5.25, 7.3 (snapped to 7.25) and 9.0; "the" isn't stressed
+    for t in [5.25, 7.25, 9.0]
+        assert(kicks.any(|k| (k - t).abs() < 1e-6))
+    # asking again adds nothing: refused, not guessed
+    assert(refusal(a.score, """\{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "stressed", "section": "Verse 1"}""").contains("already has"))
+
+@test fn double_and_halve_the_hats()
+    s := written()
+    before := names_in(track(s, "drums"), "hat", CHORUS.0, CHORUS.1)
+    d := run(s, """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "double", "section": "hook"}""")
+    doubled := names_in(track(d.score, "drums"), "hat", CHORUS.0, CHORUS.1)
+    assert(doubled.len() > before.len())
+    assert_eq(names_in(track(d.score, "drums"), "hat", 0.0, CHORUS.0), names_in(track(s, "drums"), "hat", 0.0, CHORUS.0))
+    h := run(s, """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "halve", "section": "hook"}""")
+    assert_eq(names_in(track(h.score, "drums"), "hat", CHORUS.0, CHORUS.1).len(), (before.len() + 1) / 2)
+
+@test fn the_chorus_808_down_an_octave_and_later()
+    s := written()
+    a := run(s, """\{"type": "score_notes", "track": "bass", "semitones": -12, "section": "chorus"}""")
+    assert_eq(a.changed, ["bass"])
+    b0 := track(s, "bass").notes
+    b1 := track(a.score, "bass").notes
+    for i in 0..b0.len()
+        p0 := b0[i].midi else 0.0
+        p1 := b1[i].midi else 0.0
+        assert_eq(p1, if b0[i].t >= CHORUS.0 - 1e-6 then p0 - 12.0 else p0)
+    m := run(s, """\{"type": "score_notes", "track": "bass", "steps": 1, "section": "verse"}""")
+    assert_eq(m.changed, ["bass"])
+    assert(refusal(s, """\{"type": "score_notes", "track": "drums", "semitones": 2}""").contains("hits, not pitches"))
+
+@test fn removing_and_adding_a_track()
+    s := written()
+    rm := run(s, """\{"type": "score_track", "op": "remove", "track": "keys"}""")
+    assert_eq(rm.changed, [""])
+    assert_eq(rm.score.track("keys"), none)
+    back := run(rm.score, """\{"type": "score_track", "op": "add", "track": "keys"}""")
+    assert_eq(back.changed, ["keys"])
+    # written again exactly as the composer wrote it, in the recipe's place
+    assert_eq(back.score.to_text(), s.to_text())
+    assert(refusal(s, """\{"type": "score_track", "op": "remove", "track": "vocals"}""").contains("vocal stays"))
+    assert(refusal(s, """\{"type": "score_track", "op": "add", "track": "keys"}""").contains("already has"))
+
+@test fn a_kept_beat_refuses_what_needs_a_recipe()
+    mut s := written()
+    s.mode = "kept"
+    s.recipe = none
+    k := Ctx()
+    e := resolve(s, k, act("""\{"type": "score_pick", "part": "808", "option": "long"}""")) else err
+        assert(err.msg.contains("kept from the take"))
+        return
+    unreachable("accepted a pick on a kept beat: {describe(s, e)}")
+
+@test fn unknown_requests_are_refused_with_what_is_possible()
+    s := written()
+    assert(refusal(s, """\{"type": "score_explode"}""").contains("can't do"))
+    assert(refusal(s, """\{"type": "score_hits", "track": "drums", "hit": "cowbell", "op": "remove"}""").contains("kick, snare"))
+    assert(refusal(s, """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "remove", "section": "bridge"}""").contains("Intro, Verse 1, Chorus"))
+    assert(refusal(s, """\{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "sometimes"}""").contains("stressed"))
+
+@test fn sections_and_bars()
+    s := written()
+    c := ctx()
+    assert_eq(where_bars(s, c, act("""\{"section": "verse 1"}"""))?, [Bars(from: 2, to: 5, label: "Verse 1")])
+    assert_eq(where_bars(s, c, act("""\{"section": "Hook"}"""))?, [Bars(from: 6, to: 7, label: "Chorus")])
+    assert_eq(where_bars(s, c, act("""\{"bars": "3-4"}"""))?, [Bars(from: 3, to: 4, label: "bars 3-4")])
+    assert_eq(where_bars(s, c, act("""\{}"""))?, [])
+    assert_eq(hit_name("Hi-Hats"), "hat")
+    assert_eq(hit_name("open hat"), "openhat")
+
+@test fn same_steps_same_score()
+    s := written()
+    text := """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "double", "section": "verse"}"""
+    assert_eq(run(s, text).score.to_text(), run(s, text).score.to_text())
+
+@test fn why_answers_from_the_picks()
+    s := written()
+    w := why_text(s, ctx(), "808", "")
+    assert(w.contains("808 is “punchy”"))
+    assert(w.contains("you picked it"))
+    after := run(s, """\{"type": "score_pick", "part": "808", "option": "long"}""")
+    assert(why_text(after.score, ctx(), "808", "").contains("you asked for it in the chat"))
+
+@test fn the_model_sees_tracks_sections_and_palette()
+    text := score_map(written(), ctx())
+    assert(text.contains("bass: 808"))
+    assert(text.contains("Chorus bars 6-7"))
+    assert(text.contains("music: pad/pluck/stabs/arp/bell/none"))
