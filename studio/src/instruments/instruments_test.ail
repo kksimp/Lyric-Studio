@@ -1,0 +1,277 @@
+# The instruments: goldens on the demo phrase, determinism, locality, fades
+# (no clicks), levels, kits, slides and the errors a user sees.
+# `INSTRUMENTS_GOLDEN=write ail test src` rewrites testdata/golden.json.
+
+use std.fs
+use std.path
+use std.env
+use dsp
+use listen
+use score
+
+RATE := 44100
+PICKS := [0, 1, 777, 4410, 22050, 44100, 66150, 99999, 132300, 176399]
+
+fn demo(id str)(Opts, List[Note])
+    for t in demo_tracks(2)
+        if t.0 == id
+            return (t.1, t.2)
+    unreachable("no demo track {id}")
+
+fn render_demo(id str) dsp.Audio ! Fail
+    o, notes := demo(id)
+    play(o, notes, RATE, demo_frames(2, RATE))?
+
+fn abs_sum(a dsp.Audio) float
+    mut s := 0.0
+    for c in a.ch
+        for v in c
+            s += v.abs()
+    s
+
+fn summary(a dsp.Audio) Json
+    Json.Obj([
+        JsonMember(key: "frames", value: Json.Num(a.frames().to_float())),
+        JsonMember(key: "abs", value: Json.Num(abs_sum(a))),
+        JsonMember(key: "left", value: Json.Arr([Json.Num(a.ch[0][p]) for p in PICKS])),
+        JsonMember(key: "right", value: Json.Arr([Json.Num(a.ch[1][p]) for p in PICKS])),
+    ])
+
+fn close(a float, b float, tol float) bool
+    (a - b).abs() <= tol * (1.0 + b.abs())
+
+TRACKS := ["drums", "808", "pluck", "pad", "bell", "fx"]
+
+@needs(fs) @test fn each_instrument_matches_its_golden() !
+    file := "src/instruments/testdata/golden.json"
+    if env.get("INSTRUMENTS_GOLDEN") == "write"
+        mut members := List[JsonMember]()
+        for id in TRACKS
+            members.push(JsonMember(key: id, value: summary(render_demo(id)?)))
+        fs.write_text(file, "{Json.Obj(members).pretty(1)}\n")?
+    doc := parse_json(fs.read_text(file)?)?
+    for id in TRACKS
+        a := render_demo(id)?
+        want := doc.get(id)?
+        assert_eq(a.frames(), want.int("frames")?)
+        assert(close(abs_sum(a), want.num("abs")?, 1e-6), "{id}: abs sum {abs_sum(a)}")
+        for side, key in [(0, "left"), (1, "right")]
+            ws := want.arr(key)?
+            for i, p in PICKS.enumerate()
+                assert(close(a.ch[side][p], ws[i].as_num()?, 1e-6), "{id} {key}[{p}]")
+
+@test fn the_same_notes_give_the_same_samples() !
+    for id in TRACKS
+        a := render_demo(id)?
+        b := render_demo(id)?
+        assert(a.ch[0] == b.ch[0] and a.ch[1] == b.ch[1], "{id} differs between two runs")
+
+@test fn every_track_is_stereo_and_exactly_as_long_as_asked() !
+    for id in TRACKS
+        o, notes := demo(id)
+        for frames in [0, 1, 1000, 123457]
+            a := play(o, notes, RATE, frames)?
+            assert_eq(a.channels(), 2)
+            assert_eq(a.frames(), frames)
+
+@test fn demo_phrases_peak_under_one() !
+    for id in TRACKS
+        p := peak_of(render_demo(id)?)
+        assert(p < 1.0 and p > 0.05, "{id} peaks at {p}")
+
+@test fn a_full_chord_on_every_patch_stays_under_one() !
+    for patch in PATCHES
+        o := Opts(kind: "synth", texts: {"patch": patch})
+        chord := [Note(t: 0.1, d: 1.5, pitch: p, v: 1.0) for p in [50.0, 57.0, 62.0, 65.0, 69.0]]
+        p := peak_of(play(o, chord, RATE, RATE * 3)?)
+        assert(p < 1.0, "{patch} chord peaks at {p}")
+
+@test fn the_808_at_full_drive_stays_under_one() !
+    o := Opts(kind: "808", nums: {"drive": 1.0, "punch": 1.0})
+    p := peak_of(play(o, [Note(t: 0.0, d: 1.0, pitch: 29.0, v: 1.0)], RATE, RATE * 2)?)
+    assert(p < 1.0, "808 peaks at {p}")
+
+## The last `ms` of sound before silence is quiet next to the note's peak, and
+## nothing sounds after the note's release.
+fn ends_on_a_fade(a dsp.Audio, ms float) bool
+    x := a.ch[0]
+    mut last := -1
+    for i in 0..x.len()
+        if x[i].abs() > 1e-9
+            last = i
+    if last < 0
+        return false
+    k := (ms * 0.001 * RATE.to_float()).to_int()
+    mut tail := 0.0
+    mut pk := 0.0
+    for i in 0..x.len()
+        pk = pk.max(x[i].abs())
+        if i > last - k
+            tail = tail.max(x[i].abs())
+    last < x.len() - 10 and tail < 0.05 * pk
+
+@test fn every_voice_ends_on_a_fade() !
+    one := [Note(t: 0.05, d: 0.4, pitch: 45.0, v: 1.0)]
+    for patch in PATCHES
+        a := play(Opts(kind: "synth", texts: {"patch": patch}), one, RATE, RATE * 3)?
+        assert(ends_on_a_fade(a, 1.0), "{patch}")
+    a := play(Opts(kind: "808"), [Note(t: 0.05, d: 0.4, pitch: 29.0, v: 1.0)], RATE, RATE * 3)?
+    assert(ends_on_a_fade(a, 1.0), "808")
+    for name in DRUMS
+        d := play(Opts(kind: "sampler"), [Note(t: 0.05, name: name, v: 1.0)], RATE, RATE * 3)?
+        assert(ends_on_a_fade(d, 0.5), name)
+    for name in EFFECTS
+        f := play(Opts(kind: "fx"), [Note(t: 0.05, d: 1.0, name: name, v: 1.0)], RATE, RATE * 3)?
+        assert(ends_on_a_fade(f, 0.5), name)
+
+## The biggest jump between neighbouring samples in frames a..b.
+fn max_step(x List[float], a int, b int) float
+    mut m := 0.0
+    for i in (a + 1)..b
+        m = m.max((x[i] - x[i - 1]).abs())
+    m
+
+@test fn a_new_808_note_cuts_the_last_without_a_click() !
+    # the second note starts while the first still holds; a 50 Hz sine at
+    # this level moves at most ~0.006 a sample, a click jumps far more
+    notes := [Note(t: 0.1, d: 1.0, pitch: 31.0, v: 1.0), Note(t: 0.5, d: 0.5, pitch: 26.0, v: 1.0)]
+    a := play(Opts(kind: "808", nums: {"drive": 0.0, "punch": 0.0}), notes, RATE, RATE * 2)?
+    at := (0.5 * RATE.to_float()).to_int()
+    assert(max_step(a.ch[0], at - 400, at + 400) < 0.03)
+
+@test fn an_open_hat_is_choked_by_the_next_hat_on_a_fade() !
+    notes := [Note(t: 0.1, name: "openhat", v: 1.0), Note(t: 0.2, name: "hat", v: 0.0)]
+    a := play(Opts(kind: "sampler"), notes, RATE, RATE)?
+    cut := (0.2 * RATE.to_float()).round().to_int()
+    for i in cut..RATE
+        assert(a.ch[0][i] == 0.0, "the open hat rings on at {i}")
+    assert(a.ch[0][cut - 1].abs() < 0.01)
+
+## Zero crossings (upward) per second of x over frames a..b.
+fn pitch_hz(x List[float], a int, b int) float
+    mut ups := 0
+    for i in (a + 1)..b
+        if x[i - 1] < 0.0 and x[i] >= 0.0
+            ups += 1
+    ups.to_float() * RATE.to_float() / (b - a).to_float()
+
+@test fn the_808_holds_its_pitch_and_slides_into_the_next() !
+    notes := [
+        Note(t: 0.0, d: 0.5, pitch: 33.0, v: 1.0),
+        Note(t: 0.5, d: 0.8, pitch: 45.0, v: 1.0, slide: true),
+    ]
+    a := play(
+        Opts(kind: "808", nums: {"drive": 0.0, "punch": 0.0, "decay": 5.0}),
+        notes,
+        RATE,
+        RATE * 2,
+    )?
+    x := a.ch[0]
+    # A1 = 55 Hz held, then A2 = 110 Hz once the glide (0.09 s) is over
+    assert((pitch_hz(x, 4410, 19845) - 55.0).abs() < 2.0)
+    assert((pitch_hz(x, 28665, 52920) - 110.0).abs() < 3.0)
+    # a slide doesn't restart the note: no dip in level at the join
+    j := (0.5 * RATE.to_float()).to_int()
+    assert(max_step(x, j - 200, j + 200) < 0.05)
+
+@test fn a_change_leaves_everything_before_it_alone() !
+    for id in ["drums", "808", "pluck", "fx"]
+        o, notes := demo(id)
+        frames := demo_frames(2, RATE)
+        a := play(o, notes, RATE, frames)?
+        mut changed := notes
+        k := changed.len() - 1
+        changed[k].v = changed[k].v * 0.5
+        b := play(o, changed, RATE, frames)?
+        at := (notes[k].t * RATE.to_float()).round().to_int() - 1
+        assert(a.ch[0].slice(0, at) == b.ch[0].slice(0, at), "{id}")
+        assert(a.ch[0] != b.ch[0], "{id}: the change made no sound")
+
+@test fn the_built_in_kit_is_made_at_the_asked_rate() !
+    for rate in [44100, 48000, 22050]
+        d := play(Opts(kind: "sampler"), [Note(t: 0.0, name: "kick", v: 1.0)], rate, rate)?
+        mut last := 0
+        for i in 0..rate
+            if d.ch[0][i] != 0.0
+                last = i
+        # the kick is 0.38 s long at every rate
+        assert(((last + 1).to_float() / rate.to_float() - 0.38).abs() < 0.002, "{rate}: {last}")
+
+@needs(fs) @test fn a_kit_folder_plays_its_own_sounds_and_fills_the_rest() !
+    dir := test.temp_dir()
+    # a 22.05 kHz square click as the kick, no snare
+    click := [if i < 40 then 0.5 else 0.0 for i in 0..2205]
+    fs.write_bytes(path.join(dir, "kick.wav"), listen.wav16(click, click, 22050, true))?
+    fs.write_text(
+        path.join(dir, "kit.json"),
+        "\{\"version\": 1, \"name\": \"t\", \"sample_rate\": 22050, \"sounds\": \{\"kick\": \"kick.wav\"}}",
+    )?
+    o := Opts(kind: "sampler", texts: {"kit": dir})
+    k := play(o, [Note(t: 0.0, name: "kick", v: 1.0)], RATE, RATE)?
+    # resampled to 44.1 kHz: ~80 frames of click, then silence
+    assert(k.ch[0][40].abs() > 0.3)
+    assert(k.ch[0][200].abs() < 0.01)
+    s := play(o, [Note(t: 0.0, name: "snare", v: 1.0)], RATE, RATE)?
+    assert(peak_of(s) > 0.3)
+
+@needs(fs) @test fn mistakes_are_told_in_plain_words() !
+    one := [Note(t: 0.0, d: 0.5, pitch: 60.0, name: "kick", v: 1.0)]
+    if _ := play(Opts(kind: "harp"), one, RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("harp"))
+    if _ := play(Opts(kind: "synth", texts: {"patch": "kazoo"}), one, RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("kazoo"))
+    if _ := play(Opts(kind: "sampler", texts: {"kit": "/no/such/kit"}), one, RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("/no/such/kit"))
+    if _ := play(Opts(kind: "sampler"), [Note(t: 0.0, name: "cowbell")], RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("cowbell"))
+
+@test fn score_notes_read_from_json() !
+    doc := parse_json("\{\"instrument\": \{\"type\": \"808\", \"drive\": 0.6, \"extra\": 1}, \"notes\": [\{\"t\": 1.5, \"d\": 0.5, \"p\": 26, \"v\": 0.9, \"slide\": true}, \{\"t\": 2.0, \"p\": \"kick\"}]}")?
+    notes := notes_of(doc)
+    assert_eq(notes.len(), 2)
+    assert_eq(notes[0].pitch, 26.0)
+    assert(notes[0].slide)
+    assert_eq(notes[1].name, "kick")
+    assert_eq(notes[1].v, 1.0)
+    o := opts_of(doc.get("instrument")?)
+    assert_eq(o.kind, "808")
+    assert_eq(o.num("drive", 0.0), 0.6)
+    a := play_track(doc, RATE, RATE * 3)?
+    assert(peak_of(a) > 0.1)
+
+@test fn the_score_call_plays_score_tracks() !
+    ins := score.eight08(0.6, 1.0, 0.5)
+    notes := [score.tone(0.1, 0.5, 26.0, 1.0), score.Note(t: 0.6, d: 0.4, midi: 38.0, slide: true)]
+    a := render(ins, notes, RATE, RATE * 2)?
+    b := play(
+        Opts(kind: "808", nums: {"drive": 0.6, "decay": 1.0, "punch": 0.5}),
+        [Note(t: 0.1, d: 0.5, pitch: 26.0), Note(t: 0.6, d: 0.4, pitch: 38.0, slide: true)],
+        RATE,
+        RATE * 2,
+    )?
+    assert(a.ch[0] == b.ch[0] and a.ch[1] == b.ch[1])
+    d := render(score.sampler("synth:default"), [score.hit(0.0, 0.0, "kick", 0.9)], RATE, RATE)?
+    assert(peak_of(d) > 0.3)
+
+@test fn a_note_cut_by_the_end_of_the_take_fades_to_zero() !
+    frames := RATE / 2
+    k := (0.005 * RATE.to_float()).to_int()
+    for o in [
+        Opts(kind: "808", nums: {"drive": 0.0, "punch": 0.0}),
+        Opts(kind: "synth", texts: {"patch": "pad"}),
+    ]
+        a := play(o, [Note(t: 0.0, d: 2.0, pitch: 45.0, v: 1.0)], RATE, frames)?
+        for c in a.ch
+            assert_eq(c[frames - 1], 0.0)
+            # smooth: no step over the fade bigger than the tone's own
+            assert(max_step(c, frames - k - 50, frames) < 0.03, o.kind)
+            # and the fade really works: the sample before it is loud
+            assert(c[frames - k - 1].abs() + c[frames - k - 20].abs() > 0.01, o.kind)

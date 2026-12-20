@@ -1,0 +1,158 @@
+# The composer's side of <Take>.score.json: a written beat as lane 1's
+# `score.Score`, and one track's notes swapped over a bar range. What the
+# composer chose (progressions, styles, the key check, earlier rewrites) goes in
+# the score's extra member "composer", which lane 1's reader keeps.
+
+use score
+
+fn mem(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
+
+fn num(x float) Json
+    Json.Num(x)
+
+## A composer note as a score note: a name on drums and effects, a MIDI number
+## otherwise; bass notes say whether they slide.
+pub fn to_score_note(kind str, n Note) score.Note
+    if kind == "drums" or kind == "fx"
+        return score.Note(t: n.t, d: n.d, name: n.name, v: n.v)
+    score.Note(t: n.t, d: n.d, midi: n.p, v: n.v, slide: if kind == "bass" then n.slide else none)
+
+pub fn to_score_grid(g Grid) score.Grid
+    score.Grid(
+        bpm: g.bpm,
+        bar0: g.bar0,
+        bar: g.bar,
+        beats_per_bar: g.beats_per_bar,
+        steps_per_bar: g.steps_per_bar,
+    )
+
+pub fn from_score_grid(g score.Grid) Grid
+    Grid(
+        bpm: g.bpm,
+        bar0: g.bar0,
+        bar: g.bar,
+        beats_per_bar: g.beats_per_bar,
+        steps_per_bar: g.steps_per_bar,
+    )
+
+pub struct Written
+    pub source_take str
+    pub duration float
+    pub grid Grid
+    pub key KeyChoice
+    pub asked_key str
+    pub sections List[MapSection]
+    pub recipe str
+    pub plan Plan
+    pub vocals_file str = "vocals.wav"
+
+fn override_json(o Override) Json
+    Json.Obj([
+        mem("track", Json.Str(o.track)),
+        mem("bars", Json.Arr([num(o.from_bar.to_float()), num(o.to_bar.to_float())])),
+        mem("seed", num(o.seed.to_float())),
+    ])
+
+fn instrument_of(j Json) score.Instrument
+    mut settings := List[JsonMember]()
+    for m in j.as_obj() else []
+        if m.key != "type"
+            settings.push(m)
+    score.Instrument(type: j.text("type", "synth"), settings: settings)
+
+## The whole score of a written beat.
+pub fn written_score(w Written, r Recipe, beat Beat) score.Score
+    mut tracks := List[score.Track]()
+    for spec in r.tracks
+        notes := beat.tracks.get(spec.id) else []
+        mut t := score.note_track(
+            spec.id,
+            spec.name,
+            spec.kind,
+            instrument_of(spec.instrument),
+            [to_score_note(spec.kind, x) for x in notes],
+        )
+        t.gain_db = spec.gain_db
+        tracks.push(t)
+    tracks.push(score.audio_track("vocals", "Vocal", w.vocals_file))
+    mut choices := List[JsonMember]()
+    for k, v in beat.choices
+        choices.push(mem(k, Json.Str(v)))
+    composer := Json.Obj([
+        mem("choices", Json.Obj(choices)),
+        mem("key_check", Json.Obj([
+            mem("asked", Json.Str(w.asked_key)),
+            mem("used", Json.Str(w.key.key.name())),
+            mem("how", Json.Str(w.key.how)),
+            mem("fit", num(r3(w.key.fit))),
+            mem("asked_fit", num(r3(w.key.asked_fit))),
+        ])),
+        mem("rewrites", Json.Arr([override_json(o) for o in w.plan.overrides])),
+    ])
+    score.Score(
+        source_take: w.source_take,
+        mode: "written",
+        duration: w.duration,
+        grid: to_score_grid(w.grid),
+        key: w.key.key.name(),
+        sections: [score.Section(name: s.name, bar: s.bar, bars: s.bars) for s in w.sections],
+        recipe: r.name,
+        seed: w.plan.seed,
+        lyric_aware: w.plan.aware,
+        tracks: tracks,
+        rest: [mem("composer", composer)],
+    )
+
+fn composer_of(s score.Score) Json
+    for m in s.rest
+        if m.key == "composer"
+            return m.value
+    Json.Obj([])
+
+## The earlier rewrites a score records (composer.rewrites).
+pub fn overrides_of(s score.Score) List[Override]
+    mut out := List[Override]()
+    for o in composer_of(s).arr("rewrites") else []
+        bars := o.arr("bars") else continue
+        if bars.len() != 2
+            continue
+        out.push(Override(
+            track: o.text("track", ""),
+            from_bar: bars[0].as_int() else 0,
+            to_bar: bars[1].as_int() else 0,
+            seed: o.int("seed") else 1,
+        ))
+    out
+
+## `s` with track `id`'s notes starting in [t0, t1) replaced by `fresh`, and
+## the rewrite recorded. Every other track and member is left as it was.
+pub fn swap_notes(
+    s score.Score,
+    id str,
+    t0 float,
+    t1 float,
+    fresh List[Note],
+    o Override,
+) score.Score ! Fail
+    mut tr := s.track(id) else return Fail(msg: "The score has no track \"{id}\".")
+    if tr.is_audio()
+        return Fail(msg: "\"{id}\" is a recording, not notes, so it can't be written again.")
+    mut kept := [n for n in tr.notes if n.t < t0 or n.t >= t1]
+    for x in fresh
+        if x.t >= t0 and x.t < t1
+            kept.push(to_score_note(tr.kind, x))
+    tr.notes = kept
+    tr.sort_notes()
+    mut out := s
+    out.put_track(tr)
+    mut comp := composer_of(s)
+    if comp.as_obj() == none
+        comp = Json.Obj([])
+    mut rw := comp.arr("rewrites") else []
+    rw.push(override_json(o))
+    comp.set("rewrites", Json.Arr(rw))
+    mut rest := [m for m in s.rest if m.key != "composer"]
+    rest.push(mem("composer", comp))
+    out.rest = rest
+    out

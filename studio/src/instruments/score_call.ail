@@ -1,0 +1,31 @@
+# The call lane 1's renderer makes (contract "The call between lanes 1 and 2").
+
+use score
+use dsp
+
+## The track's notes played on `ins`: planar stereo `dsp.Audio` (ch[0] left,
+## ch[1] right), exactly `frames` frames at `rate`, silent where no note
+## sounds. Fails only on a setting it can't use (a kit folder that isn't
+## there, an unknown patch or drum), with a sentence for the user.
+pub fn render(ins score.Instrument, notes List[score.Note], rate int, frames int) dsp.Audio ! Fail
+    play(opts_from(ins), [note_from(n) for n in notes], rate, frames)?
+
+## The settings of a score instrument (every number and text it carries).
+pub fn opts_from(ins score.Instrument) Opts
+    mut o := Opts(kind: ins.type)
+    for m in ins.settings
+        if v := m.value.as_num()
+            o.nums[m.key] = v
+        elif s := m.value.as_str()
+            o.texts[m.key] = s
+    o
+
+pub fn note_from(n score.Note) Note
+    Note(
+        t: n.t,
+        d: n.d,
+        pitch: n.midi else 0.0,
+        name: n.name else "",
+        v: n.v,
+        slide: n.slide else false,
+    )

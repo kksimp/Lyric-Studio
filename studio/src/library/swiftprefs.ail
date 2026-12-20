@@ -1,70 +1,55 @@
 # The Swift app's settings, carried over once. The Swift Lyric Studio keeps them in
 # UserDefaults (domain com.kksimp.lyricstudio): `libraryFolder`, `engineFolder`,
 # `lastSong` and `externalSongs`. The first time the AIL app starts with no prefs file
-# of its own, it reads them through `defaults export` (macOS) and saves them as its
-# prefs, so both apps open the same library, engine and song. Nothing is written back
+# of its own, it reads them from the Swift app's preferences file (a binary plist, read
+# by the AIL plist module, where the first port ran `defaults export`) and saves them as
+# its prefs, so both apps open the same library, engine and song. Nothing is written back
 # to the Swift app's settings.
 
 use std.fs
 use std.path
-use std.proc
-use std.xml
+use plist
 
 ## The Swift app's UserDefaults domain (its bundle id).
 pub SWIFT_DOMAIN := "com.kksimp.lyricstudio"
 
-## The prefs saved in `file`: read when the file exists; else, on macOS, the Swift
-## app's settings, saved to `file` so this happens once. Settings with nothing
-## carried over (no Swift app, or not macOS) are the defaults, as before.
+## Where macOS keeps the Swift app's settings (it is not sandboxed).
+pub fn swift_prefs_file(home str) str
+    path.join(home, "Library/Preferences/{SWIFT_DOMAIN}.plist")
+
+## The prefs saved in `file`: read when the file exists; else the Swift app's settings,
+## when its preferences file is there, saved to `file` so this happens once. Settings
+## with nothing carried over (no Swift app, or not macOS) are the defaults, as before.
 pub fn load_or_import(file str) Prefs
     if file == "" or fs.exists(file)
         return load_prefs(file)
-    if not fs.exists("/usr/bin/defaults")
-        return load_prefs(file)
-    r := proc.run("/usr/bin/defaults", ["export", SWIFT_DOMAIN, "-"], none, 5000) else return load_prefs(file)
-    if r.status != 0
-        return load_prefs(file)
-    mut p := from_plist(r.out)
+    home := env.get("HOME") else return load_prefs(file)
+    data := fs.read_bytes(swift_prefs_file(home)) else return load_prefs(file)
+    mut p := from_plist(data)
     p.file = file
     if p.library_folder != "" or p.engine_folder != "" or p.last_song != "" or not p.external.is_empty()
         p.save()
     p
 
-## The four settings in a property list's XML text (`defaults export`); missing or
-## unreadable ones stay at their defaults.
-pub fn from_plist(text str) Prefs
+## The four settings in a property list (binary or XML); missing or unreadable ones stay
+## at their defaults.
+pub fn from_plist(data bytes) Prefs
     mut p := Prefs()
-    # std.xml refuses a DOCTYPE (std.xml.6); a plist's names only the plist DTD.
-    mut body := text
-    if at := body.find("<!DOCTYPE")
-        end := body.slice(at, body.len()).find(">") else return p
-        body = "{body.slice(0, at)}{body.slice(at + end + 1, body.len())}"
-    root := xml.parse(body) else return p
-    dict := root.find("dict") else return p
-    kids := dict.elements()
-    mut i := 0
-    while i + 1 < kids.len()
-        k := kids[i]
-        v := kids[i + 1]
-        if k.name() != "key"
-            i += 1
-            continue
-        match k.text()
-            "libraryFolder" if v.name() == "string" => p.library_folder = v.text()
-            "engineFolder" if v.name() == "string" => p.engine_folder = v.text()
-            "lastSong" if v.name() == "string" => p.last_song = v.text()
-            "externalSongs" if v.name() == "array" =>
-                for s in v.elements()
-                    if s.name() == "string" and s.text() != ""
-                        p.external.push(s.text())
-            _ => i += 0
-        i += 2
+    doc := plist.parse(data) else return p
+    p.library_folder = doc.str("libraryFolder") else ""
+    p.engine_folder = doc.str("engineFolder") else ""
+    p.last_song = doc.str("lastSong") else ""
+    if songs := doc.arr("externalSongs")
+        for s in songs
+            if t := s.as_str()
+                if t != ""
+                    p.external.push(t)
     p
 
 @test
 fn reads_the_swift_settings()
     text := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>NSWindow Frame main</key>\n\t<string>0 0 800 600</string>\n\t<key>engineFolder</key>\n\t<string>/Users/k/Documents/Projects/music/engine</string>\n\t<key>externalSongs</key>\n\t<array>\n\t\t<string>/Users/k/Desktop/A &amp; B.lyric</string>\n\t\t<string>/Users/k/x.lyric</string>\n\t</array>\n\t<key>lastSong</key>\n\t<string>/Users/k/Music/Lyric Studio/Songs/Rising.lyric</string>\n\t<key>loadTakeAt</key>\n\t<real>12.5</real>\n\t<key>libraryFolder</key>\n\t<string>/Volumes/SSD/Songs</string>\n</dict>\n</plist>\n"
-    p := from_plist(text)
+    p := from_plist(text.to_bytes())
     assert_eq(p.library_folder, "/Volumes/SSD/Songs")
     assert_eq(p.engine_folder, "/Users/k/Documents/Projects/music/engine")
     assert_eq(p.last_song, "/Users/k/Music/Lyric Studio/Songs/Rising.lyric")
@@ -72,10 +57,10 @@ fn reads_the_swift_settings()
 
 @test
 fn nothing_to_carry_over()
-    p := from_plist("not a plist")
+    p := from_plist(b"not a plist")
     assert_eq(p.library_folder, "")
     assert(p.external.is_empty())
-    e := from_plist("<plist version=\"1.0\"><dict/></plist>")
+    e := from_plist(b"<plist version=\"1.0\"><dict/></plist>")
     assert_eq(e.engine_folder, "")
 
 @test
@@ -84,3 +69,14 @@ fn an_existing_prefs_file_wins()
     f := path.join(dir, "prefs")
     fs.write_text(f, "libraryFolder=/mine\nlastSong=\n") else return
     assert_eq(load_or_import(f).library_folder, "/mine")
+
+@test
+fn reads_the_binary_file_macos_writes()
+    # plistlib.dumps({"engineFolder": "/e", "externalSongs": ["/a.lyric"],
+    # "lastSong": "/s.lyric", "libraryFolder": "/l"}, fmt=FMT_BINARY)
+    data := bytes.from_hex("62706c6973743030d401020304050608095c656e67696e65466f6c6465725d65787465726e616c536f6e6773586c617374536f6e675d6c696272617279466f6c646572522f65a107582f612e6c79726963582f732e6c79726963522f6c08111e2c35434648515a0000000000000101000000000000000a0000000000000000000000000000005d") else unreachable("hex")
+    p := from_plist(data)
+    assert_eq(p.engine_folder, "/e")
+    assert_eq(p.external, ["/a.lyric"])
+    assert_eq(p.last_song, "/s.lyric")
+    assert_eq(p.library_folder, "/l")
