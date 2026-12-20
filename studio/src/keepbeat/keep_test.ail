@@ -4,6 +4,7 @@ use std.fs
 use std.path
 use std.test
 use dsp
+use keepbeat.tone as tonem
 use mixing
 use tracks
 use score
@@ -27,7 +28,7 @@ fn tone_wave(f float, n int, sr int, amp float) dsp.Audio
 @test fn flat_tone_changes_nothing()
     sr := 8000
     x := tone_wave(440.0, 9000, sr, 0.5)
-    y := apply_tone(x, Tone(hz: [0.0, 4000.0], db: [0.0, 0.0]), sr)
+    y := tonem.apply_tone(x, tonem.Tone(hz: [0.0, 4000.0], db: [0.0, 0.0]), sr)
     for i in 0..9000
         assert((y.ch[0][i] - x.ch[0][i]).abs() < 1e-9)
 
@@ -38,7 +39,7 @@ fn tone_wave(f float, n int, sr int, amp float) dsp.Audio
     assert((t.at(500.0) - 6.0206).abs() < 0.01)
     p := tone_match(x, x.scale(2.0), sr, ToneWay.Proto)
     assert((p.at(500.0) - 6.0206).abs() < 0.01)
-    assert_eq(tone_from_json(t.to_json())?.hz.len(), t.hz.len())
+    assert_eq(tonem.tone_from_json(t.to_json())?.hz.len(), t.hz.len())
 
 @test fn the_score_grid_starts_in_the_first_bar()
     info := tracks.info_from_json(parse_json("\{\"bpm\": 120, \"beat\": 0.5, \"beat_phase\": 0.1, \"bar_phase\": 2.1, \"beats_per_bar\": 4}")?)

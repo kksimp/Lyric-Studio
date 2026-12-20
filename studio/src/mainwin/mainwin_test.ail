@@ -15,6 +15,8 @@ use profiles
 use fxedit
 use engine
 use std.proc
+use std.audio
+use afile
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -423,3 +425,17 @@ fn meta_key(k str) app.Event
         _ := m.ops()
     p := m.popup() else unreachable("no take menu")
     assert_eq(p.id, "take")
+
+@needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
+    mut m := demo_main("library")
+    take := m.sh.lib.takes(m.song_path)[0]
+    # the render's WAV beside its MP3: 1.5 s at 44.1 kHz
+    afile.write(path.with_ext(take, "wav"), audio.Clip(rate: 44100, channels: 1, samples: [0.0 for _ in 0..66150]), 16)?
+    # the player still holds an older take's length
+    with m.player.state as mut s
+        s.url = "/elsewhere/Old.wav"
+        s.duration = 32.2
+    m.update(meta_key("3"))
+    assert_eq(m.ed.screen.duration, 1.5)
+    m.update(app.external("tick", ""))
+    assert_eq(m.ed.screen.duration, 1.5)

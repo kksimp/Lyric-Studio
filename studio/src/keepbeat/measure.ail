@@ -7,6 +7,7 @@
 use std.audio.fft
 use std.audio.mel
 use dsp
+use keepbeat.tone as tonem
 
 ## Tone difference: the mean absolute difference of the two log-mel spectra in dB (80 mels,
 ## 2048-point frames every 512 samples, power, each spectrum floored 70 dB under its own top).
@@ -102,15 +103,6 @@ pub fn level(x dsp.Audio) float
 pub fn level_gain_db(x dsp.Audio, target dsp.Audio) float
     20.0 * (level(target) / level(x)).log10()
 
-## A tone curve: gains in dB at rising frequencies, straight lines between them (flat past the
-## ends). Stored on a score track as `"tone_match": {"hz": [...], "db": [...]}` and applied by `apply_tone`.
-pub struct Tone
-    pub hz List[float]
-    pub db List[float]
-
-## TONE_FFT-point frames every TONE_HOP samples, as post.match_eq.
-pub TONE_FFT := 4096
-pub TONE_HOP := 1024
 ## Gains are limited to +-12 dB.
 TONE_LIMIT := 12.0
 
@@ -125,7 +117,7 @@ pub enum ToneWay
     LogMean
 
 ## The tone curve that makes `x` sound like `target`, sampled every few bins.
-pub fn tone_match(x dsp.Audio, target dsp.Audio, sr int, way ToneWay) Tone
+pub fn tone_match(x dsp.Audio, target dsp.Audio, sr int, way ToneWay) tonem.Tone
     xm := x.mono()
     tm := target.mono()
     raw := match way
@@ -145,16 +137,16 @@ pub fn tone_match(x dsp.Audio, target dsp.Audio, sr int, way ToneWay) Tone
     mut db := List[float]()
     for k in 0..nb
         if k % step == 0 or k == nb - 1
-            hz.push(k.to_float() * sr.to_float() / TONE_FFT.to_float())
+            hz.push(k.to_float() * sr.to_float() / tonem.TONE_FFT.to_float())
             db.push(dsp.clip(g[k], -TONE_LIMIT, TONE_LIMIT))
-    Tone(hz: hz, db: db)
+    tonem.Tone(hz: hz, db: db)
 
 fn tone_frames(x List[float]) fft.Stft
-    fft.stft_mag(x, fft.hann(TONE_FFT), TONE_HOP, fft.Pad.Zeros)
+    fft.stft_mag(x, fft.hann(tonem.TONE_FFT), tonem.TONE_HOP, fft.Pad.Zeros)
 
 fn mean_power(x List[float]) List[float]
     s := tone_frames(x)
-    frames := (1 + x.len() / TONE_HOP).min(s.frames)
+    frames := (1 + x.len() / tonem.TONE_HOP).min(s.frames)
     mut out := [0.0 for _ in 0..s.bins]
     par for k in 0..s.bins
         mut col := [0.0 for _ in 0..frames]
@@ -167,7 +159,7 @@ fn mean_power(x List[float]) List[float]
 ## Each bin's mean over the frames of its power in dB, floored 70 dB under the loudest bin of any frame.
 fn mean_log(x List[float]) List[float]
     s := tone_frames(x)
-    frames := (1 + x.len() / TONE_HOP).min(s.frames)
+    frames := (1 + x.len() / tonem.TONE_HOP).min(s.frames)
     m := frames * s.bins
     mut db := [0.0 for _ in 0..m]
     par for i in 0..m
@@ -202,63 +194,6 @@ fn reflect(j int, n int) int
         if k >= n
             k = 2 * n - k - 1
     k
-
-## The tone curve's gain in dB at `f` hertz.
-pub fn Tone.at(self, f float) float
-    n := self.hz.len()
-    if n == 0
-        return 0.0
-    if f <= self.hz[0]
-        return self.db[0]
-    if f >= self.hz[n - 1]
-        return self.db[n - 1]
-    mut lo := 0
-    mut hi := n - 1
-    while hi - lo > 1
-        mid := (lo + hi) / 2
-        if self.hz[mid] <= f
-            lo = mid
-        else
-            hi = mid
-    w := (f - self.hz[lo]) / (self.hz[hi] - self.hz[lo])
-    self.db[lo] + (self.db[hi] - self.db[lo]) * w
-
-## `x` through the tone curve: each channel's short-time spectrum times the curve's gain, then
-## put back together (post.match_eq). A flat curve gives `x` back (to rounding).
-pub fn apply_tone(x dsp.Audio, tone Tone, sr int) dsp.Audio
-    win := fft.hann(TONE_FFT)
-    bins := TONE_FFT / 2 + 1
-    g := [
-        dsp.db_to_gain(tone.at(k.to_float() * sr.to_float() / TONE_FFT.to_float()))
-        for k in 0..bins
-    ]
-    mut out := List[List[float]]()
-    for c in x.ch
-        mut s := fft.stft(c, win, TONE_HOP, fft.Pad.Zeros)
-        for f in 0..s.frames
-            base := f * bins
-            for k in 0..bins
-                s.re[base + k] *= g[k]
-                s.im[base + k] *= g[k]
-        out.push(fft.istft(s, win, c.len()))
-    dsp.Audio(ch: out)
-
-## The tone curve as score JSON: `{"hz": [...], "db": [...]}`, two decimals.
-pub fn Tone.to_json(self) Json
-    Json.Obj([
-        JsonMember(key: "hz", value: Json.Arr([Json.Num(r2(v)) for v in self.hz])),
-        JsonMember(key: "db", value: Json.Arr([Json.Num(r2(v)) for v in self.db])),
-    ])
-
-## A tone curve from score JSON (none when it is missing or odd).
-pub fn tone_from_json(j Json) Tone?
-    hs := j.arr("hz") else return none
-    ds := j.arr("db") else return none
-    hz := [v.as_num() else 0.0 for v in hs]
-    db := [v.as_num() else 0.0 for v in ds]
-    if hz.len() != db.len() or hz.is_empty()
-        return none
-    Tone(hz: hz, db: db)
 
 pub fn r2(v float) float
     (v * 100.0).round() / 100.0

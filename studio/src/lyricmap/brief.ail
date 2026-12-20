@@ -1,0 +1,182 @@
+# The sound brief: what each section should sound like, as picks from the
+# composer's palette (`palette.ail`), each with a short reason. Written from the
+# measured section numbers and flow (source "measured"); the lyric assistant's
+# picks replace them where it answered with a palette name (source "model").
+# Stored in the map, so composing from it stays deterministic.
+
+pub struct Pick
+    pub value str
+    pub why str
+    ## "model" or "measured".
+    pub from str = "measured"
+
+pub struct SectionBrief
+    pub bar int
+    pub label str
+    pub mood str
+    pub energy float
+    ## Pick name ("808", "808 sound", "drums", "music", "brightness") -> the pick.
+    pub picks Map[str, Pick] = {}
+
+pub struct Brief
+    ## "model" when the lyric assistant's picks are in it, else "measured".
+    pub source str = "measured"
+    pub intro Pick
+    pub sections List[SectionBrief] = []
+
+fn pick(value str, why str) Pick
+    Pick(value: value, why: why)
+
+fn words_a_bar(pace float) str
+    "{round_to(pace, 1)} words a bar"
+
+## The measured picks for one section.
+pub fn measured_picks(s Section, f Flow) Map[str, Pick]
+    e := s.energy else 0.5
+    mut p := Map[str, Pick]()
+    p["808"] = if f.label == "triplet"
+        pick("bouncy", "triplet flow: a bouncing 808 rides it")
+    elif s.gap_share >= 0.15
+        pick("gliding", "pauses between lines leave room for slides")
+    elif e < 0.45
+        pick("long", "low energy: long held 808 notes")
+    else
+        pick("punchy", "energy {e}: short punchy 808 hits")
+    p["808 sound"] = if e >= 0.7
+        pick("punchy", "energy {e}: a hard attack cuts through")
+    elif f.label == "laid-back"
+        pick("round", "words sit behind the beat: a round, soft 808")
+    elif e < 0.45
+        pick("warm", "low energy: a warm 808")
+    else
+        pick("long", "medium energy: a long 808 tail")
+    p["drums"] = if e < 0.35
+        pick("sparse", "energy {e}: few drums")
+    elif s.pace >= 11.0
+        pick("steady", "{words_a_bar(s.pace)}: steady drums stay out of the words' way")
+    elif s.gap_share >= 0.2
+        pick("rolling", "gaps in the vocal: rolls fill them")
+    elif e >= 0.75
+        pick("busy", "energy {e}: busy drums")
+    else
+        pick("steady", "medium energy: steady drums")
+    p["music"] = if s.pace < 2.0
+        pick("pluck", "almost no words: a plucked melody carries the part")
+    elif s.pace >= 11.0
+        pick("pad", "{words_a_bar(s.pace)}: a held pad sits under the words")
+    elif f.label == "triplet"
+        pick("arp", "triplet flow: an arpeggio follows it")
+    elif e >= 0.7
+        pick("stabs", "energy {e}: short chord stabs")
+    else
+        pick("bell", "room between words: a bell melody")
+    p["brightness"] = if e < 0.45
+        pick("dark", "energy {e}: dark")
+    elif e >= 0.75
+        pick("bright", "energy {e}: bright")
+    else
+        pick("medium", "energy {e}: medium")
+    p
+
+## The measured brief for the whole map.
+pub fn measured_brief(m LyricMap) Brief
+    mut secs := List[SectionBrief]()
+    for s in m.sections
+        secs.push(SectionBrief(
+            bar: s.bar,
+            label: s.label,
+            mood: s.mood else "",
+            energy: s.energy else 0.5,
+            picks: measured_picks(s, s.flow else Flow()),
+        ))
+    intro := if m.sections.is_empty()
+        pick("full", "no sections")
+    else
+        f := m.sections[0]
+        if f.pace < 2.0
+            pick("music-alone", "the song opens with almost no words: music alone first")
+        elif (f.energy else 0.5) >= 0.6
+            pick("full", "the first section already has energy {f.energy else 0.5}: start full")
+        else
+            pick("808-alone", "a calm first section: the 808 alone first")
+    Brief(source: "measured", intro: intro, sections: secs)
+
+## The model's picks over the measured ones, by section label. Only palette names count.
+pub fn with_model(b Brief, notes ModelNotes) Brief
+    mut out := b
+    mut used := false
+    for mut s in out.sections
+        got := notes.picks.get(s.label) else continue
+        for name in PICKS
+            v := got.get(name) else continue
+            ok := checked(name, v) else continue
+            why := notes.whys.get(s.label) else "the lyric assistant's pick"
+            s.picks[name] = Pick(value: ok, why: why, from: "model")
+            used = true
+        if mood := (notes.moods.get(s.label) else (none, none)).0
+            s.mood = mood
+        if e := (notes.moods.get(s.label) else (none, none)).1
+            s.energy = e
+    if i := notes.intro
+        if ok := checked("intro", i)
+            out.intro = Pick(value: ok, why: "the lyric assistant's pick", from: "model")
+            used = true
+    out.source = if used then "model" else "measured"
+    out
+
+pub fn Pick.to_json(self) Json
+    Json.Str(self.value)
+
+pub fn SectionBrief.to_json(self) Json
+    mut ms := [
+        JsonMember(key: "bar", value: Json.Num(self.bar.to_float())),
+        JsonMember(key: "label", value: Json.Str(self.label)),
+        JsonMember(key: "mood", value: Json.Str(self.mood)),
+        JsonMember(key: "energy", value: Json.Num(round_to(self.energy, 3))),
+    ]
+    for name in PICKS
+        if p := self.picks.get(name)
+            ms.push(JsonMember(key: name, value: Json.Str(p.value)))
+    ms.push(JsonMember(key: "why", value: Json.Obj([
+        JsonMember(key: name, value: Json.Str(self.picks[name].why))
+        for name in PICKS if self.picks.contains(name)
+    ])))
+    ms.push(JsonMember(key: "from", value: Json.Obj([
+        JsonMember(key: name, value: Json.Str(self.picks[name].from))
+        for name in PICKS if self.picks.contains(name)
+    ])))
+    Json.Obj(ms)
+
+pub fn Brief.to_json(self) Json
+    Json.Obj([
+        JsonMember(key: "source", value: Json.Str(self.source)),
+        JsonMember(key: "intro", value: Json.Str(self.intro.value)),
+        JsonMember(key: "intro_why", value: Json.Str(self.intro.why)),
+        JsonMember(key: "sections", value: Json.Arr([s.to_json() for s in self.sections])),
+    ])
+
+pub fn brief_from_json(j Json) Brief
+    mut secs := List[SectionBrief]()
+    for s in j.arr("sections") else []
+        why := s.get("why") else Json.Null
+        from := s.get("from") else Json.Null
+        mut picks := Map[str, Pick]()
+        for name in PICKS
+            if v := s.str(name)
+                picks[name] = Pick(
+                    value: v,
+                    why: why.str(name) else "",
+                    from: from.str(name) else "measured",
+                )
+        secs.push(SectionBrief(
+            bar: s.int("bar") else 0,
+            label: s.str("label") else "",
+            mood: s.str("mood") else "",
+            energy: s.num("energy") else 0.5,
+            picks: picks,
+        ))
+    Brief(
+        source: j.str("source") else "measured",
+        intro: Pick(value: j.str("intro") else "full", why: j.str("intro_why") else ""),
+        sections: secs,
+    )

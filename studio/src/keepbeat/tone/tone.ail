@@ -1,0 +1,76 @@
+# A tone curve on a score track (`tone_match`, contract "score.json"): the gain in dB at rising
+# frequencies that makes a replayed track sound like the one it replaced (keepbeat). Its own
+# module so the score renderer (studio/src/score/render) can apply it without importing keepbeat.
+
+use std.audio.fft
+use dsp
+
+## A tone curve: gains in dB at rising frequencies, straight lines between them (flat past the
+## ends). Stored on a score track as `"tone_match": {"hz": [...], "db": [...]}` and applied by `apply_tone`.
+pub struct Tone
+    pub hz List[float]
+    pub db List[float]
+
+## TONE_FFT-point frames every TONE_HOP samples, as post.match_eq.
+pub TONE_FFT := 4096
+pub TONE_HOP := 1024
+
+## The tone curve's gain in dB at `f` hertz.
+pub fn Tone.at(self, f float) float
+    n := self.hz.len()
+    if n == 0
+        return 0.0
+    if f <= self.hz[0]
+        return self.db[0]
+    if f >= self.hz[n - 1]
+        return self.db[n - 1]
+    mut lo := 0
+    mut hi := n - 1
+    while hi - lo > 1
+        mid := (lo + hi) / 2
+        if self.hz[mid] <= f
+            lo = mid
+        else
+            hi = mid
+    w := (f - self.hz[lo]) / (self.hz[hi] - self.hz[lo])
+    self.db[lo] + (self.db[hi] - self.db[lo]) * w
+
+## `x` through the tone curve: each channel's short-time spectrum times the curve's gain, then
+## put back together (post.match_eq). A flat curve gives `x` back (to rounding).
+pub fn apply_tone(x dsp.Audio, tone Tone, sr int) dsp.Audio
+    win := fft.hann(TONE_FFT)
+    bins := TONE_FFT / 2 + 1
+    g := [
+        dsp.db_to_gain(tone.at(k.to_float() * sr.to_float() / TONE_FFT.to_float()))
+        for k in 0..bins
+    ]
+    mut out := List[List[float]]()
+    for c in x.ch
+        mut s := fft.stft(c, win, TONE_HOP, fft.Pad.Zeros)
+        for f in 0..s.frames
+            base := f * bins
+            for k in 0..bins
+                s.re[base + k] *= g[k]
+                s.im[base + k] *= g[k]
+        out.push(fft.istft(s, win, c.len()))
+    dsp.Audio(ch: out)
+
+## The tone curve as score JSON: `{"hz": [...], "db": [...]}`, two decimals.
+pub fn Tone.to_json(self) Json
+    Json.Obj([
+        JsonMember(key: "hz", value: Json.Arr([Json.Num(r2(v)) for v in self.hz])),
+        JsonMember(key: "db", value: Json.Arr([Json.Num(r2(v)) for v in self.db])),
+    ])
+
+## A tone curve from score JSON (none when it is missing or odd).
+pub fn tone_from_json(j Json) Tone?
+    hs := j.arr("hz") else return none
+    ds := j.arr("db") else return none
+    hz := [v.as_num() else 0.0 for v in hs]
+    db := [v.as_num() else 0.0 for v in ds]
+    if hz.len() != db.len() or hz.is_empty()
+        return none
+    Tone(hz: hz, db: db)
+
+fn r2(v float) float
+    (v * 100.0).round() / 100.0
