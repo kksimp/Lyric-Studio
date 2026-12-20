@@ -1,6 +1,8 @@
 # Music engine
 
-Local lyrics-to-song engine for an 8 GB M2, used by the Lyric Studio app (`../app`).
+Local lyrics-to-song engine for an 8 GB M2, used by the Swift Lyric Studio app (`../app`).
+
+> On `main` (2026-12-20) the app is the AIL port in `../studio`, which runs most of these commands itself (`studio engine CMD`, same arguments and JSON lines). This copy is older than `swift-legacy`'s `engine/`, which is the one to set up the engine folder from. See [../docs/ail-cutover.md](../docs/ail-cutover.md).
 It runs [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5, MIT) on Metal,
 with only one model in memory at a time, and every model run goes through a memory guard.
 

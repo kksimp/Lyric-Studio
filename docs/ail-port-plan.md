@@ -1,7 +1,8 @@
 # Porting Lyric Studio to AIL: plan and lanes
 
-Started 2026-12-19 on Kaleb's go. Branch `claude/ail-port`; code in `studio/`. Nothing here
-touches `main`, the app's branches or the installed app.
+Started 2026-12-19 on Kaleb's go; code in `studio/`. On 2026-12-20 the port became `main`
+(the Swift app and Python engine moved to `swift-legacy`). It still never replaces the
+installed Swift app without Kaleb's go ([ail-cutover.md](ail-cutover.md)).
 
 ## The bar (Kaleb, 2026-12-19)
 
@@ -40,12 +41,12 @@ request, and studio switches to it once it lands. Candidates found on 2026-12-19
 
 | studio code | belongs in | state |
 |---|---|---|
-| `procx/` (SIGTERM, a process's memory footprint) | `std.proc` | to open; lane 12 |
-| `guard/` (run a command under a memory limit) | `std.proc` option | to open; lane 12 |
+| `procx/` (SIGTERM, a process's memory footprint) | `std.proc` | done: `proc.memory` (std.proc.21) is in the pin; `procx/` deleted |
+| `guard/` (run a command under a memory limit) | `std.proc` option | in the pin as `memory_limit` (std.proc.22); `guard/` still runs its own loop (its own tick, SIGTERM then SIGKILL) |
 | `ui/`, `textedit/`, `fields/` (canvas widget kit: buttons, sliders, pickers, lists, scroll, menus, sheets, text field and editor) | `std.kit`, a widget kit beside `std.app` | kksimp/ail#2803; landed on AIL main 438831b9 (ADR 1637); studio switched; lane 4 |
 | `jsonx/` (atomic file writes; JSON objects that leave out `none`) | `std.fs`, `Json` | done: kksimp/ail#2791 (`fs.write_atomic`), #2798 (`Json.with_opt`, `strs`); studio switched, `jsonx/` deleted |
-| `dsp/` `interp`, `gradient`, `argmax`, `nanmedian` | `std.stats` | to open; lane 17 |
-| `listen/`, `dsp/` FFT, STFT, windows; `limiter/` | already in `std.audio` (chain 2) | switch studio to std; lanes 17 and 18 |
+| `dsp/` `interp`, `gradient`, `argmax`, `nanmedian` | `std.stats` | partly: vocalfx and vocalpolish use `std.stats` |
+| `listen/`, `dsp/` FFT, STFT, windows; `limiter/` | already in `std.audio` (chain 2) | done: studio uses `std.audio.fft`; `limiter/` wraps `std.audio.limiter` |
 
 ## Decisions
 
@@ -89,7 +90,7 @@ against stub widgets.
 
 ## Branches
 
-`claude/ail-port` is the port's integration branch. Each lane works on its own short-lived
-branch from it and merges back through a pull request into `claude/ail-port`, never into
-`main`. Lanes 13, 14 and 19 open their pull requests on kksimp/ail; lane 20 on kksimp/Ail-LLM
-where ail-llm needs changes.
+`main` is the integration branch since 2026-12-20 (before that, `claude/ail-port`). Each
+lane works on its own short-lived branch from `main` and merges back through a pull request.
+Lanes 13, 14 and 19 open their pull requests on kksimp/ail; lane 20 on kksimp/Ail-LLM where
+ail-llm needs changes. Work on the Swift app goes to `swift-legacy`.
