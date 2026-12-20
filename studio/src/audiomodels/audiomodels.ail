@@ -22,7 +22,8 @@
 #                  as is), else that file in the Hugging Face cache
 #   CLAP           $AIL_LLM_CLAP, else the Hugging Face snapshot of
 #                  laion/larger_clap_general under <engine>/models/hf, holding
-#                  model.safetensors (made once from pytorch_model.bin)
+#                  model.safetensors (made once from pytorch_model.bin by
+#                  `ail-llm pt2st`, kksimp/Ail-LLM PR 507, on first use)
 #   dereverb       <engine>/models/dereverb-room.fp16.onnx
 
 use std.audio
@@ -199,9 +200,10 @@ pub fn to_wav(src str, dst str, sr int, channels int, float32 bool = false) str 
 ## `{"tags": [...], "effects": [...], "scores": {...}}` line.
 pub fn clap_tags(song str) Json ! ModelFailed
     dir := clap_dir() else
-        if d := clap_unconverted()
-            return ModelFailed(msg: "The sound tagger's model needs its one-time conversion: in Ail-LLM, python3 tools/pt_to_safetensors.py {d}/pytorch_model.bin {d}/model.safetensors")
-        return ModelFailed(msg: "The sound tagger's model (laion/larger_clap_general) isn't downloaded. Set AIL_LLM_CLAP to its folder.")
+        d := clap_unconverted() else return ModelFailed(msg: "The sound tagger's model (laion/larger_clap_general) isn't downloaded. Set AIL_LLM_CLAP to its folder.")
+        # once: PyTorch's file to the safetensors file ail-llm reads in place (`ail-llm pt2st`, no Python)
+        run("The sound tagger's one-time setup", ["pt2st", path.join(d, "pytorch_model.bin"), path.join(d, "model.safetensors")])?
+        d
     work := work_dir(temp_root(), "clap-")?
     defer remove_tree(work)
     # the model's rate, the channels averaged (librosa.load(sr=48000, mono=True))
