@@ -404,6 +404,13 @@ fn Main.to_shell(mut self, ev app.Event)
         self.open_queue_sheet()
     self.sync_nav()
 
+## A key with no character, which no text field may type: macOS names the keys it has no
+## character for (Help/Insert, F13 and up, Find...) with Apple's private-use characters U+F700 to
+## U+F8FF, and the Mac host passes them on as the key's text.
+pub fn function_char(text str) bool
+    cs := text.chars()
+    cs.len() == 1 and cs[0].code() >= 0xF700 and cs[0].code() <= 0xF8FF
+
 ## Shortcuts the window keeps for itself: ⌘N and ⌘1 to ⌘3.
 fn shell_key(ev app.Event) bool
     ev.meta and (ev.text == "n" or ev.text == "1" or ev.text == "2" or ev.text == "3")
@@ -556,6 +563,8 @@ fn Main.pointed(mut self, ev app.Event) app.Event
         Key | KeyUp | Paste | Compose =>
             if ev.kind == app.EventKind.Key and ev.meta and ev.text == ","
                 self.open_settings()
+            elif ev.kind != app.EventKind.Paste and function_char(ev.text)
+                return
             elif shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
                 self.to_shell(ev)
             else
