@@ -39,6 +39,18 @@ d = os.path.join(out, os.path.splitext(os.path.basename(take))[0]); os.makedirs(
 for s in ("vocals", "drums", "bass", "other"):
     shutil.copy({os.path.join(work, "vocal.wav")!r} if s == "vocals" else {os.path.join(work, "silence.wav")!r}, os.path.join(d, s + ".wav"))
 """)
+# the AIL side splits through ail-llm (audiomodels.demucs: `ail-llm demucs W TAKE -o DIR`, stems straight into DIR)
+llmbin = os.path.join(eng, "ail-llm", "build")
+os.makedirs(llmbin, exist_ok=True)
+script(os.path.join(llmbin, "ail-llm"), f"""import os, shutil, sys
+a = sys.argv[1:]
+assert a[0] == "demucs", a
+out = a[a.index("-o") + 1]; os.makedirs(out, exist_ok=True)
+for s in ("vocals", "drums", "bass", "other"):
+    shutil.copy({os.path.join(work, "vocal.wav")!r} if s == "vocals" else {os.path.join(work, "silence.wav")!r}, os.path.join(out, s + ".wav"))
+""")
+weights = os.path.join(work, "htdemucs.safetensors")
+open(weights, "wb").write(b"stand-in")
 acebin = os.path.join(eng, "acestep.cpp", "build")
 os.makedirs(acebin, exist_ok=True)
 script(os.path.join(acebin, "ace-synth"), """import json, os, sys, wave
@@ -118,7 +130,9 @@ CASES = {
 
 
 def run(cmd, cwd):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LYRIC_STUDIO_ENGINE=eng))
+    e = dict(os.environ, LYRIC_STUDIO_ENGINE=eng, AIL_LLM_DEMUCS=weights)
+    e.pop("AIL_LLM", None)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=e)
     events = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     return r.returncode, events, r.stderr
 
@@ -138,6 +152,8 @@ def norm(events):
 
 KEEP = os.environ.get("E2E_KEEP")
 LOUD = {"hot", "noisy", "vocal", "v1"}
+# cases with a word edit: seconds of the mix that the stretched word covers (3.85-4.4 s, with its splice fades)
+STRETCHED = {"words": (3.80, 4.45)}
 failed = 0
 only = os.environ.get("E2E_ONLY", "").split(",")
 for name, spec in list(CASES.items()) + [("bake", "bake")]:
@@ -177,7 +193,16 @@ for name, spec in list(CASES.items()) + [("bake", "bake")]:
                 np.save(os.path.join(KEEP, f"{name}-{side}.npy"), takes[side][0])
     (a, ra), (b, rb) = takes["py"], takes["ail"]
     diff = int(np.abs(a - b).max()) if len(a) == len(b) and len(a) else -1
-    if name in LOUD:
+    if name in STRETCHED and diff >= 0:
+        # the edited word is time-stretched by afile's WSOLA, not ffmpeg's atempo: that word by loudness
+        # (and by ear on the Mac), every other sample as tightly as the rest
+        s0, s1 = (int(t * ra) * 2 for t in STRETCHED[name])
+        rest = np.concatenate([np.abs(a - b)[:s0], np.abs(a - b)[s1:]])
+        wa, wb = a[s0:s1].astype(float), b[s0:s1].astype(float)
+        db = 20 * np.log10(np.sqrt(np.mean(wb ** 2)) / np.sqrt(np.mean(wa ** 2)))
+        ok = evs["py"] == evs["ail"] and ra == rb and int(rest.max()) <= 4 and abs(db) <= 1.0
+        how = f"max sample difference {int(rest.max())} outside the stretched word, word loudness {db:+.2f} dB"
+    elif name in LOUD:
         # noise-built effects and the limiter differ on purpose: compare loudness, and AIL must not clip
         db = 20 * np.log10(np.sqrt(np.mean(b.astype(float) ** 2)) / np.sqrt(np.mean(a.astype(float) ** 2))) if diff >= 0 else 99.0
         ok = evs["py"] == evs["ail"] and ra == rb and abs(db) <= 0.5 and np.abs(b).max() < 32767

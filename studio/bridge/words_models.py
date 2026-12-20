@@ -7,9 +7,6 @@ results are the same as before the port:
       align._whisper_words: [[tok, start, end, raw], ...]          (mlx-whisper; lane 20 moves it)
   words_models.py ENGINE transcribe AUDIO
       lyric_score's Whisper pass: {"text": ...}                      (mlx-whisper; lane 20)
-  words_models.py ENGINE fa-serve VOCALS
-      fa.align_window, one window per stdin line {"ws", "we", "words": [...]};
-      answers {"placed": [[k, start, end, ctc|null], ...]} per line   (wav2vec2 CTC; lane 20)
 
 ENGINE is the engine folder (engine.py, align.py, fa.py, vocalfx.py ...).
 """
@@ -33,24 +30,6 @@ def main():
         out = mlx_whisper.transcribe(args[0], path_or_hf_repo="mlx-community/whisper-large-v3-turbo", language="en",
                                      condition_on_previous_text=False)
         print(json.dumps({"text": out["text"]}))
-    elif cmd == "fa-serve":
-        import fa
-        import torchaudio
-        bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
-        model = bundle.get_model().eval()
-        lab = {c: i for i, c in enumerate(bundle.get_labels())}
-        audio, sr = fa.load_vocals(args[0])
-        print(json.dumps({"ready": True, "total": len(audio) / sr}), flush=True)
-        for line in sys.stdin:
-            if not line.strip():
-                continue
-            req = json.loads(line)
-            words = [{"word": w} for w in req["words"]]
-            try:
-                got = fa.align_window(model, lab, audio, sr, req["ws"], req["we"], list(range(len(words))), words)
-            except Exception:  # noqa: BLE001 - keep the rough timing for this window
-                got = {}
-            print(json.dumps({"placed": [[k, s, e, c] for k, (s, e, c) in sorted(got.items())]}), flush=True)
     else:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 2
