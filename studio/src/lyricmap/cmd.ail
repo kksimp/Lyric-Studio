@@ -10,9 +10,11 @@
 #   --no-model     don't ask the language model for moods, energy and hit words
 #   --dict FILE    the CMU pronouncing dictionary: place the stress of words of 0.25 s or more
 #                  on their stressed syllable (off by default)
+#   --home H       the app's home (Taste.json, for the taste profile); default $LYRIC_STUDIO_HOME
 #   --limit-gb G   the language model's memory limit (7)
 use timing
 use tracks
+use taste
 
 fn ev(key str, value Json) JsonMember
     JsonMember(key: key, value: value)
@@ -53,17 +55,39 @@ pub fn track_folder(take str, given str?, t timing.WordTiming) str
 
 ## The model's notes: cached in the old map when it asked the same question, else asked now.
 ## Also says which ("cached", "asked", "unavailable", "off").
-fn notes_for(lyrics str, out str, use_model bool, limit_gb float)(ModelNotes?, str)
+fn notes_for(
+    lyrics str,
+    m LyricMap,
+    taste_text str,
+    out str,
+    use_model bool,
+    limit_gb float,
+)(ModelNotes?, str)
     if not use_model or lyrics.trim() == ""
         return (none, "off")
-    key := key_of(prompt(lyrics))
+    key := key_of(prompt(lyrics, m, taste_text))
     if n := cached_notes(out)
         if n.key == key
-            return (n, "cached")
-    progress(0.3, "Asking the lyric assistant about each section's mood")
-    if n := ask(lyrics, limit_gb)
+            if got := parse_answer(key, n.answer, lyrics)
+                return (got, "cached")
+    progress(0.3, "Asking the lyric assistant what the beat should sound like")
+    if n := ask(lyrics, m, taste_text, limit_gb)
         return (n, "asked")
     (none, "unavailable")
+
+## The saved taste profile in the app's home (Taste.json), as one line; "" when there is none.
+pub fn taste_line(home str) str
+    if home == ""
+        return ""
+    p := taste.open(home).profile()
+    mut parts := List[str]()
+    if not p.liked.is_empty()
+        parts.push("likes {p.liked.take(8).join(", ")}")
+    if not p.disliked.is_empty()
+        parts.push("skips {p.disliked.take(8).join(", ")}")
+    if b := p.bpm
+        parts.push("usual tempo {b} bpm")
+    parts.join("; ")
 
 fn cached_notes(out str) ModelNotes?
     text := fs.read_text(out) else return none
@@ -106,8 +130,25 @@ pub fn lyricmap_cmd(args List[str]) int
         dict = load_dict(dpath, wanted) else err
             return error_line("Couldn't read the pronouncing dictionary ({dpath}): {err}")
     limit := (opt(args, "--limit-gb") else "7").to_float() else 7.0
-    notes, how := notes_for(lyrics, out, not args.contains("--no-model"), limit)
-    progress(0.8, "Mapping the words onto the bars")
+    progress(0.2, "Mapping the words onto the bars")
+    home := opt(args, "--home") else (env.get("LYRIC_STUDIO_HOME") else "")
+    first := build(Input(
+        take: take,
+        timing: t,
+        lyrics: lyrics,
+        grid: g,
+        duration: info.duration else 0.0,
+        dict: dict,
+    ))
+    notes, how := notes_for(
+        lyrics,
+        first,
+        taste_line(home),
+        out,
+        not args.contains("--no-model"),
+        limit,
+    )
+    progress(0.8, "Writing the lyric map")
     mut m := build(Input(
         take: take,
         timing: t,

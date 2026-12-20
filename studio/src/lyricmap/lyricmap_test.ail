@@ -194,12 +194,12 @@ fn small_map() LyricMap
     assert_eq(m.bars[2].hit_steps, [2, 6])
 
 @test fn prompt_names_each_section_once()
-    p := prompt(LYRICS)
-    assert(p.contains("[Intro]\nyeah uh"))
-    assert(p.contains("[Chorus]\nBoom boom go the drums tonight\nwe ride (we ride)"))
+    p := prompt(LYRICS, small_map(), "likes dark piano")
+    assert(p.contains("[Intro] (measured: ") and p.contains("\nyeah uh"))
+    assert(p.contains("\nBoom boom go the drums tonight\nwe ride (we ride)"))
     assert_eq(p.count("[Chorus]"), 1)
-    assert_eq(key_of(p), key_of(prompt(LYRICS)))
-    assert(key_of(p) != key_of(prompt("[Verse]\nother words")))
+    assert_eq(key_of(p), key_of(prompt(LYRICS, small_map(), "likes dark piano")))
+    assert(key_of(p) != key_of(prompt(LYRICS, small_map(), "")))
 
 @test fn every_section_has_mood_and_energy()
     m := small_map()
@@ -240,3 +240,67 @@ fn small_map() LyricMap
     assert_eq(energy_of(32.0, 1.0, 0.0), 1.0)
     assert_eq(mood_of(0.1), "sparse and open")
     assert_eq(mood_of(0.8), "intense")
+
+@test fn prompt_lists_measures_taste_and_palette()
+    p := prompt(LYRICS, small_map(), "likes dark piano")
+    assert(p.contains("[Chorus] (measured: 5.0 words a bar"))
+    assert(p.contains("The artist's taste: likes dark piano"))
+    assert(p.contains("pad | pluck | stabs | arp | bell | none"))
+
+@test fn flow_on_the_small_take()
+    m := small_map()
+    f := m.sections[1].flow?
+    # chorus starts: all on 16ths, none on triplets only
+    assert_eq(f.triplet_fit, 0.0)
+    assert_eq(f.label, "choppy")
+    assert_eq(f.lag, 0.0)
+    assert_eq(f.rhyme_steps, [2, 12])
+    sf := m.song.flow?
+    assert_eq(sf.double_time, 0.0)
+    assert(sf.syllables_per_beat > 0.0)
+
+@test fn triplet_flow_is_seen()
+    # 12 words a bar on the triplet grid (a third of a 0.5 s beat), 3 bars
+    mut ws := List[timing.Word]()
+    for k in 0..36
+        t := k.to_float() * 0.5 / 3.0
+        ws.push(w(k / 12, k % 12, "word", t, t + 0.1))
+    tm := timing.WordTiming(
+        words: ws,
+        lines: ["a", "b", "c"],
+        match_rate: 1.0,
+        duration: 6.0,
+        take: "t",
+    )
+    m := build(Input(take: "t", timing: tm, lyrics: "", grid: grid()))
+    f := m.song.flow?
+    assert(f.triplet_fit >= 0.6)
+    assert_eq(f.label, "triplet")
+
+@test fn measured_brief_uses_only_palette_names()
+    m := small_map()
+    b := m.brief?
+    assert_eq(b.source, "measured")
+    assert_eq(b.sections.len(), m.sections.len())
+    for s in b.sections
+        for name in PICKS
+            assert(options(name).contains(s.picks[name].value))
+            assert(s.picks[name].why != "")
+    assert(options("intro").contains(b.intro.value))
+
+@test fn model_brief_keeps_valid_picks_only()
+    ans := """\{"sections": [\{"label": "Chorus", "mood": "menacing", "energy": 0.9, "808": "gliding", "808 sound": "huge", "drums": "Busy", "music": "pad", "brightness": "dark", "why": "a threat"}], "intro": "808-alone", "hit_words": []}"""
+    n := parse_answer("k", ans, LYRICS)?
+    mut m := small_map()
+    m.apply_notes(n)
+    b := m.brief?
+    assert_eq(b.source, "model")
+    c := b.sections[1]
+    assert_eq(c.picks["808"].value, "gliding")
+    assert_eq(c.picks["808"].from, "model")
+    assert_eq(c.picks["808"].why, "a threat")
+    assert_eq(c.picks["drums"].value, "busy")
+    # "huge" is no palette name: the measured pick stays
+    assert_eq(c.picks["808 sound"].from, "measured")
+    assert_eq(b.intro.value, "808-alone")
+    assert_eq(b.sections[0].picks["808"].from, "measured")

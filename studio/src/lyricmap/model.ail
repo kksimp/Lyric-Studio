@@ -29,17 +29,39 @@ fn section_lines(lyrics str)(List[str], List[List[str]])
             firsts.push([lines[k]])
     (labs, firsts)
 
-## The question: every section with up to four of its lines.
-pub fn prompt(lyrics str) str
+## What the words measured in a section, for the question.
+fn measured_line(m LyricMap, label str) str
+    for s in m.sections
+        if s.label == label
+            f := s.flow else Flow()
+            return "measured: {round_to(s.pace, 1)} words a bar, {f.syllables_per_beat} syllables a beat, flow {f.label}, energy {s.energy else 0.5}"
+    ""
+
+fn opts(pick str) str
+    options(pick).join(" | ")
+
+## The question: every section with up to four of its lines and what was measured, the taste
+## profile when there is one, and the palette to choose from.
+pub fn prompt(lyrics str, m LyricMap, taste str) str
     labs, firsts := section_lines(lyrics)
-    parts := ["[{labs[i]}]\n{firsts[i].join("\n")}" for i in 0..labs.len()]
+    parts := [
+        "[{labs[i]}] ({measured_line(m, labs[i])})\n{firsts[i].join("\n")}"
+        for i in 0..labs.len()
+    ]
+    sf := m.song.flow else Flow()
+    taste_line := if taste == "" then "" else "\nThe artist's taste: {taste}\n"
     """
-        A song's lyric sheet, section by section (first lines only):
+        A hard 808 rap song's lyric sheet, section by section (first lines only), with what was measured from the vocal:
 
         {parts.join("\n\n")}
 
-        For a beat maker, answer in JSON only, no other text:
-        \{"sections": [\{"label": "<section label exactly as above>", "mood": "<2 to 4 words>", "energy": <0.0 to 1.0>}],
+        Whole song: {m.song.words_per_bar_median} words a bar, flow {sf.label}, {sf.syllables_per_beat} syllables a beat.
+        {taste_line}
+        Choose the beat to fit these lyrics. Answer in JSON only, no other text. Every choice must be one of the listed words.
+        \{"sections": [\{"label": "<section label exactly as above>", "mood": "<2 to 4 words>", "energy": <0.0 to 1.0>,
+           "808": "{opts("808")}", "808 sound": "{opts("808 sound")}", "drums": "{opts("drums")}",
+           "music": "{opts("music")}", "brightness": "{opts("brightness")}", "why": "<one short reason>"}],
+         "intro": "{opts("intro")}",
          "song": \{"mood": "<2 to 4 words for the whole song>", "energy": <0.0 to 1.0>},
          "hit_words": ["<sound words in these lyrics a drum hit should land on, like boom or bang; at most 8>"]}
         """
@@ -75,16 +97,38 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
     sg := j.get("song") else Json.Null
     song_mood := if t := sg.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
     song_energy := if e := sg.num("energy") then e.max(0.0).min(1.0) else none
+    mut picks := Map[str, Map[str, str]]()
+    mut whys := Map[str, str]()
+    for x in j.arr("sections") else []
+        lab := x.str("label") else continue
+        if not labels.contains(lab)
+            continue
+        mut got := Map[str, str]()
+        for name in PICKS
+            if v := x.str(name)
+                if ok := checked(name, v)
+                    got[name] = ok
+        picks[lab] = got
+        if why := x.str("why")
+            if why.trim() != ""
+                whys[lab] = why.trim().slice(0, why.trim().len().min(120))
+    intro := if i := j.str("intro") then checked("intro", i) else none
     ModelNotes(
         key: key,
         moods: moods,
+        picks: picks,
+        whys: whys,
+        intro: intro,
+        answer: answer,
         hit_words: hits,
         song_mood: song_mood,
         song_energy: song_energy,
     )
 
 ## Asks the model (once), or none when it isn't installed or answered nothing usable.
-pub fn ask(lyrics str, limit_gb float) ModelNotes?
-    q := prompt(lyrics)
-    answer := common.ask_llm(q, limit_gb: limit_gb, max_tokens: 600) else return none
+## The model runs alone in its own memory-guarded process (text only) and exits before anything
+## else loads.
+pub fn ask(lyrics str, m LyricMap, taste str, limit_gb float) ModelNotes?
+    q := prompt(lyrics, m, taste)
+    answer := common.ask_llm(q, limit_gb: limit_gb, max_tokens: 1400) else return none
     parse_answer(key_of(q), answer, lyrics)
