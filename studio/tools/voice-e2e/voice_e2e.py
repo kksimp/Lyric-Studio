@@ -112,7 +112,16 @@ if a[:2] == ["seedvc", "run"]:
         print(json.dumps({"event": "chunk", "done": k + 1, "of": n}), flush=True)
 elif a[:2] == ["seedvc", "weights"]:
     assert all(os.path.exists(a[a.index(k) + 1]) for k in ["--dit", "--speaker", "--vocoder", "--pitch", "--content"])
-    open(a[2], "wb").write(b"weights")
+    assert all(os.path.exists(a[a.index(k) + 1]) for k in ["--openvoice", "--se-db"] if k in a)
+    open(a[2], "wb").write(b"weights+ov" if "--openvoice" in a else b"weights")
+elif a[:2] == ["seedvc", "train"]:
+    assert open(a[2], "rb").read() == b"weights+ov", a[2]
+    j = json.load(open(a[3])); os.makedirs(j["out"], exist_ok=True)
+    assert len(os.listdir(j["data"])) > 0
+    for st in range(0, j["steps"], 10):
+        print(f"epoch 0, step {st}, loss: 0.5", flush=True)
+    m = os.path.join(j["out"], "ft_model.ail.safetensors"); open(m, "wb").write(b"trained")
+    print(json.dumps({"event": "trained", "model": m, "alt": True}), flush=True)
 elif a[:2] == ["seedvc", "sim"]:
     print(json.dumps({"sims": [0.9, 0.88]}))
 elif a[0] == "demucs":   # audiomodels.separate: the stems straight into -o, as the demucs-mlx stand-in makes them
@@ -147,7 +156,9 @@ def stand_ins():
               "models--funasr--campplus/snapshots/a/campplus_cn_common.bin",
               "models--lj1995--VoiceConversionWebUI/snapshots/a/rmvpe.pt",
               "hf_cache/models--nvidia--bigvgan_v2_44khz_128band_512x/snapshots/a/bigvgan_generator.pt",
-              "hf_cache/models--openai--whisper-small/snapshots/a/config.json"]:
+              "hf_cache/models--openai--whisper-small/snapshots/a/config.json",
+              "models--myshell-ai--OpenVoiceV2/snapshots/a/converter/checkpoint.pth",
+              "models--Plachta--Seed-VC/snapshots/a/se_db.pt"]:
         os.makedirs(os.path.dirname(os.path.join(ck, f)), exist_ok=True)
         open(os.path.join(ck, f), "w").write("")
     os.makedirs(os.path.join(ENG, "models"), exist_ok=True)
@@ -303,6 +314,17 @@ def main():
     check(d.get("event") == "done" and d.get("trained") and "dereverb " in log and "seedvc run " in log and "seedvc sim " in log and "seedvc weights " in log
           and os.path.exists(os.path.join(DATA, "ail/voice/model/ft_model.pth.ail.safetensors")),
           "ail-llm route: dereverb, seedvc weights, seedvc run on the trained voice's converted weights, seedvc sim")
+    # training through ail-llm (`seedvc train` on the shipped weights plus the training's converter), then converting
+    # with the model it wrote, as it is
+    d, _ = run("ail", ["voice", "train", "@/voice", "--steps", "30"], env=e)
+    model = os.path.join(DATA, "ail/voice/model/ft_model.ail.safetensors")
+    log = open(os.path.join(WORK, "ail-llm.log")).read()
+    check(d.get("event") == "done" and d.get("file") == "@/voice/model/ft_model.ail.safetensors" and os.path.exists(model) and "seedvc train " in log
+          and "--openvoice " in log and "--se-db " in log, "ail-llm route: voice train through seedvc train")
+    d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al2", "--name", "t"], env=e)
+    log = open(os.path.join(WORK, "ail-llm.log")).read()
+    check(d.get("event") == "done" and d.get("trained") and f"seedvc run {model} " in log,
+          "ail-llm route: convert with the model seedvc train wrote")
     print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
     sys.exit(1 if FAILS else 0)
 

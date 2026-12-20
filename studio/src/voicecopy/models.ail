@@ -6,8 +6,10 @@
 #
 # A PyTorch checkpoint becomes the single safetensors file ail-llm reads with
 # `ail-llm seedvc weights` (no PyTorch; kksimp/Ail-LLM PR 501), once per
-# checkpoint. Still PyTorch: teaching the model a voice (vc_train.py; ail-llm
-# has no Seed-VC training yet).
+# checkpoint. Teaching the model a voice is `ail-llm seedvc train` on the same
+# file plus the training's tone-color converter (OpenVoice V2) and speaker
+# table; it writes <voice>/model/ft_model.ail.safetensors, which `seedvc run`
+# reads as it is. Without ail-llm, vc_train.py (PyTorch) and ft_model.pth.
 use std.env
 use std.fs
 use std.path
@@ -71,6 +73,9 @@ pub fn sources(checkpoint str?) Map[str, str] ! Fail
 ## <checkpoint>.ail.safetensors, the weights `ail-llm seedvc` reads: made now
 ## (`ail-llm seedvc weights`, a few seconds, 2 GB) when missing or older than the checkpoint.
 pub fn seedvc_weights(ail str, checkpoint str?) str ! Fail
+    if c := checkpoint
+        if c.ends_with(".ail.safetensors")       # a model `seedvc train` taught: already ail-llm's
+            return c
     src := sources(checkpoint)?
     dit := src["dit"]
     out := "{dit}.ail.safetensors"
@@ -117,9 +122,60 @@ pub fn worker(jobs str, checkpoint str?) (str, List[str], Map[str, str]) ! Fail
     vars["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
     (vc_python(), [path.join(common.engine_dir(), "vc_run.py"), jobs], vars)
 
-## The voice taught to the singing model (vc_train.py, PyTorch; ail-llm has no
-## Seed-VC training yet): (program, arguments, extra environment).
+## The training's extra files, as Seed-VC's train.py finds them: OpenVoice V2's
+## tone-color converter and Seed-VC's table of speaker vectors.
+fn training_sources() Map[str, str] ! Fail
+    ck := path.join(seedvc_dir(), "checkpoints")
+    mut m := Map[str, str]()
+    want := [
+        ("openvoice", path.join(ck, "models--myshell-ai--OpenVoiceV2/snapshots/*/converter/checkpoint.pth")),
+        ("se-db", path.join(ck, "models--Plachta--Seed-VC/snapshots/*/se_db.pt")),
+    ]
+    for w in want
+        m[w.0] = first_match(w.1) else return Fail(msg: "Seed-VC's training model {w.0} isn't downloaded yet ({w.1}).")
+    m
+
+## The weights `ail-llm seedvc train` starts from: the shipped model's with the
+## training's converter and speaker table (<shipped>.train.ail.safetensors, made
+## once like seedvc_weights).
+pub fn training_weights(ail str) str ! Fail
+    src := sources(none)?
+    extra := training_sources()?
+    dit := src["dit"]
+    out := "{dit}.train.ail.safetensors"
+    mut newest := common_modified(resolve(dit))
+    for k in ["openvoice", "se-db"]
+        newest = newest.max(common_modified(resolve(extra[k])))
+    if fs.exists(out) and common_modified(out) >= newest
+        return out
+    tmp := "{out}.part"
+    mut args := ["seedvc", "weights", tmp]
+    for k in ["dit", "speaker", "vocoder", "pitch", "content"]
+        args.push("--{k}")
+        args.push(src[k])
+    for k in ["openvoice", "se-db"]
+        args.push("--{k}")
+        args.push(extra[k])
+    r := proc.run(ail, args, none, none) else err
+        return Fail(msg: "couldn't run ail-llm: {err}")
+    if r.status != 0
+        tail := r.err.trim().lines()
+        return Fail(msg: "Converting the voice model failed: {tail[(tail.len() - 3).max(0)..].join(" ")}")
+    fs.rename(tmp, out) else err
+        return Fail(msg: "{err}")
+    out
+
+## The trained model's file the trainer writes into the job's `out`.
+pub fn trained_file() str
+    if ail_llm() != none then "ft_model.ail.safetensors" else "ft_model.pth"
+
+## The voice taught to the singing model: ail-llm's `seedvc train` when it is
+## there, else vc_train.py (PyTorch). Both print the reference's "epoch E, step
+## S, loss: L" lines and write <out>/trained_file(). (program, arguments, extra
+## environment).
 pub fn trainer(job str) (str, List[str], Map[str, str]) ! Fail
+    if ail := ail_llm()
+        return (ail, ["seedvc", "train", training_weights(ail)?, job], Map[str, str]())
     if not fs.exists(vc_python())
         return Fail(msg: "The voice copier isn't installed (engine/.venv-vc). See README.md.")
     mut vars := Map[str, str]()
