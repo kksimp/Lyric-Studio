@@ -9,10 +9,9 @@ use edit
 use layers
 use lines
 use lyrics
-use theme
 use timing
 use tracks
-use ui as wk
+use std.kit
 
 ## The page and the take's track files it reads (tracks.json, rows.json, lines/lines.json).
 pub struct LinesHost
@@ -23,10 +22,10 @@ pub struct LinesHost
     ## The take the track files were read for.
     pub read_for str = ""
     ## Where the page sits in the window (the Edit view's "lines-page" rect).
-    pub at wk.Rect
+    pub at kit.Rect
 
 pub fn new_host(rows_setting str) LinesHost
-    LinesHost(page: lines.new_page(rows_setting), at: wk.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
+    LinesHost(page: lines.new_page(rows_setting), at: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
 
 ## Read the take's track files once it has loaded (the page shows words only without them).
 pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
@@ -137,7 +136,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
     )
 
 ## Draws the page into `r` of canvas `c`: its ops and hits moved there, hit ids kept.
-pub fn LinesHost.paint(mut self, mut c wk.Canvas, sc edit.Screen, ui wk.Ui, r wk.Rect)
+pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r kit.Rect)
     self.at = r
     self.page.view_w = r.w
     self.page.view_h = r.h
@@ -164,7 +163,7 @@ pub fn LinesHost.has(self, x float, y float) bool
         and y < self.at.bottom()
 
 ## The ids of the page's own hits this frame, so presses go to the page and not the Edit view.
-pub fn LinesHost.ids(self, c wk.Canvas) Set[str]
+pub fn LinesHost.ids(self, c kit.Canvas) Set[str]
     {h.id for h in c.hits if self.has(h.x + h.w / 2.0, h.y + h.h / 2.0) and h.id != "lines-page"}
 
 # ---- The page's requests -----------------------------------------------------------

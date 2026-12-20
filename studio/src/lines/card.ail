@@ -7,7 +7,7 @@
 # Hit ids (the page turns them into actions): "open:LINE", "sing:LINE", "takes:LINE",
 # "sound:LINE", "effect:LINE", "hear:LINE", "word:WORD" (click or drag to move),
 # "stretch:WORD" (drag the right edge), "adlib:WORD", "fx:EFFECT ID".
-use ui as wk
+use std.kit
 use theme
 
 pub LABEL_WIDTH := 62.0
@@ -55,7 +55,7 @@ pub fn track_width(width float) float
     (width - 2.0 * PADDING - LABEL_WIDTH - 8.0).max(1.0)
 
 ## The lyric text in at most two lines (SwiftUI `lineLimit(2)`).
-pub fn title_lines(ui wk.Ui, text str, width float) List[str]
+pub fn title_lines(ui kit.Ui, text str, width float) List[str]
     if tw(ui, text, TITLE_SIZE, 600) <= width
         return [text]
     words := text.split(" ")
@@ -71,26 +71,26 @@ pub fn title_lines(ui wk.Ui, text str, width float) List[str]
         return [fit(ui, first, TITLE_SIZE, 600, width)]
     [fit(ui, first, TITLE_SIZE, 600, width), fit(ui, words[k..].join(" "), TITLE_SIZE, 600, width)]
 
-fn header_right_width(ui wk.Ui, m LineCardModel) float
+fn header_right_width(ui kit.Ui, m LineCardModel) float
     label := tw(ui, m.span.label(), CAPTION, 400)
     label + 10.0 + button_w(ui, "Sing again", true) + 10.0 + button_w(ui, "Takes: {m.takes}", true)
 
-fn title_width(ui wk.Ui, m LineCardModel, width float) float
+fn title_width(ui kit.Ui, m LineCardModel, width float) float
     (width - 2.0 * PADDING - 30.0 - 10.0 - 8.0 - header_right_width(ui, m) - 10.0).max(40.0)
 
-fn header_height(ui wk.Ui, m LineCardModel, width float) float
+fn header_height(ui kit.Ui, m LineCardModel, width float) float
     n := title_lines(ui, m.text, title_width(ui, m, width)).len()
     small_h().max(n.to_float() * lh(ui, TITLE_SIZE))
 
 ## The card's height when `width` points wide.
-pub fn card_height(ui wk.Ui, m LineCardModel, st CardState, width float) float
+pub fn card_height(ui kit.Ui, m LineCardModel, st CardState, width float) float
     body := if m.has_words() then rows_height(shown_rows(m, st)) else lh(ui, CAPTION)
     buttons := if st.open then STACK_SPACING + small_h() else 0.0
     2.0 * PADDING + header_height(ui, m, width) + STACK_SPACING + body + buttons
 
 ## The window color under a card and the card's own fill, as solid colors.
-fn card_fill(p theme.Palette, open bool) int
-    theme.blend(p.text, p.window, if open then 0.06 else 0.035)
+fn card_fill(p kit.Palette, open bool) int
+    kit.blend(p.text, p.window, if open then 0.06 else 0.035)
 
 ## Draws the card with its top-left at `x`, `y`.
 pub fn Draw.card(mut self, m LineCardModel, st CardState, x float, y float, width float)
@@ -99,11 +99,11 @@ pub fn Draw.card(mut self, m LineCardModel, st CardState, x float, y float, widt
     h := card_height(ui, m, st, width)
     color := theme.section_color(p, m.section_name else "")
     self.hit("open:{m.id}", x, y, width, h)
-    self.round(x, y, width, h, theme.CARD_RADIUS, p.text, if st.open then 0.06 else 0.035)
+    self.round(x, y, width, h, kit.CARD_RADIUS, p.text, if st.open then 0.06 else 0.035)
     if st.open
-        self.border(x, y, width, h, theme.CARD_RADIUS, color, 0.8, 1.5)
+        self.border(x, y, width, h, kit.CARD_RADIUS, color, 0.8, 1.5)
     else
-        self.border(x, y, width, h, theme.CARD_RADIUS, p.text, 0.07, 1.0)
+        self.border(x, y, width, h, kit.CARD_RADIUS, p.text, 0.07, 1.0)
     bg := card_fill(p, st.open)
     self.card_header(m, x + PADDING, y + PADDING, width)
     top := y + PADDING + header_height(ui, m, width) + STACK_SPACING
@@ -171,7 +171,7 @@ fn Draw.card_rows(
 )
     p := self.p
     tx := x + LABEL_WIDTH + 8.0
-    row_bg := theme.blend(p.text, card_bg, 0.035)
+    row_bg := kit.blend(p.text, card_bg, 0.035)
     mut ry := y
     for r in rows
         rh := r.height()
@@ -219,7 +219,7 @@ pub fn frames(m LineCardModel, w float) List[WordFrame]
     word_frames(items, m.span, w, MIN_WORD_WIDTH, WORD_GAP)
 
 ## The fill of a word block and how strongly it shows, before it is laid over the row.
-pub fn word_fill(p theme.Palette, w LineWord, color int, selected bool, current bool)(int, float)
+pub fn word_fill(p kit.Palette, w LineWord, color int, selected bool, current bool)(int, float)
     if selected
         return (0xffffff, 1.0)
     if w.skipped
@@ -258,8 +258,8 @@ fn Draw.words_row(
         if lw > 0.0
             edge := if selected then theme.ACCENT elif current then 0xffffff else theme.ACCENT
             self.border(bx, y, b.width, h, 4.0, edge, if selected or current then 1.0 else 0.9, lw)
-        solid := theme.blend(fc, row_bg, fa)
-        ink := theme.blend(0x000000, solid, if word.skipped then 0.45 else 0.82)
+        solid := kit.blend(fc, row_bg, fa)
+        ink := kit.blend(0x000000, solid, if word.skipped then 0.45 else 0.82)
         pad := if b.width < 30.0 then 2.0 else 4.0
         room := (b.width - 2.0 * pad).max(1.0)
         weight := if current then 700 else 500
@@ -280,12 +280,12 @@ fn Draw.words_row(
                 bx + b.width - 9.0,
                 y + 2.0,
                 7.0,
-                theme.blend(0x000000, solid, 0.5),
+                kit.blend(0x000000, solid, 0.5),
             )
         self.unclip()
         self.hit("word:{word.index}", bx, y, b.width, h)
         if selected
-            self.fill(bx + b.width - 6.0, y, 6.0, h, theme.blend(p.text, solid, 0.35))
+            self.fill(bx + b.width - 6.0, y, 6.0, h, kit.blend(p.text, solid, 0.35))
         self.hit("stretch:{word.index}", bx + b.width - 6.0, y, 6.0, h)
     for a in m.words
         if not a.adlib
@@ -358,7 +358,7 @@ fn Draw.music_row(mut self, levels List[float], x float, y float, w float, h flo
             alpha: 0.8,
         ))
 
-fn effect_tint(p theme.Palette, k EffectKind) int
+fn effect_tint(p kit.Palette, k EffectKind) int
     match k
         Sound => p.purple
         Song => p.orange
@@ -444,7 +444,7 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
 @test fn a_card_draws_its_words_with_hits()
     m := card_for_test([lw(0, 1.0, 2.0), lw(1, 5.0, 6.0)], false)
     st := CardState(rows: parse_rows(""), selected: 1)
-    ui := wk.Ui.new(true)
+    ui := theme.new_ui(true)
     mut d := new_draw(ui)
     d.card(m, st, 0.0, 0.0, 600.0)
     w := track_width(600.0)
@@ -459,7 +459,7 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
     )
 
 @test fn word_fills_follow_the_swift_rules()
-    p := theme.light()
+    p := kit.Palette.light()
     mut x := lw(0, 0.0, 1.0)
     assert_eq(word_fill(p, x, p.blue, true, false), (0xffffff, 1.0))
     x.confirmed = false
@@ -469,7 +469,7 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
     assert_eq(word_fill(p, x, p.blue, false, true), (p.green, 0.95))
 
 @test fn long_titles_take_two_lines()
-    ui := wk.Ui.new(false)
+    ui := theme.new_ui(false)
     assert_eq(title_lines(ui, "short", 300.0), ["short"])
     two := title_lines(ui, "this is a very long lyric line that cannot fit on one line here", 200.0)
     assert_eq(two.len(), 2)

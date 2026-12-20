@@ -5,41 +5,43 @@
 # port (claude/project-thread-iqdd3z at 8461078, 2026-12-19).
 use std.app
 use theme
-use ui as wk
+use std.kit
+use std.kit.icons
+use std.kit.field
 
 pub struct FieldsDemo
-    pub ui wk.Ui
-    pub fields List[wk.Field]
+    pub ui kit.Ui
+    pub fields List[field.Field]
     pub sent List[str] = []
     w float = 520.0
     h float = 300.0
 
 pub fn demo(dark bool) FieldsDemo
-    mut ui := wk.Ui.new(dark)
+    mut ui := theme.new_ui(dark)
     ui.accent = theme.ACCENT
-    mut title := wk.new_field("title", "Night Drive", 1)
+    mut title := field.new_field("title", "Night Drive", 1)
     title.placeholder = "Song title"
-    mut style := wk.new_field("style", "dark synth pop, 808s, airy female vocal, slow build into a big chorus with layered harmonies", 3)
+    mut style := field.new_field("style", "dark synth pop, 808s, airy female vocal, slow build into a big chorus with layered harmonies", 3)
     style.placeholder = "Describe the sound"
-    mut chat := wk.new_field("chat", "", 3)
+    mut chat := field.new_field("chat", "", 3)
     chat.placeholder = "Ask for changes…"
     chat.focused = true
     FieldsDemo(ui: ui, fields: [title, style, chat])
 
-pub fn FieldsDemo.frame(self) wk.Canvas
-    mut c := wk.Canvas.new()
+pub fn FieldsDemo.frame(self) kit.Canvas
+    mut c := kit.Canvas.new()
     p := self.ui.p
     c.fill(0.0, 0.0, self.w, self.h, p.window)
     x := 20.0
     w := self.w - 40.0
     mut y := 16.0
     for i, label in ["Title", "Style"].enumerate()
-        self.ui.text(mut c, x, y, label, theme.CAPTION, p.secondary, 600)
-        y += self.ui.line(theme.CAPTION) + 4.0
-        y += wk.text_field(mut c, self.ui, self.fields[i], x, y, w).h + 14.0
+        self.ui.text(mut c, x, y, label, kit.CAPTION, p.secondary, 600)
+        y += self.ui.line(kit.CAPTION) + 4.0
+        y += field.text_field(mut c, self.ui, self.fields[i], x, y, w).h + 14.0
     # The chat box: sparkles, the text, a send button, in a rounded box.
     f := self.fields[2]
-    lh := self.ui.line(theme.BODY)
+    lh := self.ui.line(kit.BODY)
     tw := w - 10.0 - 15.0 - 8.0 - 10.0 - 22.0
     fh := 20.0 + f.height(self.ui, tw)
     c.round(x, y, w, fh, 10.0, if p.dark then 0x1e1e1e else 0xffffff)
@@ -47,12 +49,12 @@ pub fn FieldsDemo.frame(self) wk.Canvas
         c.outline(x, y, w, fh, 10.0, self.ui.accent)
     else
         c.outline_a(x, y, w, fh, 10.0, p.secondary, 0.3, 1.0)
-    _ := wk.draw_icon(mut c, "sparkles", x + 10.0, y + 10.0 + (lh - 15.0) / 2.0, 15.0, self.ui.accent)
-    f.draw(mut c, self.ui, wk.Rect(x: x + 33.0, y: y + 10.0, w: tw, h: fh - 20.0))
+    _ := icons.draw_icon(mut c, "sparkles", x + 10.0, y + 10.0 + (lh - 15.0) / 2.0, 15.0, self.ui.accent)
+    f.draw(mut c, self.ui, kit.Rect(x: x + 33.0, y: y + 10.0, w: tw, h: fh - 20.0))
     y += fh + 10.0
     for m in self.sent
-        self.ui.text(mut c, x, y, "Sent: {m}", theme.CALLOUT, p.secondary, 400)
-        y += self.ui.line(theme.CALLOUT) + 2.0
+        self.ui.text(mut c, x, y, "Sent: {m}", kit.CALLOUT, p.secondary, 400)
+        y += self.ui.line(kit.CALLOUT) + 2.0
     c
 
 fn FieldsDemo.focus_on(mut self, i int)
@@ -71,11 +73,11 @@ pub fn FieldsDemo.handle(mut self, ev app.Event)
         self.w = ev.dx
         self.h = ev.dy
     if ev.kind == app.EventKind.Appearance
-        self.ui.p = theme.for_appearance(ev.text)
+        self.ui.p = kit.Palette.for_appearance(ev.text)
     c := self.frame()
     _ := self.ui.handle(ev, c.hits)
     for k in 0..self.fields.len()
-        r := c.rect_of(self.fields[k].id) else wk.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+        r := c.rect_of(self.fields[k].id) else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
         match self.fields[k].handle(ev, r, self.ui)
             Submit =>
                 if self.fields[k].id == "chat" and self.fields[k].text().trim() != ""

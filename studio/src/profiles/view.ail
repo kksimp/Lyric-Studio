@@ -4,11 +4,13 @@
 # claude/project-thread-iqdd3z 8461078 (2026-12-19). Saving and deleting happen here (Store);
 # measuring a song goes out as an `Action` (lane 12 runs `engine.py reference`).
 use std.app
-use theme
 use song
 use taste
 use forms
-use ui as wk
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
 
 PAD := 24.0
 MAX_W := 720.0
@@ -36,13 +38,13 @@ pub struct Page
     pub low_text str = ""
     pub high_text str = ""
     pub keys_text str = ""
-    pub kit wk.Ui
+    pub ui kit.Ui
     pub focus str = ""
     pub scroll float = 0.0
     pub picker app.Picker? = none
     pub w float = 760.0
     pub h float = 720.0
-    cv wk.Canvas
+    cv kit.Canvas
     content_h float = 0.0
     out List[Action] = []
 
@@ -52,8 +54,8 @@ pub fn page(store Store, learned taste.Profile, dark bool) Page
         store: store,
         learned: learned,
         draft: Profile(name: ""),
-        kit: wk.Ui.new(dark),
-        cv: wk.Canvas.new(),
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
     )
     p.reload()
     p.cv = p.render()
@@ -151,9 +153,9 @@ pub fn Page.measure_failed(mut self, file str, why str)
 
 # ---- Drawing ---------------------------------------------------------------------
 
-pub fn Page.render(mut self) wk.Canvas
-    mut c := wk.Canvas.new()
-    c.fill(0.0, 0.0, self.w, self.h, self.kit.p.window)
+pub fn Page.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
     w := (self.w - 2.0 * PAD).min(MAX_W)
     self.scroll = self.scroll.min((self.content_h - self.h).max(0.0)).max(0.0)
     hgt := self.draw(mut c, PAD, PAD - self.scroll, w)
@@ -161,18 +163,18 @@ pub fn Page.render(mut self) wk.Canvas
     c
 
 ## The whole column at (x, y), `w` wide; gives its height.
-pub fn Page.draw(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+pub fn Page.draw(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     mut yy := y
-    ui.text(mut c, x, yy, "Sound profiles", theme.TITLE2, ui.p.text, 600)
-    yy += ui.line(theme.TITLE2) + 16.0
+    ui.text(mut c, x, yy, "Sound profiles", kit.TITLE2, ui.p.text, 600)
+    yy += ui.line(kit.TITLE2) + 16.0
     yy += forms.para(
         mut c,
         ui,
         x,
         yy,
         "A profile is your sound in words, like “Kaleb's rap mix”. Pick one on any song's Beat step and its words go in front of that song's style. Measure songs you own to get word ideas: only the words are kept, never the song, and no artist names are ever used.",
-        theme.BODY,
+        kit.BODY,
         ui.p.secondary,
         400,
         w,
@@ -185,26 +187,26 @@ pub fn Page.draw(self, mut c wk.Canvas, x float, y float, w float) float
     yy - y
 
 ## A GroupBox around box `i`; gives its height.
-fn Page.boxed(self, mut c wk.Canvas, i int, x float, y float, w float, title str) float
-    ui := self.kit
-    head := ui.line(theme.BODY) + 4.0
-    mut probe := wk.Canvas.new()
+fn Page.boxed(self, mut c kit.Canvas, i int, x float, y float, w float, title str) float
+    ui := self.ui
+    head := ui.line(kit.BODY) + 4.0
+    mut probe := kit.Canvas.new()
     probe.miss = c.miss
     ih := self.box(mut probe, i, 0.0, 0.0, w - 24.0)
     c.miss = probe.miss
     h := head + 16.0 + 8.0 + ih
-    inner := wk.group_box(mut c, ui, wk.Rect(x: x, y: y, w: w, h: h), title)
+    inner := panels.group_box(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), title)
     _ := self.box(mut c, i, inner.x + 4.0, inner.y + 4.0, inner.w - 8.0)
     h
 
-fn Page.box(self, mut c wk.Canvas, i int, x float, y float, w float) float
+fn Page.box(self, mut c kit.Canvas, i int, x float, y float, w float) float
     match i
         0 => self.list_box(mut c, x, y, w)
         1 => self.editor(mut c, x, y, w)
         _ => self.learned_box(mut c, x, y, w)
 
-fn Page.list_box(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn Page.list_box(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     mut yy := y
     if self.profiles.is_empty()
         yy += forms.para(
@@ -213,7 +215,7 @@ fn Page.list_box(self, mut c wk.Canvas, x float, y float, w float) float
             x,
             yy,
             "None yet. Name one below to start.",
-            theme.BODY,
+            kit.BODY,
             ui.p.secondary,
             400,
             w,
@@ -224,7 +226,7 @@ fn Page.list_box(self, mut c wk.Canvas, x float, y float, w float) float
         yy += forms.chip_row(
             mut c,
             ui,
-            wk.ControlSize.Regular,
+            kit.ControlSize.Regular,
             "profile",
             x,
             yy,
@@ -233,7 +235,7 @@ fn Page.list_box(self, mut c wk.Canvas, x float, y float, w float) float
             on,
         ) + 8.0
     fw := (w - 90.0).min(320.0)
-    bw, bh := wk.button_size(ui, mut c, wk.ControlSize.Regular, "Make it", wk.Look.Bordered)
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Make it", controls.Look.Bordered)
     _ := forms.field(
         mut c,
         ui,
@@ -245,24 +247,24 @@ fn Page.list_box(self, mut c wk.Canvas, x float, y float, w float) float
         "New profile name, e.g. Kaleb's rap mix",
         self.focus == "new-name",
     )
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "make",
         x + fw + 8.0,
         yy,
         "Make it",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         enabled: self.new_name.trim() != "",
     )
     yy + bh - y
 
-fn Page.caption(self, mut c wk.Canvas, x float, y float, t str, w float) float
-    forms.caption(mut c, self.kit, x, y, t, w)
+fn Page.caption(self, mut c kit.Canvas, x float, y float, t str, w float) float
+    forms.caption(mut c, self.ui, x, y, t, w)
 
-fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn Page.editor(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     d := self.draft
     f := self.focus
     mut yy := y
@@ -289,14 +291,14 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
         + 10.0
     mut lw := 0.0
     for k in SECTION_KINDS
-        lw = lw.max(ui.text_w(mut c, title_case(k), theme.CAPTION, 400))
+        lw = lw.max(ui.text_w(mut c, title_case(k), kit.CAPTION, 400))
     for k in SECTION_KINDS
         ui.text(
             mut c,
             x,
-            ui.text_top(yy, forms.FIELD_H, theme.CAPTION),
+            ui.text_top(yy, forms.FIELD_H, kit.CAPTION),
             title_case(k),
-            theme.CAPTION,
+            kit.CAPTION,
             ui.p.text,
             400,
         )
@@ -329,9 +331,9 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
     # tempo range and keys
     r := d.tempo_range()
     mut xx := x
-    ty := ui.text_top(yy, forms.FIELD_H, theme.CAPTION)
-    ui.text(mut c, xx, ty, "Tempo range", theme.CAPTION, ui.p.secondary, 400)
-    xx += ui.text_w(mut c, "Tempo range", theme.CAPTION, 400) + 8.0
+    ty := ui.text_top(yy, forms.FIELD_H, kit.CAPTION)
+    ui.text(mut c, xx, ty, "Tempo range", kit.CAPTION, ui.p.secondary, 400)
+    xx += ui.text_w(mut c, "Tempo range", kit.CAPTION, 400) + 8.0
     _ := forms.field(
         mut c,
         ui,
@@ -344,8 +346,8 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
         f == "bpm-low",
     )
     xx += 68.0
-    ui.text(mut c, xx, ui.text_top(yy, forms.FIELD_H, theme.BODY), "to", theme.BODY, ui.p.text, 400)
-    xx += ui.text_w(mut c, "to", theme.BODY, 400) + 8.0
+    ui.text(mut c, xx, ui.text_top(yy, forms.FIELD_H, kit.BODY), "to", kit.BODY, ui.p.text, 400)
+    xx += ui.text_w(mut c, "to", kit.BODY, 400) + 8.0
     _ := forms.field(
         mut c,
         ui,
@@ -358,15 +360,15 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
         f == "bpm-high",
     )
     xx += 68.0
-    ui.text(mut c, xx, ty, "BPM", theme.CAPTION, ui.p.secondary, 400)
+    ui.text(mut c, xx, ty, "BPM", kit.CAPTION, ui.p.secondary, 400)
     yy += forms.FIELD_H + 10.0
-    kw := ui.text_w(mut c, "Keys", theme.CAPTION, 400) + 8.0
+    kw := ui.text_w(mut c, "Keys", kit.CAPTION, 400) + 8.0
     ui.text(
         mut c,
         x,
-        ui.text_top(yy, forms.FIELD_H, theme.CAPTION),
+        ui.text_top(yy, forms.FIELD_H, kit.CAPTION),
         "Keys",
-        theme.CAPTION,
+        kit.CAPTION,
         ui.p.secondary,
         400,
     )
@@ -397,7 +399,7 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
     yy += forms.chip_row(
         mut c,
         ui,
-        wk.ControlSize.Small,
+        kit.ControlSize.Small,
         "fx",
         x,
         yy,
@@ -406,28 +408,28 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
         [d.effects.contains(e) for e in ALL_EFFECTS],
     ) + 10.0
     # measuring
-    mr := wk.button(
+    mr := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "measure",
         x,
         yy,
         "Measure a song I own…",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         icon: "waveform.badge.magnifyingglass",
         enabled: not self.busy,
     )
     if self.busy
         sx := mr.right() + 8.0
-        sd := wk.spinner_d(wk.ControlSize.Small)
-        _ := wk.spinner(mut c, ui, wk.ControlSize.Small, sx, yy + (mr.h - sd) / 2.0, 0)
+        sd := controls.spinner_d(kit.ControlSize.Small)
+        _ := controls.spinner(mut c, ui, kit.ControlSize.Small, sx, yy + (mr.h - sd) / 2.0, 0)
         ui.text(
             mut c,
             sx + sd + 6.0,
-            ui.text_top(yy, mr.h, theme.CAPTION),
+            ui.text_top(yy, mr.h, kit.CAPTION),
             "Listening… a few minutes",
-            theme.CAPTION,
+            kit.CAPTION,
             ui.p.secondary,
             400,
         )
@@ -437,56 +439,56 @@ fn Page.editor(self, mut c wk.Canvas, x float, y float, w float) float
     for i in 0..d.measured.len()
         yy += self.measured_row(mut c, i, x, yy, w) + 10.0
     # save and delete
-    sr := wk.button(
+    sr := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "save",
         x,
         yy,
         "Save",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         enabled: not self.saved,
     )
     if self.saved
         ui.text(
             mut c,
             sr.right() + 8.0,
-            ui.text_top(yy, sr.h, theme.CAPTION),
+            ui.text_top(yy, sr.h, kit.CAPTION),
             "Saved",
-            theme.CAPTION,
+            kit.CAPTION,
             ui.p.secondary,
             400,
         )
-    dw, _ := wk.button_size(ui, mut c, wk.ControlSize.Regular, "Delete profile", wk.Look.Bordered)
-    dr := wk.button(
+    dw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Delete profile", controls.Look.Bordered)
+    dr := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "delete",
         x + w - dw,
         yy,
         "",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         w: dw,
     )
     ui.text(
         mut c,
-        dr.x + (dw - ui.text_w(mut c, "Delete profile", theme.BODY, 400)) / 2.0,
-        ui.text_top(yy, dr.h, theme.BODY),
+        dr.x + (dw - ui.text_w(mut c, "Delete profile", kit.BODY, 400)) / 2.0,
+        ui.text_top(yy, dr.h, kit.BODY),
         "Delete profile",
-        theme.BODY,
+        kit.BODY,
         ui.p.red,
         400,
     )
     yy + sr.h - y
 
 ## One measured song: its summary, its new words as "+ word" chips, Add all, and its effects.
-fn Page.measured_row(self, mut c wk.Canvas, i int, x float, y float, w float) float
-    ui := self.kit
+fn Page.measured_row(self, mut c kit.Canvas, i int, x float, y float, w float) float
+    ui := self.ui
     m := self.draft.measured[i]
     fresh := fresh_words(self.draft, m)
-    mut probe := wk.Canvas.new()
+    mut probe := kit.Canvas.new()
     probe.miss = c.miss
     ih := self.measured_inner(mut probe, i, m, fresh, 0.0, 0.0, w - 16.0)
     c.miss = probe.miss
@@ -496,7 +498,7 @@ fn Page.measured_row(self, mut c wk.Canvas, i int, x float, y float, w float) fl
 
 fn Page.measured_inner(
     self,
-    mut c wk.Canvas,
+    mut c kit.Canvas,
     i int,
     m Measured,
     fresh List[str],
@@ -504,30 +506,30 @@ fn Page.measured_inner(
     y float,
     w float,
 ) float
-    ui := self.kit
+    ui := self.ui
     mut yy := y
     head := "From “{m.file}”"
-    ui.text(mut c, x, yy, head, theme.CALLOUT, ui.p.text, 500)
-    hw := ui.text_w(mut c, head, theme.CALLOUT, 500)
-    ui.text(mut c, x + hw + 8.0, yy + 1.0, measured_summary(m), theme.CAPTION, ui.p.secondary, 400)
-    xb := wk.icon_box(theme.BODY)
-    _ := wk.button(
+    ui.text(mut c, x, yy, head, kit.CALLOUT, ui.p.text, 500)
+    hw := ui.text_w(mut c, head, kit.CALLOUT, 500)
+    ui.text(mut c, x + hw + 8.0, yy + 1.0, measured_summary(m), kit.CAPTION, ui.p.secondary, 400)
+    xb := controls.icon_box(kit.BODY)
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "forget{i}",
         x + w - xb,
         yy,
         "",
-        wk.Look.Borderless,
+        controls.Look.Borderless,
         icon: "xmark",
     )
-    yy += ui.line(theme.CALLOUT) + 6.0
+    yy += ui.line(kit.CALLOUT) + 6.0
     if not fresh.is_empty()
         yy += forms.chip_row(
             mut c,
             ui,
-            wk.ControlSize.Small,
+            kit.ControlSize.Small,
             "word{i}:",
             x,
             yy,
@@ -539,34 +541,34 @@ fn Page.measured_inner(
     mut xx := x
     mut bh := 0.0
     if not fresh.is_empty()
-        r := wk.button(
+        r := controls.button(
             mut c,
             ui,
-            wk.ControlSize.Small,
+            kit.ControlSize.Small,
             "addall{i}",
             xx,
             yy,
             "Add all",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
         xx = r.right() + 8.0
         bh = r.h
     if not fx.is_empty()
-        r := wk.button(
+        r := controls.button(
             mut c,
             ui,
-            wk.ControlSize.Small,
+            kit.ControlSize.Small,
             "likefx{i}",
             xx,
             yy,
             "Like its effects: {fx.join(", ")}",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
         bh = r.h
     yy + bh - y
 
-fn Page.learned_box(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn Page.learned_box(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     p := self.learned
     mut yy := y
     yy += self.caption(mut c, x, yy, "You keep going back to", w) + 8.0
@@ -580,26 +582,26 @@ fn Page.learned_box(self, mut c wk.Canvas, x float, y float, w float) float
     ) + 8.0
     yy += self.caption(mut c, x, yy, "You skip", w) + 8.0
     yy += self.chips(mut c, x, yy, w, p.disliked, "Nothing yet.") + 8.0
-    yy += forms.para(mut c, ui, x, yy, taste.tempo_line(p), theme.BODY, ui.p.text, 400, w) + 8.0
+    yy += forms.para(mut c, ui, x, yy, taste.tempo_line(p), kit.BODY, ui.p.text, 400, w) + 8.0
     if self.selected != none and not p.liked.is_empty()
-        r := wk.button(
+        r := controls.button(
             mut c,
             ui,
-            wk.ControlSize.Small,
+            kit.ControlSize.Small,
             "add-liked",
             x,
             yy,
             "Add what I keep going back to",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
         yy += r.h + 8.0
     yy += self.caption(mut c, x, yy, taste.takes_line(p), w)
     yy - y
 
-fn Page.chips(self, mut c wk.Canvas, x float, y float, w float, ws List[str], empty str) float
+fn Page.chips(self, mut c kit.Canvas, x float, y float, w float, ws List[str], empty str) float
     if ws.is_empty()
-        return forms.para(mut c, self.kit, x, y, empty, theme.BODY, self.kit.p.secondary, 400, w)
-    forms.tag_row(mut c, self.kit, x, y, w, ws)
+        return forms.para(mut c, self.ui, x, y, empty, kit.BODY, self.ui.p.secondary, 400, w)
+    forms.tag_row(mut c, self.ui, x, y, w, ws)
 
 # The song files the measuring step reads (the Swift picker allowed any audio).
 AUDIO_TYPES := ["mp3", "wav", "m4a", "aac", "aiff", "aif", "flac", "ogg"]
@@ -760,7 +762,7 @@ impl app.App for Page
             Picked => self.picked(ev.id, ev.text)
             PickError => self.picker = none
             Press | Edit | Submit | Toggle | Click | Down | Up | Move | Leave | KeyUp | External | Popup | Appearance | Close | Pad | Vsync | Measured | Presented | Exited | Compose | Other => self.focus = self.focus
-        for a in self.kit.handle(ev, self.cv.hits)
+        for a in self.ui.handle(ev, self.cv.hits)
             match a
                 Press(id) => self.press(id)
                 Toggle(_, _) | Value(_, _, _) | Step(_, _) | Pick(_, _) => self.focus = self.focus
@@ -773,17 +775,17 @@ impl app.App for Page
         "Sound profiles"
 
     fn measures(self) List[app.Measure]
-        self.kit.measures(self.cv)
+        self.ui.measures(self.cv)
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
-        self.kit.measured(runs, widths)
+        self.ui.measured(runs, widths)
         self.cv = self.render()
 
     fn hover(self) bool
         true
 
     fn popup(self) app.Popup?
-        self.kit.popup
+        self.ui.popup
 
     fn pick(self) app.Picker?
         self.picker
@@ -820,19 +822,19 @@ pub fn picker_choice(names List[str], s song.Song, i int) str?
 ## "Sound profile [Rap mix ⌃]  heavy bass, dark…": the pop-up and the profile's description (or
 ## words) on one line, cut to `w`. The pop-up's id is "profile-picker".
 pub fn draw_picker(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     w float,
     names List[str],
     s song.Song,
     picked Profile?,
-) wk.Rect
-    r := wk.popup(
+) kit.Rect
+    r := controls.popup(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "profile-picker",
         x,
         y,
@@ -848,9 +850,9 @@ pub fn draw_picker(
             ui.text(
                 mut c,
                 tx,
-                ui.text_top(y, r.h, theme.CAPTION),
+                ui.text_top(y, r.h, kit.CAPTION),
                 t.replace("\n", " "),
-                theme.CAPTION,
+                kit.CAPTION,
                 ui.p.secondary,
                 400,
             )

@@ -5,24 +5,26 @@
 # play button, the thumbs and the Draft and Final marks. Ported from
 # BeatPieces.swift (WaveformView, StyleChip) and BeatView.swift at
 # claude/project-thread-iqdd3z 8461078, 2026-12-19.
-use ui as wk
-use theme
+use std.kit
+use std.kit.panels
+use std.kit.icons
+use std.kit.field as kfield
 
 ## SwiftUI's line height for a text size (16 at 13 points).
-pub fn line_h(ui wk.Ui, size float) float
+pub fn line_h(ui kit.Ui, size float) float
     ui.line(size)
 
 ## The width of `t` at `size` and CSS `weight`: measured by the host, or
 ## estimated and queued on `c` to be measured (std.app.13).
-pub fn tw(ui wk.Ui, mut c wk.Canvas, t str, size float, weight int) float
+pub fn tw(ui kit.Ui, mut c kit.Canvas, t str, size float, weight int) float
     ui.text_w(mut c, t, size, weight)
 
 ## Text with its top-left at (x, y), in the system font.
-pub fn text(mut c wk.Canvas, ui wk.Ui, x float, y float, t str, size float, fg int, weight int)
+pub fn text(mut c kit.Canvas, ui kit.Ui, x float, y float, t str, size float, fg int, weight int)
     ui.text(mut c, x, y, t, size, fg, weight)
 
 ## `t` cut with "…" to fit `w`.
-pub fn fit(ui wk.Ui, mut c wk.Canvas, t str, size float, weight int, w float) str
+pub fn fit(ui kit.Ui, mut c kit.Canvas, t str, size float, weight int, w float) str
     if tw(ui, mut c, t, size, weight) <= w
         return t
     mut cs := t.chars()
@@ -31,8 +33,8 @@ pub fn fit(ui wk.Ui, mut c wk.Canvas, t str, size float, weight int, w float) st
     "{cs.join("")}…"
 
 pub fn text_fit(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     t str,
@@ -44,7 +46,7 @@ pub fn text_fit(
     text(mut c, ui, x, y, fit(ui, mut c, t, size, weight, w), size, fg, weight)
 
 ## Words wrapped to `w`: the lines (`.fixedSize(horizontal: false, ...)`).
-pub fn wrap(ui wk.Ui, mut c wk.Canvas, t str, size float, w float) List[str]
+pub fn wrap(ui kit.Ui, mut c kit.Canvas, t str, size float, w float) List[str]
     mut out := List[str]()
     for para in t.split("\n")
         mut cur := ""
@@ -59,7 +61,7 @@ pub fn wrap(ui wk.Ui, mut c wk.Canvas, t str, size float, w float) List[str]
     out
 
 ## Wrapped text; gives its height.
-pub fn para(mut c wk.Canvas, ui wk.Ui, x float, y float, t str, size float, fg int, w float) float
+pub fn para(mut c kit.Canvas, ui kit.Ui, x float, y float, t str, size float, fg int, w float) float
     lines := wrap(ui, mut c, t, size, w)
     lh := line_h(ui, size)
     for i in 0..lines.len()
@@ -68,7 +70,7 @@ pub fn para(mut c wk.Canvas, ui wk.Ui, x float, y float, t str, size float, fg i
 
 ## Puts what `inner` drew (ops, hits, widths to measure) on `c`, above what
 ## `c` has.
-pub fn merge(mut c wk.Canvas, inner wk.Canvas)
+pub fn merge(mut c kit.Canvas, inner kit.Canvas)
     c.ops.extend(inner.ops)
     c.hits.extend(inner.hits)
     for k in inner.miss
@@ -77,29 +79,29 @@ pub fn merge(mut c wk.Canvas, inner wk.Canvas)
 
 ## `.card()` behind content already drawn on `inner`, then the content.
 pub fn card(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     w float,
     h float,
     emphasized bool,
-    inner wk.Canvas,
+    inner kit.Canvas,
 )
-    wk.card(mut c, ui, wk.Rect(x: x, y: y, w: w, h: h), emphasized)
+    panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), emphasized)
     merge(mut c, inner)
 
 ## A pop-up that opens the host's menu of `items` and comes back as
 ## `Pick(id, index)` (for menus drawn as text or icons, not as a picker).
-pub fn menu_hit(mut c wk.Canvas, id str, x float, y float, w float, h float, items List[str])
-    c.hits.push(wk.Hit(id: id, x: x, y: y, w: w, h: h, part: "popup", items: items))
+pub fn menu_hit(mut c kit.Canvas, id str, x float, y float, w float, h float, items List[str])
+    c.hits.push(kit.Hit(id: id, x: x, y: y, w: w, h: h, part: "popup", items: items))
 
 # ---- What the kit doesn't have yet ---------------------------------------------
 
 ## A style chip (`StyleChip`): a capsule with + or a check. Gives its width.
-pub fn chip(mut c wk.Canvas, ui wk.Ui, id str, x float, y float, t str, on bool) float
+pub fn chip(mut c kit.Canvas, ui kit.Ui, id str, x float, y float, t str, on bool) float
     p := ui.p
-    fs := theme.CAPTION
+    fs := kit.CAPTION
     w := (tw(ui, mut c, t, fs, 400) + 3.0 + 9.0 + 18.0).ceil()
     h := chip_h(ui)
     if on
@@ -108,7 +110,7 @@ pub fn chip(mut c wk.Canvas, ui wk.Ui, id str, x float, y float, t str, on bool)
     else
         c.round_a(x, y, w, h, h / 2.0, p.text, 0.06)
     fg := if on then p.text else p.secondary
-    _ := wk.draw_icon(
+    _ := icons.draw_icon(
         mut c,
         if on then "checkmark" else "plus",
         x + 9.0,
@@ -125,14 +127,14 @@ pub fn chip(mut c wk.Canvas, ui wk.Ui, id str, x float, y float, t str, on bool)
 pub fn chip_help(t str, on bool) str
     if on then "Tap to take “{t}” out of the style" else "Tap to add “{t}” to the style"
 
-pub fn chip_h(ui wk.Ui) float
-    line_h(ui, theme.CAPTION) + 8.0
+pub fn chip_h(ui kit.Ui) float
+    line_h(ui, kit.CAPTION) + 8.0
 
 ## A text box that only shows a value (the queue's start time beside its
 ## stepper): its value or the placeholder in the look of `box`.
 pub fn field(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     id str,
     x float,
     y float,
@@ -150,7 +152,7 @@ pub fn field(
         c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, ui.accent, 0.55, 3.0)
     else
         c.outline_a(x, y, w, h, r, p.text, 0.12, 1.0)
-    fs := theme.BODY
+    fs := kit.BODY
     tx := x + (if multi then 8.0 else 6.0)
     ty := if multi then y + 8.0 else ui.text_top(y, h, fs)
     if value == ""
@@ -172,7 +174,7 @@ pub fn field(
 ## a one-line box when `h` is a control's height, a TextEditor box (padding 8)
 ## when it is taller. The whole box takes clicks ("box:ID"); the text area
 ## carries the field's own hit.
-pub fn box(mut c wk.Canvas, ui wk.Ui, f wk.Field, x float, y float, w float, h float)
+pub fn box(mut c kit.Canvas, ui kit.Ui, f kfield.Field, x float, y float, w float, h float)
     p := ui.p
     multi := h > 30.0
     r := if multi then 8.0 else 5.0
@@ -182,11 +184,11 @@ pub fn box(mut c wk.Canvas, ui wk.Ui, f wk.Field, x float, y float, w float, h f
     else
         c.outline_a(x, y, w, h, r, p.text, 0.12, 1.0)
     c.hit("box:{f.id}", x, y, w, h)
-    fs := theme.BODY
+    fs := kit.BODY
     if multi
-        f.draw(mut c, ui, wk.Rect(x: x + 8.0, y: y + 8.0, w: w - 16.0, h: h - 16.0))
+        f.draw(mut c, ui, kit.Rect(x: x + 8.0, y: y + 8.0, w: w - 16.0, h: h - 16.0))
     else
-        f.draw(mut c, ui, wk.Rect(
+        f.draw(mut c, ui, kit.Rect(
             x: x + 6.0,
             y: ui.text_top(y, h, fs),
             w: w - 12.0,
@@ -196,8 +198,8 @@ pub fn box(mut c wk.Canvas, ui wk.Ui, f wk.Field, x float, y float, w float, h f
 ## `WaveformView`: peaks as rounded bars, the part played (`progress` 0 to 1)
 ## in the accent, a flat line when there are none.
 pub fn waveform(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     w float,
@@ -205,7 +207,7 @@ pub fn waveform(
     peaks List[float],
     progress float,
 )
-    rest := theme.blend(ui.p.secondary, ui.p.window, 0.45)
+    rest := kit.blend(ui.p.secondary, ui.p.window, 0.45)
     if peaks.is_empty()
         c.fill(x, y + h / 2.0, w, 1.0, rest)
         return
@@ -224,7 +226,7 @@ pub fn waveform(
         )
 
 ## play.circle.fill or pause.circle.fill at diameter `d`.
-pub fn play_icon(mut c wk.Canvas, x float, y float, d float, color int, playing bool)
+pub fn play_icon(mut c kit.Canvas, x float, y float, d float, color int, playing bool)
     c.round(x, y, d, d, d / 2.0, color)
     if playing
         c.round(x + d * 0.34, y + d * 0.3, d * 0.11, d * 0.4, 1.0, 0xffffff)
@@ -236,7 +238,7 @@ pub fn play_icon(mut c wk.Canvas, x float, y float, d float, color int, playing 
         )
 
 ## hand.thumbsup or hand.thumbsdown, filled when chosen.
-pub fn thumb_icon(mut c wk.Canvas, x float, y float, color int, up bool, filled bool)
+pub fn thumb_icon(mut c kit.Canvas, x float, y float, color int, up bool, filled bool)
     by := if up then y + 6.0 else y + 2.0
     if filled
         c.round(x + 5.0, by, 10.0, 8.0, 2.0, color)
@@ -255,7 +257,7 @@ pub fn thumb_icon(mut c wk.Canvas, x float, y float, color int, up bool, filled 
 
 ## hare.fill (Draft) and tortoise.fill (Final): simple silhouettes until the
 ## kit's icon set has them.
-pub fn mode_icon(mut c wk.Canvas, final bool, x float, y float, color int)
+pub fn mode_icon(mut c kit.Canvas, final bool, x float, y float, color int)
     if final
         c.round(x + 3.0, y + 6.0, 20.0, 12.0, 6.0, color)
         c.round(x + 21.0, y + 9.0, 7.0, 6.0, 3.0, color)

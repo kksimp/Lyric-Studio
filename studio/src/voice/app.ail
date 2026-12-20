@@ -5,13 +5,14 @@
 # pitch tracker, the mic's name), playback (lane 12's player) and the voice
 # engine jobs (lane 12's engine bridge: `engine.py voice prepare|train|convert`).
 use std.app
-use ui as wk
+use std.kit
+use theme
 use playback
 use engine
 
 pub struct VoiceApp
     pub screen Screen
-    pub kit wk.Ui
+    pub ui kit.Ui
     pub frame Frame
     ## The sound on its way: the take, the meter, the pitch blocks.
     pub live Live
@@ -34,11 +35,11 @@ pub struct Run
     pub heavy bool
 
 pub fn new_app(s Screen, dark bool = false) VoiceApp
-    kit := wk.Ui.new(dark)
+    kui := theme.new_ui(dark)
     mut a := VoiceApp(
         screen: s,
-        kit: kit,
-        frame: new_frame(kit),
+        ui: kui,
+        frame: new_frame(kui),
         live: Live(),
         tap: MicTap.new(),
         player: playback.Player.new(fs.temp_dir()),
@@ -85,7 +86,7 @@ pub fn serve_runs(e engine.Engine, runs Channel[Run], job Mutex[engine.Job], w e
         e.run_job(job, r.args, w)
 
 fn VoiceApp.render(mut self)
-    self.frame = draw(self.screen, self.kit)
+    self.frame = draw(self.screen, self.ui)
 
 ## Runs the screen's effects; engine jobs need lane 12's bridge.
 fn VoiceApp.run_effects(mut self)
@@ -218,7 +219,7 @@ fn VoiceApp.played(mut self)
         self.screen.playing = ""
 
 ## What the user did to a widget.
-fn VoiceApp.act(mut self, a wk.Act)
+fn VoiceApp.act(mut self, a kit.Act)
     match a
         Press(id) => self.screen.press(id)
         Toggle(id, _) => self.screen.press(id)
@@ -239,7 +240,7 @@ impl app.App for VoiceApp
             return
         if ev.kind == Key and ev.text == "space" and self.screen.step == Step.Record
             self.screen.press("record")
-        for a in self.kit.handle(ev, self.frame.c.hits)
+        for a in self.ui.handle(ev, self.frame.c.hits)
             self.act(a)
         self.run_effects()
         self.render()
@@ -257,14 +258,14 @@ impl app.App for VoiceApp
         app.WindowSize(w: WIDTH.to_int(), h: self.frame.height.to_int())
 
     fn measures(self) List[app.Measure]
-        self.kit.measures(self.frame.c)
+        self.ui.measures(self.frame.c)
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
-        self.kit.measured(runs, widths)
+        self.ui.measured(runs, widths)
         self.render()
 
     fn popup(self) app.Popup?
-        self.kit.popup
+        self.ui.popup
 
 fn click(x float, y float) app.Event
     mut e := app.event(app.EventKind.Click)
@@ -292,7 +293,7 @@ fn popup_answer(id str, text str) app.Event
     mut a := new_app(demo("song"))
     h := a.frame.c.hits.find(|h| h.id == "shift")?
     a.update(click(h.x + 2.0, h.y + 2.0))
-    assert_eq(a.kit.popup?.id, "shift")
+    assert_eq(a.ui.popup?.id, "shift")
     a.update(popup_answer("shift", "Octave down"))
     assert_eq(a.screen.shift, -12)
 
@@ -363,7 +364,7 @@ fn fake_engine(dir str) engine.Config ! fs.IoError | proc.ProcError
     fs.make_dir(path.join(dir, ".venv-llm/bin"))?
     py := path.join(dir, ".venv-llm/bin/python")
     fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
-    _ := proc.run("chmod", ["+x", py])?
+    fs.set_mode(py, 493)?                          # rwxr-xr-x
     fs.write_text(path.join(dir, "engine.py"), FAKE_ENGINE)?
     engine.Config(folder: dir, home: dir)
 

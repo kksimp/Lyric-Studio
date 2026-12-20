@@ -48,7 +48,7 @@ pub struct Job
     pub last_activity_ms int = 0
     ## The engine's whole "done" line (checklists, video lists...).
     pub result Json = Json.Null
-    ## false: no big model (ffmpeg work), so it doesn't wait for or block the AI.
+    ## false: no big model (audio file work), so it doesn't wait for or block the AI.
     pub heavy bool = true
     pub cancelled bool = false
     ## The engine process while it runs (0 before it starts and after it ends).
@@ -170,7 +170,7 @@ fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)
     l := cfg.launch(args)
     c := proc.start_with(l.cmd, l.args, l.opts) else err
         with job as mut j
-            j.error_text = cfg.cant_start("{err}")
+            j.error_text = cfg.cant_start(args, "{err}")
             j.error_kind = "missing"
             j.is_running = false
         w.changed(id)

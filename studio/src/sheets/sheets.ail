@@ -1,12 +1,15 @@
-# The lane 11 windows on demo data: `studio sheet-demo export|profiles|sound|fx NAME [dark]`.
+# The lane 11 windows, History and Settings on demo data: `studio sheet-demo export|profiles|sound|fx|history|settings NAME [dark]`.
 # New in the port, 2026-12-19.
 use std.app
 use export
 use profiles
 use sounds
 use fxedit
+use history
+use settings
+use library
 
-pub USAGE := "sheet-demo export|profiles|sound|fx NAME [dark]  (export: {export.DEMOS.join(", ")}; profiles: {profiles.DEMOS.join(", ")}; sound: {sounds.DEMOS.join(", ")}; fx: {fxedit.DEMOS.join(", ")})"
+pub USAGE := "sheet-demo export|profiles|sound|fx|history|settings NAME [dark]  (export: {export.DEMOS.join(", ")}; profiles: {profiles.DEMOS.join(", ")}; sound: {sounds.DEMOS.join(", ")}; fx: {fxedit.DEMOS.join(", ")}; history: {history.DEMOS.join(", ")}; settings: {settings.DEMOS.join(", ")})"
 
 ## Opens one window on a demo state; prints the names when there is no such state.
 pub fn run_demo(args List[str]) ! app.AppError
@@ -34,4 +37,15 @@ pub fn run_demo(args List[str]) ! app.AppError
                 print(USAGE)
                 return
             app.run(mut f)?
+        "history" =>
+            mut h := history.demo(name, dark) else
+                print(USAGE)
+                return
+            app.run(mut h)?
+        "settings" =>
+            v := settings.demo(name, dark) else
+                print(USAGE)
+                return
+            mut w := settings.Window(view: v, prefs: library.Prefs())
+            app.run(mut w)?
         _ => print(USAGE)

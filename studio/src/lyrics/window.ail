@@ -3,20 +3,21 @@
 # screenshots of the same states. The lyrics editor (src/textedit) draws inside
 # the screen's one canvas: its events are passed on with its own id and origin.
 # Until the shell hosts this step and runs the engine, effects wait in
-# `pending`. The chat box is the kit's text field (`wk.Field`), up to 3 lines.
+# `pending`. The chat box is the kit's text field (`field.Field`), up to 3 lines.
 
 use std.app
 use song
 use theme
-use ui as wk
-use textedit
+use std.kit
+use std.kit.field
+use std.kit.editor as keditor
 
 pub struct Window
     pub screen Screen
-    pub ui wk.Ui
-    pub editor textedit.Editor
+    pub ui kit.Ui
+    pub editor keditor.Editor
     ## The chat box's text; the screen keeps a copy in `chat.input`.
-    pub chat_field wk.Field
+    pub chat_field field.Field
     pub w float = 1000.0
     pub h float = 680.0
     ## Effects for the shell (lane 12), oldest first.
@@ -31,12 +32,48 @@ EDITOR_ID := "lyrics-editor"
 CHAT_ID := "chat-input"
 PLACEHOLDER := "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”"
 
+## The editor's gutter (LineNumberRuler.ruleThickness).
+GUTTER := 42.0
+
+## The lyric editor's line marks (LineNumberRuler): a number on each lyric
+## line (not tags or blank lines), the numbering the section suggestions and
+## the chat use ("line 12"); a bar in the section's color beside every
+## non-blank line of a section; `[Verse 1]` style tags bold in their
+## section's color.
+pub fn lyric_marks(text str, p kit.Palette) List[keditor.LineMark]
+    lines := text.split("\n")
+    sections := song.section_names(lines)
+    mut out := List[keditor.LineMark]()
+    mut n := 0
+    for i, l in lines.enumerate()
+        bar := if sec := sections[i] then (if l.trim() != "" then theme.section_color(p, sec) else -1) else -1
+        if t := song.tag_name(l)
+            out.push(keditor.LineMark(bar: bar, color: theme.section_color(p, t), bold: true))
+        elif l.trim() != "" and not song.is_tag(l)
+            n += 1
+            out.push(keditor.LineMark(label: "{n}", bar: bar))
+        else
+            out.push(keditor.LineMark(bar: bar))
+    out
+
+@test fn marks_number_lyric_lines_and_color_tags()
+    p := kit.Palette.light()
+    m := lyric_marks("intro?\n[Verse 1]\na\n\nb\n[Chorus]\nc", p)
+    assert_eq(m.map(|x| x.label), ["1", "", "2", "", "3", "", "4"])
+    assert(m[1].bold)
+    assert_eq(m[1].color, theme.section_color(p, "Verse 1"))
+    assert_eq(m[2].bar, theme.section_color(p, "Verse 1"))
+    assert_eq(m[3].bar, -1)
+
 pub fn window(s Screen) Window
-    mut ui := wk.Ui.new(false)
+    mut ui := theme.new_ui(false)
     ui.accent = theme.ACCENT
-    mut e := textedit.new_editor(EDITOR_ID, s.file.lyrics, ui.p)
+    mut e := keditor.new_editor(EDITOR_ID, s.file.lyrics, ui.p)
+    e.placeholder = "Paste lyrics here…"
     e.focused = s.editing
-    mut f := wk.new_field(CHAT_ID, s.chat.input, 3)
+    e.set_gutter(GUTTER)
+    e.set_marks(lyric_marks(s.file.lyrics, ui.p))
+    mut f := field.new_field(CHAT_ID, s.chat.input, 3)
     f.placeholder = PLACEHOLDER
     f.focused = not s.editing
     mut w := Window(screen: s, ui: ui, editor: e, chat_field: f)
@@ -44,8 +81,9 @@ pub fn window(s Screen) Window
     w
 
 pub fn Window.set_dark(mut self, dark bool)
-    self.ui.p = if dark then theme.dark() else theme.light()
+    self.ui.p = if dark then kit.Palette.dark() else kit.Palette.light()
     self.editor.set_palette(self.ui.p)
+    self.editor.set_marks(lyric_marks(self.editor.text(), self.ui.p))
 
 pub fn Window.frame(self) Frame
     draw(self.screen, self.ui, self.editor, self.chat_field, self.w, self.h)
@@ -65,6 +103,7 @@ pub fn Window.send(mut self, m Msg)
     self.pending.extend(self.screen.update(m))
     if self.screen.file.lyrics != before
         self.editor.set_text(self.screen.file.lyrics)
+        self.editor.set_marks(lyric_marks(self.screen.file.lyrics, self.ui.p))
     if self.editor.focused != self.screen.editing
         self.editor.set_focused(self.screen.editing)
     if self.chat_field.text() != self.screen.chat.input
@@ -99,7 +138,7 @@ fn Window.field_event(mut self, ev app.Event, frame Frame)
         Idle | Cancel | Next => return
 
 ## Kit actions back to the screen's messages.
-fn Window.acts(mut self, acts List[wk.Act])
+fn Window.acts(mut self, acts List[kit.Act])
     for a in acts
         match a
             Press(id) =>
@@ -331,7 +370,7 @@ pub fn demo(name str) Screen?
 pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat"]
 
 ## The text runs drawn.
-@allow("expr.match.3") fn texts(c wk.Canvas) List[str]
+@allow("expr.match.3") fn texts(c kit.Canvas) List[str]
     mut out := List[str]()
     for op in c.ops
         match op
@@ -340,10 +379,10 @@ pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "
             _ => continue
     out
 
-fn shows(c wk.Canvas, want str) bool
+fn shows(c kit.Canvas, want str) bool
     texts(c).any(|t| t.contains(want))
 
-fn drawn(name str, dark bool) wk.Canvas
+fn drawn(name str, dark bool) kit.Canvas
     mut w := window(demo(name) else unreachable("no demo {name}"))
     w.set_dark(dark)
     w.frame().canvas
@@ -374,7 +413,7 @@ fn drawn(name str, dark bool) wk.Canvas
     assert(shows(fixes, "Empty pockets, big dream"))
     assert(shows(fixes, "shine · line · mine · sign"))
 
-fn click(mut w Window, h wk.Hit)
+fn click(mut w Window, h kit.Hit)
     mut e := app.event(Click)
     e.text = "left"
     e.x = h.x + 2.0

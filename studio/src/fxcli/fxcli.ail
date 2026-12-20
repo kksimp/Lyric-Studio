@@ -6,6 +6,7 @@
 #   studio fx limit IN OUT                        limiter.limit
 #   studio fx f0 IN                               vocalfx.track_f0 as a JSON list (10 ms hops)
 #   studio fx sung-end IN START END [LIMIT]       vocalfx.sung_end
+#   studio fx autotune IN OUT KEY [STRENGTH]      vocalfx.autotune on the whole file
 #   studio fx polish STEP IN OUT [SRC]            vocalpolish: dereverb, deess, compress, tape,
 #                                                 follow, protect, polish, watchdog
 # Outputs are 32-bit float WAV at the input's rate.
@@ -56,6 +57,10 @@ pub fn run(args List[str]) int ! str
             x, sr := read(args[1])?
             track := wpitch.dio(x.mono(), 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: 5.0)
             print(wpitch.stonemask(x.mono(), 1, sr, track))
+        "autotune" =>
+            x, sr := read(args[1])?
+            st := if args.len() > 4 then args[4].to_float() else 0.8 else 0.8
+            _ := write(args[2], vocalfx.autotune(x, sr, args[3], st), sr)?
         "sung-end" =>
             x, sr := read(args[1])?
             lim := if args.len() > 4 then args[4].to_float() else 0.0 else 0.0

@@ -15,6 +15,8 @@
 #   lyric2req <file.lyric> <out.json> [--synth MODEL] [--lm MODEL] [--seed N]
 #   layer, blend, harmonize   sound layers, AI blends, AI backing vocals (lane 17, src/fxcmd)
 #   release|safety|tiktok|reference|sound|beatgrid|bassnote ...   (lane 18, release/cli.ail)
+#   words, words-lock, wordedit, tracks rows   word timing (src/words: studio words align|lock|wordedit|rows)
+#   voice prepare|convert|train|list, resing   the voice copier and line re-sing (src/voicecopy, src/resing)
 use std.fs
 use std.io
 use std.path
@@ -31,6 +33,10 @@ use glue.render
 use glue.compose
 use fxcmd
 use release
+use words
+use voicecopy
+use resing
+use composer
 
 pub struct Parsed
     pub pos List[str]
@@ -96,9 +102,8 @@ pub fn check() int
             uniq.push(p)
     missing := [p for p in uniq if not fs.exists(p)]
     llm := if md := fs.metadata(common.llm_dir()) then md.is_dir else false
-    ff := if f := common.find_ffmpeg() then py.str_(f) else py.Val.Null
-    print(py.dumps(py.obj([py.kv("ok", py.bool_(missing.is_empty())), py.kv("missing", py.strs(missing)), py.kv("llm", py.bool_(llm)),
-        py.kv("ffmpeg", ff)])))
+    # no "ffmpeg" any more: audio files are read and written in AIL (afile)
+    print(py.dumps(py.obj([py.kv("ok", py.bool_(missing.is_empty())), py.kv("missing", py.strs(missing)), py.kv("llm", py.bool_(llm))])))
     if missing.is_empty() then 0 else 1
 
 ## A command not ported yet: `python engine.py ARGS`, output passed through.
@@ -126,6 +131,7 @@ pub fn main(args List[str]) int
     cmd := args[0]
     rest := args[1..]
     match cmd
+        "score" if composer.handles(rest) => composer.score_cli(rest)
         "render" =>
             p := parse_args(rest, [])
             if p.pos.is_empty() or opt(p, "out", "") == ""
@@ -188,11 +194,17 @@ pub fn main(args List[str]) int
         "release" => release.release_cli(rest)
         "safety" => release.safety_cli(rest)
         "tiktok" => release.tiktok_cli(rest)
-        # the deep listen (Demucs, WORLD, CLAP) stays in Python for now
-        "reference" => if rest.contains("--deep") then pass_through(args) else release.reference_cli(rest)
+        "reference" => release.reference_cli(rest)
         "sound" => release.sound_cli(rest)
         "beatgrid" => release.beatgrid_cli(rest)
         "bassnote" => release.bassnote_cli(rest)
+        "master" => release.master_cli(rest)
+        "words" => words.run(["align"].concat(rest))
+        "words-lock" => words.run(["lock"].concat(rest))
+        "wordedit" => words.run(["wordedit"].concat(rest))
+        "voice" => voicecopy.voice_cmd(rest)
+        "resing" => resing.resing_cmd(rest)
+        "tracks" => if rest.len() > 0 and (rest[0] == "rows" or rest[0] == "split") then words.run(rest) else pass_through(args)
         _ => pass_through(args)
 
 @test fn parses_engine_args()

@@ -1,0 +1,136 @@
+# The artist tags of a song file (what `ffprobe -show_entries
+# format_tags=artist,album_artist` printed): ID3v2 (2.2 to 2.4) and ID3v1 in
+# MP3s, Vorbis comments in FLAC, and the iTunes `©ART`/`aART` items in M4A.
+
+use std.encoding
+
+## The artist and album artist values in `file`'s tags, in file order, empty
+## ones left out.
+pub fn artists(file str) List[str]
+    data := fs.read_bytes(file) else return []
+    artists_of(data)
+
+pub fn artists_of(data bytes) List[str]
+    vals := if data.len() >= 4 and data[0..4].starts_with(b"fLaC")
+        flac_artists(data)
+    elif data.len() >= 8 and data[4..8].starts_with(b"ftyp")
+        mp4_artists(data, 0, data.len())
+    else
+        id3_artists(data)
+    [v.trim() for v in vals if v.trim() != ""]
+
+fn nul() str
+    (char.from_code(0) else ' ').to_str()
+
+fn be32(b bytes, at int) int
+    b[at].to_int().shl(24) + b[at + 1].to_int().shl(16) + b[at + 2].to_int().shl(8) + b[at + 3].to_int()
+
+fn syncsafe(b bytes, at int) int
+    b[at].to_int().bit_and(127).shl(21) + b[at + 1].to_int().bit_and(127).shl(14) + b[at + 2].to_int().bit_and(127).shl(7) + b[at + 3].to_int().bit_and(127)
+
+## An ID3 text frame's value: encoding byte, then the text; several values
+## (ID3v2.4, NUL between them) joined with "; ".
+fn id3_text(body bytes) str
+    if body.len() < 1
+        return ""
+    enc := body[0].to_int()
+    raw := body[1..body.len()]
+    label := match enc
+        0 => "iso-8859-1"
+        1 => "utf-16"
+        2 => "utf-16be"
+        _ => "utf-8"
+    s := encoding.decode(raw, label) else ""
+    parts := [p for p in s.split(nul()) if p != ""]
+    parts.join("; ")
+
+fn id3_artists(b bytes) List[str]
+    mut out := List[str]()
+    if b.len() >= 10 and b[0..3].starts_with(b"ID3")
+        ver := b[3].to_int()
+        size := syncsafe(b, 6)
+        end := (10 + size).min(b.len())
+        mut pos := 10
+        if b[5].to_int().bit_and(64) != 0 and ver >= 3 and pos + 4 <= end
+            # an extended header
+            pos += if ver == 4 then syncsafe(b, pos) else be32(b, pos) + 4
+        hl := if ver == 2 then 6 else 10
+        while pos + hl <= end
+            id := b[pos..pos + (if ver == 2 then 3 else 4)].text()
+            if b[pos].to_int() == 0
+                break
+            fsize := if ver == 2 then b[pos + 3].to_int().shl(16) + b[pos + 4].to_int().shl(8) + b[pos + 5].to_int() elif ver == 4 then syncsafe(b, pos + 4) else be32(b, pos + 4)
+            body := pos + hl
+            if fsize <= 0 or body + fsize > end
+                break
+            if id == "TPE1" or id == "TPE2" or id == "TP1" or id == "TP2"
+                out.push(id3_text(b[body..body + fsize]))
+            pos = body + fsize
+    if out.is_empty() and b.len() >= 128 and b[b.len() - 128..b.len() - 125].starts_with(b"TAG")
+        at := b.len() - 128 + 33
+        out.push((encoding.decode(b[at..at + 30], "iso-8859-1") else "").split(nul())[0])
+    out
+
+fn flac_artists(b bytes) List[str]
+    mut out := List[str]()
+    mut pos := 4
+    while pos + 4 <= b.len()
+        head := b[pos].to_int()
+        kind := head.bit_and(127)
+        size := b[pos + 1].to_int().shl(16) + b[pos + 2].to_int().shl(8) + b[pos + 3].to_int()
+        body := pos + 4
+        if body + size > b.len()
+            break
+        if kind == 4
+            mut at := body
+            vendor := b.u32_le(at)
+            at += 4 + vendor
+            count := if at + 4 <= body + size then b.u32_le(at) else 0
+            at += 4
+            for _ in 0..count
+                if at + 4 > body + size
+                    break
+                n := b.u32_le(at)
+                at += 4
+                if at + n > body + size
+                    break
+                kv := b[at..at + n].text()
+                at += n
+                eq := kv.find("=") else continue
+                key := kv.slice(0, eq).to_upper()
+                if key == "ARTIST" or key == "ALBUMARTIST" or key == "ALBUM ARTIST" or key == "ALBUM_ARTIST"
+                    out.push(kv.slice(eq + 1, kv.len()))
+        if head.bit_and(128) != 0
+            break
+        pos = body + size
+    out
+
+## Walks MP4 boxes from `from` to `to`, into moov/udta/meta/ilst.
+fn mp4_artists(b bytes, from int, to int) List[str]
+    mut out := List[str]()
+    mut pos := from
+    while pos + 8 <= to
+        size0 := be32(b, pos)
+        typ := b[pos + 4..pos + 8]
+        mut head := 8
+        mut size := size0
+        if size0 == 1 and pos + 16 <= to
+            size = be32(b, pos + 8).shl(32) + be32(b, pos + 12)
+            head = 16
+        elif size0 == 0
+            size = to - pos
+        if size < head or pos + size > to
+            break
+        body := pos + head
+        end := pos + size
+        if typ.starts_with(b"moov") or typ.starts_with(b"udta") or typ.starts_with(b"ilst")
+            out.extend(mp4_artists(b, body, end))
+        elif typ.starts_with(b"meta")
+            out.extend(mp4_artists(b, body + 4, end))
+        elif typ.starts_with(b"\xa9ART") or typ.starts_with(b"aART")
+            # its `data` box: size, "data", type, locale, then UTF-8 text
+            if body + 16 <= end and b[body + 4..body + 8].starts_with(b"data")
+                dend := (body + be32(b, body)).min(end)
+                out.push(b[body + 16..dend].text())
+        pos = end
+    out

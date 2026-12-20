@@ -3,18 +3,21 @@
 # doesn't have (wrapped paragraphs, labels, the level meter, a one-line field
 # until lane 4's editor is a field). Ported from the Swift app's VoiceView.swift
 # (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
-use ui as wk
+use std.kit
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
 use theme
 
 ## One frame: the kit's canvas, its state, and the height drawn.
 pub struct Frame
-    pub c wk.Canvas
-    pub ui wk.Ui
-    pub p theme.Palette
+    pub c kit.Canvas
+    pub ui kit.Ui
+    pub p kit.Palette
     pub height float = 0.0
 
-pub fn new_frame(ui wk.Ui) Frame
-    Frame(c: wk.Canvas.new(), ui: ui, p: ui.p)
+pub fn new_frame(ui kit.Ui) Frame
+    Frame(c: kit.Canvas.new(), ui: ui, p: ui.p)
 
 ## An empty frame with the same kit state: a box's contents go there first,
 ## so the box can be drawn behind them once their height is known.
@@ -103,14 +106,14 @@ pub enum Look
     Bordered
     Plain
 
-fn kit_look(look Look) wk.Look
+fn kit_look(look Look) controls.Look
     match look
-        Filled(col) => wk.Look.Filled(col)
-        Bordered => wk.Look.Bordered
-        Plain => wk.Look.Plain
+        Filled(col) => controls.Look.Filled(col)
+        Bordered => controls.Look.Bordered
+        Plain => controls.Look.Plain
 
-fn kit_size(small bool) wk.ControlSize
-    if small then wk.ControlSize.Small else wk.ControlSize.Regular
+fn kit_size(small bool) kit.ControlSize
+    if small then kit.ControlSize.Small else kit.ControlSize.Regular
 
 ## A push button; returns its width.
 pub fn Frame.button(
@@ -126,7 +129,7 @@ pub fn Frame.button(
     small bool = false,
 ) float
     nw := self.button_w(caption, look, icon, small: small)
-    r := wk.button(
+    r := controls.button(
         mut self.c,
         self.ui,
         kit_size(small),
@@ -143,7 +146,7 @@ pub fn Frame.button(
 
 ## The width a button will take.
 pub fn Frame.button_w(mut self, caption str, look Look, icon Icon, small bool = false) float
-    w, _ := wk.button_size(
+    w, _ := controls.button_size(
         self.ui,
         mut self.c,
         kit_size(small),
@@ -154,11 +157,11 @@ pub fn Frame.button_w(mut self, caption str, look Look, icon Icon, small bool = 
     w
 
 pub fn Frame.progress(mut self, x float, y float, w float, value float)
-    _ := wk.progress_bar(mut self.c, self.ui, wk.ControlSize.Regular, x, y, w, value)
+    _ := controls.progress_bar(mut self.c, self.ui, kit.ControlSize.Regular, x, y, w, value)
 
 ## A GroupBox of the given frame, drawn behind what goes in it.
 pub fn Frame.group_box(mut self, x float, y float, w float, h float)
-    _ := wk.group_box(mut self.c, self.ui, wk.Rect(x: x, y: y, w: w, h: h), "")
+    _ := panels.group_box(mut self.c, self.ui, kit.Rect(x: x, y: y, w: w, h: h), "")
 
 ## A labelled pop-up menu; returns its width.
 pub fn Frame.picker(
@@ -171,10 +174,10 @@ pub fn Frame.picker(
     selected int,
     enabled bool,
 ) float
-    r := wk.popup(
+    r := controls.popup(
         mut self.c,
         self.ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         id,
         x,
         y,
@@ -187,7 +190,7 @@ pub fn Frame.picker(
 
 ## A check box with a caption; returns its width.
 pub fn Frame.toggle(mut self, id str, x float, y float, caption str, on bool) float
-    r := wk.checkbox(mut self.c, self.ui, wk.ControlSize.Regular, id, x, y + 3.0, on, caption)
+    r := controls.checkbox(mut self.c, self.ui, kit.ControlSize.Regular, id, x, y + 3.0, on, caption)
     r.w
 
 ## A one-line text field (shows the text; typing into it comes with lane 4's field).
@@ -197,9 +200,9 @@ pub fn Frame.field(mut self, id str, x float, y float, w float, value str, enabl
     self.c.outline(x, y, w, 22.0, 5.0, p.separator)
     self.text(
         x + 6.0,
-        self.ui.text_top(y, 22.0, theme.BODY),
+        self.ui.text_top(y, 22.0, kit.BODY),
         value,
-        theme.BODY,
+        kit.BODY,
         if enabled then p.text else p.tertiary,
     )
     if enabled
@@ -222,7 +225,7 @@ pub fn Frame.level_meter(mut self, x float, y float, w float, h float, level flo
         self.round(x, y, (w * level.min(1.0)).max(h), h, h / 2.0, col)
 
 pub fn Frame.divider(mut self, x float, y float, w float)
-    wk.divider(mut self.c, self.ui, x, y, w)
+    controls.divider(mut self.c, self.ui, x, y, w)
 
 ## The SF Symbols the screen uses.
 pub enum Icon
@@ -282,7 +285,7 @@ pub fn icon_name(i Icon) str
 
 ## Draws `i` in an `s`-point square at `x`, `y`.
 pub fn Frame.icon(mut self, i Icon, x float, y float, s float, col int)
-    _ := wk.draw_icon(mut self.c, icon_name(i), x, y, s, col)
+    _ := icons.draw_icon(mut self.c, icon_name(i), x, y, s, col)
 
 ## An icon and wrapped text, as SwiftUI's `Label`; returns the height.
 pub fn Frame.label(
@@ -301,20 +304,20 @@ pub fn Frame.label(
     self.para(x + size + 5.0, y, w - size - 5.0, t, size, fg)
 
 @test fn wrap_keeps_words_whole()
-    mut f := new_frame(wk.Ui.new(false))
+    mut f := new_frame(theme.new_ui(false))
     w := f.tw("one two", 13.0) + 1.0
     assert_eq(f.wrap("one two three", w, 13.0), ["one two", "three"])
     assert_eq(f.wrap("a\nb", 500.0, 13.0), ["a", "b"])
 
 @test fn measured_widths_are_used()
-    mut f := new_frame(wk.Ui.new(false))
-    f.ui.widths[wk.text_key("Go", 13.0, 400)] = 99.0
+    mut f := new_frame(theme.new_ui(false))
+    f.ui.widths[kit.text_key("Go", 13.0, 400)] = 99.0
     assert_eq(f.tw("Go", 13.0), 99.0)
     _ := f.tw("Stop", 13.0)
-    assert(f.c.miss.contains(wk.text_key("Stop", 13.0, 400)))
+    assert(f.c.miss.contains(kit.text_key("Stop", 13.0, 400)))
 
 @test fn disabled_buttons_take_no_clicks()
-    mut f := new_frame(wk.Ui.new(false))
+    mut f := new_frame(theme.new_ui(false))
     w := f.button("go", 0.0, 0.0, "Go", Look.Filled(theme.ACCENT), false, Icon.None)
     assert(w >= 20.0)
     assert_eq(f.at(5.0, 5.0), "")

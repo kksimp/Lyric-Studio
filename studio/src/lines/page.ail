@@ -7,7 +7,9 @@
 # The Edit step (lane 8) owns the take, the player and the layer stack: the page tells it what
 # the user asked for as `Request`s and is told the selected word, the word being sung and the
 # clock. Only the cards that are on screen are drawn (SwiftUI's LazyVStack).
-use ui as wk
+use std.kit
+use std.kit.controls
+use std.kit.panels
 use std.app
 use song
 use theme
@@ -156,7 +158,7 @@ pub fn LinePage.card_state(self, f Frame, c LineCardModel, play_line int?) CardS
     )
 
 ## Where every header and card sits, and the content's height.
-pub fn LinePage.layout(self, ui wk.Ui, f Frame)(List[Placed], float)
+pub fn LinePage.layout(self, ui kit.Ui, f Frame)(List[Placed], float)
     w := self.list_width()
     play := playing_card(cards_of(f.sections), f.time)
     mut out := List[Placed]()
@@ -187,7 +189,7 @@ fn LinePage.max_scroll(self, content float) float
 # ---- Drawing ---------------------------------------------------------------
 
 ## The whole page at the canvas origin: top bar, cards, panel.
-pub fn LinePage.draw(self, f Frame, ui wk.Ui) Draw
+pub fn LinePage.draw(self, f Frame, ui kit.Ui) Draw
     mut d := new_draw(ui)
     d.fill(0.0, 0.0, self.view_w, self.view_h, ui.p.window)
     d.top_bar(f.bar, self.rows, self.view_w)
@@ -244,8 +246,8 @@ pub fn Draw.top_bar(mut self, bar TopBar, rows Set[LineRow], w float)
     self.text(
         0.0,
         y - 2.0,
-        fit(ui, bar.title, theme.HEADLINE, 600, 260.0),
-        theme.HEADLINE,
+        fit(ui, bar.title, kit.HEADLINE, 600, 260.0),
+        kit.HEADLINE,
         p.text,
         600,
     )
@@ -281,8 +283,8 @@ pub fn Draw.top_bar(mut self, bar TopBar, rows Set[LineRow], w float)
             )
 
 ## The Tracks menu button's width: its label, a gap and the chevron.
-fn tracks_menu_w(ui wk.Ui, rows Set[LineRow]) float
-    (tw(ui, rows_label(rows), wk.font_of(wk.ControlSize.Small), 400) + 7.0 + 5.0 + 8.0 + 7.0).ceil()
+fn tracks_menu_w(ui kit.Ui, rows Set[LineRow]) float
+    (tw(ui, rows_label(rows), controls.font_of(kit.ControlSize.Small), 400) + 7.0 + 5.0 + 8.0 + 7.0).ceil()
 
 ## The menu items: every row, the shown ones checked (a Menu of Toggles).
 pub fn tracks_items(rows Set[LineRow]) List[str]
@@ -293,9 +295,9 @@ fn Draw.tracks_menu(mut self, rows Set[LineRow], x float, y float)
     ui := self.ui
     w := tracks_menu_w(ui, rows)
     h := small_h()
-    fs := wk.font_of(wk.ControlSize.Small)
+    fs := controls.font_of(kit.ControlSize.Small)
     open := ui.popup != none and (ui.popup else no_popup()).id == "tracks_menu"
-    wk.bezel(
+    controls.bezel(
         mut self.c,
         ui,
         x,
@@ -308,7 +310,7 @@ fn Draw.tracks_menu(mut self, rows Set[LineRow], x float, y float)
     )
     self.text(x + 7.0, ui.text_top(y, h, fs), rows_label(rows), fs, self.p.text, 400)
     self.icon("chevron.down", x + w - 7.0 - 8.0, y + (h - 8.0) / 2.0, 8.0, self.p.text)
-    self.c.hits.push(wk.Hit(
+    self.c.hits.push(kit.Hit(
         id: "tracks_menu",
         x: x,
         y: y,
@@ -323,7 +325,7 @@ fn no_popup() app.Popup
 
 fn Draw.badge_size(mut self, bar TopBar)(float, float)
     ui := self.ui
-    wk.badge_size(ui, mut self.c, bar.badge, badge_icon(bar))
+    panels.badge_size(ui, mut self.c, bar.badge, badge_icon(bar))
 
 fn badge_icon(bar TopBar) str
     if not bar.has_confidence then "" elif bar.badge_ok then "checkmark.seal" else "questionmark.circle"
@@ -334,7 +336,7 @@ fn Draw.badge(mut self, bar TopBar, x float, y float)
     ui := self.ui
     p := self.p
     color := if not bar.has_confidence then p.secondary elif bar.badge_ok then p.green else yellow(p)
-    r := wk.badge(mut self.c, ui, x, y, bar.badge, color, icon: badge_icon(bar))
+    r := panels.badge(mut self.c, ui, x, y, bar.badge, color, icon: badge_icon(bar))
     if bar.has_confidence
         self.hit("badge", r.x, r.y, r.w, r.h)
 
@@ -370,7 +372,7 @@ fn LinePage.animate_to(mut self, target float, now_ms int, ms int, content float
 
 ## After the frame changed: follow the playing line while playing (unless you scrolled in the
 ## last 3 s), or bring the selected word's line into view while stopped.
-pub fn LinePage.follow(mut self, ui wk.Ui, f Frame, now_ms int)
+pub fn LinePage.follow(mut self, ui kit.Ui, f Frame, now_ms int)
     cards := cards_of(f.sections)
     play := playing_card(cards, f.time)
     sel := selected_line(cards, f.selected)
@@ -470,7 +472,7 @@ pub fn LinePage.select(mut self, f Frame, word int) List[Request]
     [Request.Select(word)]
 
 ## A mouse button went down at `x`, `y` (canvas points).
-pub fn LinePage.down(mut self, f Frame, ui wk.Ui, x float, y float) List[Request]
+pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Request]
     self.dragged = false
     d := self.draw(f, ui)
     id := d.hit_at(x, y) else return []
@@ -507,8 +509,8 @@ pub fn LinePage.up(mut self)
         self.drag = none
         self.dragged = g.moved
 
-## What the user did to a kit widget or hit (`wk.Ui.handle` over this frame's hits).
-pub fn LinePage.act(mut self, f Frame, a wk.Act) List[Request]
+## What the user did to a kit widget or hit (`kit.Ui.handle` over this frame's hits).
+pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
     match a
         Press(id) =>
             if n := id_num(id, "word:")
@@ -523,7 +525,7 @@ pub fn LinePage.act(mut self, f Frame, a wk.Act) List[Request]
         Toggle | Value | Step => []
 
 ## The scroll wheel moved by `dy` over `x`, `y`.
-pub fn LinePage.scrolled(mut self, ui wk.Ui, f Frame, x float, dy float, now_ms int)
+pub fn LinePage.scrolled(mut self, ui kit.Ui, f Frame, x float, dy float, now_ms int)
     if self.panel_w > 0.0 and x >= self.view_w - self.panel_w
         self.panel_scroll = (self.panel_scroll - dy).max(0.0)
         return

@@ -2,7 +2,7 @@
 # (`engine layer|blend|harmonize ...`), printing the same JSON event lines as engine.py.
 # Ported from engine/blend.py and engine/harmony.py at app commit 84610786
 # (claude/project-thread-iqdd3z). The logic lives in the blend, harmony and mixing modules;
-# this file runs ffmpeg, ace-synth (under the memory guard) and the vocal splitter.
+# this file runs ace-synth (under the memory guard) and the vocal splitter; audio files go through afile.
 #
 # Artist names come out of captions through the safety module; `sound` and `beatgrid` live in
 # src/release (lane 18).
@@ -22,6 +22,7 @@ use glue.py
 use glue.common
 use safety
 use listen
+use afile
 
 # ---- arguments -------------------------------------------------------------------------
 
@@ -108,18 +109,9 @@ fn write_take(p str, x dsp.Audio, sr int) ! Fail
     fs.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
-## Seconds of audio in a file (WAV read directly, anything else through ffprobe).
+## Seconds of audio in a file, from its header.
 fn duration(p str) float
-    if p.ends_with(".wav")
-        if got := read_take(p)
-            x, sr := got
-            return x.frames().to_float() / sr.to_float()
-        else err
-            return 0.0
-    ff := common.find_ffmpeg() else return 0.0
-    probe := path.join(path.dir(ff), "ffprobe")
-    r := proc.run(probe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p], none, none) else return 0.0
-    r.out.trim().to_float() else 0.0
+    afile.seconds(p)
 
 ## A `sr` Hz stereo 16-bit copy of `p` (p itself when it already is a WAV at that rate).
 fn to_sr(p str, sr int, work str) str ! Fail
@@ -128,9 +120,9 @@ fn to_sr(p str, sr int, work str) str ! Fail
             if got.1 == sr
                 return p
         else err
-            io.eprint("reading {p} through ffmpeg: {err.msg}")
+            io.eprint("reading {p}: {err.msg}")
     out := path.join(work, "conv{time.mono_ns() % 100000000}.wav")
-    common.ff(["-i", p, "-ar", "{sr}", "-ac", "2", "-c:a", "pcm_s16le", out])?
+    afile.convert_file(p, out, sr, 2)?
     out
 
 ## `text` with artist names taken out (safety.clean_caption over the built-in list, the
@@ -139,7 +131,7 @@ fn clean_caption(text str) str
     if text == ""
         return text
     file := env.get("LYRIC_STUDIO_NAMES") else path.join(common.engine_dir(), "data/artist_names.txt")
-    safety.clean_caption(text, safety.all_names(file, safety.catalog_dir(), listen.find_ffprobe()))
+    safety.clean_caption(text, safety.all_names(file, safety.catalog_dir(), true))
 
 fn read_json_file(p str) Json?
     if p == "" or not fs.exists(p)
@@ -207,7 +199,7 @@ pub fn layer_cmd(argv List[str]) int
         py.kv("sound_end", py.num(r3(start + snd_len)))]
     if pv := a.opts.get("preview")
         p0 := blend.preview_start(start)
-        common.ff(["-ss", "{p0:.3}", "-t", "{snd_len + 7.0:.3}", "-i", out, "-c:a", "pcm_s16le", pv]) else err
+        afile.cut_file(out, pv, p0, snd_len + 7.0) else err
             return error_event(err.msg)
         res.push(py.kv("preview", py.str_(pv)))
         res.push(py.kv("preview_start", py.num(r3(p0))))
@@ -229,7 +221,7 @@ pub fn blend_window(layered0 str, start float, end float, strength str, plan_pat
     defer remove_tree(work)
     # a 48 kHz copy, so every cut below lands on the same sample grid
     src := path.join(work, "source.wav")
-    common.ff(["-i", layered0, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", src])?
+    afile.convert_file(layered0, src, 48000, 2)?
     sr := 48000
     total_n := (duration(src) * sr.to_float()).round().to_int()
     w := blend.window(start, end, total_n, sr) else err
@@ -237,7 +229,7 @@ pub fn blend_window(layered0 str, start float, end float, strength str, plan_pat
     log := path.join(work, "engine.log")
     win := path.join(work, "window.wav")
     progress(0.02, "Cutting out the section")
-    common.ff(["-i", src, "-af", "atrim=start_sample={w.w0}:end_sample={w.w1}", "-c:a", "pcm_s16le", win])?
+    afile.trim_file(src, win, w.w0, w.w1)?
     plan := read_json_file(plan_path) else Json.Null
     q := blend.quality(quality) else return Fail(msg: "unknown blend quality {quality}")
     style := clean_caption(style0)
@@ -261,8 +253,9 @@ pub fn blend_window(layered0 str, start float, end float, strength str, plan_pat
         return Fail(msg: "The AI blend stopped before it finished (exit {run.status}). Its log: {kept}")
     # splice at exact samples, so everything outside the window stays bit-identical
     progress(0.95, "Stitching it back in")
-    filt, mid := blend.splice_filter(w, total_n, sr)
-    common.ff(["-i", src, "-i", blended, "-filter_complex", filt.join(";"), "-map", mid, "-c:a", "pcm_s16le", out_wav])?
+    song := afile.read(src)?
+    gen := afile.convert(afile.read(blended)?, sr, 2)
+    afile.write16(out_wav, afile.splice(song, gen, w.w0, w.w1, blend.crossfade(sr)))?
     Blended(window: (r2(w0), r2(w1)), peak: run.peak)
 
 fn on_blend_line(line str, progress fn(float, str))
@@ -285,7 +278,7 @@ pub fn blend_cmd(argv List[str]) int
         |f, m| progress("blend", f, m)) else err
         return error_event(err.msg)
     mp3 := path.join(out, "{name}.mp3")
-    common.ff(["-i", out_wav, "-b:a", "192k", mp3]) else err
+    afile.mp3_file(out_wav, mp3, 192) else err
         return error_event(err.msg)
     if plan != "" and fs.exists(plan)
         fs.copy(plan, path.join(out, "{name}.plan.json")) else err
@@ -299,10 +292,10 @@ pub fn blend_cmd(argv List[str]) int
 # ---- harmonize ----------------------------------------------------------------------------
 
 fn trim_at(src str, out str, a float, b float) ! Fail
-    common.ff(["-i", src, "-af", "atrim=start={a:.3}:end={b:.3}", "-c:a", "pcm_s16le", out])?
+    afile.trim_secs(src, out, a, b)?
 
 fn cut_samples(src str, out str, s0 int, s1 int) ! Fail
-    common.ff(["-i", src, "-af", "atrim=start_sample={s0}:end_sample={s1}", "-c:a", "pcm_s16le", out])?
+    afile.trim_file(src, out, s0, s1)?
 
 ## The voices of a generated stretch (Demucs), at 48 kHz.
 fn voices(gen str, z0 float, z1 float, dir str) dsp.Audio ! Fail

@@ -2,12 +2,14 @@
 # fields and boxes (SwiftUI's TextField roundedBorder and TextEditor), a row of toggle chips,
 # and typing into the focused field. Drawn with widget kit A (`ui`). New in the port,
 # 2026-12-19; the fields stand in until the kit has a text field of its own.
+use std.kit
 use theme
-use textedit
-use ui as wk
+use std.kit.controls
+use std.kit.icons
+use std.kit.chips
 
 ## Text wrapped to `w` points at the system font's measured widths.
-pub fn wrap(ui wk.Ui, mut c wk.Canvas, text str, size float, weight int, w float) List[str]
+pub fn wrap(ui kit.Ui, mut c kit.Canvas, text str, size float, weight int, w float) List[str]
     mut out := List[str]()
     for para in text.split("\n")
         mut line := ""
@@ -23,8 +25,8 @@ pub fn wrap(ui wk.Ui, mut c wk.Canvas, text str, size float, weight int, w float
 
 ## A wrapped paragraph; gives its height.
 pub fn para(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     x float,
     y float,
     text str,
@@ -40,25 +42,25 @@ pub fn para(
     lh * lines.len().to_float()
 
 ## `.font(.caption).foregroundStyle(.secondary)`, wrapped.
-pub fn caption(mut c wk.Canvas, ui wk.Ui, x float, y float, text str, w float) float
-    para(mut c, ui, x, y, text, theme.CAPTION, ui.p.secondary, 400, w)
+pub fn caption(mut c kit.Canvas, ui kit.Ui, x float, y float, text str, w float) float
+    para(mut c, ui, x, y, text, kit.CAPTION, ui.p.secondary, 400, w)
 
 ## Body text in the text color; gives its width.
-pub fn label(mut c wk.Canvas, ui wk.Ui, x float, y float, text str) float
-    ui.text(mut c, x, y, text, theme.BODY, ui.p.text, 400)
-    ui.text_w(mut c, text, theme.BODY, 400)
+pub fn label(mut c kit.Canvas, ui kit.Ui, x float, y float, text str) float
+    ui.text(mut c, x, y, text, kit.BODY, ui.p.text, 400)
+    ui.text_w(mut c, text, kit.BODY, 400)
 
 ## The text field's height (NSTextField, regular size).
 pub FIELD_H := 22.0
 
-fn field_bg(p theme.Palette) int
+fn field_bg(p kit.Palette) int
     if p.dark then 0x1e1e1e else 0xffffff
 
 ## A one-line field (`TextField(...).textFieldStyle(.roundedBorder)`): its value or the hint,
 ## a caret and the focus ring when focused. Clicking it focuses `id`.
 pub fn field(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     id str,
     x float,
     y float,
@@ -66,13 +68,13 @@ pub fn field(
     value str,
     hint str,
     focused bool,
-) wk.Rect
+) kit.Rect
     h := FIELD_H
     c.round(x, y, w, h, 5.0, field_bg(ui.p))
     if focused
         c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 7.0, ui.accent, 0.55, 3.0)
     c.outline_a(x, y, w, h, 5.0, ui.p.text, 0.16, 1.0)
-    fs := theme.BODY
+    fs := kit.BODY
     ty := ui.text_top(y, h, fs)
     c.clip(x + 4.0, y, w - 8.0, h)
     if value == ""
@@ -86,13 +88,13 @@ pub fn field(
         cx := (x + 6.0 + ui.text_w(mut c, value, fs, 400)).min(x + w - 8.0)
         c.fill(cx + 1.0, ty + 1.0, 1.0, ui.line(fs) - 2.0, ui.p.text)
     c.unclip()
-    c.hits.push(wk.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
-    wk.Rect(x: x, y: y, w: w, h: h)
+    c.hits.push(kit.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
+    kit.Rect(x: x, y: y, w: w, h: h)
 
 ## A multi-line box (`TextEditor` in a rounded panel, padding 6): wrapped value or hint.
 pub fn text_box(
-    mut c wk.Canvas,
-    ui wk.Ui,
+    mut c kit.Canvas,
+    ui kit.Ui,
     id str,
     x float,
     y float,
@@ -101,13 +103,13 @@ pub fn text_box(
     value str,
     hint str,
     focused bool,
-) wk.Rect
+) kit.Rect
     c.round(x, y, w, h, 6.0, field_bg(ui.p))
     if focused
         c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 8.0, ui.accent, 0.55, 3.0)
     else
         c.outline_a(x, y, w, h, 6.0, ui.p.text, 0.1, 1.0)
-    fs := theme.BODY
+    fs := kit.BODY
     c.clip(x, y, w, h)
     tx := x + 6.0 + 5.0
     ty := y + 6.0
@@ -128,15 +130,15 @@ pub fn text_box(
     if focused and value == ""
         c.fill(tx + 1.0, ty + 1.0, 1.0, ui.line(fs) - 2.0, ui.p.text)
     c.unclip()
-    c.hits.push(wk.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
-    wk.Rect(x: x, y: y, w: w, h: h)
+    c.hits.push(kit.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
+    kit.Rect(x: x, y: y, w: w, h: h)
 
 ## A row of small bordered buttons that wraps (`FlowLayout(spacing: 6)`); the ones `on` are
 ## tinted. Hit ids are `{prefix}{i}`. Gives the height.
 pub fn chip_row(
-    mut c wk.Canvas,
-    ui wk.Ui,
-    size wk.ControlSize,
+    mut c kit.Canvas,
+    ui kit.Ui,
+    size kit.ControlSize,
     prefix str,
     x float,
     y float,
@@ -148,24 +150,24 @@ pub fn chip_row(
         return 0.0
     mut sizes := List[(float, float)]()
     for it in items
-        sizes.push(wk.button_size(ui, mut c, size, it, wk.Look.Bordered))
-    pos, _, h := textedit.flow(sizes, w, 6.0)
+        sizes.push(controls.button_size(ui, mut c, size, it, controls.Look.Bordered))
+    pos, _, h := chips.flow(sizes, w, 6.0)
     for i in 0..items.len()
         px, py := pos[i]
         lit := i < on.len() and on[i]
-        look := if lit then wk.Look.Prominent else wk.Look.Bordered
-        _ := wk.button(mut c, ui, size, "{prefix}{i}", x + px, y + py, items[i], look)
+        look := if lit then controls.Look.Prominent else controls.Look.Bordered
+        _ := controls.button(mut c, ui, size, "{prefix}{i}", x + px, y + py, items[i], look)
     h
 
 ## Capsules of text, not clickable (the learned-taste chips: `.quaternary` in a Capsule).
-pub fn tag_row(mut c wk.Canvas, ui wk.Ui, x float, y float, w float, items List[str]) float
+pub fn tag_row(mut c kit.Canvas, ui kit.Ui, x float, y float, w float, items List[str]) float
     if items.is_empty()
         return 0.0
-    fs := theme.BODY
+    fs := kit.BODY
     mut sizes := List[(float, float)]()
     for it in items
         sizes.push((ui.text_w(mut c, it, fs, 400) + 16.0, ui.line(fs) + 6.0))
-    pos, _, h := textedit.flow(sizes, w, 6.0)
+    pos, _, h := chips.flow(sizes, w, 6.0)
     ink := if ui.p.dark then 0xffffff else 0x000000
     for i in 0..items.len()
         px, py := pos[i]
@@ -175,16 +177,16 @@ pub fn tag_row(mut c wk.Canvas, ui wk.Ui, x float, y float, w float, items List[
     h
 
 ## A one-line status with an icon (`Label(note, systemImage:)`), green or red.
-pub fn status(mut c wk.Canvas, ui wk.Ui, x float, y float, text str, failed bool, w float) float
+pub fn status(mut c kit.Canvas, ui kit.Ui, x float, y float, text str, failed bool, w float) float
     color := if failed then ui.p.red else ui.p.green
     icon := if failed then "exclamationmark.triangle" else "checkmark.circle"
-    ib := wk.icon_box(theme.CALLOUT)
-    _ := wk.draw_icon(mut c, icon, x, y + 1.0, ib, color)
-    para(mut c, ui, x + ib + 5.0, y, text, theme.CALLOUT, color, 400, w - ib - 5.0)
+    ib := controls.icon_box(kit.CALLOUT)
+    _ := icons.draw_icon(mut c, icon, x, y + 1.0, ib, color)
+    para(mut c, ui, x + ib + 5.0, y, text, kit.CALLOUT, color, 400, w - ib - 5.0)
 
 ## SF Symbols the kit lacks: "circle" (an empty ring) and "xmark.circle.fill"; others go to
 ## the kit's icons.
-pub fn symbol(mut c wk.Canvas, name str, x float, y float, s float, color int)
+pub fn symbol(mut c kit.Canvas, name str, x float, y float, s float, color int)
     match name
         "circle" => c.outline_a(
             x + 1.0,
@@ -204,7 +206,7 @@ pub fn symbol(mut c wk.Canvas, name str, x float, y float, s float, color int)
             c.line([cx - k, cy - k, cx + k, cy + k], 0xffffff, 1.4)
             c.line([cx - k, cy + k, cx + k, cy - k], 0xffffff, 1.4)
         _ =>
-            _ := wk.draw_icon(mut c, name, x, y, s, color)
+            _ := icons.draw_icon(mut c, name, x, y, s, color)
 
 # ---- Typing ------------------------------------------------------------------------
 
@@ -241,8 +243,8 @@ pub fn type_key(s str, key str, cmd bool, multi bool) Typed
     assert_eq(type_key("ab", "left", false, false), Typed.Ignored)
 
 @test fn wrapping_uses_widths()
-    mut ui := wk.Ui.new(false)
-    mut c := wk.Canvas.new()
+    mut ui := theme.new_ui(false)
+    mut c := kit.Canvas.new()
     lines := wrap(ui, mut c, "one two three four", 10.0, 400, 60.0)
     assert(lines.len() >= 2)
     assert_eq(lines.join(" "), "one two three four")

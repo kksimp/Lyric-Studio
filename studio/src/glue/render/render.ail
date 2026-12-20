@@ -23,6 +23,7 @@ use glue.common
 use glue.lyric2req as l2r
 use safety
 use listen
+use afile
 
 ## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
 pub fn planner_attempts(m common.Mode) List[str]
@@ -136,7 +137,7 @@ fn clean_caption(caption str) (str, List[str])
     if caption == ""
         return (caption, [])
     file := env.get("LYRIC_STUDIO_NAMES") else path.join(common.engine_dir(), "data/artist_names.txt")
-    safety.clean(caption, [], safety.all_names(file, safety.catalog_dir(), listen.find_ffprobe()))
+    safety.clean(caption, [], safety.all_names(file, safety.catalog_dir(), true))
 
 fn write_json(p str, v py.Val) ! Fail
     fs.write_text(p, py.dumps_indent(v, 1)) else err
@@ -315,11 +316,11 @@ pub fn render(a Args) int
         return common.fail("Couldn't save the plan: {err}", log, "crash")
     fs.remove(plan_path) else err
         io.eprint("{err}")
-    mut mp3 := py.Val.Null
-    if ff := common.find_ffmpeg()
-        mp3_path := path.join(a.out, "{name}.mp3")
-        mp3 = py.str_(mp3_path)
-        _ := proc.run(ff, ["-y", "-loglevel", "error", "-i", wav, "-b:a", "192k", mp3_path]) else proc.Output(status: 1, out: "", err: "")
+    mp3_path := path.join(a.out, "{name}.mp3")
+    mut mp3 := py.str_(mp3_path)
+    afile.mp3_file(wav, mp3_path, 192) else err
+        io.eprint("{err.msg}")
+        mp3 = py.Val.Null
     fs.rename(log, path.join(a.out, "{name}.log")) else err
         io.eprint("{err}")
     remove_tree(work)

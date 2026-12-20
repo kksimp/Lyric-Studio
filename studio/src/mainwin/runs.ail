@@ -1,0 +1,451 @@
+# What the screens ask the engine and the player for, carried out by the one
+# window: the lyric builder's quick engine calls and timers, the beat step's
+# renders, player, takes and render queue. Ported from the Swift app's
+# Engine.swift, RenderQueue.swift and the screens' `Task { ... }` blocks
+# (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+#
+# Engine commands run in tasks beside the window (`serve_quick`, `serve_jobs`);
+# their answers come back as `external` events: "quick" carries "ID\nok\nJSON"
+# or "ID\nfail\nMESSAGE", and a render posts "engine-job" on every change.
+# Without those tasks (tests) requests wait in `Main.sent` and `Main.job_runs`.
+
+use std.app
+use std.fs
+use std.path
+use std.time
+use std.env
+use std.proc
+use song
+use library
+use lyrics
+use beat
+use engine
+use playback
+use profiles
+use taste
+use settings
+use shell
+
+## A quick engine call: its answer is its last JSON line.
+pub struct Quick
+    pub id int
+    pub args List[str]
+    pub input str = ""
+    ## The temporary song file `args` names, removed afterwards ("" for none).
+    pub temp str = ""
+    pub heavy bool = false
+    ## The engine's folders when it was asked (Settings can change them).
+    pub cfg engine.Config
+
+## A streaming engine command (a render) for the job task.
+pub struct JobRun
+    pub job Mutex[engine.Job]
+    pub args List[str]
+    pub cfg engine.Config
+
+## A lyric builder run waiting for its answer.
+pub struct LyricRun
+    pub id int
+    pub song_path str
+    pub job lyrics.Job
+    pub generation int
+
+## A lyric builder timer.
+pub struct Timer
+    pub due int
+    pub song_path str
+    pub job lyrics.Job
+    pub generation int
+
+## Quick calls, one at a time per channel: heavy ones load the local AI and
+## wait their turn at the engine's gate.
+pub fn serve_quick(engine_ engine.Engine, calls Channel[Quick], inbox app.Inbox)
+    for q in calls
+        mut e := engine_
+        e.cfg = q.cfg
+        input := if q.input == "" then none else q.input
+        mut took := false
+        if q.heavy
+            if not e.gate.try_acquire()
+                inbox.post(app.external("quick", "{q.id}\nbusy\n"))
+                continue
+            took = true
+        mut reply := ""
+        if j := e.quick_input(q.args, input)
+            reply = "{q.id}\nok\n{j.to_text()}"
+        else err
+            reply = "{q.id}\nfail\n{err.message}"
+        if took
+            e.gate.release()
+        if q.temp != ""
+            fs.remove(q.temp) else
+                reply = reply
+        inbox.post(app.external("quick", reply))
+
+## Renders, one after another (`run_job` waits at the gate for the AI).
+pub fn serve_jobs(engine_ engine.Engine, runs Channel[JobRun], inbox app.Inbox)
+    for r in runs
+        mut e := engine_
+        e.cfg = r.cfg
+        e.run_job(r.job, r.args, engine.Watcher(inbox: inbox))
+
+# ---- The lyric builder ---------------------------------------------------------
+
+## Carries out the lyric builder's effects; `Next` is the window's.
+pub fn Main.lyrics_effects(mut self)
+    mut keep := List[lyrics.Effect]()
+    for e in self.lyr.pending
+        match e
+            Next => self.sh.go(shell.Step.Beat)
+            Wait(job, g, ms) =>
+                self.timers.push(Timer(due: time.now_ms() + ms, song_path: self.song_path, job: job, generation: g))
+            Run(job, g, req) => self.lyrics_run(job, g, req)
+    self.lyr.pending = keep
+    self.fire_timers()
+
+fn Main.lyrics_run(mut self, job lyrics.Job, g int, req lyrics.Request)
+    self.next_id += 1
+    id := self.next_id
+    mut args := req.args
+    mut temp := ""
+    if args.contains(lyrics.SONG)
+        temp = path.join(fs.temp_dir(), "lyric-studio-{id}.lyric")
+        fs.write_text(temp, req.song_text) else
+            self.lyr.send(lyrics.Msg.Done(job, g, lyrics.Outcome.Failed("Couldn't write a temporary file.")))
+            return
+        args = [if a == lyrics.SONG then temp else a for a in args]
+    self.lyric_runs.push(LyricRun(id: id, song_path: self.song_path, job: job, generation: g))
+    self.call(Quick(id: id, args: args, input: req.input, temp: temp, heavy: req.heavy, cfg: self.eng.cfg))
+
+## Sends a quick call to its task (or keeps it, with no tasks).
+fn Main.call(mut self, q Quick)
+    if not self.worker
+        self.sent.push(q)
+        return
+    if q.heavy then self.heavy_calls.send(q) else self.light_calls.send(q)
+
+## Timers that are due: the lyric builder's `Due`.
+pub fn Main.fire_timers(mut self)
+    now := time.now_ms()
+    mut later := List[Timer]()
+    mut due := List[Timer]()
+    for t in self.timers
+        if t.due <= now then due.push(t) else later.push(t)
+    self.timers = later
+    for t in due
+        if self.pane == Pane.Lyrics and t.song_path == self.song_path
+            self.lyr.send(lyrics.Msg.Due(t.job, t.generation))
+    if not due.is_empty()
+        self.lyrics_effects()
+
+## A quick call's answer: "ID\nok\nJSON", "ID\nbusy\n" or "ID\nfail\nMESSAGE".
+pub fn Main.answered(mut self, text str)
+    parts := text.split("\n")
+    if parts.len() < 2
+        return
+    id := parts[0].to_int() else return
+    body := parts[2..].join("\n")
+    outcome := match parts[1]
+        "ok" =>
+            if j := parse_json(body)
+                lyrics.Outcome.Ok(j, body)
+            else
+                lyrics.Outcome.Failed("The engine's answer couldn't be read.")
+        "busy" => lyrics.Outcome.Busy
+        _ => lyrics.Outcome.Failed(body)
+    if self.edit_answered(id, parts[1] == "ok", body)
+        return
+    if self.sheet_answered(id, parts[1] == "ok", body)
+        return
+    run := self.lyric_runs.find(|r| r.id == id) else return
+    self.lyric_runs = self.lyric_runs.filter(|r| r.id != id)
+    if self.pane == Pane.Lyrics and run.song_path == self.song_path
+        self.lyr.send(lyrics.Msg.Done(run.job, run.generation, outcome))
+        self.lyrics_effects()
+
+# ---- Takes -------------------------------------------------------------------
+
+## A take as the beat step lists it: name, date, plan and the thumbs it got.
+pub fn Main.take_of(self, file str) beat.Take
+    stem := path.stem(file)
+    plan_file := path.join(path.dir(file), "{stem}.plan.json")
+    plan_text := fs.read_text(plan_file) else ""
+    plan := if plan_text == "" then none else beat.plan_summary(plan_text)
+    r := self.tastes.rating_of(file)
+    rating := if r == taste.Signal.Liked then 1 elif r == taste.Signal.Disliked then -1 else 0
+    ps := if have := self.peaks.get(file) then bars_of(have) else []
+    dur := if have := self.peaks.get(file) then have.len().to_float() * 0.02 else 0.0
+    beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur)
+
+## The Beat step's "Your taste:" row, from the thumbs, edits, releases and trashes.
+fn Main.show_taste(mut self)
+    t := self.tastes.profile()
+    self.bt.taste_ideas = t.liked
+    self.bt.taste_bpm = t.bpm
+
+pub fn Main.reload_takes(mut self)
+    self.show_taste()
+    self.sh.lib.refresh_info(self.song_path)
+    files := self.sh.lib.takes(self.song_path)
+    for f in files
+        _ := self.peaks_for(f)
+    self.bt.takes = [self.take_of(t) for t in files]
+
+## Moves a take's files (its audio, plan, layers, timing) to the Trash.
+fn Main.trash_take(mut self, file str)
+    stem := path.stem(file)
+    dir := path.dir(file)
+    for n in fs.list_dir(dir) else []
+        if n == stem or n.starts_with("{stem}.")
+            fs.trash(path.join(dir, n)) else
+                self.sh.lib.last_error = "Couldn't move {n} to the Trash."
+    self.reload_takes()
+
+fn Main.rate(mut self, file str, rating int)
+    signal := if rating > 0 then taste.Signal.Liked elif rating < 0 then taste.Signal.Disliked else taste.Signal.Cleared
+    self.tastes.record(taste.event_for(signal, file, self.bt.file.title, self.bt.file.style))
+    for i in 0..self.bt.takes.len()
+        if self.bt.takes[i].path == file
+            self.bt.takes[i].rating = rating
+    self.show_taste()
+
+# ---- Renders -----------------------------------------------------------------
+
+fn engine_mode(m beat.RenderMode) engine.Mode
+    match m
+        Draft => engine.Mode.Draft
+        Final => engine.Mode.Final
+
+fn beat_mode(m engine.Mode) beat.RenderMode
+    match m
+        Draft => beat.RenderMode.Draft
+        Final => beat.RenderMode.Final
+
+## Starts a render of `song_path` (saved first): from the beat step, or the queue's item `queue_id`.
+pub fn Main.start_render(mut self, song_path str, style str, mode beat.RenderMode, queue_id str)
+    if self.rendering
+        return
+    self.sync_song()
+    self.sh.flush_save()
+    self.sh.lib.save(song_path)
+    self.next_id += 1
+    out := self.sh.lib.renders_folder(song_path)
+    fs.make_dir(out) else
+        self.sh.lib.last_error = "Couldn't make the folder {out}."
+        return
+    j := engine.Job.new("render-{self.next_id}", engine_mode(mode))
+    self.render = Mutex(j)
+    self.render_song = song_path
+    self.render_queue_id = queue_id
+    self.rendering = true
+    self.sh.rendering = true
+    args := ["render", song_path, "--mode", engine.mode_name(j.mode), "--out", out, "--style", style]
+    run := JobRun(job: self.render, args: args, cfg: self.eng.cfg)
+    if self.worker then self.job_runs.send(run) else self.queued_runs.push(run)
+    self.show_render()
+
+## The style a render of the song uses: the sound profile's words, then the song's.
+fn Main.style_for(self, s song.Song) str
+    profiles.render_style(s, profiles.store_for(self.sh.lib.folder()))
+
+## The beat step's view of the render.
+fn Main.show_render(mut self)
+    if self.pane != Pane.Beat or self.render_song != self.song_path or self.render_queue_id != ""
+        if self.pane == Pane.Beat
+            self.bt.job = none
+        return
+    j := self.render.get()
+    self.bt.job = beat.Job(
+        mode: beat_mode(j.mode),
+        running: j.is_running,
+        overall: j.overall,
+        message: j.message,
+        plan: j.plan_summary,
+        error: j.error_text,
+        error_kind: j.error_kind else "",
+        error_detail: j.error_detail,
+        log: j.log_path,
+        can_try_draft: j.can_try_draft(),
+        retry_notes: j.retry_notes,
+        started: j.started_ms,
+        last_activity: j.last_activity_ms,
+    )
+
+## A render changed ("engine-job"): redraw, and when it ended, list its take and run the queue on.
+pub fn Main.render_changed(mut self)
+    if not self.rendering
+        return
+    j := self.render.get()
+    if j.is_running
+        self.show_render()
+        return
+    self.rendering = false
+    self.sh.rendering = self.queue.running
+    self.sh.lib.refresh_info(self.render_song)
+    if self.render_queue_id != ""
+        self.queue.finished(self.render_queue_id, beat.Outcome(
+            file: j.finished_file,
+            error: j.error_text,
+            error_kind: j.error_kind else "",
+            retry_notes: j.retry_notes,
+        ), time.now_ms())
+        self.save_queue()
+    self.show_render()
+    if self.pane == Pane.Beat
+        self.bt.queue = self.queue
+        self.reload_takes()
+        # a finished take plays, as in the Swift app
+        if f := j.finished_file
+            if self.render_queue_id == "" and self.render_song == self.song_path
+                self.player.play(f)
+    self.run_queue()
+
+# ---- The render queue ----------------------------------------------------------
+
+fn Main.queue_file(self) str
+    path.join(self.sh.lib.app_data(), "Queue.json")
+
+pub fn Main.load_queue(mut self)
+    text := fs.read_text(self.queue_file()) else return
+    self.queue = beat.load(text, time.now_ms())
+
+fn Main.save_queue(mut self)
+    fs.make_dir(self.sh.lib.app_data()) else return
+    fs.write_atomic(self.queue_file(), self.queue.to_text()) else
+        self.sh.lib.last_error = "Couldn't save the render queue."
+
+## Starts the queue's next render when nothing renders.
+pub fn Main.run_queue(mut self)
+    now := time.now_ms()
+    self.queue.tick(now)
+    if self.rendering
+        return
+    item := self.queue.next(now) else
+        self.sh.rendering = false
+        return
+    e := self.sh.lib.song_at(item.song_path) else
+        self.queue.missing_song(item.id, now)
+        self.save_queue()
+        self.run_queue()
+        return
+    _ := e
+    self.save_queue()
+    self.start_render(item.song_path, item.style, item.render_mode(), item.id)
+    self.sh.rendering = true
+
+# ---- The player ----------------------------------------------------------------
+
+## The player's state as the beat step shows it.
+pub fn Main.show_player(mut self)
+    st := self.player.now()
+    if self.pane == Pane.Beat
+        self.bt.player = beat.Playing(
+            path: st.url,
+            playing: st.is_playing,
+            time: st.current_time,
+            duration: st.duration,
+            rate: st.rate,
+            heard: st.heard_time(),
+        )
+    if self.pane == Pane.Edit
+        self.ed.screen.player_at(st.heard_time(), st.is_playing, st.duration)
+        # why a take couldn't play (no sound output, an MP3 with no ffmpeg), once
+        if why := st.problem
+            if self.player_problem != why
+                self.ed.screen.model.note = why
+    self.player_problem = st.problem
+
+# ---- The beat step's actions -----------------------------------------------------
+
+fn Main.beat_action(mut self, a beat.Action)
+    match a
+        Changed => self.sync_song()
+        Back => self.sh.go(shell.Step.Lyrics)
+        EditMix(take) =>
+            self.player.stop()
+            if t := take
+                self.sync_song()
+                self.sh.step = shell.Step.Edit
+                self.sh.edit_take = t
+            else
+                self.sh.go(shell.Step.Edit)
+        Voice(take) =>
+            self.voice_take = take
+            self.sh.area = shell.Area.Voice
+        Render(mode) => self.start_render(self.song_path, self.style_for(self.bt.file), mode, "")
+        TryDraft => self.start_render(self.song_path, self.style_for(self.bt.file), beat.RenderMode.Draft, "")
+        CancelJob =>
+            if self.rendering
+                self.eng.cancel(self.render)
+        ShowLog(p) => settings.reveal(p)
+        ShowInFinder(p) => settings.reveal(p)
+        PlayToggle(p) => self.player.toggle(p)
+        Pause => self.player.pause()
+        Resume => self.player.resume()
+        Seek(t) => self.player.seek(t)
+        Skip(s) => self.player.skip(s)
+        SetRate(r) => self.player.set_rate(r)
+        StopPlayer => self.player.stop()
+        Trash(p) =>
+            if self.player.now().url == p
+                self.player.stop()
+            self.trash_take(p)
+        Rate(p, r) => self.rate(p, r)
+        QueueChanged =>
+            self.queue = self.bt.queue
+            self.save_queue()
+            self.run_queue()
+        QueueStop =>
+            self.queue = self.bt.queue
+            self.queue.stop()
+            if self.rendering and self.render_queue_id != ""
+                self.eng.cancel(self.render)
+            self.save_queue()
+        QueueSkip =>
+            if self.rendering and self.render_queue_id != ""
+                self.eng.cancel(self.render)
+        AddSound(p) => self.open_sound(p, none, false)
+        Export(p) => self.open_export(p)
+        PickProfile => self.pick_profile(self.bt.picked_profile)
+    self.show_player()
+
+# ---- Settings --------------------------------------------------------------------
+
+## Settings is a window of its own, as the Swift app's Settings scene: ⌘, starts
+## `studio settings`, and when it closes the window takes in what it saved.
+pub fn serve_settings(asks Channel[str], inbox app.Inbox)
+    for dark in asks
+        bin := env.get("LYRIC_STUDIO_BIN") else ""
+        if bin == ""
+            inbox.post(app.external("settings", "Settings can't open: the studio program wasn't found."))
+            continue
+        args := if dark == "dark" then ["settings", "dark"] else ["settings"]
+        _ := proc.run(bin, args, none, 86400000) else err
+            inbox.post(app.external("settings", "Settings can't open: {err}"))
+            continue
+        inbox.post(app.external("settings", ""))
+
+pub fn Main.open_settings(mut self)
+    if self.settings_open or not self.worker
+        return
+    self.settings_open = true
+    self.settings_asks.send(if self.dark then "dark" else "light")
+
+## Settings closed: the library and engine folders it saved take effect.
+pub fn Main.settings_closed(mut self, problem str)
+    self.settings_open = false
+    if problem != ""
+        self.sh.lib.last_error = problem
+        return
+    p := library.load_prefs(shell.prefs_file(self.sh.home))
+    if p.engine_folder != self.sh.lib.prefs.engine_folder
+        self.sh.lib.prefs.engine_folder = p.engine_folder
+        if p.engine_folder != ""
+            self.sh.engine = p.engine_folder
+            self.eng.cfg.folder = p.engine_folder
+    if p.library_folder != self.sh.lib.prefs.library_folder
+        self.sync_song()
+        self.sh.flush_save()
+        self.sh.lib.save_all()
+        self.sh.lib.set_folder(p.library_folder)
+        self.sh.select(self.sh.lib.selection)

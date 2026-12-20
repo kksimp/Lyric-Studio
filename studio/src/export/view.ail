@@ -5,10 +5,13 @@
 # engine runs (lane 12) go out as `Action`s and come back through `finished`.
 use std.app
 use std.image
-use theme
 use engine
 use forms
-use ui as wk
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
 
 pub W := 640.0
 pub H := 720.0
@@ -38,7 +41,7 @@ pub enum Action
 ## The sheet on screen: export.Sheet plus what only the window has.
 pub struct View
     pub sheet Sheet
-    pub kit wk.Ui
+    pub ui kit.Ui
     ## The job this sheet started (lane 12's, as shown), its title and where it saves.
     pub job engine.Job? = none
     pub job_title str = ""
@@ -59,12 +62,12 @@ pub struct View
     pub cover_version int = 0
     pub w float = 640.0
     pub h float = 720.0
-    cv wk.Canvas
+    cv kit.Canvas
     content_h float = 0.0
     out List[Action] = []
 
 pub fn view_of(s Sheet, dark bool) View
-    mut v := View(sheet: s, kit: wk.Ui.new(dark), cv: wk.Canvas.new())
+    mut v := View(sheet: s, ui: theme.new_ui(dark), cv: kit.Canvas.new())
     v.cv = v.render()
     v
 
@@ -88,50 +91,50 @@ fn View.emit(mut self, a Action)
 # ---- Drawing ---------------------------------------------------------------------
 
 ## The whole sheet: header, the scrolling cards, the note and job bars on top.
-pub fn View.render(mut self) wk.Canvas
-    ui := self.kit
+pub fn View.render(mut self) kit.Canvas
+    ui := self.ui
     p := ui.p
-    mut c := wk.Canvas.new()
+    mut c := kit.Canvas.new()
     c.fill(0.0, 0.0, self.w, self.h, p.window)
-    head_h := PAD + ui.line(theme.TITLE2) + 10.0
+    head_h := PAD + ui.line(kit.TITLE2) + 10.0
     foot_h := self.footer_h(mut c)
     top := head_h
     bottom := self.h - foot_h
     # the cards, scrolled
     cw := self.w - 2.0 * PAD
-    iw := cw - 2.0 * theme.CARD_PADDING
+    iw := cw - 2.0 * kit.CARD_PADDING
     self.scroll = self.scroll.min((self.content_h - (bottom - top)).max(0.0)).max(0.0)
     c.clip(0.0, top, self.w, bottom - top)
     mut y := top + PAD - self.scroll
     for i in 0..4
-        mut scratch := wk.Canvas.new()
+        mut scratch := kit.Canvas.new()
         scratch.miss = c.miss
         ih := self.section(mut scratch, i, 0.0, 0.0, iw)
         c.miss = scratch.miss
-        wk.card(mut c, ui, wk.Rect(x: PAD, y: y, w: cw, h: ih + 2.0 * theme.CARD_PADDING), false)
-        _ := self.section(mut c, i, PAD + theme.CARD_PADDING, y + theme.CARD_PADDING, iw)
-        y += ih + 2.0 * theme.CARD_PADDING + GAP
+        panels.card(mut c, ui, kit.Rect(x: PAD, y: y, w: cw, h: ih + 2.0 * kit.CARD_PADDING), false)
+        _ := self.section(mut c, i, PAD + kit.CARD_PADDING, y + kit.CARD_PADDING, iw)
+        y += ih + 2.0 * kit.CARD_PADDING + GAP
     c.unclip()
     self.content_h = y + self.scroll - GAP + PAD - top
     # header on top of anything scrolled under it
     c.fill(0.0, 0.0, self.w, head_h, p.window)
     c.hit("bg", 0.0, 0.0, self.w, head_h)
-    ui.text(mut c, PAD, PAD, "Export & release", theme.TITLE2, p.text, 600)
-    tw := ui.text_w(mut c, "Export & release", theme.TITLE2, 600)
-    dw, _ := wk.button_size(ui, mut c, wk.ControlSize.Regular, "Done", wk.Look.Bordered)
+    ui.text(mut c, PAD, PAD, "Export & release", kit.TITLE2, p.text, 600)
+    tw := ui.text_w(mut c, "Export & release", kit.TITLE2, 600)
+    dw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Done", controls.Look.Bordered)
     nx := PAD + tw + 8.0
     c.clip(nx, 0.0, self.w - PAD - dw - 8.0 - nx, head_h)
-    ui.text(mut c, nx, PAD + 4.0, self.sheet.name(), theme.CALLOUT, p.secondary, 400)
+    ui.text(mut c, nx, PAD + 4.0, self.sheet.name(), kit.CALLOUT, p.secondary, 400)
     c.unclip()
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "done",
         self.w - PAD - dw,
         PAD - 1.0,
         "Done",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
     )
     self.footer(mut c, bottom)
     if d := self.confirm
@@ -139,37 +142,37 @@ pub fn View.render(mut self) wk.Canvas
     c
 
 ## Card `i`'s contents at (x, y), `w` wide; gives the height.
-fn View.section(self, mut c wk.Canvas, i int, x float, y float, w float) float
+fn View.section(self, mut c kit.Canvas, i int, x float, y float, w float) float
     match i
         0 => self.folder_section(mut c, x, y, w)
         1 => self.quick_section(mut c, x, y, w)
         2 => self.release_section(mut c, x, y, w)
         _ => self.tiktok_section(mut c, x, y, w)
 
-fn View.heading(self, mut c wk.Canvas, x float, y float, t str) float
-    wk.section_title(mut c, self.kit, x, y, t, "").h
+fn View.heading(self, mut c kit.Canvas, x float, y float, t str) float
+    panels.section_title(mut c, self.ui, x, y, t, "").h
 
 ## A Grid of label + text field rows; gives its height.
 fn View.grid(
     self,
-    mut c wk.Canvas,
+    mut c kit.Canvas,
     x float,
     y float,
     w float,
     rows List[(str, str, str, str)],
 ) float
-    ui := self.kit
+    ui := self.ui
     mut lw := 0.0
     for r in rows
-        lw = lw.max(ui.text_w(mut c, r.0, theme.BODY, 400))
+        lw = lw.max(ui.text_w(mut c, r.0, kit.BODY, 400))
     mut yy := y
     for r in rows
         ui.text(
             mut c,
             x,
-            ui.text_top(yy, forms.FIELD_H, theme.BODY),
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
             r.0,
-            theme.BODY,
+            kit.BODY,
             ui.p.text,
             400,
         )
@@ -187,8 +190,8 @@ fn View.grid(
         yy += forms.FIELD_H + 6.0
     yy - 6.0 - y
 
-fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.folder_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     s := self.sheet
     mut yy := y + self.heading(mut c, x, y, "1 · Release folder") + 8.0
     yy += self.grid(mut c, x, yy, w, [
@@ -196,12 +199,12 @@ fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
         ("Title", "title", s.title, "Song title"),
     ]) + 8.0
     if r := s.release
-        sm := wk.ControlSize.Small
-        cw, ch := wk.button_size(ui, mut c, sm, "Change…", wk.Look.Bordered)
-        fw, _ := wk.button_size(ui, mut c, sm, "Show in Finder", wk.Look.Bordered)
+        sm := kit.ControlSize.Small
+        cw, ch := controls.button_size(ui, mut c, sm, "Change…", controls.Look.Bordered)
+        fw, _ := controls.button_size(ui, mut c, sm, "Show in Finder", controls.Look.Bordered)
         bx := x + w - cw
-        _ := wk.button(mut c, ui, sm, "change-folder", bx, yy, "Change…", wk.Look.Bordered)
-        _ := wk.button(
+        _ := controls.button(mut c, ui, sm, "change-folder", bx, yy, "Change…", controls.Look.Bordered)
+        _ := controls.button(
             mut c,
             ui,
             sm,
@@ -209,13 +212,13 @@ fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
             bx - 8.0 - fw,
             yy,
             "Show in Finder",
-            wk.Look.Bordered,
+            controls.Look.Bordered,
         )
-        ib := wk.icon_box(theme.BODY)
-        _ := wk.draw_icon(mut c, "folder.fill", x, yy + (ch - ib) / 2.0, ib, ui.p.secondary)
+        ib := controls.icon_box(kit.BODY)
+        _ := icons.draw_icon(mut c, "folder.fill", x, yy + (ch - ib) / 2.0, ib, ui.p.secondary)
         px := x + ib + 6.0
         c.clip(px, yy, bx - 16.0 - fw - px, ch)
-        ui.text(mut c, px, ui.text_top(yy, ch, theme.CAPTION), r, theme.CAPTION, ui.p.text, 400)
+        ui.text(mut c, px, ui.text_top(yy, ch, kit.CAPTION), r, kit.CAPTION, ui.p.text, 400)
         c.unclip()
         yy += ch + 8.0
         yy += forms.caption(
@@ -227,17 +230,17 @@ fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
             w,
         )
     else
-        bw, bh := wk.button_size(
+        bw, bh := controls.button_size(
             ui,
             mut c,
-            wk.ControlSize.Regular,
+            kit.ControlSize.Regular,
             "Make release folder…",
             self.filled(),
         )
-        _ := wk.button(
+        _ := controls.button(
             mut c,
             ui,
-            wk.ControlSize.Regular,
+            kit.ControlSize.Regular,
             "make-folder",
             x + w - bw,
             yy,
@@ -251,7 +254,7 @@ fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
             x,
             yy + 2.0,
             "Make the folder first: the WAVs, album art and TikToks all go in it.",
-            theme.CALLOUT,
+            kit.CALLOUT,
             ui.p.secondary,
             400,
             w - bw - 12.0,
@@ -259,46 +262,46 @@ fn View.folder_section(self, mut c wk.Canvas, x float, y float, w float) float
         yy += bh.max(th + 2.0)
     yy - y
 
-fn View.filled(self) wk.Look
-    wk.Look.Filled(color: self.kit.accent)
+fn View.filled(self) controls.Look
+    controls.Look.Filled(color: self.ui.accent)
 
-fn View.quick_section(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.quick_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     s := self.sheet
     mut yy := y + self.heading(mut c, x, y, "2 · Song file") + 8.0
-    bw, bh := wk.button_size(ui, mut c, wk.ControlSize.Regular, "Save to folder", self.filled())
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Save to folder", self.filled())
     lw := w - bw - 16.0 - 50.0
-    ui.text(mut c, x, yy, "Ready for Spotify / Apple Music", theme.BODY, ui.p.text, 400)
+    ui.text(mut c, x, yy, "Ready for Spotify / Apple Music", kit.BODY, ui.p.text, 400)
     capt := "44.1 kHz WAV, loudness −14 LUFS, true peak −1 dB: what the stores and Amuse want."
-    th := ui.line(theme.BODY) + 1.0 + forms.para(
+    th := ui.line(kit.BODY) + 1.0 + forms.para(
         mut c,
         ui,
         x,
-        yy + ui.line(theme.BODY) + 1.0,
+        yy + ui.line(kit.BODY) + 1.0,
         capt,
-        theme.CAPTION,
+        kit.CAPTION,
         ui.p.secondary,
         400,
         lw,
     )
     tlw := ui
-        .text_w(mut c, "Ready for Spotify / Apple Music", theme.BODY, 400)
-        .max(ui.text_w(mut c, capt, theme.CAPTION, 400))
+        .text_w(mut c, "Ready for Spotify / Apple Music", kit.BODY, 400)
+        .max(ui.text_w(mut c, capt, kit.CAPTION, 400))
         .min(lw)
     row := th.max(bh)
-    _ := wk.switch(
+    _ := controls.switch(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "streaming",
         x + tlw + 10.0,
         yy + (row - 22.0) / 2.0,
         s.prefs.streaming,
     )
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "quick",
         x + w - bw,
         yy + (row - bh) / 2.0,
@@ -307,10 +310,10 @@ fn View.quick_section(self, mut c wk.Canvas, x float, y float, w float) float
         enabled: s.ready(),
     )
     yy += row + 8.0
-    r := wk.popup(
+    r := controls.popup(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "version",
         x,
         yy,
@@ -320,10 +323,10 @@ fn View.quick_section(self, mut c wk.Canvas, x float, y float, w float) float
     )
     mut h := r.h
     if s.prefs.streaming
-        q := wk.popup(
+        q := controls.popup(
             mut c,
             ui,
-            wk.ControlSize.Regular,
+            kit.ControlSize.Regular,
             "bits",
             r.right() + 16.0,
             yy,
@@ -331,10 +334,10 @@ fn View.quick_section(self, mut c wk.Canvas, x float, y float, w float) float
             if s.prefs.bits == 24 then 1 else 0,
             label: "Quality",
         )
-        m := wk.checkbox(
+        m := controls.checkbox(
             mut c,
             ui,
-            wk.ControlSize.Regular,
+            kit.ControlSize.Regular,
             "mp3",
             q.right() + 16.0,
             yy + (q.h - 16.0) / 2.0,
@@ -344,8 +347,8 @@ fn View.quick_section(self, mut c wk.Canvas, x float, y float, w float) float
         h = h.max(m.h)
     yy + h - y
 
-fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.release_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     s := self.sheet
     mut yy := y + self.heading(mut c, x, y, "3 · Amuse files") + 10.0
     yy += forms.caption(
@@ -374,7 +377,7 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
         ink := if ui.p.dark then 0xffffff else 0x000000
         c.round_a(x, yy, side, side, 6.0, ink, if ui.p.dark then 0.1 else 0.05)
         ib := 30.0
-        _ := wk.draw_icon(
+        _ := icons.draw_icon(
             mut c,
             "photo",
             x + (side - ib) / 2.0,
@@ -387,8 +390,8 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
     mut ay := yy
     ui.text(mut c, ax, ay, "Album art", SUB, ui.p.text, 600)
     ay += ui.line(SUB) + 6.0
-    lines := forms.wrap(ui, mut c, s.prompt, theme.BODY, 400, aw - 22.0).len()
-    ph := ui.line(theme.BODY) * lines.max(2).min(4).to_float() + 12.0
+    lines := forms.wrap(ui, mut c, s.prompt, kit.BODY, 400, aw - 22.0).len()
+    ph := ui.line(kit.BODY) * lines.max(2).min(4).to_float() + 12.0
     _ := forms.text_box(
         mut c,
         ui,
@@ -402,10 +405,10 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
         self.focus == "prompt",
     )
     ay += ph + 6.0
-    lr := wk.checkbox(
+    lr := controls.checkbox(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "letter",
         ax,
         ay,
@@ -413,26 +416,26 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
         "Write the artist and title on it (spelled exactly)",
     )
     ay += lr.h + 6.0
-    ar := wk.button(
+    ar := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "art",
         ax,
         ay,
         s.art_button_title(),
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         enabled: s.can_make_art(),
     )
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "choose-cover",
         ar.right() + 8.0,
         ay,
         "Choose image…",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         enabled: s.ready(),
     )
     ay += ar.h + 6.0
@@ -446,20 +449,20 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
     )
     yy = (yy + side).max(ay) + 10.0
     # instrumental, quality and the Amuse run
-    ir := wk.checkbox(
+    ir := controls.checkbox(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "instrumental",
         x,
         yy + 3.0,
         s.with_instrumental,
         "Instrumental",
     )
-    q := wk.popup(
+    q := controls.popup(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "bits2",
         ir.right() + 12.0,
         yy,
@@ -467,17 +470,17 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
         if s.prefs.bits == 24 then 1 else 0,
         label: "Quality",
     )
-    fw, fh := wk.button_size(
+    fw, fh := controls.button_size(
         ui,
         mut c,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "Fill in the Amuse files",
         self.filled(),
     )
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "release",
         x + w - fw,
         yy,
@@ -490,9 +493,9 @@ fn View.release_section(self, mut c wk.Canvas, x float, y float, w float) float
         yy += 10.0 + self.checklist(mut c, x, yy + 10.0, w)
     yy - y
 
-fn View.checklist(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
-    fs := theme.CAPTION
+fn View.checklist(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    fs := kit.CAPTION
     lh := ui.line(fs)
     mut scratch := List[(float, float)]()
     mut yy := y + 10.0
@@ -510,7 +513,7 @@ fn View.checklist(self, mut c wk.Canvas, x float, y float, w float) float
             Failed => ("xmark.circle.fill", ui.p.red)
             ToDo => ("circle", ui.p.orange)
             Passed => ("checkmark.circle.fill", ui.p.green)
-        ib := wk.icon_box(fs)
+        ib := controls.icon_box(fs)
         forms.symbol(mut c, icon, x + 10.0, ry + (lh - ib) / 2.0, ib, color)
         tx := x + 10.0 + ib + 6.0
         head := "{ch.name}: "
@@ -518,23 +521,23 @@ fn View.checklist(self, mut c wk.Canvas, x float, y float, w float) float
         hw := ui.text_w(mut c, head, fs, 700)
         mut right := x + w - 10.0
         if ch.mark() == Failed and not ch.names.is_empty()
-            bw, _ := wk.button_size(
+            bw, _ := controls.button_size(
                 ui,
                 mut c,
-                wk.ControlSize.Mini,
+                kit.ControlSize.Mini,
                 "That's not an artist",
-                wk.Look.Bordered,
+                controls.Look.Bordered,
             )
             right -= bw
-            _ := wk.button(
+            _ := controls.button(
                 mut c,
                 ui,
-                wk.ControlSize.Mini,
+                kit.ControlSize.Mini,
                 "allow{i}",
                 right,
                 ry,
                 "That's not an artist",
-                wk.Look.Bordered,
+                controls.Look.Bordered,
                 enabled: self.job_running() == false,
             )
             right -= 6.0
@@ -544,8 +547,8 @@ fn View.checklist(self, mut c wk.Canvas, x float, y float, w float) float
     _ := scratch
     hgt
 
-fn View.tiktok_section(self, mut c wk.Canvas, x float, y float, w float) float
-    ui := self.kit
+fn View.tiktok_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
     s := self.sheet
     mut yy := y + self.heading(mut c, x, y, "4 · TikTok hooks") + 8.0
     yy += forms.caption(
@@ -557,10 +560,10 @@ fn View.tiktok_section(self, mut c wk.Canvas, x float, y float, w float) float
         w,
     )
         + 8.0
-    sr := wk.stepper(
+    sr := controls.stepper(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "hooks",
         x,
         yy,
@@ -568,10 +571,10 @@ fn View.tiktok_section(self, mut c wk.Canvas, x float, y float, w float) float
         can_up: s.prefs.hook_count < 6,
         can_down: s.prefs.hook_count > 1,
     )
-    br := wk.checkbox(
+    br := controls.checkbox(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "new-bg",
         sr.right() + 16.0,
         yy + (sr.h - 16.0) / 2.0,
@@ -579,11 +582,11 @@ fn View.tiktok_section(self, mut c wk.Canvas, x float, y float, w float) float
         "New AI background",
     )
     yy += sr.h.max(br.h) + 8.0
-    bw, bh := wk.button_size(ui, mut c, wk.ControlSize.Regular, "Make TikToks", self.filled())
-    _ := wk.button(
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Make TikToks", self.filled())
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "tiktok",
         x + w - bw,
         yy,
@@ -612,19 +615,19 @@ fn View.job_running(self) bool
 fn View.show_note(self) bool
     self.sheet.note != none and not self.job_running()
 
-fn View.footer_h(self, mut c wk.Canvas) float
-    ui := self.kit
+fn View.footer_h(self, mut c kit.Canvas) float
+    ui := self.ui
     mut h := 0.0
     if n := self.sheet.note
         if not self.job_running()
-            mut probe := wk.Canvas.new()
+            mut probe := kit.Canvas.new()
             h += 16.0 + forms.para(
                 mut probe,
                 ui,
                 0.0,
                 0.0,
                 n.text,
-                theme.CALLOUT,
+                kit.CALLOUT,
                 0,
                 400,
                 self.w - 24.0 - 20.0,
@@ -632,14 +635,14 @@ fn View.footer_h(self, mut c wk.Canvas) float
     if j := self.job
         h += 24.0 + ui.line(SUB) + 4.0
         if j.error_text != none
-            h += ui.line(theme.CALLOUT)
+            h += ui.line(kit.CALLOUT)
         else
-            h += 6.0 + 4.0 + ui.line(theme.CAPTION)
+            h += 6.0 + 4.0 + ui.line(kit.CAPTION)
     _ := c
     h
 
-fn View.footer(self, mut c wk.Canvas, top float)
-    ui := self.kit
+fn View.footer(self, mut c kit.Canvas, top float)
+    ui := self.ui
     p := ui.p
     if top >= self.h
         return
@@ -650,30 +653,30 @@ fn View.footer(self, mut c wk.Canvas, top float)
     tint := if p.dark then 0.06 else 0.04
     if n := self.sheet.note
         if not self.job_running()
-            mut probe := wk.Canvas.new()
+            mut probe := kit.Canvas.new()
             nh := 16.0 + forms.para(
                 mut probe,
                 ui,
                 0.0,
                 0.0,
                 n.text,
-                theme.CALLOUT,
+                kit.CALLOUT,
                 0,
                 400,
                 self.w - 44.0,
             )
-            c.fill(0.0, y, self.w, nh, theme.blend(ink, p.window, tint))
+            c.fill(0.0, y, self.w, nh, kit.blend(ink, p.window, tint))
             _ := forms.status(mut c, ui, 12.0, y + 8.0, n.text, n.failed, self.w - 24.0)
             y += nh
     if j := self.job
         jh := self.h - y
-        c.fill(0.0, y, self.w, jh, theme.blend(ink, p.window, tint))
+        c.fill(0.0, y, self.w, jh, kit.blend(ink, p.window, tint))
         yy := y + 12.0
         ui.text(mut c, 12.0, yy, self.job_title, SUB, p.text, 600)
-        sm := wk.ControlSize.Small
+        sm := kit.ControlSize.Small
         if j.is_running
-            bw, _ := wk.button_size(ui, mut c, sm, "Cancel", wk.Look.Bordered)
-            _ := wk.button(
+            bw, _ := controls.button_size(ui, mut c, sm, "Cancel", controls.Look.Bordered)
+            _ := controls.button(
                 mut c,
                 ui,
                 sm,
@@ -681,11 +684,11 @@ fn View.footer(self, mut c wk.Canvas, top float)
                 self.w - 12.0 - bw,
                 yy - 3.0,
                 "Cancel",
-                wk.Look.Bordered,
+                controls.Look.Bordered,
             )
         elif self.out_folder != none and j.error_text == none
-            bw, _ := wk.button_size(ui, mut c, sm, "Show in Finder", wk.Look.Bordered)
-            _ := wk.button(
+            bw, _ := controls.button_size(ui, mut c, sm, "Show in Finder", controls.Look.Bordered)
+            _ := controls.button(
                 mut c,
                 ui,
                 sm,
@@ -693,26 +696,26 @@ fn View.footer(self, mut c wk.Canvas, top float)
                 self.w - 12.0 - bw,
                 yy - 3.0,
                 "Show in Finder",
-                wk.Look.Bordered,
+                controls.Look.Bordered,
             )
         ly := yy + ui.line(SUB) + 4.0
         if e := j.error_text
             _ := forms.status(mut c, ui, 12.0, ly, e, true, self.w - 24.0)
         else
-            _ := wk.progress_bar(
+            _ := controls.progress_bar(
                 mut c,
                 ui,
-                wk.ControlSize.Regular,
+                kit.ControlSize.Regular,
                 12.0,
                 ly + 2.0,
                 self.w - 24.0,
                 j.overall,
             )
-            ui.text(mut c, 12.0, ly + 10.0, j.message, theme.CAPTION, p.secondary, 400)
+            ui.text(mut c, 12.0, ly + 10.0, j.message, kit.CAPTION, p.secondary, 400)
 
 ## "Replace “X”?" (NSAlert), drawn over the sheet.
-fn View.confirm_alert(self, mut c wk.Canvas, dest str)
-    ui := self.kit
+fn View.confirm_alert(self, mut c kit.Canvas, dest str)
+    ui := self.ui
     p := ui.p
     c.round_a(0.0, 0.0, self.w, self.h, 0.0, 0x000000, 0.25)
     c.hit("bg", 0.0, 0.0, self.w, self.h)
@@ -721,35 +724,35 @@ fn View.confirm_alert(self, mut c wk.Canvas, dest str)
     ay := 180.0
     head := "Replace “{path.base(dest)}”?"
     body := "A file with this name is already in the release folder. The old one will be replaced."
-    mut probe := wk.Canvas.new()
-    hh := forms.para(mut probe, ui, 0.0, 0.0, head, theme.BODY, 0, 700, aw - 40.0)
-    bh := forms.para(mut probe, ui, 0.0, 0.0, body, theme.CAPTION, 0, 400, aw - 40.0)
+    mut probe := kit.Canvas.new()
+    hh := forms.para(mut probe, ui, 0.0, 0.0, head, kit.BODY, 0, 700, aw - 40.0)
+    bh := forms.para(mut probe, ui, 0.0, 0.0, body, kit.CAPTION, 0, 400, aw - 40.0)
     ah := 20.0 + hh + 8.0 + bh + 16.0 + 24.0 + 6.0 + 24.0 + 16.0
     c.round_a(ax, ay + 4.0, aw, ah, 12.0, 0x000000, 0.25)
     c.round(ax, ay, aw, ah, 12.0, p.card)
     mut y := ay + 20.0
-    y += forms.para(mut c, ui, ax + 20.0, y, head, theme.BODY, p.text, 700, aw - 40.0) + 8.0
-    y += forms.para(mut c, ui, ax + 20.0, y, body, theme.CAPTION, p.text, 400, aw - 40.0) + 16.0
-    _ := wk.button(
+    y += forms.para(mut c, ui, ax + 20.0, y, head, kit.BODY, p.text, 700, aw - 40.0) + 8.0
+    y += forms.para(mut c, ui, ax + 20.0, y, body, kit.CAPTION, p.text, 400, aw - 40.0) + 16.0
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "replace",
         ax + 20.0,
         y,
         "Replace",
-        wk.Look.Prominent,
+        controls.Look.Prominent,
         w: aw - 40.0,
     )
-    _ := wk.button(
+    _ := controls.button(
         mut c,
         ui,
-        wk.ControlSize.Regular,
+        kit.ControlSize.Regular,
         "keep",
         ax + 20.0,
         y + 30.0,
         "Cancel",
-        wk.Look.Bordered,
+        controls.Look.Bordered,
         w: aw - 40.0,
     )
 
@@ -1008,7 +1011,7 @@ pub fn View.paste(mut self, t str)
         multi := self.focus == "prompt"
         self.set_focused_text("{self.focused_text()}{if multi then t else t.replace("\n", " ")}")
 
-fn View.act(mut self, a wk.Act)
+fn View.act(mut self, a kit.Act)
     match a
         Press(id) => self.press(id)
         Toggle(id, on) =>
@@ -1052,7 +1055,7 @@ impl app.App for View
                 self.sheet.show("Couldn't open the chooser: {ev.text}", true)
             Close => self.sheet.save_meta()
             Press | Edit | Submit | Toggle | Click | Down | Up | Move | Leave | KeyUp | External | Popup | Appearance | Pad | Vsync | Measured | Presented | Exited | Compose | Other => self.focus = self.focus
-        for a in self.kit.handle(ev, self.cv.hits)
+        for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
         self.cv = self.render()
 
@@ -1063,17 +1066,17 @@ impl app.App for View
         "Export & release"
 
     fn measures(self) List[app.Measure]
-        self.kit.measures(self.cv)
+        self.ui.measures(self.cv)
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
-        self.kit.measured(runs, widths)
+        self.ui.measured(runs, widths)
         self.cv = self.render()
 
     fn hover(self) bool
         true
 
     fn popup(self) app.Popup?
-        self.kit.popup
+        self.ui.popup
 
     fn pick(self) app.Picker?
         self.picker
