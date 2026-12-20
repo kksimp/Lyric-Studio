@@ -189,6 +189,15 @@ fn window(demo str, step str, area str)
     host := app.host_path() else err
         io.eprint("studio: no window ({err.kind}: {err.message})")
         io.exit(1)
+    # In the bundle this window's host is the relay to the bundle's own app host (std.app.46),
+    # which takes one program. Windows studio starts as other processes (Settings) get the
+    # plain app host beside it.
+    if bundle := env.get("AIL_APP_BUNDLE")
+        plain := path.join(bundle, "Contents/Helpers/AIL App Host.app/Contents/MacOS/AILAppHost")
+        if bundle != "" and fs.exists(plain)
+            env.set("AIL_APP_HOST", plain)
+            env.set("AIL_APP_NAME", "Lyric Studio AIL")
+            env.unset("AIL_APP_RELAY")
     # the voice copier's mic, player and engine jobs run beside the window
     a.vc.has_audio = true
     a.vc.has_engine = true

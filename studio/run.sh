@@ -72,6 +72,8 @@ case "${1:-}" in
         cp "$host/ail-app-relay" "$app/Contents/MacOS/ail-app-relay"
         cp build/studio "$app/Contents/MacOS/studio"
         cp "$root/tools/audio-host/macos/build/ail-audio-host" "$app/Contents/Helpers/"
+        # The plain app host, for the windows studio opens as other processes (Settings).
+        cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"
         if [ -f macos/icon.png ]; then
             # A 1024 px PNG becomes AppIcon.icns.
             set_dir="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$set_dir"
