@@ -140,14 +140,15 @@ fn wait_turn(g Gate, order Channel[str])
             ["harmonize", "t.wav"], ["release", "art"], ["safety", "names"], ["tiktok", "clip"], ["sound", "kick"],
             ["beatgrid", "t.wav"], ["bassnote", "t.wav"], ["reference", "a.mp3"], ["words", "t.wav"], ["words-lock", "t.json"],
             ["wordedit", "t.json"], ["tracks", "rows", "t.wav"], ["tracks", "split", "t.wav"],
-            ["reference", "a.mp3", "--deep"], ["master", "t.wav", "--out", "m.mp3"], ["check"]]
+            ["reference", "a.mp3", "--deep"], ["master", "t.wav", "--out", "m.mp3"], ["voice", "prepare", "/v"],
+            ["resing", "t.wav"], ["check"]]
         l := c.launch(args)
         assert_eq(l.cmd, "/b/studio")
         assert_eq(l.args, ["engine"].concat(args))
         assert_eq(l.opts.cwd, "/e")
         assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
     # the models not ported yet, and unknown commands, stay in Python
-    for args in [["voice", "prepare", "/v"], ["resing", "t.wav"], ["clicktest", "t.json"], []]
+    for args in [["clicktest", "t.json"], []]
         l := c.launch(args)
         assert_eq(l.cmd, "/e/.venv-llm/bin/python")
         assert_eq(l.args, ["/e/engine.py"].concat(args))
@@ -162,7 +163,7 @@ fn fake_engine() Config ! fs.IoError | proc.ProcError
     fs.make_dir(path.join(dir, ".venv-llm/bin"))?
     py := path.join(dir, ".venv-llm/bin/python")
     fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
-    _ := proc.run("chmod", ["+x", py])?
+    fs.set_mode(py, 493)?                          # rwxr-xr-x
     fs.write_text(path.join(dir, "engine.py"), FAKE)?
     Config(folder: dir, home: dir, python_only: true)
 
@@ -172,7 +173,7 @@ fn fake_studio() Config ! fs.IoError | proc.ProcError
     dir := test.temp_dir()
     bin := path.join(dir, "studio")
     fs.write_text(bin, "#!/bin/sh\n{FAKE_STUDIO}")?
-    _ := proc.run("chmod", ["+x", bin])?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
     Config(folder: dir, home: path.join(dir, "home"), studio: bin)
 
 FAKE_STUDIO := """
