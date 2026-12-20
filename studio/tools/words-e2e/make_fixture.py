@@ -81,6 +81,13 @@ ail = os.path.join(work, "ail-llm")
 open(ail, "w").write(f'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
+if a[0] == "demucs":
+    import shutil
+    out = a[a.index("-o") + 1]
+    os.makedirs(out, exist_ok=True)
+    for s in ("vocals", "drums", "bass", "other"):
+        shutil.copy({os.path.join(work, "vocals-src.wav")!r}, os.path.join(out, s + ".wav"))
+    sys.exit(0)
 assert a[0] == "whisper", a
 name = {{"vocals.wav": "heard.json", "backing.wav": "backing.json"}}.get(os.path.basename(a[2]))
 ws = json.load(open(os.path.join({work!r}, name))) if name else []
@@ -91,6 +98,7 @@ os.chmod(ail, 0o755)
 os.makedirs(os.path.join(work, "whisper-model"), exist_ok=True)
 open(os.path.join(work, "whisper-model", "config.json"), "w").write("{}")
 open(os.path.join(work, "whisper-model", "multilingual.tiktoken"), "w").write("")
+open(os.path.join(work, "htdemucs.safetensors"), "w").write("")
 # Demucs stand-in: copies the prepared vocal (and silence for the rest) into -o DIR/<take name>/
 demucs = os.path.join(eng, ".venv-llm", "bin", "demucs-mlx")
 open(demucs, "w").write(f'''#!/bin/sh

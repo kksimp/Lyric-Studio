@@ -55,8 +55,14 @@ with wave.open(req[:-5] + "0.wav", "wb") as w:
 """)
 # the AIL side runs ace-synth as `ail-llm ace-synth ...`: the same stand-in behind it
 ail_llm = os.path.join(work, "ail-llm")
-script(ail_llm, f"""import os, sys
-assert sys.argv[1] == "ace-synth", sys.argv
+script(ail_llm, f"""import os, shutil, sys
+a = sys.argv
+if a[1] == "demucs":
+    d = a[a.index("-o") + 1]; os.makedirs(d, exist_ok=True)
+    for s in ("vocals", "drums", "bass", "other"):
+        shutil.copy({os.path.join(work, "vocal.wav")!r} if s == "vocals" else {os.path.join(work, "silence.wav")!r}, os.path.join(d, s + ".wav"))
+    sys.exit(0)
+assert a[1] == "ace-synth", a
 os.execv({os.path.join(acebin, "ace-synth")!r}, [{os.path.join(acebin, "ace-synth")!r}] + sys.argv[2:])
 """)
 
@@ -124,7 +130,7 @@ CASES = {
 
 
 def run(cmd, cwd):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LYRIC_STUDIO_ENGINE=eng, AIL_LLM=ail_llm))
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LYRIC_STUDIO_ENGINE=eng, AIL_LLM=ail_llm, AIL_LLM_DEMUCS=take))
     events = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     return r.returncode, events, r.stderr
 

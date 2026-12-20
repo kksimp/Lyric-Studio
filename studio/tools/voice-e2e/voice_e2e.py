@@ -108,6 +108,10 @@ open(os.environ["AIL_LLM_LOG"], "a").write(" ".join(a) + "\n")
 mirror = os.environ.get("STANDIN_ROUTE") != "1"   # mirror the Python stand-ins (same results on both sides)
 if a[0] == "ace-synth":
     ACE_BODY
+elif a[0] == "demucs":
+    o = a[a.index("-o") + 1]; x, sr = wavio.read(a[2]); os.makedirs(o, exist_ok=True)
+    for s, g in (("vocals", 0.6), ("drums", 0.2), ("bass", 0.1), ("other", 0.1)):
+        wavio.write16(os.path.join(o, s + ".wav"), x * g, sr)
 elif a[0] == "whisper":
     import hear
     ws = hear.words(a[2])
@@ -237,6 +241,7 @@ def env_for(side):
         # gives what the Python side's stand-ins give
         e["AIL_LLM"] = os.path.join(WORK, "ail-llm/build/ail-llm")
         e["AIL_LLM_WHISPER"] = os.path.join(WORK, "whisper-model")
+        e["AIL_LLM_DEMUCS"] = os.path.join(WORK, "whisper-model", "config.json")   # any file: the stand-in ignores it
     return e
 
 
