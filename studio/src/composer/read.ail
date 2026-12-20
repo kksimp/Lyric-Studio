@@ -1,0 +1,463 @@
+# Reading the song before composing: no fixed defaults. For each section the
+# lyric map's words are measured (pace, dense lines, held words, pauses, flow,
+# energy, mood) into tags, and each palette part takes the option whose "when"
+# fits those tags best, with a one-line reason. The map's brief (the app's model,
+# or a measured fallback) is read first; where it disagrees strongly with the
+# measured words, the measured choice is kept and the reason says so. The seed
+# only moves between options that fit. Explicit picks (`--pick`) override all.
+#
+# Tags: fast, medium, slow (words a bar), dense (dense bars), drawn (held words),
+# gappy (pauses), high, low (energy), sad, dark, aggressive, bright, heavy (mood,
+# from the brief or the map, else inferred and said so), triplet, double,
+# laid-back (flow), and the section's role (verse, chorus, ...).
+
+## One choice and why.
+pub struct Pick
+    ## The section it holds for ("" for the whole song).
+    pub section str
+    pub part str
+    pub value str
+    pub why str
+
+## What one section plays.
+pub struct SectionRead
+    pub name str
+    ## Its first bar's index in the lyric map's bars, and how many bars.
+    pub first int
+    pub count int
+    pub tags List[str]
+    pub energy float
+    ## The palette options taken, by part, and the fitting options the seed may
+    ## move to when a track is rewritten with another seed.
+    pub chosen Map[str, str]
+    pub fits Map[str, List[str]]
+    pub progression Progression
+    ## Groove from the flow: half-time drums, swung offbeat hats (0-0.35 of a step).
+    pub half_time bool = false
+    pub swing float = 0.0
+    ## Low energy: no clap, no open hat.
+    pub strip bool = false
+
+pub struct Reading
+    pub sections List[SectionRead]
+    ## The section index of each bar of the map.
+    pub of_bar List[int]
+    pub intro str = "full"
+    ## The 808's sound (instrument settings merged over the recipe's).
+    pub sound List[JsonMember] = []
+    ## How far under the 808 the music and the drums sit, dB.
+    pub music_under float = 14.0
+    pub drums_under float = 3.5
+    pub picks List[Pick]
+
+## The level the recipe's track gains assume (recipe "levels_note").
+pub BASE_MUSIC_UNDER := 14.0
+pub BASE_DRUMS_UNDER := 3.5
+
+MOOD_WORDS := [
+    ("sad", ["sad", "melancholy", "melancholic", "lonely", "heartbreak", "heartbroken", "hurt", "pain", "regret", "cry", "grief", "somber", "sombre", "longing", "nostalgic", "reflective", "emotional"]),
+    ("dark", ["dark", "menacing", "cold", "grim", "eerie", "ominous", "sinister", "moody", "haunting", "paranoid"]),
+    ("aggressive", ["aggressive", "angry", "hype", "hard", "rage", "energetic", "confident", "braggadocious", "intense", "fierce", "cocky", "defiant"]),
+    ("bright", ["happy", "bright", "upbeat", "joyful", "hopeful", "uplifting", "love", "fun", "playful", "warm", "triumphant", "celebratory"]),
+    ("heavy", ["heavy", "gritty", "grimy", "raw", "menacing"]),
+]
+
+MOODS := ["sad", "dark", "aggressive", "bright", "heavy"]
+
+fn mood_tags(text str) List[str]
+    low := text.to_lower()
+    mut out := List[str]()
+    for tag, words in MOOD_WORDS
+        for w in words
+            if low.contains(w) and not out.contains(tag)
+                out.push(tag)
+    out
+
+fn r2(x float) float
+    (x * 100.0).round() / 100.0
+
+## How well an option fits: the share of its traits the song has (weights 0-1
+## per tag); an option with no traits fits any song a little.
+fn tag_fit(when List[str], tags Map[str, float]) float
+    if when.is_empty()
+        return 0.25
+    mut s := 0.0
+    for t in when
+        s += tags.get(t) else 0.0
+    s
+
+## The options that fit, best first (ties keep the palette's order): the best,
+## and any within one trait of it that fit at all.
+fn fitting(opts List[Opt], tags Map[str, float]) List[Opt]
+    if opts.is_empty()
+        return []
+    mut best := 0.0
+    for o in opts
+        best = best.max(tag_fit(o.when, tags))
+    mut keep := List[(int, int)]()
+    for i, o in opts.enumerate()
+        f := tag_fit(o.when, tags)
+        if (best <= 0.0 or f > 0.0) and f >= best - 1.0
+            keep.push((-(f * 1000.0).round().to_int(), i))
+    [opts[x.1] for x in keep.sorted(by: |x| x)]
+
+fn matched(o Opt, tags Map[str, float]) List[str]
+    [t for t in o.when if (tags.get(t) else 0.0) > 0.0]
+
+fn because(o Opt, tags Map[str, float]) str
+    m := matched(o, tags)
+    if m.is_empty() then "nothing in the words asks for more" else "the words are {m.join(", ")}"
+
+fn opt_named(opts List[Opt], name str) Opt?
+    for o in opts
+        if o.name == name
+            return o
+    none
+
+## Takes one part's option: an explicit pick, the brief's (unless the words
+## clearly say otherwise), else the best fit (the seed moves among the fits).
+fn choose(
+    r Recipe,
+    part str,
+    tags Map[str, float],
+    brief Map[str, str],
+    force Map[str, str],
+    seed int,
+    section str,
+    mut picks List[Pick],
+)(str, List[str])?
+    opts := r.options(part)
+    if opts.is_empty()
+        return none
+    fits := fitting(opts, tags)
+    names := [o.name for o in fits]
+    if want := force.get(part)
+        if o := opt_named(opts, want)
+            picks.push(Pick(section: section, part: part, value: o.name, why: "you picked it"))
+            return (o.name, [o.name])
+    best := fits[pick_index(seed, "read-{part}", fits.len())]
+    if want := brief.get(part)
+        if o := opt_named(opts, want)
+            # strong disagreement: the brief's option fits none of the words and
+            # the measured best fits two or more of them
+            if tag_fit(o.when, tags) <= 0.0 and not o.when.is_empty() and tag_fit(
+                best.when,
+                tags,
+            ) >= 2.0
+                picks.push(Pick(
+                    section: section,
+                    part: part,
+                    value: best.name,
+                    why: "the brief asked for {o.name}, but {because(best, tags)}",
+                ))
+                return (best.name, names)
+            picks.push(Pick(
+                section: section,
+                part: part,
+                value: o.name,
+                why: "the brief asked for it; {because(o, tags)}",
+            ))
+            return (o.name, [o.name])
+    why := if seed > 1
+        and best.name != fits[0].name then "{because(best, tags)} (seed {seed}: another fitting option)" else because(
+            best,
+            tags,
+        )
+    picks.push(Pick(section: section, part: part, value: best.name, why: why))
+    (best.name, names)
+
+fn progression_fit(
+    r Recipe,
+    minor bool,
+    tags Map[str, float],
+    seed int,
+    force Map[str, str],
+) Progression
+    list := if minor
+        and not r.minor.is_empty() then r.minor elif r.major.is_empty() then r.minor else r.major
+    if want := force.get("progression")
+        if forced := list.find(|x| x.name == want)
+            return forced
+    opts := [Opt(name: "{i}", when: p.when) for i, p in list.enumerate()]
+    fits := fitting(opts, tags)
+    list[(fits[pick_index(seed, "read-progression", fits.len())].name.to_int() else 0)]
+
+fn weights(tags List[str]) Map[str, float]
+    mut w := Map[str, float]()
+    for t in tags
+        w[t] = 1.0
+    w
+
+fn tag_list(tags List[str]) str
+    if tags.is_empty() then "nothing stands out" else tags.join(", ")
+
+## Reads the song. A lyric-blind plan reads one neutral section (tags "medium").
+pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
+    bars := m.bars
+    n := bars.len()
+    mut picks := List[Pick]()
+    mut sections := List[SectionRead]()
+    mut of_bar := List[int]()
+    # the section runs, as compose plays them
+    mut starts := List[int]()
+    for i in 0..n
+        if i == 0 or (p.aware and bars[i].starts_section)
+            starts.push(i)
+    g := m.grid
+    mut song_w := Map[str, float]()
+    mut inferred := List[str]()
+    for si, a in starts.enumerate()
+        e := if si + 1 < starts.len() then starts[si + 1] else n
+        count := e - a
+        for _ in 0..count
+            of_bar.push(si)
+        name := if p.aware then bars[a].section else "song"
+        role := r.role_name(name)
+        mut tags := List[str]()
+        mut energy := 0.7
+        mut brief := Map[str, str]()
+        if not p.aware
+            tags = ["medium"]
+        else
+            sec := m.sections.find(|s| s.bar == bars[a].bar)
+            t0 := g.bar_start(bars[a].bar)
+            t1 := g.bar_start(bars[e - 1].bar + 1)
+            words := [w for w in m.words if w.t >= t0 and w.t < t1]
+            per_bar := words.len().to_float() / count.to_float()
+            pace := if per_bar >= 10.0 then "fast" elif per_bar <= 6.0 then "slow" else "medium"
+            tags.push(pace)
+            dense_bars := [b for b in bars.slice(a, e) if b.density >= r.dense_words].len()
+            if dense_bars.to_float() >= 0.4 * count.to_float()
+                tags.push("dense")
+            held := [w for w in words if w.end - w.t >= 0.35].len()
+            if words.len() > 0 and held.to_float() >= 0.2 * words.len().to_float()
+                tags.push("drawn")
+            pauses := [
+                x
+                for x in m.gaps if x.start >= t0 and x.start < t1 and x.end - x.start >= r.gap_min
+            ].len()
+            if pauses.to_float() >= 0.5 * count.to_float()
+                tags.push("gappy")
+            # energy: measured from the pace and the role, then the map's or the brief's
+            mut measured := (0.25 + per_bar / 16.0).min(0.9)
+            if role == "chorus"
+                measured += 0.15
+            if role == "intro" or role == "outro"
+                measured -= 0.15
+            energy = measured
+            mut mood := ""
+            if s := sec
+                if e2 := s.energy
+                    energy = e2
+                mood = s.mood
+                if b := s.brief
+                    brief = b.picks
+                    if b.mood != ""
+                        mood = b.mood
+                    if be := b.energy
+                        if (be - measured).abs() <= 0.4
+                            energy = be
+                        else
+                            picks.push(Pick(
+                                section: name,
+                                part: "energy",
+                                value: "{r2(measured)}",
+                                why: "the brief said {r2(be)}, but the words measure {r2(measured)}",
+                            ))
+                if f := s.flow
+                    for t in flow_tags(f)
+                        tags.push(t)
+            if not tags.any(|t| t == "triplet" or t == "double" or t == "laid-back")
+                if f := m.flow
+                    for t in flow_tags(f)
+                        tags.push(t)
+            energy = energy.max(0.0).min(1.0)
+            if energy >= 0.75
+                tags.push("high")
+            elif energy <= 0.45
+                tags.push("low")
+            moods := mood_tags(mood)
+            if moods.is_empty()
+                # no mood given: infer one, and say so
+                mut guess := List[str]()
+                if pace == "fast" and tags.contains("dense")
+                    guess.push("aggressive")
+                if pace == "slow" and (tags.contains("drawn") or energy <= 0.45)
+                    guess.push("sad")
+                if p.key.minor and guess.is_empty()
+                    guess.push("dark")
+                if not p.key.minor and guess.is_empty()
+                    guess.push("bright")
+                for t in guess
+                    tags.push(t)
+                inferred.push("{name}: {guess.join(", ")}")
+            else
+                for t in moods
+                    tags.push(t)
+            tags.push(role)
+        w := weights(tags)
+        for t in tags
+            song_w[t] = (song_w.get(t) else 0.0) + count.to_float() / n.to_float()
+        mut chosen := Map[str, str]()
+        mut fits := Map[str, List[str]]()
+        for part in ["808", "drums", "music", "brightness"]
+            if c := choose(r, part, w, brief, p.force, p.seed, name, mut picks)
+                chosen[part] = c.0
+                fits[part] = c.1
+        prog := progression_fit(r, p.key.minor, w, p.seed, p.force)
+        picks.push(Pick(
+            section: name,
+            part: "progression",
+            value: prog.name,
+            why: if prog.when.is_empty() then "any song" else "fits {tag_list([t for t in prog.when if tags.contains(t)])}",
+        ))
+        triplet := tags.contains("triplet")
+        double := tags.contains("double")
+        laid := tags.contains("laid-back")
+        if double
+            picks.push(Pick(
+                section: name,
+                part: "groove",
+                value: "half-time",
+                why: "the words go double-time",
+            ))
+        if laid
+            picks.push(Pick(
+                section: name,
+                part: "groove",
+                value: "swung hats",
+                why: "the words sit behind the beat",
+            ))
+        if triplet
+            picks.push(Pick(
+                section: name,
+                part: "groove",
+                value: "triplet hats",
+                why: "the words ride triplets",
+            ))
+        strip := p.aware and energy <= 0.45
+        if strip
+            picks.push(Pick(
+                section: name,
+                part: "arrangement",
+                value: "stripped",
+                why: "low energy ({r2(energy)}): no clap or open hat",
+            ))
+        if triplet and fits.contains("drums") and p.force.get("drums") == none
+            chosen["drums"] = "rolling"
+        sections.push(SectionRead(
+            name: name,
+            first: a,
+            count: count,
+            tags: tags,
+            energy: energy,
+            chosen: chosen,
+            fits: fits,
+            progression: prog,
+            half_time: double,
+            swing: if laid then 0.25 else 0.0,
+            strip: strip,
+        ))
+    if not inferred.is_empty()
+        picks.push(Pick(
+            section: "",
+            part: "mood",
+            value: "inferred",
+            why: "the map has no mood, so from the pace and the key: {inferred.join("; ")}",
+        ))
+    # the whole song: the 808's sound, the intro, the levels
+    mut sound := List[JsonMember]()
+    mut song_brief := Map[str, str]()
+    if m.intro != ""
+        song_brief["intro"] = m.intro
+    if c := choose(r, "808 sound", song_w, song_brief, p.force, p.seed, "", mut picks)
+        if o := opt_named(r.options("808 sound"), c.0)
+            sound = o.settings
+    mut intro := "full"
+    if p.aware and sections.any(|s| r.role_name(s.name) == "intro")
+        if c := choose(r, "intro", song_w, song_brief, p.force, p.seed, "", mut picks)
+            intro = c.0
+    music_lean := lean(song_w, ["dark", "sad", "heavy", "slow"], ["bright", "high", "drawn"])
+    music_under := r2((BASE_MUSIC_UNDER + 1.5 * music_lean.0).max(r.music_under.0).min(r.music_under.1))
+    drums_lean := lean(song_w, ["slow", "sad", "drawn"], ["aggressive", "fast", "dense"])
+    drums_under := r2((BASE_DRUMS_UNDER + 0.75 * drums_lean.0).max(r.drums_under.0).min(r.drums_under.1))
+    picks.push(Pick(
+        section: "",
+        part: "music level",
+        value: "{music_under} dB under the 808",
+        why: music_lean.1.replace("@", "the music"),
+    ))
+    picks.push(Pick(
+        section: "",
+        part: "drums level",
+        value: "{drums_under} dB under the 808",
+        why: drums_lean.1.replace("@", "the drums"),
+    ))
+    Reading(
+        sections: sections,
+        of_bar: of_bar,
+        intro: intro,
+        sound: sound,
+        music_under: music_under,
+        drums_under: drums_under,
+        picks: picks,
+    )
+
+## How far a level leans back (> 0) or forward (< 0) from the song's traits
+## (weights: the share of bars), and why, with "@" for what moves.
+fn lean(w Map[str, float], back List[str], front List[str])(float, str)
+    sum := |ts List[str]| ts.fold(0.0, |acc, t| acc + (w.get(t) else 0.0))
+    named := |ts List[str]| [t for t in ts if (w.get(t) else 0.0) >= 0.25]
+    d := sum(back) - sum(front)
+    if d > 0.0
+        return (d, "the song is mostly {named(back).join(", ")}: @ sits back")
+    if d < 0.0
+        return (d, "the song is mostly {named(front).join(", ")}: @ comes forward")
+    (0.0, "the song's traits balance: @ in the middle of the range")
+
+fn flow_tags(f Flow) List[str]
+    mut out := List[str]()
+    label := f.label.to_lower()
+    if label.contains("triplet") or f.triplet_fit >= 0.6
+        out.push("triplet")
+    if label.contains("double") or f.double_time >= 0.5
+        out.push("double")
+    if label.contains("laid") or label.contains("lag") or f.lag >= 0.03
+        out.push("laid-back")
+    out
+
+## The option a section plays for `part` with the seed `seed` (a rewrite's seed
+## moves among the fitting options; the plan's seed keeps the reading's pick).
+pub fn SectionRead.style(self, part str, seed int, plan_seed int) str
+    chosen := self.chosen.get(part) else ""
+    if seed == plan_seed
+        return chosen
+    fits := self.fits.get(part) else []
+    if fits.len() <= 1
+        return chosen
+    fits[pick_index(seed, "read-{part}", fits.len())]
+
+## A pick as JSON, for the score's composer.choices.
+pub fn Pick.to_json(self) Json
+    mut ms := List[JsonMember]()
+    if self.section != ""
+        ms.push(JsonMember(key: "section", value: Json.Str(self.section)))
+    ms.push(JsonMember(key: "part", value: Json.Str(self.part)))
+    ms.push(JsonMember(key: "value", value: Json.Str(self.value)))
+    ms.push(JsonMember(key: "why", value: Json.Str(self.why)))
+    Json.Obj(ms)
+
+## One short line of the song-wide picks and each section's main ones, for the done line.
+pub fn Reading.summary(self) str
+    mut parts := List[str]()
+    for s in self.sections
+        mut bits := List[str]()
+        for k in ["808", "drums", "music"]
+            if v := s.chosen.get(k)
+                bits.push("{k} {v}")
+        parts.push("{s.name}: {bits.join(", ")}")
+    mut song := List[str]()
+    for x in self.picks
+        if x.section == "" and x.part != "mood"
+            song.push("{x.part} {x.value}")
+    "{parts.join("; ")}; {song.join(", ")}"

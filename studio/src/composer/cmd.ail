@@ -1,16 +1,20 @@
 # `studio engine score write` and `score rewrite` (contract: "Commands"). Each
 # prints JSON lines; the last is {"event":"done",...} or {"event":"error",...}.
 #
-#   score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--stems-dir D] [--no-render]
+#   score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick P=O,...] [--stems-dir D] [--no-render]
 #       makes "<Take> (new beat N)" beside TAKE: the score, the lyric map, the
-#       take's words and plan, and its vocal; then plays the score
-#       (`studio engine score render`, lane 1).
+#       take's words and plan, and its vocal; then plays the score (score.render).
 #   score rewrite S --track ID --bars A-B [--seed N] [--no-render]
 #       writes one track again over bars A to B (both included) with another
 #       seed; every other track, and this track outside the bars, is untouched.
-#       Then plays only that track again (`score render S --only ID`).
+#       Then plays only that track again (score.render with only: ID).
+#
+# The commands stay a guarded `score` line in glue/cli/cli.ail rather than arms of
+# score.render's score_cmd: the composer plays its scores through score.render,
+# so score.render can't import the composer back.
 
 use score
+use score.render as scorerender
 
 fn ev(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
@@ -74,38 +78,24 @@ fn copy_if(src str, dst str) ! fs.IoError
     if fs.exists(src)
         fs.copy(src, dst)?
 
-## Runs `studio engine score render ARGS` (lane 1) and passes its lines on; the
-## render's own done line, or `none` when it couldn't run.
-fn render(args List[str]) Json?
-    bin := env.get("LYRIC_STUDIO_BIN") else ""
-    if bin == ""
-        return none
-    mut all := ["engine", "score", "render"]
-    all.extend(args)
-    out := proc.run(bin, all, none, 1800000) else return none
-    mut done := none
-    for line in out.out.lines()
-        j := parse_json(line) else continue
-        kind := j.text("event", "")
-        if kind == "done"
-            done = j
-        elif kind == "error"
-            emit([ev("event", Json.Str("warning")), ev(
-                "message",
-                Json.Str("The score was written but didn't play: {j.text("message", "")}"),
-            )])
-        else
-            print(line)
-    if out.status != 0
-        return none
-    done
+## Plays the score (score.render, in process): the take's mix and its track
+## files. `only`: just that track again. `false` (with a warning line) when it
+## couldn't play.
+fn play(file str, only str) bool
+    _ := scorerender.render(file, scorerender.Options(only: only, progress: true)) else err
+        emit([ev("event", Json.Str("warning")), ev(
+            "message",
+            Json.Str("The score was written but didn't play: {err.msg}"),
+        )])
+        return false
+    true
 
 pub fn write_cmd(args List[str]) int
     t0 := time.mono_ns()
-    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir"])
+    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir", "--pick"])
     mp := opt(args, "--lyricmap") else ""
     if pos.is_empty() or mp == ""
-        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--stems-dir D] [--no-render]")
+        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick PART=OPTION,...] [--stems-dir D] [--no-render]")
         return 2
     take := pos[0]
     seed := (opt(args, "--seed") else "1").to_int() else return error_line("--seed takes a whole number.")
@@ -138,7 +128,12 @@ pub fn write_cmd(args List[str]) int
         "compose",
         "Writing the beat (seed {seed}, {r.name}{if blind then ", lyric-blind" else ""})",
     )
-    p := Plan(seed: seed, aware: not blind, key: kc.key)
+    force := parse_picks(opt(args, "--pick") else "")
+    for part, v in force
+        if r.options(part).find(|o| o.name == v) == none
+            names := [o.name for o in r.options(part)]
+            return error_line("The recipe {r.name} has no {part} option \"{v}\" (it has: {names.join(", ")}).")
+    p := Plan(seed: seed, aware: not blind, key: kc.key, force: force)
     beat := compose(lm, r, p)
     name := new_beat_name(dir, stem)
     out_stems := path.join(stems, name)
@@ -172,7 +167,7 @@ pub fn write_cmd(args List[str]) int
     mut counts := List[JsonMember]()
     for id, ns in beat.tracks
         counts.push(ev(id, Json.Num(ns.len().to_float())))
-    rendered := if args.contains("--no-render") then none else render([score_path])
+    rendered := not args.contains("--no-render") and play(score_path, "")
     emit([
         ev("event", Json.Str("done")),
         ev("take", Json.Str(path.join(dir, "{name}.wav"))),
@@ -182,8 +177,9 @@ pub fn write_cmd(args List[str]) int
         ev("lyric_aware", Json.Bool(not blind)),
         ev("key", Json.Str(kc.key.name())),
         ev("key_check", Json.Str(key_note(kc, asked))),
+        ev("choices", Json.Str(beat.reading.summary())),
         ev("notes", Json.Obj(counts)),
-        ev("rendered", Json.Bool(rendered != none)),
+        ev("rendered", Json.Bool(rendered)),
         ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
     ])
     0
@@ -258,6 +254,9 @@ pub fn rewrite_cmd(args List[str]) int
         gaps: lm0.gaps,
         bars: lm0.bars,
         sections: lm0.sections,
+        flow: lm0.flow,
+        intro: lm0.intro,
+        brief_source: lm0.brief_source,
     )
     home := path.dir(path.dir(path.dir(sp)))
     r := load_recipe(sc.recipe else "", home) else err
@@ -272,7 +271,13 @@ pub fn rewrite_cmd(args List[str]) int
     o := Override(track: id, from_bar: a, to_bar: b, seed: seed)
     mut overrides := earlier
     overrides.push(o)
-    p := Plan(seed: base_seed, aware: sc.lyric_aware, key: key, overrides: overrides)
+    p := Plan(
+        seed: base_seed,
+        aware: sc.lyric_aware,
+        key: key,
+        overrides: overrides,
+        force: forced_of(sc),
+    )
     progress("compose", "Writing {id} again over bars {a}-{b} (seed {seed})")
     beat := compose(lm, r, p)
     fresh := beat.tracks.get(id) else return error_line("The recipe {r.name} doesn't write a track \"{id}\".")
@@ -280,17 +285,26 @@ pub fn rewrite_cmd(args List[str]) int
         return error_line("{err}")
     score.save_score(out, sp) else err
         return error_line("{err}")
-    rendered := if args.contains("--no-render") then none else render([sp, "--only", id])
+    rendered := not args.contains("--no-render") and play(sp, id)
     emit([
         ev("event", Json.Str("done")),
         ev("score", Json.Str(sp)),
         ev("track", Json.Str(id)),
         ev("bars", Json.Arr([Json.Num(a.to_float()), Json.Num(b.to_float())])),
         ev("seed", Json.Num(seed.to_float())),
-        ev("rendered", Json.Bool(rendered != none)),
+        ev("rendered", Json.Bool(rendered)),
         ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
     ])
     0
+
+## "808=long,drums=sparse" -> {"808": "long", "drums": "sparse"}.
+fn parse_picks(text str) Map[str, str]
+    mut out := Map[str, str]()
+    for item in text.split(",")
+        kv := item.split("=")
+        if kv.len() == 2 and kv[0].trim() != ""
+            out[kv[0].trim()] = kv[1].trim()
+    out
 
 ## Is this `score write` or `score rewrite` (the composer's; the other `score`
 ## commands are lane 1's and lane 3's)?
