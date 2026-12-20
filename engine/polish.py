@@ -110,8 +110,9 @@ def parse(text):
     return out
 
 
-def notes_for(lines, bpm=None):
-    """Lines that may not fit the flow of their section, and lines that break its rhyme pattern."""
+def notes_for(lines, bpm=None, double=()):
+    """Lines that may not fit the flow of their section, and lines that break its rhyme pattern.
+    `double`: sections that go double time (written wordy on purpose), so only truly unsingable lines get a note."""
     info = []
     for n, text, sec in lines:
         words = sung_words(text)
@@ -151,7 +152,12 @@ def notes_for(lines, bpm=None):
         bar = 240.0 / bpm                    # seconds in a 4-beat bar
         for r in info:
             rate = r["syllables"] / bar
-            if rate > 7.5 and not any(x["line"] == r["n"] and x["kind"] == "long" for x in notes):
+            dt = (r["section"] or "").partition(" - ")[0].strip() in double or lyric2req.is_double(r["section"])
+            if dt and rate > 11:
+                notes.append({"line": r["n"], "kind": "fast", "message":
+                              f"At {round(bpm)} BPM this double-time line needs about {rate:.0f} syllables a second if it gets "
+                              "one bar. Even for double time that's a lot; the AI may slur or drop words."})
+            elif not dt and rate > 7.5 and not any(x["line"] == r["n"] and x["kind"] == "long" for x in notes):
                 notes.append({"line": r["n"], "kind": "fast", "message":
                               f"At {round(bpm)} BPM this line needs about {rate:.0f} syllables a second if it gets one bar. "
                               "That's very fast rap; the AI may drop words."})
@@ -248,6 +254,10 @@ def polish_cmd(args):
         print(json.dumps(dict(event="done", **rhymes_for(lines, args.rhymes, args.line, args.limit_gb))))
         return 0
     bpm = args.bpm or float(meta.get("bpm") or 0) or None
-    info, notes = notes_for(lines, bpm)
+    double = ()
+    if lyric2req.is_on(meta.get("double_time")):
+        _, body = lyric2req.parse_header(text.splitlines())
+        double = set(lyric2req.plan_double_time(lyric2req.tag_sections([l for l in body if l.strip()]), bpm or 0)[0])
+    info, notes = notes_for(lines, bpm, double)
     print(json.dumps({"event": "done", "lines": info, "notes": notes}))
     return 0

@@ -103,6 +103,8 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
 
     plan = json.load(open(plan_path)) if plan_path and os.path.exists(plan_path) else {}
     q = BLEND_QUALITY[quality]
+    import safety
+    style, describe = safety.clean_caption(style or ""), safety.clean_caption(describe or "")
     req = {"synth_model": q["synth"], "task_type": "cover-nofsq",
            "caption": ", ".join(x for x in (style or plan.get("caption", ""), describe) if x)
                       or "same song, same style and mix",  # ace-synth refuses an empty caption

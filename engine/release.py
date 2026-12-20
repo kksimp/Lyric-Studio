@@ -203,6 +203,8 @@ def art(prompt, out, size=3000, width=1024, height=1024, seed=None, limit_gb=7.0
     raw = os.path.join(tmp, "raw.png")
     gen = os.path.join(os.path.dirname(IMG_PY), "mflux-generate-flux2")
     seed = seed if seed is not None else int.from_bytes(os.urandom(2), "big")
+    import safety
+    prompt = safety.clean_caption(prompt) or "abstract album cover"      # no artist names in art prompts either
     full = prompt.strip().rstrip(".") + ". " + (ART_RULES if width == height else
                                                  "no text, no letters, no logo, no watermark, vertical")
     say(event="progress", stage="art", overall=0.05, message="Painting the picture")
@@ -420,6 +422,50 @@ def amuse_rules_check(today=None):
     return detail + ". Skim Amuse's audio, artwork and AI pages once more before the first real upload", True
 
 
+def name_check(check, meta, artist):
+    """Checklist item: no other artist's name in the release info (your own names are fine)."""
+    try:
+        import safety
+        own = [artist, meta.get("performer"), meta.get("producer"), meta.get("label"), meta.get("composer"),
+               meta.get("lyricist")] + list(meta.get("songwriters", []))
+        own = [o for o in own if o]
+        fields = {"title": meta.get("title") or "", "featured artists": ", ".join(meta.get("featured", []) or []),
+                  "genre": f"{meta.get('genre', '')} {meta.get('subgenre', '')}", "style": meta.get("style") or "",
+                  "cover prompt": meta.get("art_prompt") or ""}
+        hits, found = [], []
+        for label, text in fields.items():
+            # a cue isn't needed in a "featured" box: any listed name there is a name
+            names = safety.find_names(("feat " + text) if label == "featured artists" and text else text, own)
+            hits += [f"{h['name']} (in the {label})" for h in names]
+            found += [h["name"] for h in names if h["name"] not in found]
+        if hits:
+            check("No artist names", False, "Found: " + "; ".join(hits) + ". Your rule is no other artist's name "
+                  "anywhere. Remove it, or if it's your own name or not an artist, tap “That's not an artist”.", todo=True)
+        else:
+            check("No artist names", True, "No other artist's name in the title, style or release info")
+        return found
+    except Exception as ex:  # noqa: BLE001 - a broken check is said, not hidden
+        check("No artist names", False, f"Couldn't run the check ({str(ex)[:120]})", todo=True)
+        return []
+
+
+def close_check(check, take, timing_path):
+    """Checklist item: the song isn't too close to a song in My Catalog (closeness.py)."""
+    try:
+        import closeness
+        vocals = None
+        if timing_path:
+            vocals = (json.load(open(timing_path)).get("stems") or {}).get("vocals")
+        res = closeness.check(take, vocals=vocals, bpm=closeness.take_bpm(take),
+                              progress=lambda f, m: say(event="progress", stage="release", overall=0.9, message=m))
+        check("Not too close to a catalog song", res["verdict"] != "too_close", res["message"],
+              todo=res["verdict"] != "clear" or not res["songs"])
+        return res
+    except Exception as ex:  # noqa: BLE001
+        check("Not too close to a catalog song", False, f"Couldn't run the check ({str(ex)[:120]})", todo=True)
+        return None
+
+
 def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, lyric=None):
     """Everything for an Amuse upload in one folder, plus a checklist of what's done and what's left."""
     title = meta.get("title") or "Untitled"
@@ -501,6 +547,11 @@ def release(take, meta, out_dir, cover=None, bits=16, with_instrumental=False, l
     check("ISRC", True, meta.get("isrc") or "Amuse assigns one (keep it if you ever re-upload this song)")
     check("AI music rules", True, "Amuse takes AI music: max 10 releases a week, no Meta (Instagram/Facebook) "
           "or YouTube Content ID delivery, nothing imitating a real artist", todo=True)
+    names = name_check(check, meta, artist)
+    if names:
+        checks[-1]["names"] = names
+    progress("Checking it isn't too close to a catalog song")
+    close_check(check, take, timing)
     rules_detail, rules_fresh = amuse_rules_check()
     check("Amuse rules check", rules_fresh, rules_detail, todo=True)
 

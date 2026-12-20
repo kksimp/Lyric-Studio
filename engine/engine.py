@@ -5,11 +5,16 @@
   engine.py suggest <lyrics.txt|->            (section suggestions as JSON on stdout)
   engine.py check                             (are binaries/models in place?)
   engine.py words <take> --lyrics L --stems-dir D --out T.json   (when is each word sung; align.py)
+  engine.py words-lock T.json --word I [--start S --end E] [--unlock]   (set a word's time by hand and lock it)
+  engine.py clicktest <take> --timing T.json --out X.wav [--start A --end B]   (the vocal with a tick at every word start)
   engine.py wordedit <T.json> --edits E.json --out new.wav       (stretch/move words; wordedit.py)
   engine.py release export|clean|instrumental|art|release ...   (streaming WAVs, album art, Amuse folder; release.py)
   engine.py tiktok <take> --out-dir D ...                       (TikTok hook videos; tiktok.py)
+  engine.py tracks split|rows <take> --stems-dir D [--plan P]   (the take as 4 tracks + editor rows; tracks.py)
   engine.py voice prepare|convert|list ...                      (voice copier: your voice; voice.py)
   engine.py reference <song.mp3>                                (tempo, key and feel of a song you like, as style words)
+  engine.py resing <take> --line N --timing T --out D --name X   (sing one line again, voice only; resing.py)
+  engine.py safety names|allow|close ...                        (artist-name block, "too close" check; safety.py)
   engine.py polish <song.lyric|-> [--fix N | --rhymes WORD]     (flow and rhyme notes; rewrite ideas only when asked)
 
 `render` prints one JSON object per line on stdout, e.g.
@@ -34,6 +39,7 @@ from harmony import harmonize_cmd  # noqa: E402
 from polish import polish_cmd  # noqa: E402
 from reference import reference_cmd  # noqa: E402
 from render import render  # noqa: E402
+from resing import resing_cmd  # noqa: E402
 from suggest import heuristic_suggestions, merge_suggestions, suggest  # noqa: E402,F401
 from tools import bassnote_cmd, check, master_cmd  # noqa: E402
 
@@ -43,9 +49,15 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "chat":   # JSON on stdin -> proposed actions on stdout
         import chat
         return chat.main() or 0
-    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice"):
+    if len(sys.argv) > 1 and sys.argv[1] == "words-lock":   # set a word's time by hand and lock it
+        import align
+        return align.lock_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "clicktest":    # the vocal with a tick at every word start
+        import clicktest
+        return clicktest.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in ("words", "wordedit", "release", "tiktok", "voice", "safety", "tracks"):
         mod = __import__({"words": "align", "wordedit": "wordedit", "release": "release", "tiktok": "tiktok",
-                          "voice": "voice"}[sys.argv[1]])
+                          "voice": "voice", "safety": "safety", "tracks": "tracks"}[sys.argv[1]])
         sys.argv = [sys.argv[0]] + sys.argv[2:]
         return mod.main() or 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -134,6 +146,21 @@ def main():
     hz.add_argument("--limit-gb", type=float, default=7.0)
     rf = sub.add_parser("reference", help="describe a song you like as style words (tempo, key, feel)")
     rf.add_argument("song")
+    rf.add_argument("--deep", action="store_true", help="also vocals (rapped/sung) and instruments/feel (CLAP)")
+    rs = sub.add_parser("resing", help="sing one lyric line again: new voice on the original beat, best of a few tries")
+    rs.add_argument("take")
+    rs.add_argument("--line", type=int, required=True, help="lyric line number as in the timing file (from 0)")
+    rs.add_argument("--timing", required=True)
+    rs.add_argument("--lyrics", help="unused for now (the timing file has the lines); kept for the editor")
+    rs.add_argument("--stems-dir", help="unused for now; kept for the editor")
+    rs.add_argument("--out", required=True)
+    rs.add_argument("--name", required=True)
+    rs.add_argument("--tries", type=int, default=3)
+    rs.add_argument("--force", action="store_true", help="use the best try even if the checker doesn't hear it as better")
+    rs.add_argument("--plan")
+    rs.add_argument("--style", default="")
+    rs.add_argument("--seed", type=int, default=-1)
+    rs.add_argument("--limit-gb", type=float, default=7.0)
     po = sub.add_parser("polish", help="flow and rhyme notes for the lyrics; --fix/--rhymes ask the local AI")
     po.add_argument("song", help=".lyric file, or - for stdin")
     po.add_argument("--bpm", type=float)
@@ -148,7 +175,8 @@ def main():
     cmd = {"render": render, "suggest": suggest, "check": check, "sound": sound_cmd,
            "layer": layer_cmd, "blend": blend_cmd, "beatgrid": beatgrid_cmd,
            "compose": compose_cmd, "bake": bake_cmd, "harmonize": harmonize_cmd,
-           "bassnote": bassnote_cmd, "master": master_cmd, "reference": reference_cmd, "polish": polish_cmd}[a.cmd]
+           "bassnote": bassnote_cmd, "master": master_cmd, "reference": reference_cmd, "polish": polish_cmd,
+           "resing": resing_cmd}[a.cmd]
     try:
         return cmd(a)
     except Exception as ex:  # noqa: BLE001 - a crash becomes a plain message, never a stuck progress bar
