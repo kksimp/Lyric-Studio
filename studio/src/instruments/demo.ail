@@ -1,5 +1,5 @@
 # A short hard-808-rap phrase on every instrument, to hear them:
-#   studio instruments demo OUT_DIR [--rate 44100]
+#   studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset NAME]
 # writes one WAV per track and demo-mix.wav (a plain sum, levelled; the real
 # mix is src/score's). The phrase is also what the golden tests play.
 
@@ -13,7 +13,7 @@ fn step_s(bpm float) float
     60.0 / bpm / 4.0
 
 ## The demo's tracks: (id, instrument, notes), 8 bars at 140 BPM in D minor.
-pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
+pub fn demo_tracks(bars int, preset str = "punchy") List[(str, Opts, List[Note])]
     bpm := 140.0
     s := step_s(bpm)
     bar := 16.0 * s
@@ -100,7 +100,7 @@ pub fn demo_tracks(bars int) List[(str, Opts, List[Note])]
             fx.push(Note(t: t0 + 8.0 * s, d: 8.0 * s, name: "bassdrop", v: 0.5))
     [
         ("drums", Opts(kind: "sampler", texts: {"kit": "synth:default"}), drums),
-        ("808", Opts(kind: "808", nums: {"drive": 0.4}), bass),
+        ("808", Opts(kind: "808", texts: {"preset": preset}), bass),
         ("pluck", Opts(kind: "synth", texts: {"patch": "pluck"}), pluck),
         ("pad", Opts(kind: "synth", texts: {"patch": "pad"}), pad),
         ("bell", Opts(kind: "synth", texts: {"patch": "bell"}), bell),
@@ -116,28 +116,31 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
         return Fail(msg: "can't write {file}: {err}")
 
 # How loud each demo track sits in the demo mix (the 808 leads).
-DEMO_GAIN := {"drums": 1.25, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
+DEMO_GAIN := {"drums": 3.4, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
 
-## `studio instruments demo OUT_DIR [--rate N] [--bars N]`: exit code.
+## `studio instruments demo OUT_DIR [--rate N] [--bars N] [--preset NAME]`: exit code.
 pub fn cli(args List[str]) int
     if args.len() < 2 or args[0] != "demo"
-        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8]")
+        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset punchy|long|warm]")
         return 2
     out := args[1]
     mut rate := 44100
     mut bars := 8
+    mut preset := "punchy"
     for i, a in args.enumerate()
         if a == "--rate" and i + 1 < args.len()
             rate = args[i + 1].to_int() else 44100
         if a == "--bars" and i + 1 < args.len()
             bars = args[i + 1].to_int() else 8
+        if a == "--preset" and i + 1 < args.len()
+            preset = args[i + 1]
     fs.make_dir(out) else err
         io.eprint("can't make {out}: {err}")
         return 1
     frames := demo_frames(bars, rate)
     mut mix_l := [0.0 for _ in 0..frames]
     mut mix_r := [0.0 for _ in 0..frames]
-    for id, o, notes in demo_tracks(bars)
+    for id, o, notes in demo_tracks(bars, preset: preset)
         a := play(o, notes, rate, frames) else err
             io.eprint("{id}: {err.msg}")
             return 1
