@@ -77,7 +77,7 @@ fn bjs(text str) Json
     sc.score_loaded("/r/a (new beat 2).wav", "/r/a (new beat 2).score.json", written("/r/a.wav", 2))
     assert_eq(sc.beat_source()?, "/r/a.wav")
     sc.write_beat("/r/a.lyricmap.json", "/s/T.lyric")
-    assert_eq(engine_args(sc.take_effects())[0][7], "3")
+    assert_eq(engine_args(sc.take_effects())[0][6], "3")
 
 @test fn an_edit_saves_rerenders_its_track_and_undoes()
     mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
@@ -134,6 +134,18 @@ fn bjs(text str) Json
     assert(sc.model.can_undo())
     sc.undo()
     assert_eq(sc.model.score?, before)
+
+## Checks AIL's value semantics on the pattern the tests below use (a copy changed after the
+## original was handed to the screen).
+@test fn a_changed_copy_leaves_the_original_and_the_screen_alone()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    mut after := before
+    after.tracks[1].gain_db = -3.0
+    assert_eq(before.tracks[1].gain_db, 0.0)
+    assert_eq(sc.model.score?.tracks[1].gain_db, 0.0)
+    assert(after != before)
 
 @test fn the_beat_layout_round_trips()
     assert_eq(layout_from(layout_name(Layout.Beat)), Layout.Beat)
