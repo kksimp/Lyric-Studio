@@ -377,34 +377,12 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
     if p.aware and sections.any(|s| r.role_name(s.name) == "intro")
         if c := choose(r, "intro", song_w, song_brief, p.force, p.seed, "", mut picks)
             intro = c.0
-    back := (song_w.get("dark") else 0.0)
-        + (song_w.get("sad") else 0.0)
-        + (song_w.get("heavy") else 0.0)
-        + (song_w.get("slow") else 0.0)
-    front := (song_w.get("bright") else 0.0)
-        + (song_w.get("high") else 0.0)
-        + (song_w.get("drawn") else 0.0)
-        + (song_w.get("chorus") else 0.0) * 0.5
-    music_under := r2((BASE_MUSIC_UNDER + 1.5 * (back - front)).max(r.music_under.0).min(r.music_under.1))
-    push := (song_w.get("aggressive") else 0.0)
-        + (song_w.get("fast") else 0.0)
-        + (song_w.get("dense") else 0.0)
-    pull := (song_w.get("slow") else 0.0)
-        + (song_w.get("sad") else 0.0)
-        + (song_w.get("drawn") else 0.0)
-    drums_under := r2((BASE_DRUMS_UNDER + 0.75 * (pull - push)).max(r.drums_under.0).min(r.drums_under.1))
-    picks.push(Pick(
-        section: "",
-        part: "music level",
-        value: "{music_under} dB under the 808",
-        why: if back > front then "a darker, slower song: the music sits back" elif front > back then "a brighter song: the music comes forward" else "in the middle of the range",
-    ))
-    picks.push(Pick(
-        section: "",
-        part: "drums level",
-        value: "{drums_under} dB under the 808",
-        why: if push > pull then "fast, hard words: the drums come up" elif pull > push then "slow words: the drums sit back" else "in the middle of the range",
-    ))
+    music_lean := lean(song_w, ["dark", "sad", "heavy", "slow"], ["bright", "high", "drawn"])
+    music_under := r2((BASE_MUSIC_UNDER + 1.5 * music_lean.0).max(r.music_under.0).min(r.music_under.1))
+    drums_lean := lean(song_w, ["slow", "sad", "drawn"], ["aggressive", "fast", "dense"])
+    drums_under := r2((BASE_DRUMS_UNDER + 0.75 * drums_lean.0).max(r.drums_under.0).min(r.drums_under.1))
+    picks.push(Pick(section: "", part: "music level", value: "{music_under} dB under the 808", why: music_lean.1.replace("@", "the music")))
+    picks.push(Pick(section: "", part: "drums level", value: "{drums_under} dB under the 808", why: drums_lean.1.replace("@", "the drums")))
     Reading(
         sections: sections,
         of_bar: of_bar,
@@ -414,6 +392,18 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
         drums_under: drums_under,
         picks: picks,
     )
+
+## How far a level leans back (> 0) or forward (< 0) from the song's traits
+## (weights: the share of bars), and why, with "@" for what moves.
+fn lean(w Map[str, float], back List[str], front List[str]) (float, str)
+    sum := |ts List[str]| ts.fold(0.0, |acc, t| acc + (w.get(t) else 0.0))
+    named := |ts List[str]| [t for t in ts if (w.get(t) else 0.0) >= 0.25]
+    d := sum(back) - sum(front)
+    if d > 0.0
+        return (d, "the song is mostly {named(back).join(", ")}: @ sits back")
+    if d < 0.0
+        return (d, "the song is mostly {named(front).join(", ")}: @ comes forward")
+    (0.0, "the song's traits balance: @ in the middle of the range")
 
 fn flow_tags(f Flow) List[str]
     mut out := List[str]()
