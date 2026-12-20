@@ -64,6 +64,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/tracks/` | the beat grid, `tracks.json`, `rows.json`, `lines/lines.json` and where a take's track folder is | `Tracks.swift` (data; the split job is lane 12's) |
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on `std.kit`, sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
+| `src/plist/` | Apple property lists (binary and XML) as Json, to read the Swift app's settings file; sent to AIL as std.plist, goes when the pin has it | `defaults export` |
 | `src/history/` | the History sheet: a song's earlier versions newest first ("Today, 9:12 PM", first line, line count), Restore with its confirmation, Show in Finder; restore, reveal and close go to the window as `Action`s (the window saves the song before opening it); demo states (`sheet-demo history NAME`) | `HistoryView.swift` |
 | `src/settings/` | the Settings window: library folder, engine folder with the engine check, notifications, as a grouped form; folder choosers through std.app's picker; `Window` saves choices to the prefs file (`engineFolder` joins `libraryFolder`); `studio settings`, demo states (`sheet-demo settings NAME`). Allow Notifications stays disabled until std.app can post notifications | `SettingsView.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
@@ -74,7 +75,7 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
 | `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
 | `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
-| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (Rubber Band), YIN pitch, sung word ends; `world.ail` is WORLD's DIO + StoneMask pitch tracker (modified BSD, notice in the file) for autotune | `engine/vocalfx.py`, pyworld |
+| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (`psola.ail`: PSOLA pitch map, formants kept, where engine.py ran Rubber Band), YIN pitch, sung word ends; `world.ail` is WORLD's DIO + StoneMask pitch tracker (modified BSD, notice in the file) for autotune | `engine/vocalfx.py`, pyworld |
 | `src/vocalpolish/` | voice-copy polish: dereverb, dynamics, protect, breaths, de-ess, compress, tape, watchdog (not the ONNX dereverb model, lane 20) | `engine/vocalpolish.py` |
 | `src/composer/` | score-first's rule composer: `studio engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind]` writes "<Take> (new beat N)" (score, lyric map, words, plan, vocal) and `score rewrite S --track ID --bars A-B [--seed N]` writes one track again over some bars, everything else untouched; both then call lane 1's `score render`. Recipes are data (`recipes/hard-808-rap.json`, built in as `builtin.ail`; more in `<home>/Recipes/`): progressions, seeded styles, section roles, and every lyric rule switchable. The key is the plan's, checked against the sung notes | `/mnt/project-files/score-first/prototype/compose.py` (experiment 2) |
 | `src/mixing/` | takes as the engine reads and writes them (16-bit stereo), mixing a layer in under the limiter | `_wav_read`, `_wav_write`, `_mix_add` in `engine/common.py` |
@@ -95,7 +96,8 @@ at the top of each file.
 
 - Each module's tests check it against the Python engine on the same inputs
   (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
-- Still programs, as the port plan says: sips, the image model (mflux), Real-ESRGAN. The
+- Pictures are AIL (`release/picture.ail` on std.image: size, format, Lanczos scaling, JPEG 92), not sips.
+- Still programs, as the port plan says: the image model (mflux), Real-ESRGAN. The
   "too close" check's vocal split and pitch are AIL (`safety.ail_ears`: htdemucs on ail-llm,
   WORLD); `safety.python_ears` stays for side-by-side checks. The deep reference listen
   (`--deep`) is `release/deep.ail` (htdemucs and CLAP on ail-llm).
