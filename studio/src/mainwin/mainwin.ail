@@ -449,10 +449,24 @@ fn Main.pointer(mut self, ev app.Event)
     self.feed(self.to_pane(ev))
     self.after_pane()
 
+## The menu a screen asks for, with the id the screen gave it.
+fn Main.raw_popup(self) app.Popup?
+    if p := self.sheet_popup()
+        return p
+    if p := self.sh.popup()
+        return p
+    self.pane_popup()
+
 ## The event with the pointer's position on a scroll, which the hosts leave
-## out (the scroll goes to what is under the pointer, as on macOS).
+## out (the scroll goes to what is under the pointer, as on macOS), and a
+## menu's answer with the id of the screen's menu (see `popup`).
 fn Main.pointed(mut self, ev app.Event) app.Event
     match ev.kind
+        Popup =>
+            mut e := ev
+            if p := self.raw_popup()
+                e.id = p.id
+            return e
         Down | Click | Up | Move =>
             self.mouse_x = ev.x
             self.mouse_y = ev.y
@@ -671,12 +685,13 @@ impl app.App for Main
             Voice => self.vc.measured(runs, widths)
             Profiles => self.pr.measured(runs, widths)
 
+    ## The hosts show a menu over a canvas named by the popup's id, and the
+    ## window has one canvas, "main"; the screens name theirs by widget ("key",
+    ## "song"), so the id is swapped here and back in `Main.pointed`.
     fn popup(self) app.Popup?
-        if p := self.sheet_popup()
-            return p
-        if p := self.sh.popup()
-            return p
-        self.pane_popup()
+        mut p := self.raw_popup() else return none
+        p.id = "main"
+        p
 
     fn pick(self) app.Picker?
         if self.sheet == SheetKind.Export

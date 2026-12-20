@@ -1,15 +1,15 @@
 # Running the engine pieces word timing still needs from outside: the vocal
 # splitter (htdemucs on ail-llm, src/audiomodels), the fine aligner (wav2vec2 on
-# ail-llm, fa_model.ail) and Whisper, which still runs in Python through
-# bridge/words_models.py until it moves to ail-llm too.
+# ail-llm, fa_model.ail) and Whisper (on ail-llm, whisper.ail).
 
 use std.audio
+use afile
 use audiomodels
 
 ## Where the Python engine lives (its venvs, models and scripts).
 pub struct Engine
     pub folder str
-    ## studio/bridge, holding words_models.py.
+    ## studio/bridge (the engine bridge's folder).
     pub bridge str
 
 ## The engine folder: --engine DIR, else $LYRIC_ENGINE, else the app's default
@@ -53,22 +53,23 @@ fn last_lines(s str, n int) str
     ls := s.trim().lines()
     ls[(ls.len() - n).max(0)..].join(" | ")
 
-## Runs a bridge command with the engine's Python; its stdout's last line as JSON.
-pub fn Engine.bridge_json(self, python str, args List[str]) Json ! StepFailed | proc.ProcError | JsonError
-    full := [path.join(bridge, "words_models.py"), folder]
-    out := proc.run(python, full.concat(args), none, none)?
-    if out.status != 0
-        return StepFailed(what: args[0], code: out.status, tail: last_lines(out.err, 3))
-    ls := out.out.trim().lines()
-    parse_json(if ls.is_empty() then "null" else ls[ls.len() - 1])?
-
-## What Whisper hears in a WAV file, as heard words (align._whisper_words).
+## What Whisper hears in a WAV file, as heard words (align._whisper_words), on
+## ail-llm (whisper.ail).
 pub fn Engine.whisper(self, wav str, offset float, temperature float?) List[Heard] ! StepFailed | proc.ProcError | JsonError
-    mut args := ["whisper", wav, "--offset", "{offset}"]
-    if t := temperature
-        args.extend(["--temperature", "{t}"])
-    j := self.bridge_json(self.python(), args)?
-    heard_list(j)
+    whisper_heard(run_whisper(folder, wav, true, temperature)?, offset)
+
+## lyric_score's Whisper pass: the text it hears in an audio file (WAV).
+## Files other than WAV are decoded in AIL first (afile; ail-llm reads WAV).
+pub fn Engine.transcribe(self, file str) str ! StepFailed | proc.ProcError | JsonError
+    if file.to_lower().ends_with(".wav")
+        return run_whisper(folder, file, false, none)?.text("text", "")
+    c := afile.read_at(file, 16000, 1) else err
+        return StepFailed(what: "Whisper", code: 2, tail: "couldn't read {file}: {err}")
+    tmp := path.join(fs.temp_dir(), "lyric-hear-{proc.pid()}-{time.mono_ns()}.wav")
+    afile.write16(tmp, c) else err
+        return StepFailed(what: "Whisper", code: 2, tail: "couldn't write {tmp}: {err}")
+    defer remove_tree(tmp)
+    run_whisper(folder, tmp, false, none)?.text("text", "")
 
 ## Heard words from [[tok, start, end, raw], ...].
 pub fn heard_list(j Json) List[Heard]
