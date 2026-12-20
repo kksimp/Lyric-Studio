@@ -50,9 +50,20 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
         return Fail(msg: "{name}: reading M4A/AAC files needs AIL's AAC decoder (on its way); use a WAV, FLAC or MP3")
     Fail(msg: "{name}: not an audio file the app can read (WAV, FLAC, MP3, M4A)")
 
-## The audio of `file`, as it is stored.
+## The file to read a take's sound from: the WAV the render writes beside an
+## MP3 or M4A of the same name when there is one (lossless, and readable with
+## no MP3 decoder), else `file` itself.
+pub fn source_of(file str) str
+    e := file.to_lower()
+    if e.ends_with(".mp3") or e.ends_with(".m4a")
+        twin := path.with_ext(file, "wav")
+        if fs.exists(twin)
+            return twin
+    file
+
+## The audio of `file`, as it is stored (from its WAV twin, see `source_of`).
 pub fn read(file str) audio.Clip ! Fail
-    data := fs.read_bytes(file) else err
+    data := fs.read_bytes(source_of(file)) else err
         return Fail(msg: "can't read {file}: {err}")
     decode(data, path.base(file))?
 
@@ -390,3 +401,14 @@ pub fn splice(song audio.Clip, blended audio.Clip, w0 int, w1 int, cf int) audio
             for k in 0..ch
                 out.push(song.samples[i * ch + k])
     audio.Clip(rate: song.rate, channels: ch, samples: out)
+
+@test @needs(fs) fn an_mp3_is_read_from_the_wav_beside_it() !
+    dir := test.temp_dir()
+    wav := path.join(dir, "Draft.wav")
+    mp3 := path.join(dir, "Draft.mp3")
+    write(wav, audio.Clip(rate: 44100, channels: 1, samples: [0.0, 0.25, -0.25, 0.0]), 16)?
+    fs.write_bytes(mp3, b"ID3not really")?
+    assert_eq(source_of(mp3), wav)
+    c := read(mp3)?
+    assert_eq(c.rate, 44100)
+    assert_eq(source_of(path.join(dir, "Lone.mp3")), path.join(dir, "Lone.mp3"))
