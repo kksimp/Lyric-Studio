@@ -1,7 +1,7 @@
 """Small engine tools: `master` (streaming loudness), `bassnote`, `check`."""
 import json, os, re, subprocess, tempfile
 
-from common import BIN, LLM_DIR, MODELS, MODES, _ff, _to_sr, find_ffmpeg
+from common import BIN, LLM_DIR, ace_cmd, MODELS, MODES, _ff, _to_sr, find_ffmpeg
 
 
 def master_cmd(args):
@@ -36,7 +36,7 @@ def bassnote_cmd(args):
 
 
 def check(_args):
-    need = [os.path.join(BIN, "ace-lm"), os.path.join(BIN, "ace-synth")] + \
+    need = sorted({ace_cmd("ace-lm")[0], ace_cmd("ace-synth")[0]}) + \
            [os.path.join(MODELS, m[k]) for m in MODES.values() for k in ("lm", "synth")] + \
            [os.path.join(MODELS, "Qwen3-Embedding-0.6B-Q8_0.gguf"), os.path.join(MODELS, "vae-BF16.gguf")]
     missing = [p for p in sorted(set(need)) if not os.path.exists(p)]

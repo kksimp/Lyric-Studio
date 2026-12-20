@@ -254,10 +254,18 @@ def separate(take, out_dir):
         demucs = os.path.join(HERE, ".venv-llm", "bin", "demucs-mlx")
         os.makedirs(out_dir, exist_ok=True)
         work = tempfile.mkdtemp(dir=out_dir, prefix=".sep-")   # separate aside, then swap in whole:
+        made = os.path.join(work, os.path.splitext(os.path.basename(take))[0])
+        # AIL_LLM: ail-llm splits with the same model, reading demucs-mlx's own weight file as is (no conversion);
+        # until demucs-mlx has fetched that file once, the take goes through demucs-mlx
+        cache = os.environ.get("DEMUCS_MLX_CACHE_DIR", "").strip() or os.path.join("~", ".cache", "demucs-mlx")
+        weights = os.path.join(os.path.expanduser(cache), "htdemucs.safetensors")
+        ail = os.environ.get("AIL_LLM") if os.path.exists(weights) else None
         try:                                                    # a reader never sees half-written stems
-            subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take],  # fixed seed: same stems every run
-                           check=True, capture_output=True)
-            made = os.path.join(work, os.path.splitext(os.path.basename(take))[0])
+            if ail:
+                subprocess.run([ail, "demucs", weights, take, "-o", made], check=True, capture_output=True)
+            else:
+                subprocess.run([demucs, "-n", "htdemucs", "-b", "1", "--seed", "0", "-o", work, take],  # fixed seed: same stems every run
+                               check=True, capture_output=True)
             if os.path.isdir(stem_dir):
                 shutil.rmtree(stem_dir)
             os.replace(made, stem_dir)
@@ -267,12 +275,18 @@ def separate(take, out_dir):
 
 
 def _whisper_words(path, offset=0.0, **opts):
-    import mlx_whisper
-    # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and
-    # logprob<=-1); hallucination_silence_threshold skips real silence instead (needs word_timestamps)
-    res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
-                                 word_timestamps=True, condition_on_previous_text=False,
-                                 no_speech_threshold=None, hallucination_silence_threshold=2.0, **opts)
+    import ail_whisper
+    # ail-llm decodes greedily with no temperature fallback (what temperature=0.0 asks for); other options use mlx
+    if ail_whisper.enabled() and set(opts) <= {"temperature"} and opts.get("temperature", 0.0) == 0.0:
+        res = ail_whisper.transcribe(path, words=True, no_speech_threshold=None,
+                                     hallucination_silence_threshold=2.0)
+    else:
+        import mlx_whisper
+        # no_speech_threshold=None: stock Whisper drops a whole 30 s window on rap/singing stems (no_speech>0.6 and
+        # logprob<=-1); hallucination_silence_threshold skips real silence instead (needs word_timestamps)
+        res = mlx_whisper.transcribe(path, path_or_hf_repo=WHISPER, language="en",
+                                     word_timestamps=True, condition_on_previous_text=False,
+                                     no_speech_threshold=None, hallucination_silence_threshold=2.0, **opts)
     words = []
     for seg in res.get("segments", []):
         for w in seg.get("words", []):

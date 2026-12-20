@@ -11,6 +11,8 @@ import json, re, sys, time
 import jiwer
 import mlx_whisper
 
+import ail_whisper
+
 MODEL = "mlx-community/whisper-large-v3-turbo"
 
 
@@ -27,8 +29,11 @@ def main():
     results = []
     for path in sys.argv[2:]:
         t0 = time.time()
-        out = mlx_whisper.transcribe(path, path_or_hf_repo=MODEL, language="en",
-                                     condition_on_previous_text=False)
+        if ail_whisper.enabled():
+            out = ail_whisper.transcribe(path)
+        else:
+            out = mlx_whisper.transcribe(path, path_or_hf_repo=MODEL, language="en",
+                                         condition_on_previous_text=False)
         hyp = norm(out["text"])
         m = jiwer.process_words(ref, hyp)
         recall = 1 - (m.deletions + m.substitutions) / max(1, len(ref.split()))

@@ -212,6 +212,11 @@ def art(prompt, out, size=3000, width=1024, height=1024, seed=None, limit_gb=7.0
            gen, "--model", IMG_MODEL, "--base-model", "flux2-klein-4b", "--prompt", full,
            "--steps", "4", "--guidance", "1.0", "--width", str(width), "--height", str(height),
            "--seed", str(seed), "--low-ram", "--output", raw]
+    if os.environ.get("AIL_LLM"):
+        # the same model folder, steps, size and seed (the same noise) through ail-llm, the same raw.png
+        cmd = cmd[:cmd.index("--") + 1] + [
+            os.environ["AIL_LLM"], "flux", IMG_MODEL, full, "--steps", "4", "--width", str(width),
+            "--height", str(height), "--seed", str(seed), "-o", raw]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode or not os.path.exists(raw):
         tail = (r.stdout + r.stderr).strip().splitlines()[-3:]

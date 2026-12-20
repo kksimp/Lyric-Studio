@@ -4,7 +4,7 @@ import json, os, re, shutil, signal, tempfile, time
 import numpy as np
 
 from blend import BLEND_PAD
-from common import BIN, Guarded, MODELS, _duration, _ff, _on_term, _to_sr, _wav_read, _wav_write, emit, run_lighter
+from common import BIN, ace_cmd, Guarded, MODELS, _duration, _ff, _on_term, _to_sr, _wav_read, _wav_write, emit, run_lighter
 
 
 def _no_names(style):
@@ -38,7 +38,7 @@ def _harmonize_window(src, w0, w1, r0, r1, lyrics, plan, style, seed, limit_gb, 
             progress(int(m.group(1)) / int(m.group(2)))
 
     log = open(os.path.join(sub, "engine.log"), "w")
-    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+    rc = run_lighter(g, lambda vae: ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win,
                                      "--request", req_path] + vae, on_line, log=log)
     log.close()
     gen = os.path.join(sub, "request0.wav")
@@ -101,7 +101,7 @@ def harmonize_cmd(args):
                  message=f"Writing harmonies (step {m.group(1)} of {m.group(2)})")
 
     log = open(os.path.join(work, "engine.log"), "w")
-    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+    rc = run_lighter(g, lambda vae: ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win,
                                      "--request", req_path] + vae, on_line, log=log,
                      on_retry=lambda: emit(event="retry", stage="harmony",
                                            message="Out of memory: writing the harmonies again in smaller pieces."))

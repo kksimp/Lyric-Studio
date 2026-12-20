@@ -2,7 +2,7 @@
 short window around it with the AI (`sound`, `beatgrid`, `layer`, `blend`)."""
 import json, os, shutil, signal, tempfile, time
 
-from common import BIN, Guarded, MODELS, MODES, _duration, _ff, _mix_add, _on_term, _to_sr, emit, run_lighter
+from common import BIN, ace_cmd, Guarded, MODELS, MODES, _duration, _ff, _mix_add, _on_term, _to_sr, emit, run_lighter
 
 
 # ---------------------------------------------------------------------------------------------
@@ -126,7 +126,7 @@ def _blend_window(layered, start, end, strength, plan_path, style, describe, out
         if "[VAE] Tiled decode:" in line:
             progress(0.6, "Turning it into audio")
 
-    rc = run_lighter(g, lambda vae: [os.path.join(BIN, "ace-synth"), "--models", MODELS, "--src-audio", win,
+    rc = run_lighter(g, lambda vae: ace_cmd("ace-synth") + ["--models", MODELS, "--src-audio", win,
                                      "--ref-audio", win, "--request", req_path] + vae, on_line, log=log,
                      on_retry=lambda: progress(0.3, "Out of memory: blending again in smaller pieces"))
     blended = os.path.join(work, "request0.wav")

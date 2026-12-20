@@ -1,7 +1,7 @@
 """`engine.py render`: a .lyric file -> a full song (planner LM, then the music model)."""
 import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
-from common import (BIN, DECODE_SEC_PER_TILE, LIGHT_VAE_ARGS, Guarded, HERE, MODELS, MODES, VAE_ARGS, WEIGHTS, _on_term,
+from common import (BIN, ace_cmd, DECODE_SEC_PER_TILE, LIGHT_VAE_ARGS, Guarded, HERE, MODELS, MODES, VAE_ARGS, WEIGHTS, _on_term,
                     emit, fail, find_ffmpeg)
 
 
@@ -30,7 +30,7 @@ def music_attempts(mode_name):
 def render(args):
     mode = MODES[args.mode]
     w = WEIGHTS[args.mode]
-    missing = [b for b in ("ace-lm", "ace-synth") if not os.path.exists(os.path.join(BIN, b))]
+    missing = [b for b in ("ace-lm", "ace-synth") if not os.path.exists(ace_cmd(b, BIN)[0])]
     if missing:
         return fail("The music engine isn't built yet (missing " + ", ".join(missing) + "). Run engine/setup.sh.",
                     kind="missing")
@@ -105,7 +105,7 @@ def render(args):
             req["lm_model"] = lm
             json.dump(req, open(req_path, "w"), indent=1)
             progress("plan", 0, "Planning the song again (lighter)")
-        rc = g.run([os.path.join(BIN, "ace-lm"), "--models", MODELS, "--request", req_path,
+        rc = g.run(ace_cmd("ace-lm", BIN) + ["--models", MODELS, "--request", req_path,
                     "--device", "MTL0", "--max-seq", "4096"], on_lm, env=env, log=log)
         if not g.killed_for_memory:
             break
@@ -152,7 +152,7 @@ def render(args):
             json.dump(plan, open(plan_path, "w"), indent=1)
             st["decode_start"] = None
             progress("music", 0, "Making the music again (lighter)")
-        rc = g.run([os.path.join(BIN, "ace-synth"), "--models", MODELS, "--request", plan_path] + s["vae"],
+        rc = g.run(ace_cmd("ace-synth", BIN) + ["--models", MODELS, "--request", plan_path] + s["vae"],
                    on_synth, log=log)
         wav_tmp = os.path.join(work, "request00.wav")
         if not os.path.exists(wav_tmp):

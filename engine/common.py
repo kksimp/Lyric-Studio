@@ -11,6 +11,14 @@ import guard        # noqa: E402  (footprint(), swap_used_mb())
 MODELS = os.path.join(HERE, "models", "gguf")
 LLM_DIR = os.path.join(HERE, "models", "llm", "Qwen3.5-4B-MLX-4bit")
 BIN = os.path.join(HERE, "acestep.cpp", "build")
+AIL_LLM = os.environ.get("AIL_LLM", "")   # set: the music model and planner run in ail-llm (same flags, files, progress lines)
+
+
+def ace_cmd(tool, bin_dir=None):
+    """The command that starts acestep.cpp's `tool` (ace-lm, ace-synth) from bin_dir (default BIN),
+    or `$AIL_LLM tool` when AIL_LLM is set."""
+    return [AIL_LLM, tool] if AIL_LLM else [os.path.join(bin_dir or BIN, tool)]
+
 VAE_ARGS = ["--vae-chunk", "256", "--vae-overlap", "32"]  # default tiles hit Metal OOM on 8 GB
 # After a memory-guard kill, jobs retry once with half-size decode tiles (less memory, a little slower).
 LIGHT_VAE_ARGS = ["--vae-chunk", "128", "--vae-overlap", "16"]
