@@ -131,7 +131,10 @@ fn clean_caption(text str) str
 ## ace-synth under the memory guard, again with lighter decode tiles when it
 ## runs out of memory (common.run_lighter).
 fn synth(args List[str], limit_gb float, log str, on_line fn(str), on_retry fn()) common.Run
-    exe := path.join(common.bin_dir(), "ace-synth")
+    exe := common.ail_llm() else
+        on_line("The music model needs ail-llm. Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.")
+        return common.Run(status: 127, killed_for_memory: false, peak: 0)
+    mac := common.on_mac()
     limit := (limit_gb * 1073741824.0).to_int()
     mut peak := 0
     mut run := common.Run(status: 1, killed_for_memory: false, peak: 0)
@@ -140,7 +143,7 @@ fn synth(args List[str], limit_gb float, log str, on_line fn(str), on_retry fn()
         if k > 0
             on_retry()
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(exe, args.concat(vaes[k]), Map[str, str](), none, limit, log, lines)
+        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", args.concat(vaes[k]), mac), Map[str, str](), none, limit, log, lines)
         for line in lines
             on_line(line)
         run = t.wait() else common.Run(status: 1, killed_for_memory: false, peak: 0)

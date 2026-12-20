@@ -156,13 +156,9 @@ fn capitalize(s str) str
 pub fn render(a Args) int
     m := common.mode(a.mode) else return common.fail("Unknown mode {a.mode}.", none, "input")
     w := common.weights(m)
-    bin := common.bin_dir()
-    mut missing := List[str]()
-    for b in ["ace-lm", "ace-synth"]
-        if not fs.exists(path.join(bin, b))
-            missing.push(b)
-    if missing.len() > 0
-        return common.fail("The music engine isn't built yet (missing {missing.join(", ")}). Run engine/setup.sh.", none, "missing")
+    exe := common.ail_llm() else
+        return common.fail("The music engine isn't built yet (missing ail-llm). Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.", none, "missing")
+    mac := common.on_mac()
     fs.make_dir(a.out) else err
         return common.fail("Couldn't make the output folder: {err}", none, "input")
     work := path.join(a.out, "render-{proc.pid()}-{time.now_ms()}")
@@ -205,7 +201,7 @@ pub fn render(a Args) int
         py.Val.Num(x) => if x != 0.0 then x else 120.0
         py.Val.Null | py.Val.Bool | py.Val.Str | py.Val.Arr | py.Val.Obj => 120.0
 
-    # 2. planner LM (GPU; fp32 activations so the 4B doesn't overflow fp16 on Metal)
+    # 2. planner LM (ail-llm ace-lm; the GPU plan on a Mac)
     pr.emit("plan", 0.0, "Planning the song")
     codes_total := (duration * 5.0).to_int().max(1)
     plan_path := path.join(work, "request0.json")
@@ -224,8 +220,8 @@ pub fn render(a Args) int
                 return common.fail("Couldn't write the request: {err}", none, "crash")
             pr.emit("plan", 0.0, "Planning the song again (lighter)")
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(path.join(bin, "ace-lm"), ["--models", common.models_dir(), "--request", req_path, "--device", "MTL0", "--max-seq", "4096"],
-            {"GGML_METAL_F32_ACT": "1"}, none, limit, log, lines)
+        t := spawn common.run_guarded(exe, common.ace_args("ace-lm", ["--models", common.models_dir(), "--request", req_path, "--device", "MTL0", "--max-seq", "4096"], mac),
+            Map[str, str](), none, limit, log, lines)
         for line in lines
             if p := planner_progress(line, codes_total)
                 f, msg := p
@@ -266,7 +262,7 @@ pub fn render(a Args) int
         mut args := ["--models", common.models_dir(), "--request", plan_path]
         args.extend(s.vae)
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(path.join(bin, "ace-synth"), args, Map[str, str](), none, limit, log, lines)
+        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", args, mac), Map[str, str](), none, limit, log, lines)
         # the decoder doesn't report per tile: estimate from the measured speed, every 2 s
         mut decode_start := -1.0
         mut tiles := 1
