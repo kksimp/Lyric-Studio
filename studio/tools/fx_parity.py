@@ -8,7 +8,7 @@ signals and compares sample by sample.
 Needs numpy. Effects built on random noise (reverb, echo wash, swell) use a different noise
 stream in AIL, so for those only the loudness is compared.
 """
-import json, os, struct, subprocess, sys, tempfile
+import json, os, shutil, struct, subprocess, sys, tempfile
 
 import numpy as np
 
@@ -154,19 +154,36 @@ def main():
         ({"kind": "echo", "start": 1.0, "end": 1.6, "bpm": 92, "wash": 0.6}, True),
         ({"kind": "swell", "start": 3.0, "end": 3.5}, True),
     ]
-    # auto-tune needs Rubber Band (both sides look for it); without it both leave the vocal as is
-    if vocalfx.RUBBERBAND:
-        vocal_cases += [
-            ({"kind": "autotune", "start": 0.0, "end": 6.0, "key": "A minor", "strength": 0.8}, False),
-            ({"kind": "autotune", "start": 0.0, "end": 6.0, "key": "C major", "strength": 1.0}, False),
-        ]
-    else:
-        print("note: no Rubber Band in /opt/homebrew/bin or /usr/local/bin, auto-tune not compared")
     for fx, noisy in vocal_cases:
         ref = vocalfx.wet_track(vocal, sr, dict(fx))
         ail("vocal", vp, out, json.dumps(fx))
         ok &= compare(f"vocalfx {fx['kind']} {json.dumps({k: v for k, v in fx.items() if k != 'kind'})}",
                       ref, read_wav(out)[0], loud_only=noisy, tol=1e-3)
+
+    # auto-tune: the AIL app shifts with PSOLA (src/vocalfx/psola.ail) where engine.py ran Rubber
+    # Band. The reference is engine.py's autotune with its shifter swapped for tools/psola_ref.py
+    # (the same PSOLA in NumPy); Rubber Band, when installed, is only reported as an A/B.
+    import psola_ref
+    rubberband_map, rubberband = vocalfx._rubberband_map, vocalfx.RUBBERBAND or shutil.which("rubberband")
+
+    def psola_map(x, sr_, semis, period):
+        f0_, _ = vocalfx._pitch_track(x.mean(1), sr_)
+        return psola_ref.retune(x, sr_, f0_, semis, period).astype(np.float32)
+
+    for fx in [{"kind": "autotune", "start": 0.0, "end": 6.0, "key": "A minor", "strength": 0.8},
+               {"kind": "autotune", "start": 0.0, "end": 6.0, "key": "C major", "strength": 1.0}]:
+        vocalfx._rubberband_map, vocalfx.RUBBERBAND = psola_map, "psola"
+        ref = vocalfx.wet_track(vocal, sr, dict(fx))
+        ail("vocal", vp, out, json.dumps(fx))
+        got = read_wav(out)[0]
+        ok &= compare(f"vocalfx autotune (PSOLA) {fx['key']} {fx['strength']}", ref, got, tol=1e-3)
+        vocalfx._rubberband_map, vocalfx.RUBBERBAND = rubberband_map, rubberband
+        if rubberband:
+            rb = vocalfx.wet_track(vocal, sr, dict(fx))
+            n = min(len(rb), len(got))
+            d = np.sqrt(np.mean((rb[:n] - got[:n]) ** 2)) / max(np.sqrt(np.mean(rb[:n] ** 2)), 1e-9)
+            print(f"   A/B   vocalfx autotune {fx['key']} {fx['strength']}: AIL PSOLA vs Rubber Band, "
+                  f"relative RMS difference {d:.3f} (different shifters; judge by ear, ail-port/pitch-ab)")
 
     # pitch tracking and word ends
     f0, _ = vocalfx.track_f0(vocal, sr)
