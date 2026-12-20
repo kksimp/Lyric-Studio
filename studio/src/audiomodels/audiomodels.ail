@@ -19,7 +19,9 @@
 #                  ($DEMUCS_MLX_CACHE_DIR or ~/.cache/demucs-mlx/htdemucs.safetensors),
 #                  else <engine>/models/demucs/955717e8.safetensors (the Demucs
 #                  package's file from huggingface.co/adefossez/HTDemucs, read
-#                  as is), else that file in the Hugging Face cache
+#                  as is), else that file in the Hugging Face cache; when none is
+#                  there, the first split downloads the Hugging Face file once into
+#                  <engine>/models/demucs (84 MB, size and SHA-256 checked)
 #   CLAP           $AIL_LLM_CLAP, else the Hugging Face snapshot of
 #                  laion/larger_clap_general under <engine>/models/hf, holding
 #                  model.safetensors (made once from pytorch_model.bin by
@@ -28,6 +30,7 @@
 
 use std.audio
 use std.audio.wav
+use std.net
 use glue.common
 use afile
 
@@ -79,6 +82,30 @@ pub fn demucs_weights() str?
             if exists(p)
                 return p
     none
+
+## The Demucs package's own htdemucs file on Hugging Face: half precision, read by ail-llm as is.
+DEMUCS_URL := "https://huggingface.co/adefossez/HTDemucs/resolve/main/955717e8.safetensors"
+DEMUCS_SIZE := 84025440
+DEMUCS_SHA256 := "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd"
+
+## Downloads the splitter's weights once into <engine>/models/demucs (checked against their size and SHA-256,
+## written aside and renamed in); the file's path.
+pub fn demucs_fetch() str ! ModelFailed
+    dir := path.join(common.engine_dir(), "models/demucs")
+    dst := path.join(dir, "955717e8.safetensors")
+    help := "Download {DEMUCS_URL} into {dir}, or set AIL_LLM_DEMUCS to the file."
+    r := net.get_bytes(DEMUCS_URL) else err
+        return ModelFailed(msg: "The track splitter's weights couldn't be downloaded ({err.message}). {help}")
+    if r.status != 200 or r.data.len() != DEMUCS_SIZE or hash.sha256(r.data) != DEMUCS_SHA256
+        return ModelFailed(msg: "The track splitter's weights didn't download whole (status {r.status}, {r.data.len()} bytes). {help}")
+    fs.make_dir(dir) else err
+        return ModelFailed(msg: "Can't make {dir}: {err}")
+    tmp := "{dst}.part"
+    fs.write_bytes(tmp, r.data) else err
+        return ModelFailed(msg: "Can't write {tmp}: {err}")
+    fs.rename(tmp, dst) else err
+        return ModelFailed(msg: "Can't write {dst}: {err}")
+    dst
 
 ## The CLAP model folder (config.json, tokenizer.json, model.safetensors), or none.
 pub fn clap_dir() str?
@@ -145,7 +172,7 @@ pub fn remove_tree(p str)
 ## The four stems of a WAV file into `dir` (drums, bass, other, vocals .wav,
 ## 16-bit, 44.1 kHz), with the engine's settings: one shift, seed 0, overlap 0.25.
 pub fn demucs(wav_in str, dir str) ! ModelFailed
-    w := demucs_weights() else return ModelFailed(msg: "The track splitter's weights aren't here. Download https://huggingface.co/adefossez/HTDemucs/resolve/main/955717e8.safetensors into the engine's models/demucs folder, or set AIL_LLM_DEMUCS to the file.")
+    w := demucs_weights() else demucs_fetch()?
     run("The track splitter", ["demucs", w, wav_in, "-o", dir])?
 
 ## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
