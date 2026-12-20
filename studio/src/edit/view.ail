@@ -221,7 +221,9 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
     y + h
 
 fn empty_state(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
-    h := 170.0
+    # why the last Find the words failed, over its button (as Swift's red label)
+    failed := words_error(sc)
+    h := if failed != none then 196.0 else 170.0
     r := kit.Rect(x: x, y: y, w: w, h: h)
     panels.card(mut c, ui, r, false)
     if sc.model.take == none
@@ -270,6 +272,15 @@ fn empty_state(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float
             "waveform.badge.magnifyingglass",
             "To edit words, I first need to find when each one is sung in this take. (Sound layers work without it.)",
         )
+        if e := failed
+            fs := kit.CAPTION
+            ew := ui.text_w(mut c, e, fs, 400).min(w - 60.0)
+            ex := x + (w - ew - 18.0) / 2.0
+            ey := y + 112.0
+            _ := icons.draw_icon(mut c, "exclamationmark.triangle", ex, ey + 1.0, 12.0, ui.p.red)
+            c.clip(ex + 18.0, ey - 2.0, ew, 20.0)
+            ui.text(mut c, ex + 18.0, ey, e, fs, ui.p.red, 400)
+            c.unclip()
         bw := 220.0
         _ := controls.button(
             mut c,
@@ -284,6 +295,15 @@ fn empty_state(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float
             w: bw,
         )
     y + h
+
+## The last Find the words run's error, when nothing is running now.
+fn words_error(sc Screen) str?
+    if sc.model.busy != none
+        return none
+    j := sc.job else return none
+    if j.running or j.error == "" or j.kind != JobKind.FindWords
+        return none
+    j.error
 
 fn job_is(sc Screen, busy str) bool
     if b := sc.model.busy
