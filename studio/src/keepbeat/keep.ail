@@ -291,8 +291,18 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
     progress(0.8, "Playing the score")
     r := scorerender.render(score_path, scorerender.Options())?
     # how close the played score came, from the files the renderer wrote
-    dc := if drums_notes then rendered_closeness(r.paths.track_file("drums"), drums, sr, dm.close)? else dm.close
-    bc := if bass_notes_ok then rendered_closeness(r.paths.track_file("bass"), bass, sr, bm.close)? else bm.close
+    dc := if drums_notes then rendered_closeness(
+        r.paths.track_file("drums"),
+        drums,
+        sr,
+        dm.close,
+    )? else dm.close
+    bc := if bass_notes_ok then rendered_closeness(
+        r.paths.track_file("bass"),
+        bass,
+        sr,
+        bm.close,
+    )? else bm.close
     closeness := Json.Obj([
         kv("drums", dc.to_json(if drums_notes then "notes" else "audio")),
         kv("bass", bc.to_json(if bass_notes_ok then "notes" else "audio")),
@@ -302,8 +312,12 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
 ## The closeness of a rendered track file to the original track (the before-match values kept).
 fn rendered_closeness(file str, target dsp.Audio, sr int, c Closeness) Closeness ! Fail
     x, _ := read_audio(file)?
-    Closeness(tone_db: mel_dist(x, target, sr), loudness: env_corr(x, target), tone_db_raw: c.tone_db_raw,
-        loudness_raw: c.loudness_raw)
+    Closeness(
+        tone_db: mel_dist(x, target, sr),
+        loudness: env_corr(x, target),
+        tone_db_raw: c.tone_db_raw,
+        loudness_raw: c.loudness_raw,
+    )
 
 fn copy(from str, to str) ! Fail
     fs.copy(from, to) else return Fail(msg: "Couldn't copy {from} to {to}.")
