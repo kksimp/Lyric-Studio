@@ -77,15 +77,12 @@ pub fn Prefs.adopt_swift(mut self, swift List[str]) bool
         changed = true
     changed
 
-## The Swift app's `externalSongs` now (its UserDefaults, macOS); empty where
+## The Swift app's `externalSongs` now (its preferences file, macOS); empty where
 ## there is none.
 pub fn swift_external() List[str]
-    if not fs.exists("/usr/bin/defaults")
-        return []
-    r := proc.run("/usr/bin/defaults", ["export", SWIFT_DOMAIN, "-"], none, 5000) else return []
-    if r.status != 0
-        return []
-    from_plist(r.out).external
+    home := env.get("HOME") else return []
+    data := fs.read_bytes(swift_prefs_file(home)) else return []
+    from_plist(data).external
 
 ## Where everything lives: $LYRIC_STUDIO_HOME (a test sandbox, as the engine
 ## and the Swift app read it), else ~/Music/Lyric Studio.
