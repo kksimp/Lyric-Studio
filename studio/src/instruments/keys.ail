@@ -10,9 +10,17 @@
 #   pad    three detuned saws a side through a slowly moving low-pass, slow
 #          attack and release
 #
-# Settings: `patch`; `tone` (cutoff scale, default 1.0: 0.5 darker, 2 brighter),
-# `release` (seconds, the patch's own by default), `width` (0 mono .. 1 wide,
-# default 1).
+# Settings, each a continuous range the composer picks per song; `patch`
+# picks the sound family and its named starting point, any setting given
+# beside it wins. Named points: `pluck` (short, decays while held), `pad`
+# (dark, wide, slow attack, held), `bell` (FM, rings past the note).
+#   patch    pluck | pad | bell
+#   tone     0.25..4    brightness: filter cutoff scale (1 = the patch's own)
+#   attack   0.001..4 s
+#   decay    0.02..20 s  time to fall toward the sustain level
+#   sustain  0..1       level held while the note is down (pluck/bell 0, pad 0.85)
+#   release  0.01..8 s  fade after the note ends
+#   width    0..1       0 mono .. 1 the patch's full stereo width
 
 pub PATCHES := ["pluck", "bell", "pad"]
 
@@ -20,9 +28,8 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
     patch := o.text("patch", "pluck")
     if not PATCHES.contains(patch)
         return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
-    tone := clampf(o.num("tone", 1.0), 0.25, 4.0)
     width := clampf(o.num("width", 1.0), 0.0, 1.0)
-    rel := o.num("release", -1.0)
+    sh := shape_of(o, patch)
     for i, n in notes.enumerate()
         if n.t < 0.0 or n.v <= 0.0
             continue
@@ -30,9 +37,9 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         if at >= bus.frames()
             continue
         l, r := match patch
-            "pluck" => pluck(n, i, rate, tone, if rel > 0.0 then rel else 0.12)
-            "bell" => bell(n, rate, tone, if rel > 0.0 then rel else 0.45)
-            _ => pad(n, i, rate, tone, if rel > 0.0 then rel else 0.9)
+            "pluck" => pluck(n, i, rate, sh)
+            "bell" => bell(n, rate, sh)
+            _ => pad(n, i, rate, sh)
         # width: pull both sides toward their middle
         if width < 1.0
             mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
@@ -45,6 +52,28 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         else
             bus.add2(at, l, r, 1.0)
 
+## How a patch speaks: brightness and its level over time.
+struct Shape
+    tone float
+    attack float
+    decay float
+    sustain float
+    release float
+
+## The patch's own shape with `o`'s settings on top (see the header).
+fn shape_of(o Opts, patch str) Shape
+    d := match patch
+        "pluck" => Shape(tone: 1.0, attack: 0.002, decay: 0.35, sustain: 0.0, release: 0.12)
+        "bell" => Shape(tone: 1.0, attack: 0.003, decay: 1.4, sustain: 0.0, release: 0.45)
+        _ => Shape(tone: 1.0, attack: 0.35, decay: 3.0, sustain: 0.85, release: 0.9)
+    Shape(
+        tone: clampf(o.num("tone", d.tone), 0.25, 4.0),
+        attack: clampf(o.num("attack", d.attack), 0.001, 4.0),
+        decay: clampf(o.num("decay", d.decay), 0.02, 20.0),
+        sustain: clampf(o.num("sustain", d.sustain), 0.0, 1.0),
+        release: clampf(o.num("release", d.release), 0.01, 8.0),
+    )
+
 fn frames_for(seconds float, rate int) int
     (seconds * rate.to_float()).ceil().to_int().max(1)
 
@@ -52,7 +81,9 @@ fn frames_for(seconds float, rate int) int
 fn vel(v float) float
     clampf(v, 0.0, 1.0).pow(1.3)
 
-fn pluck(n Note, idx int, rate int, tone float, release float)(List[float], List[float])
+fn pluck(n Note, idx int, rate int, sh Shape)(List[float], List[float])
+    tone := sh.tone
+    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
@@ -82,12 +113,14 @@ fn pluck(n Note, idx int, rate int, tone float, release float)(List[float], List
         p1 = wrap(p1 + dt1)
         p2 = wrap(p2 + dt2)
         p3 = wrap(p3 + f / sr)
-        e := g * adsr(tau, 0.002, 0.35, 0.0, hold, release)
+        e := g * adsr(tau, sh.attack, sh.decay, sh.sustain, hold, sh.release)
         l.push(e * fl.low(0.7 * s1 + 0.3 * s2 + body))
         r.push(e * fr.low(0.3 * s1 + 0.7 * s2 + body))
     (l, r)
 
-fn bell(n Note, rate int, tone float, release float)(List[float], List[float])
+fn bell(n Note, rate int, sh Shape)(List[float], List[float])
+    tone := sh.tone
+    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
@@ -120,12 +153,14 @@ fn bell(n Note, rate int, tone float, release float)(List[float], List[float])
         pc2 = wrap(pc2 + f * detune / sr)
         pm2 = wrap(pm2 + 3.5 * f * detune / sr)
         po = wrap(po + 2.0 * f / sr)
-        e := g * adsr(tau, 0.003, 1.4, 0.0, hold, release)
+        e := g * adsr(tau, sh.attack, sh.decay, sh.sustain, hold, sh.release)
         l.push(e * fl.low(c1 + oct))
         r.push(e * fr.low(c2 + oct))
     (l, r)
 
-fn pad(n Note, idx int, rate int, tone float, release float)(List[float], List[float])
+fn pad(n Note, idx int, rate int, sh Shape)(List[float], List[float])
+    tone := sh.tone
+    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.1)
@@ -144,7 +179,7 @@ fn pad(n Note, idx int, rate int, tone float, release float)(List[float], List[f
     mut r := List[float]()
     l.reserve(len)
     r.reserve(len)
-    attack := 0.35.min(hold * 0.6)
+    attack := sh.attack.min(hold * 0.6)
     for i in 0..len
         tau := i.to_float() / sr
         if i % 16 == 0
@@ -161,11 +196,12 @@ fn pad(n Note, idx int, rate int, tone float, release float)(List[float], List[f
             pr[j] = wrap(pr[j] + dr[j])
         a := rise((tau / attack.max(1e-3)).min(1.0))
         e := g
-            * (if tau < hold then a * (0.85 + 0.15 * (-tau / 3.0).exp()) else adsr_release(hold, attack) * fall((tau - hold) / release))
+            * (if tau < hold then a * (sh.sustain + (1.0 - sh.sustain) * (-tau / sh.decay).exp()) else adsr_release(hold, attack, sh) * fall((tau - hold) / release))
         l.push(e * fl.low(sl / 3.0))
         r.push(e * fr.low(sr2 / 3.0))
     (l, r)
 
 ## The pad's level at the moment it is let go.
-fn adsr_release(hold float, attack float) float
-    rise((hold / attack.max(1e-3)).min(1.0)) * (0.85 + 0.15 * (-hold / 3.0).exp())
+fn adsr_release(hold float, attack float, sh Shape) float
+    rise((hold / attack.max(1e-3)).min(1.0))
+        * (sh.sustain + (1.0 - sh.sustain) * (-hold / sh.decay).exp())

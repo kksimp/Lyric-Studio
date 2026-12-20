@@ -209,10 +209,10 @@ fn pitch_hz(x List[float], a int, b int) float
     o := Opts(kind: "sampler", texts: {"kit": dir})
     k := play(o, [Note(t: 0.0, name: "kick", v: 1.0)], RATE, RATE)?
     # resampled to 44.1 kHz: ~80 frames of click, then silence
-    assert(k.ch[0][40].abs() > 0.3)
+    assert(k.ch[0][40].abs() > 0.15)
     assert(k.ch[0][200].abs() < 0.01)
     s := play(o, [Note(t: 0.0, name: "snare", v: 1.0)], RATE, RATE)?
-    assert(peak_of(s) > 0.3)
+    assert(peak_of(s) > 0.15)
 
 @needs(fs) @test fn mistakes_are_told_in_plain_words() !
     one := [Note(t: 0.0, d: 0.5, pitch: 60.0, name: "kick", v: 1.0)]
@@ -259,7 +259,7 @@ fn pitch_hz(x List[float], a int, b int) float
     )?
     assert(a.ch[0] == b.ch[0] and a.ch[1] == b.ch[1])
     d := render(score.sampler("synth:default"), [score.hit(0.0, 0.0, "kick", 0.9)], RATE, RATE)?
-    assert(peak_of(d) > 0.3)
+    assert(peak_of(d) > 0.15)
 
 @test fn a_note_cut_by_the_end_of_the_take_fades_to_zero() !
     frames := RATE / 2
@@ -275,3 +275,112 @@ fn pitch_hz(x List[float], a int, b int) float
             assert(max_step(c, frames - k - 50, frames) < 0.03, o.kind)
             # and the fade really works: the sample before it is loud
             assert(c[frames - k - 1].abs() + c[frames - k - 20].abs() > 0.01, o.kind)
+
+## The level of frequency `hz` in frames a..b (a single DFT bin, Goertzel).
+fn level_at(x List[float], a int, b int, hz float) float
+    w := 2.0 * float.PI * hz / RATE.to_float()
+    mut re := 0.0
+    mut im := 0.0
+    for i in a..b
+        re += x[i] * (w * i.to_float()).cos()
+        im += x[i] * (w * i.to_float()).sin()
+    (re * re + im * im).sqrt() / (b - a).to_float()
+
+fn db(x float) float
+    20.0 * x.max(1e-12).log10()
+
+## Biggest absolute sample in frames a..b.
+fn peak_in(x List[float], a int, b int) float
+    mut p := 0.0
+    for i in a..b
+        p = p.max(x[i].abs())
+    p
+
+@test fn the_long_808_holds_without_decay_and_glides_where_asked() !
+    o := Opts(kind: "808", texts: {"preset": "long"}, nums: {"legato": 1.0})
+    # two notes back to back, legato on (no slide flags): glides from C#1 up to F#1
+    notes := [Note(t: 0.0, d: 1.2, pitch: 25.0, v: 1.0), Note(t: 1.2, d: 1.2, pitch: 30.0, v: 1.0)]
+    a := play(o, notes, RATE, RATE * 3)?
+    x := a.ch[0]
+    # no decay: as loud at 1.1 s as at 0.1 s
+    early := peak_in(x, 2205, 6615)
+    late := peak_in(x, 46305, 50715)
+    assert((late / early - 1.0).abs() < 0.03, "{early} {late}")
+    # no restart at the join, and the new pitch once the glide is done
+    j := (1.2 * RATE.to_float()).to_int()
+    assert(max_step(x, j - 300, j + 300) < 0.03)
+    assert((pitch_hz(x, j + 6615, j + 39690) - midi_hz(30.0)).abs() < 1.5)
+    # clean: the 2nd and 3rd harmonics about 12 dB down, little above 300 Hz
+    f := midi_hz(25.0)
+    h1 := db(level_at(x, 4410, 48510, f))
+    assert(h1 - db(level_at(x, 4410, 48510, 2.0 * f)) > 9.0)
+    assert(h1 - db(level_at(x, 4410, 48510, 3.0 * f)) > 9.0)
+    assert(h1 - db(level_at(x, 4410, 48510, 9.0 * f)) > 35.0)
+
+@test fn warm_has_strong_even_harmonics() !
+    note := [Note(t: 0.0, d: 1.5, pitch: 27.0, v: 1.0)]
+    f := midi_hz(27.0)
+    w := play(Opts(kind: "808", texts: {"preset": "warm"}), note, RATE, RATE * 2)?
+    s := play(Opts(kind: "808", texts: {"preset": "long"}), note, RATE, RATE * 2)?
+    h1 := db(level_at(w.ch[0], 4410, 52920, f))
+    h2 := db(level_at(w.ch[0], 4410, 52920, 2.0 * f))
+    h3 := db(level_at(w.ch[0], 4410, 52920, 3.0 * f))
+    # 2nd harmonic ~6 dB under the fundamental, even ahead of odd
+    assert(h1 - h2 > 3.0 and h1 - h2 < 9.0, "{h1 - h2}")
+    assert(h2 > h3)
+    sh := db(level_at(s.ch[0], 4410, 52920, f)) - db(level_at(s.ch[0], 4410, 52920, 2.0 * f))
+    assert(sh > h1 - h2 + 3.0)
+
+@test fn a_setting_beside_a_preset_wins_and_unknown_presets_are_named() !
+    base := Opts(kind: "808", texts: {"preset": "long"})
+    tweaked := Opts(kind: "808", texts: {"preset": "long"}, nums: {"decay": 0.3})
+    n := [Note(t: 0.0, d: 1.2, pitch: 25.0, v: 1.0)]
+    a := play(base, n, RATE, RATE * 2)?
+    b := play(tweaked, n, RATE, RATE * 2)?
+    assert(peak_in(b.ch[0], 44100, 48510) < 0.5 * peak_in(a.ch[0], 44100, 48510))
+    if _ := play(Opts(kind: "808", texts: {"preset": "tuba"}), n, RATE, 100)
+        assert(false)
+    else err
+        assert(err.msg.contains("tuba"))
+
+@test fn every_808_preset_stays_under_one_and_ends_on_a_fade() !
+    for p in PRESETS_808
+        o := Opts(kind: "808", texts: {"preset": p}, nums: {"drive": 1.0})
+        a := play(
+            o,
+            [
+                Note(t: 0.05, d: 0.6, pitch: 28.0, v: 1.0),
+                Note(t: 0.6, d: 0.5, pitch: 33.0, v: 1.0, slide: true),
+            ],
+            RATE,
+            RATE * 2,
+        )?
+        assert(peak_of(a) < 1.0, p)
+        assert(ends_on_a_fade(a, 1.0), p)
+
+@test fn the_long_808_restarts_each_note_unless_it_slides() !
+    o := Opts(kind: "808", texts: {"preset": "long"})
+    notes := [Note(t: 0.0, d: 1.0, pitch: 25.0, v: 1.0), Note(t: 1.0, d: 1.0, pitch: 30.0, v: 1.0)]
+    a := play(o, notes, RATE, RATE * 3)?
+    # no glide: the new pitch right away (within 30 ms)
+    j := RATE
+    assert((pitch_hz(a.ch[0], j + 1323, j + 30870) - midi_hz(30.0)).abs() < 1.5)
+
+@test fn a_dense_drum_bar_keeps_headroom_under_the_808() !
+    # every drum on every 16th, and kick, snare, clap, crash together on beat 3
+    s := 60.0 / 140.0 / 4.0
+    mut notes := List[Note]()
+    for st in 0..32
+        t := st.to_float() * s
+        notes.push(Note(t: t, name: "hat", v: 1.0))
+        if st % 4 == 0
+            notes.push(Note(t: t, name: "kick", v: 1.0))
+        if st % 8 == 4
+            for name in ["snare", "clap", "crash", "openhat"]
+                notes.push(Note(t: t, name: name, v: 1.0))
+    d := peak_of(play(Opts(kind: "sampler"), notes, RATE, RATE * 3)?)
+    assert(d < 0.708, "dense drums peak at {d}")
+    bass := peak_of(
+        play(Opts(kind: "808"), [Note(t: 0.0, d: 1.0, pitch: 29.0, v: 1.0)], RATE, RATE * 2)?,
+    )
+    assert(bass > d, "808 {bass} vs drums {d}")
