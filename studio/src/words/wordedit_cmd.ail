@@ -8,6 +8,7 @@
 # {"event": "done", "wav", "timing", "start", "end", "changed", "regions"}.
 
 use std.audio
+use afile
 
 ## Demucs stems are 44.1 kHz.
 WE_SR := 44100
@@ -79,27 +80,21 @@ pub fn write_track(p str, t Track, sr int) ! fs.IoError
             out.push_i16_le(v.to_int())
     fs.write_bytes(p, bytes.from_list(out))?
 
-fn ffmpeg() str
-    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-        if fs.exists(p)
-            return p
-    "ffmpeg"
-
-# Time-stretches a piece so it lasts `want` frames, pitch kept (wordedit._stretch).
-fn ffmpeg_stretch(seg List[List[float]], want int, sr int, tmp str) List[List[float]]
+# Time-stretches a piece so it lasts `want` frames, pitch kept (wordedit._stretch;
+# ffmpeg's atempo before, afile.stretch_to now).
+fn stretch_piece(seg List[List[float]], want int, sr int) List[List[float]]
     n := seg[0].len()
     ratio := want.to_float() / n.to_float()
     if (ratio - 1.0).abs() < 1e-3 or n < 64
         return stretch_linear(seg, want)
-    src := path.join(tmp, "s.wav")
-    dst := path.join(tmp, "d.wav")
-    write_track(src, Track(ch: seg), sr) else return stretch_linear(seg, want)
-    out := proc.run(ffmpeg(), ["-y", "-loglevel", "error", "-i", src, "-af", atempo_chain(ratio), dst], none, none) else
-        return stretch_linear(seg, want)
-    if out.status != 0
-        return stretch_linear(seg, want)
-    got := read_track(dst) else return stretch_linear(seg, want)
-    [ch[..ch.len().min(want)] for ch in got.t.ch]
+    ch := seg.len()
+    mut x := List[float]()
+    x.reserve(n * ch)
+    for i in 0..n
+        for c in 0..ch
+            x.push(seg[c][i])
+    y := afile.stretch_to(x, ch, sr, want)
+    [[y[i * ch + c] for i in 0..want] for c in 0..ch]
 
 ## Runs the wordedit command; returns the exit code.
 pub fn wordedit_cmd(args List[str]) int
@@ -147,7 +142,7 @@ fn run_wordedit(args List[str]) !List[JsonMember]
         return fail_event("The edit pushes words past the end of the song.")
     tmp := fs.make_temp_dir("wordedit-")?
     defer remove_tree(tmp)
-    v2 := warp(vocals, sr, anchors, |seg, want| ffmpeg_stretch(seg, want, sr, tmp))
+    v2 := warp(vocals, sr, anchors, |seg, want| stretch_piece(seg, want, sr))
     mut orig := Track(ch: [])
     mut have := false
     if take.ends_with(".wav")
@@ -159,9 +154,8 @@ fn run_wordedit(args List[str]) !List[JsonMember]
             have = false
     if not have
         conv := path.join(tmp, "orig.wav")
-        r := proc.run(ffmpeg(), ["-y", "-loglevel", "error", "-i", take, "-ar", "{sr}", "-ac", "2", conv], none, none)?
-        if r.status != 0
-            return Fail(msg: "ffmpeg couldn't read the take ({r.err.trim()})")
+        afile.convert_file(take, conv, sr, 2) else err
+            return Fail(msg: "couldn't read the take ({err.msg})")
         orig = read_track(conv)?.t
     n := v2.frames().min(vocals.frames()).min(orig.frames())
     windows := edit_windows(words, new, changed, n.to_float() / sr.to_float())

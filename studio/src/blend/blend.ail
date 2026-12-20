@@ -114,25 +114,9 @@ fn truthy(v Json) bool
         Json.Arr(xs) => not xs.is_empty()
         Json.Obj(_) => v.to_text() != "\{}"
 
-## The ffmpeg filter graph that splices the blended window back into the song at exact
-## samples: song[0 : w0+cf] x blended x song[w1-cf : end], crossfaded, so everything outside
-## the window stays bit-identical. Input 0 is the song, input 1 the blended window. Returns
-## the filters and the label to map.
-pub fn splice_filter(w Window, total_n int, sr int) (List[str], str)
-    cf := (CROSSFADE * sr.to_float()).round().to_int()
-    fmt := "aformat=sample_rates=48000:channel_layouts=stereo"
-    # the model returns whole 40 ms latent frames; pad/trim to the exact window so nothing shifts
-    mut filt := ["[1:a]{fmt},apad,atrim=end_sample={w.w1 - w.w0}[b]"]
-    mut mid := "[b]"
-    if w.w0 > cf
-        filt.push("[0:a]atrim=end_sample={w.w0 + cf},asetpts=N/SR/TB,{fmt}[h]")
-        filt.push("[h][b]acrossfade=ns={cf}:c1=tri:c2=tri[hb]")
-        mid = "[hb]"
-    if w.w1 < total_n - cf
-        filt.push("[0:a]atrim=start_sample={w.w1 - cf},asetpts=N/SR/TB,{fmt}[t]")
-        filt.push("{mid}[t]acrossfade=ns={cf}:c1=tri:c2=tri[out]")
-        mid = "[out]"
-    (filt, mid)
+## Frames the blended window crossfades over at each end (afile.splice).
+pub fn crossfade(sr int) int
+    (CROSSFADE * sr.to_float()).round().to_int()
 
 ## Progress for an ace-synth log line during a blend: (fraction, message), or none.
 pub fn progress_for(line str) (float, str)?
@@ -157,18 +141,6 @@ pub fn progress_for(line str) (float, str)?
         assert(false)
     else err
         assert_eq(err, "The change is too close to the edge of the song to blend.")
-
-@test fn the_splice_keeps_head_and_tail()
-    sr := 48000
-    filt, out := splice_filter(Window(w0: 4 * sr, w1: 17 * sr), 60 * sr, sr)
-    assert_eq(out, "[out]")
-    assert_eq(filt.len(), 5)
-    assert_eq(filt[0], "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=end_sample=624000[b]")
-    assert_eq(filt[1], "[0:a]atrim=end_sample=228000,asetpts=N/SR/TB,aformat=sample_rates=48000:channel_layouts=stereo[h]")
-    assert_eq(filt[4], "[hb][t]acrossfade=ns=36000:c1=tri:c2=tri[out]")
-    filt2, out2 := splice_filter(Window(w0: 0, w1: 60 * sr), 60 * sr, sr)
-    assert_eq(out2, "[b]")
-    assert_eq(filt2.len(), 1)
 
 @test fn the_request_matches_the_python()
     plan := parse_json("""\{"caption": "dark trap", "bpm": 140, "keyscale": "", "vocal_language": "en"}""")?

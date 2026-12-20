@@ -13,7 +13,7 @@
 #   studio safety names [--text T]... [--allow A]... [--catalog DIR]
 #   studio safety allow NAME
 #   studio safety close TAKE [--catalog DIR] [--vocals V] [--bpm N]
-#   studio reference SONG
+#   studio reference SONG [--deep]
 #   studio tiktok TAKE [--list] [--out-dir D] [--count 3] [--min 15] [--max 30] [--starts A,B] [--lyric L] ...
 #   studio sound --kind K --out F [--pitch --length --drop --punch --drive] [--rhythm one] [--bpm 90] ...
 #   studio beatgrid TAKE --bpm N [--at T] [--division 4]
@@ -21,7 +21,7 @@
 #
 # Ported from engine/engine.py, release.py, safety.py, tiktok.py, reference.py,
 # blend.py and tools.py (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
-# The deep reference listen (--deep: Demucs, WORLD, CLAP) is not ported.
+# The deep reference listen (--deep) is in deep.ail.
 
 use listen
 use safety
@@ -41,7 +41,7 @@ fn names_file(e Engine) str
     env.get("LYRIC_STUDIO_NAMES") else path.join(e.dir, "data/artist_names.txt")
 
 fn names(e Engine, catalog str?) Map[str, safety.Name]
-    safety.all_names(names_file(e), catalog else safety.catalog_dir(), listen.find_ffprobe())
+    safety.all_names(names_file(e), catalog else safety.catalog_dir(), true)
 
 # ---------------------------------------------------------------- arguments
 
@@ -271,7 +271,7 @@ fn run_release(cmd str, a Args) ! Fail
                 a.has("--instrumental"),
                 lyric,
                 names(e, none),
-                safety.python_ears(e.dir, e.python),
+                safety.ail_ears(),
                 today(),
                 progress("release"),
             )?
@@ -338,7 +338,7 @@ pub fn safety_cli(args List[str]) int
                 a.get("--catalog"),
                 vocals,
                 bpm,
-                safety.python_ears(e.dir, e.python),
+                safety.ail_ears(),
                 progress("close"),
             ) else err
                 return fail_line("Couldn't run the “too close” check: {err.slice(0, err.len().min(200))}")
@@ -349,9 +349,7 @@ pub fn safety_cli(args List[str]) int
 ## `studio reference SONG`
 pub fn reference_cli(args List[str]) int
     a := parse_args(args, ["--deep"])
-    if a.has("--deep")
-        return fail_line("The deep listen runs in the Python engine: studio engine reference SONG --deep")
-    file := a.arg(0) else return fail_line("reference SONG")
+    file := a.arg(0) else return fail_line("reference SONG [--deep]")
     r := listen.analyze(file) else err
         mut j := Json.Obj([])
         j.set("event", Json.Str("error"))
@@ -372,7 +370,12 @@ pub fn reference_cli(args List[str]) int
             ("bass_share", Json.Num(t.bass_share)),
             ("centroid_hz", Json.Num(t.centroid_hz)),
         ])
-    fields.extend([("words", strs_json(r.words)), ("file", Json.Str(r.file))])
+    mut words := r.words
+    if a.has("--deep")
+        extra := deep_listen(file, |f, msg| say_progress("deep", f, msg))
+        fields.extend(extra)
+        words = deep_words(words, extra)
+    fields.extend([("words", strs_json(words)), ("file", Json.Str(r.file))])
     say(done(fields))
     0
 
@@ -462,7 +465,7 @@ pub fn sound_cli(args List[str]) int
     0
 
 ## A take's mono audio and its rate: a .wav as it is, anything else through
-## ffmpeg at 24 kHz (as blend.py's beatgrid does).
+## afile at 24 kHz (as blend.py's beatgrid does).
 fn take_mono(take str)(List[float], int) ! str
     if take.to_lower().ends_with(".wav")
         w := listen.read_wav(take)?

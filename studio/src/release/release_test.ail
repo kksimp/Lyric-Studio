@@ -2,6 +2,7 @@
 # (testdata/release.json, written by tools/parity/gen_release.py).
 
 use listen
+use std.image
 use safety
 
 DATA := "src/release/testdata"
@@ -70,15 +71,24 @@ fn lyric() str
     ]
     assert_eq(release_text(info, checks), d.str("release_text")?)
 
-@test fn ffmpeg_reports_are_read()
-    l := parse_ebur128("  I:         -20.1 LUFS\n  Peak:      -3.2 dBFS\nSummary:\n  I:         -14.0 LUFS\n    Peak:      -1.0 dBFS\n")
-    assert_eq(l.lufs, -14.0)
-    assert_eq(l.true_peak, -1.0)
-    assert_eq(parse_ebur128("Peak: -inf dBFS").true_peak, none)
-    j := loudnorm_json("[Parsed_loudnorm_0 @ 0x1]\n\{\n\t\"input_i\" : \"-14.62\",\n\t\"target_offset\" : \"0.1\"\n}\n") else unreachable("json")
-    assert_eq(j.str("input_i"), "-14.62")
-    s := parse_sips("/x/cover.jpg\n  pixelWidth: 3000\n  pixelHeight: 3000\n  format: jpeg\n  space: RGB\n")
-    assert_eq(s, ImageInfo(width: 3000, height: 3000, format: "jpeg", space: "RGB"))
+@test fn covers_are_scaled_and_read_without_sips()
+    dir := fs.make_temp_dir("cover")?
+    src := path.join(dir, "art.png")
+    mut px := List[u8]()
+    for i in 0..64 * 48
+        px.push((i % 256).to_u8())
+        px.push(((i / 64) * 5).to_u8())
+        px.push(200.to_u8())
+        px.push((if i % 7 == 0 then 128 else 255).to_u8())
+    fs.write_bytes(src, png.encode(image.image(64, 48, bytes.from_list(px))?)?)?
+    assert_eq(image_info(src), ImageInfo(width: 64, height: 48, format: "png", space: "RGB"))
+    dest := path.join(dir, "Cover.jpg")
+    save_sized(src, dest, 300, 300)?
+    assert_eq(image_info(dest), ImageInfo(width: 300, height: 300, format: "jpeg", space: "RGB"))
+    save_sized(dest, path.join(dir, "small.png"), 30, 20)?
+    assert_eq(image_info(path.join(dir, "small.png")), ImageInfo(width: 30, height: 20, format: "png", space: "RGB"))
+    assert_eq(image_info(path.join(dir, "missing.jpg")).format, "")
+    listen.remove_tree(dir)
 
 ## The made-up take of gen_release.py, 35 s at 48 kHz.
 fn take_wav() bytes
@@ -94,8 +104,6 @@ fn take_wav() bytes
     listen.wav16(l, r, sr, true)
 
 @test @needs(fs) @needs(proc) fn export_masters_like_the_engine() !
-    if listen.find_ffmpeg() == none
-        return
     d := doc()?
     want := d.get("export")?
     dir := test.temp_dir()

@@ -15,6 +15,7 @@ use timing
 use listen
 use shell
 use beat
+use playback
 
 ## An Edit step engine run while it runs: a streaming job, or a quick call (`quick` > 0).
 pub struct EditRun
@@ -84,7 +85,7 @@ pub fn Main.peaks_read(mut self, text str)
         for i in 0..self.bt.takes.len()
             if self.bt.takes[i].path == file
                 self.bt.takes[i].peaks = bars_of(ps)
-                self.bt.takes[i].duration = ps.len().to_float() * 0.02
+                self.bt.takes[i].duration = playback.header_seconds(file)
     if self.pane == Pane.Edit and self.ed.screen.model.take == file
         self.ed.screen.model.peaks = ps
 
@@ -98,6 +99,9 @@ pub fn Main.edit_effects(mut self)
         rounds += 1
         for e in self.ed.screen.take_effects()
             self.edit_effect(e)
+    # the play button and the clock show a Play or Pause at once
+    if self.pane == Pane.Edit and rounds > 0
+        self.show_player()
 
 fn Main.edit_effect(mut self, e edit.Effect)
     sc := self.ed.screen

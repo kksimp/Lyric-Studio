@@ -360,7 +360,8 @@ fn Beat.draw_profile_row(mut self, mut c kit.Canvas, x float, y float) float
 fn Beat.draw_taste(mut self, mut c kit.Canvas, x float, y float, w float) float
     ui := self.ui
     p := ui.p
-    ideas := self.taste_ideas.filter(|i| not has_style(self.file.style, i))
+    # as taste.suggestions: up to four liked phrases not in the style yet
+    ideas := self.taste_ideas.filter(|i| not has_style(self.file.style, i)).take(4)
     if ideas.is_empty() and self.taste_bpm == none
         return 0.0
     rh := controls.bezel_h(SMALL)
@@ -424,6 +425,15 @@ fn Beat.field_title(mut self, mut c kit.Canvas, x float, y float, t str) float
 
 ## `TempoControl`: box, BPM, stepper, Tap, Auto; the 60 to 180 slider; the
 ## two Double time switches, each with its line.
+## The tempo slider's tick marks (the Swift app's stepped Slider draws them):
+## one every 2 BPM, across the track, under the knob.
+fn Beat.draw_ticks(self, mut c kit.Canvas, x float, y float, w float)
+    knob := 20.0
+    n := ((SLIDER_MAX - SLIDER_MIN) / 2.0).to_int()
+    for i in 0..n + 1
+        tx := x + knob / 2.0 + (w - knob) * i.to_float() / n.to_float()
+        c.round_a(tx.floor(), y + 7.0, 1.0, 8.0, 0.0, self.ui.p.text, 0.35)
+
 fn Beat.draw_tempo(mut self, mut c kit.Canvas, x float, y float) float
     ui := self.ui
     p := ui.p
@@ -453,6 +463,7 @@ fn Beat.draw_tempo(mut self, mut c kit.Canvas, x float, y float) float
     mut cy := y + rh + 6.0
     sx := x + tw(ui, mut c, "60", kit.CAPTION2, 400) + 6.0
     value := slider_value(tempo, song.header_value(self.file, "bpm_range"))
+    self.draw_ticks(mut c, sx, cy, 200.0)
     sl := controls.slider(
         mut c,
         ui,
@@ -1671,6 +1682,16 @@ pub fn Beat.key(mut self, k str)
         return
     if k == " " and self.player.path != none
         self.emit(if self.player.playing then Pause else Resume)
+    # the page keys, as a ScrollView takes them (render clamps the end)
+    page := (self.h - FOOTER_H - 40.0).max(40.0)
+    match k
+        "pagedown" => self.wheel(page)
+        "pageup" => self.wheel(-page)
+        "end" => self.wheel(1.0e9)
+        "home" => self.scroll = 0.0
+        "down" => self.wheel(40.0)
+        "up" => self.wheel(-40.0)
+        _ => return
 
 pub fn Beat.wheel(mut self, dy float)
     self.scroll = (self.scroll + dy).max(0.0)

@@ -44,19 +44,20 @@ use glue.cli
 use words
 use sheets
 use settings
+use instruments
 
-USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | words align|lock|wordedit|score ... | fx ... | edit-demo [NAME] [dark] | sheet-demo export|profiles|sound|fx|history|settings NAME [dark] | settings [dark] | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | words align|lock|wordedit|score ... | fx ... | instruments demo DIR | edit-demo [NAME] [dark] | sheet-demo export|profiles|sound|fx|history|settings NAME [dark] | settings [dark] | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
 
 fn main() !
     args := env.args()
     from_bundle()
     # The engine bridge runs the ported engine commands as `studio engine CMD`
     # (src/engine): tell it where studio is. run.sh sets it on macOS; on Linux
-    # /proc says (std has no "this program's path" yet).
+    # /proc says (std has no "this program's path" yet: env.executable, kksimp/ail#2835).
     if (env.get("LYRIC_STUDIO_BIN") else "") == "" and fs.exists("/proc/self/exe")
-        r := proc.run("readlink", ["/proc/{proc.pid()}/exe"], none, 2000) else proc.Output(status: 1, out: "", err: "")
-        if r.status == 0 and r.out.trim() != ""
-            env.set("LYRIC_STUDIO_BIN", r.out.trim())
+        me := fs.read_link("/proc/self/exe") else ""
+        if me != ""
+            env.set("LYRIC_STUDIO_BIN", me)
     if args.is_empty()
         print(USAGE)
         return
@@ -124,6 +125,7 @@ fn main() !
                 io.exit(1)
         "engine" => io.exit(cli.main(args[1..]))
         "words" => io.exit(words.run(args[1..]))
+        "instruments" => io.exit(instruments.cli(args[1..]))
         _ =>
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")
@@ -150,7 +152,10 @@ fn window(demo str, step str, area str)
     inbox := app.new_inbox()
     stop := Mutex(0)
     # The first start carries the Swift app's settings over (library/swiftprefs.ail).
-    prefs := library.load_or_import(shell.prefs_file(home))
+    mut prefs := library.load_or_import(shell.prefs_file(home))
+    # songs the Swift app opened from elsewhere since then come over too
+    if prefs.adopt_swift(library.swift_external())
+        prefs.save()
     # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
     eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(

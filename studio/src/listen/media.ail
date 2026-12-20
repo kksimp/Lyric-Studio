@@ -1,62 +1,20 @@
-# Reading audio through ffmpeg, and 16/32-bit WAV files, for the release and
-# safety glue (lane 18). Ported from the app's engine/common.py and the
+# Reading audio (afile, std.audio) and 16/32-bit WAV files, for the release
+# and safety glue (lane 18). Ported from the app's engine/common.py and the
 # loaders of reference.py and closeness.py (claude/project-thread-iqdd3z,
-# 8461078). ffmpeg stays a program for now, as the port plan says.
+# 8461078).
 
-## Where ffmpeg is: on the PATH, else Homebrew's places.
-pub fn find_ffmpeg() str?
-    if p := proc.which("ffmpeg")
-        return p
-    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-        if fs.exists(p)
-            return p
-    none
-
-## ffprobe next to ffmpeg, if there is one.
-pub fn find_ffprobe() str?
-    ff := find_ffmpeg() else return none
-    p := path.join(path.dir(ff), "ffprobe")
-    if fs.exists(p) then p else none
-
-## Runs ffmpeg with `args` (after `-y -hide_banner -loglevel error`).
-pub fn ff(args List[str]) ! Fail
-    exe := find_ffmpeg() else return Fail(msg: "ffmpeg not found")
-    mut all := ["-y", "-hide_banner", "-loglevel", "error"]
-    all.extend(args)
-    r := proc.run(exe, all, none, none) else err
-        return Fail(msg: "ffmpeg failed: {err}")
-    if r.status != 0
-        msg := r.err.trim()
-        return Fail(msg: if msg == "" then "ffmpeg failed" else msg)
+use afile
 
 ## Mono float samples at `sr` of any audio file, from `start` seconds for
-## `seconds` (0 = all), as ffmpeg decodes them (f32le).
+## `seconds` (0 = all), as ffmpeg's `-ac 1 -ar SR -f f32le` gave them:
+## (L + R) / sqrt(2) for stereo (afile.mono with float_mix).
 pub fn decode_mono(file str, sr int, start float, seconds float) List[float] ! str
-    exe := find_ffmpeg() else return "ffmpeg not found"
-    mut args := ["-v", "error"]
-    if start > 0.0
-        args.extend(["-ss", "{start:.2}"])
-    if seconds > 0.0
-        args.extend(["-t", "{seconds:.2}"])
-    args.extend(["-i", file, "-ac", "1", "-ar", "{sr}", "-f", "f32le", "-"])
-    r := proc.run_bytes(exe, args, none, none) else err
-        return "ffmpeg failed: {err}"
-    [v.to_float() for v in r.out.f32s_le(0, r.out.len() / 4)]
+    afile.mono(file, sr, start, seconds, float_mix: true) else err
+        return err.msg
 
-## The length in seconds ffmpeg reports for a file (0 when unknown).
+## The length of a file in seconds, from its header (0 when unknown).
 pub fn duration(file str) float
-    exe := find_ffmpeg() else return 0.0
-    r := proc.run(exe, ["-hide_banner", "-i", file], none, none) else return 0.0
-    parts := r.err.split("Duration: ")
-    if parts.len() < 2
-        return 0.0
-    hms := parts[1].split(",")[0].split(":")
-    if hms.len() != 3
-        return 0.0
-    h := hms[0].to_float() else 0.0
-    m := hms[1].to_float() else 0.0
-    s := hms[2].to_float() else 0.0
-    h * 3600.0 + m * 60.0 + s
+    afile.seconds(file)
 
 ## A WAV file's samples as stereo frames (mono doubled, more channels cut to
 ## two), scaled like the engine: 16-bit by 32768, 32-bit by 2^31.

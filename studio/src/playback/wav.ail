@@ -4,8 +4,10 @@
 #
 # A take is played from its WAV (the render writes `NAME.wav` beside
 # `NAME.mp3`): lossless, so it sounds at least as good as the MP3 the Swift app
-# played. An MP3 with no WAV beside it is decoded once to a WAV in the cache by
-# ffmpeg, until AIL has an MP3 decoder (README: AIL gaps).
+# played. An MP3 with no WAV beside it is decoded once to a WAV in the cache
+# (afile; MP3 needs AIL's MP3 decoder, std.audio.37).
+
+use afile
 
 ## An open WAV file: PCM 8, 16, 24 or 32 bits, or 32-bit or 64-bit float.
 pub struct Wav
@@ -114,13 +116,14 @@ pub fn decode(b bytes, width int, float_samples bool) List[float]
                 out.push(b.i32_le(i * 4).to_float() / 2147483648.0)
     out
 
-## The file to play for `path`: itself for a WAV; for an MP3, the WAV beside it
-## when there is one, else a WAV made once from it in `cache` by ffmpeg.
+## The file to play for `path`: itself for a WAV; for an MP3 (or FLAC, M4A),
+## the WAV beside it when there is one, else a WAV decoded once from it into
+## `cache` (afile, std.audio).
 pub fn playable(take str, cache str) str ! WavError
     ext := path.ext(take).to_lower()
-    if ext != ".mp3"
+    if ext == ".wav"
         return take
-    twin := path.with_ext(take, ".wav")
+    twin := path.with_ext(take, "wav")
     if fs.exists(twin)
         return twin
     fs.make_dir(cache) else return WavError(message: "Can't make {cache}.")
@@ -128,15 +131,8 @@ pub fn playable(take str, cache str) str ! WavError
     out := path.join(cache, "{path.stem(take)}-{stamp}.wav")
     if fs.exists(out)
         return out
-    ff := find_ffmpeg() else return WavError(message: "Playing an MP3 needs its WAV beside it, or ffmpeg.")
-    r := proc.run(ff, ["-y", "-hide_banner", "-loglevel", "error", "-i", take, "-c:a", "pcm_f32le", out]) else return WavError(message: "Can't run ffmpeg.")
-    if r.status != 0
-        return WavError(message: "Can't read {take}: {r.err.trim()}")
+    c := afile.read(take) else err
+        return WavError(message: "Can't read {take}: {err.msg}")
+    afile.write(out, c, 32) else err
+        return WavError(message: err.msg)
     out
-
-## ffmpeg where the engine finds it: Homebrew, then the PATH.
-fn find_ffmpeg() str?
-    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-        if fs.exists(p)
-            return p
-    proc.which("ffmpeg")

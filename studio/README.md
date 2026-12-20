@@ -32,7 +32,9 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | folder | what | ported from |
 |---|---|---|
 | `src/song/` | the `.lyric` file: parse, save, repeat markers, sections, stats | `LyricFile.swift` |
-| `src/engine/` | the engine bridge: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit. Ported commands run as `studio engine CMD` (the program in `LYRIC_STUDIO_BIN`, which `run.sh` sets; on Linux studio finds itself); voice, resing, tracks split and the deep listen still start engine.py, and `Config.python_only` sends everything there for side-by-side checks | `Engine.swift` |
+| `src/engine/` | the engine bridge: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit. Ported commands run as `studio engine CMD` (the program in `LYRIC_STUDIO_BIN`, which `run.sh` sets; on Linux studio finds itself); clicktest still starts engine.py, and `Config.python_only` sends everything there for side-by-side checks | `Engine.swift` |
+| `src/voicecopy/` | the voice copier, `studio engine voice prepare\|convert\|train\|list` (the same arguments and JSON lines as `engine.py voice`): picking the ~10 s reference from the recordings, the octave shift, the vocal cut into pieces, the converted pieces put back with the vocal polish (`src/vocalpolish/`), the vocal swapped into the take, training clips (`prep.ail`, `voice.ail`). The singing model, the dereverb model and the voice match run through ail-llm when `AIL_LLM` names it (`seedvc run`, `dereverb`, `seedvc sim`; a checkpoint is turned into ail-llm's weights once), else through the engine's PyTorch workers; training is still PyTorch (`models.ail`). `tools/voice-e2e/run.sh` runs it and re-sing against the Python engine with stand-in models | `engine/voice.py`, `vc_run.py`, `vc_sim.py` (callers) |
+| `src/resing/` | `studio engine resing`: one lyric line sung again (ace-synth repaint under the memory guard, best of a few tries heard by Whisper, only the new voice kept, never worse than before); the region, request words, scoring and swap are `src/words/resing.ail` | `engine/resing.py` |
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
 | `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`; commands not ported yet go to engine.py): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`, `compose` and `bake` (a take's layers: word edits, vocal effects, harmony stems, sound layers, song effects, the beat grid; then AI blends of the changed spots); `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`); `tools/compose-e2e/run.sh` runs compose and bake against engine/compose.py on a synthetic take | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `compose.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
@@ -42,6 +44,7 @@ AIL is pinned in `.ail-version` (the commit ail-llm pins). The first run builds 
 | `src/editstep/` | the Edit step's window: edit's view plus lane 9's line page in the Lines layout, the page's requests carried out on the Edit screen, the take's track files (`app.ail`, `lines.ail`); `./run.sh edit-demo` | `EditView.swift` (shortcuts), the glue half of `LineEditorView.swift` |
 | AIL `std.kit` | the widget kit, moved into AIL's std ([kksimp/ail#2803](https://github.com/kksimp/ail/pull/2803)): `std.kit` (canvas, `Ui` state and events, palette, fonts), `controls`, `panels`, `icons`, `scroll`, `list`, `menu`, `sheet`, `drag`, `chips`, `textedit`, `field` and `editor`. Studio keeps its own look in `src/theme/` (`theme.new_ui` sets the amber accent, `theme.cover`, section colors) and the lyric gutter in `lyrics.lyric_marks` | `Theme.swift`, the AppKit controls SwiftUI draws, `LyricTextView.swift`, FlowLayout and chips |
 | `src/kitb/` | widget kit B's demo window (`./run.sh --kit-b`): song sidebar, long list with drag, speed and row menus, history sheet, trash alert | new |
+| `src/instruments/` | the score's instruments (score-first lane 2): `instruments.render(ins, notes, rate, frames)` plays one score track. `sampler` (a kit folder or `synth:default`, the app's synthesized drums tuned for hard 808 rap, made at the take's rate; a closed hat chokes an open one), `808` (held for the note's length, `slide` glides from the last note; continuous settings with `punchy`, `long` and `warm` as named points), `synth` patches `pluck` `bell` `pad` (polyphonic, dark; tone, attack, decay, sustain, release, width); the settings and ranges are in the score-first contract, `fx` (riser, impact, crash, bassdrop). `./run.sh build && build/studio instruments demo DIR` writes a 8-bar demo, one WAV per track and a mix | new (sounds from `src/synth/`) |
 | `src/gallery/` | the widget gallery (`./run.sh --gallery`), for comparing with the Swift app | new |
 
 Import the kit's modules by name (`use std.kit`, `use std.kit.controls`, ...; alias one with `as` when a local has the same name). A screen keeps
@@ -63,25 +66,29 @@ returns, and answers `measures`, `measured` and `popup` from it (see `src/galler
 | `src/tracks/` | the beat grid, `tracks.json`, `rows.json`, `lines/lines.json` and where a take's track folder is | `Tracks.swift` (data; the split job is lane 12's) |
 | `src/lines/` | the line-by-line Edit page: card layout, rows, card models, line cards, the word panel, the page (scroll, follow, clicks, drags) on `std.kit`, sections from `edit.groups`, demo states (`./run.sh lines-demo [light\|dark] [word] [time]`) | `LineLayout.swift`, `LineCard.swift`, `LineInspector.swift`, `LineEditorView.swift` |
 | `src/library/` | the song library (list, new, open, save, status, trash, settings, takes and cover facts) and each song's version history | `Library.swift`, `Backups.swift` |
+| `src/plist/` | Apple property lists (binary and XML) as Json, to read the Swift app's settings file; sent to AIL as std.plist, goes when the pin has it | `defaults export` |
 | `src/history/` | the History sheet: a song's earlier versions newest first ("Today, 9:12 PM", first line, line count), Restore with its confirmation, Show in Finder; restore, reveal and close go to the window as `Action`s (the window saves the song before opening it); demo states (`sheet-demo history NAME`) | `HistoryView.swift` |
 | `src/settings/` | the Settings window: library folder, engine folder with the engine check, notifications, as a grouped form; folder choosers through std.app's picker; `Window` saves choices to the prefs file (`engineFolder` joins `libraryFolder`); `studio settings`, demo states (`sheet-demo settings NAME`). Allow Notifications stays disabled until std.app can post notifications | `SettingsView.swift` |
 | `src/disk/` | what takes space (models, songs' files, tools), sizes as Finder shows them, delete only inside the app's folders | `DiskUsage.swift` |
-| `src/listen/` | audio for the engine ports: ffmpeg decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` (all but `--deep`) |
+| `src/listen/` | audio for the engine ports: afile decode, 16/32-bit WAVs, FFTs (temporary, until `std.audio.fft` lands), the reference listen (tempo, key, tone, style words) | `engine/reference.py` |
 | `src/safety/` | the artist-name block (built-in list, catalog tags and file names, allow list, cues, clean captions) and the "too close" check (melody and recording match against My Catalog, with its cache) | `engine/safety.py`, `engine/closeness.py` |
 | `src/synth/` | made sounds (kick to riser), rhythm patterns, the beat and bar grid of a take, snapping, the bass note under a point | `engine/sounds.py` |
 | `src/release/` | streaming masters, instrumentals, album art, the release folder and checklist (Amuse), swears, TikTok hook clips and captions; `cli.ail` is the `studio release\|safety\|tiktok\|reference\|sound\|beatgrid\|bassnote` commands, with engine.py's arguments and JSON lines | `engine/release.py`, `engine/tiktok.py`, `sound`/`beatgrid` in `engine/blend.py`, `bassnote` in `engine/tools.py` |
 | `src/dsp/` | signal helpers: FFT of any length, windows, interp, convolution, percentiles, seeded noise, `Audio` (one list per channel), WAV read and 32-bit writers; FFT and STFT move to std.audio (lane 13) | the NumPy calls in the files below |
 | `src/limiter/` | the look-ahead peak limiter (holds steady on a repeated block minimum and limits the first 5 ms, where the Python rippled and let peaks through); moves to std.audio.limiter (lane 13) | `engine/limiter.py` |
 | `src/songfx/` | song effects over a range: beat mute, filter sweep, tape stop, fades, beat pump, volume | `engine/songfx.py` |
-| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (Rubber Band), YIN pitch, sung word ends; `world.ail` is WORLD's DIO + StoneMask pitch tracker (modified BSD, notice in the file) for autotune | `engine/vocalfx.py`, pyworld |
+| `src/vocalfx/` | vocal wet tracks: reverb, echo, double, backup, radio, gain, stutter, swell, pan, tone, autotune (`psola.ail`: PSOLA pitch map, formants kept, where engine.py ran Rubber Band), YIN pitch, sung word ends; autotune tracks pitch with `std.audio.pitch.dio` + `stonemask` (WORLD) | `engine/vocalfx.py`, pyworld |
 | `src/vocalpolish/` | voice-copy polish: dereverb, dynamics, protect, breaths, de-ess, compress, tape, watchdog (not the ONNX dereverb model, lane 20) | `engine/vocalpolish.py` |
+| `src/composer/` | score-first's rule composer: `studio engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind]` writes "<Take> (new beat N)" (score, lyric map, words, plan, vocal) and `score rewrite S --track ID --bars A-B [--seed N]` writes one track again over some bars, everything else untouched; both then call lane 1's `score render`. Recipes are data (`recipes/hard-808-rap.json`, built in as `builtin.ail`; more in `<home>/Recipes/`): progressions, seeded styles, section roles, and every lyric rule switchable. The key is the plan's, checked against the sung notes | `/mnt/project-files/score-first/prototype/compose.py` (experiment 2) |
 | `src/mixing/` | takes as the engine reads and writes them (16-bit stereo), mixing a layer in under the limiter | `_wav_read`, `_wav_write`, `_mix_add` in `engine/common.py` |
 | `src/blend/`, `src/harmony/` | AI blends and backing vocals: windows, ace-synth requests, the splice filter graph, word groups and kept slices (the commands are wired once lanes 15, 16 and 18 land) | `engine/blend.py`, `engine/harmony.py` |
 | `src/fxcmd/` | `studio engine layer`, `blend`, `harmonize`: a sound layered on a take, an AI blend over a window, AI backing vocals (captions cleaned by `safety`) | `layer`, `blend`, `harmonize` in `engine/engine.py` |
 | `src/fxcli/` | `studio fx ...`: the effects on WAV files; `python3 tools/fx_parity.py` checks them against the Python engine | (new) |
 | `src/mainwin/` | the one app window: the shell's frame with the open song's step (lyrics, beat, edit), the voice copier or the sound profiles drawn into its content area; events routed by position, the song kept in step with the library; the screens' engine calls, renders, render queue, player, waveform peaks and the Edit step's files and alert (`runs.ail`, `edit_runs.ail`); ⌘, opens Settings as its own window | `ContentView.swift` (`detail:`, `SongView`) |
 | `src/shell/` | the window frame on the widget kit: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
-| `src/words/` | word timing: align a take's words to its vocal (Whisper matching, ad-libs, backing words, the fine forced-alignment pass, onset snap, locks, confidence), word edits (warp and mix), re-sing line regions and the vocal swap, track analysis (notes, drum hits, envelopes), lyric score, rows.json (waveforms, drum hits, bass and melody notes on std.audio.fft and std.audio.pitch); `studio words align\|lock\|wordedit\|score\|rows`. Whisper and wav2vec2 run through `bridge/words_models.py` until lane 20 lands. Golden tests: `tools/words_golden.py`; end to end: `tools/words-e2e/run.sh` | `engine/align.py`, `fa.py`, `wordedit.py`, `resing.py` (logic), `tracks.py` (analysis), `lyric_score.py` at 8461078 |
+| `src/audiomodels/` | the engine's audio models run by ail-llm (kksimp/Ail-LLM) as a program, no Python: the htdemucs track splitter (every Demucs caller), the CLAP sound tagger, the dereverb model (`neural_dereverb`). Finds `ail-llm` ($AIL_LLM, PATH, Ail-LLM/build) and each model's file (header of `audiomodels.ail`) | `engine/align.py` `separate`, `clap_tags.py`, `vocalpolish.py` `neural_dereverb` |
+| `src/words/` | word timing: align a take's words to its vocal (Whisper matching, ad-libs, backing words, the fine forced-alignment pass, onset snap, locks, confidence), word edits (warp and mix), re-sing line regions and the vocal swap, track analysis (notes, drum hits, envelopes), lyric score, rows.json (waveforms, drum hits, bass and melody notes on std.audio.fft and std.audio.pitch); `studio words align\|lock\|wordedit\|score\|rows\|split` (`split` = `engine.py tracks split`: the four tracks, fold, beat grid, tracks.json and rows.json). Whisper and wav2vec2 run through `bridge/words_models.py` until lane 20 lands. Golden tests: `tools/words_golden.py`; end to end: `tools/words-e2e/run.sh` | `engine/align.py`, `fa.py`, `wordedit.py`, `resing.py` (logic), `tracks.py` (analysis), `lyric_score.py` at 8461078 |
+| `src/keepbeat/` | Score-first "Keep this beat": `studio engine score keep TAKE --stems-dir D` makes `<Take> (kept beat)` from a take's tracks: a drum kit cut from its own drum track (`kit.ail`), drums and 808 as score notes, the 808's knobs fitted to the take's bass (`fit.ail`), each replayed track matched in tone and level, and the two closeness measures (`measure.ail`: tone difference in dB, loudness match) deciding notes or audio (over 4 dB or under 0.6 stays audio; `--force-notes`). `score closeness A B` prints the measures. `--players proto --tone proto` replays the prototype's way (`replay.ail`) | the score-first prototype's `rebuild.py`, `post.py` |
 
 
 
@@ -92,9 +99,11 @@ at the top of each file.
 
 - Each module's tests check it against the Python engine on the same inputs
   (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
-- Still programs, as the port plan says: ffmpeg and ffprobe, sips, the image model (mflux),
-  Real-ESRGAN, Demucs and WORLD pitch for the "too close" check (`safety.python_ears`),
-  and the deep reference listen (`--deep`, CLAP).
+- Pictures are AIL (`release/picture.ail` on std.image: size, format, Lanczos scaling, JPEG 92), not sips.
+- Still programs, as the port plan says: the image model (mflux), Real-ESRGAN. The
+  "too close" check's vocal split and pitch are AIL (`safety.ail_ears`: htdemucs on ail-llm,
+  WORLD); `safety.python_ears` stays for side-by-side checks. The deep reference listen
+  (`--deep`) is `release/deep.ail` (htdemucs and CLAP on ail-llm).
 - Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
   sizes and placement as the engine's Pillow code to the pixel; glyph edges differ slightly
   because FreeType hints and std.font doesn't (`letter_test`, `tools/parity/gen_letter.py`).
@@ -107,10 +116,24 @@ at the top of each file.
 - The low-pass under the bar grid (`synth.band_long`) filters 65536-sample overlapping
   blocks instead of numpy's 30 s ones: the same filter, 25x faster; the bar phase agrees.
 
+## No ffmpeg (afile)
+
+- `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV and FLAC decode, WAV/FLAC/MP3
+  encode, band-limited resampling, cuts, fades, the blend splice (`acrossfade`), header
+  info and durations, artist tags (ID3, FLAC, M4A), loudness normalising and a WSOLA time
+  stretch (`atempo`).
+- `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
+  true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
+  the gain is raised until the loudness is on target.
+- Reading MP3 and M4A waits on AIL's decoders (std.audio.37 and .38); until the studio pin
+  has them those files give a plain "needs the decoder" message. The stretch goes to AIL as
+  std.audio.pitch.stretch (std.audio.39).
+
 ## Lane 12 notes (engine bridge and playback)
 
 - The player plays a take's WAV (the render writes it beside the MP3): lossless. An MP3
-  with no WAV beside it is decoded once to a cached WAV by ffmpeg.
+  with no WAV beside it is decoded once to a cached WAV (afile).
 - `./run.sh test` builds AIL's audio host once and plays through its silent device.
 - Waiting on AIL (pull requests to kksimp/ail): the output delay from the audio host (the
   measured delay is 0 until then; the Settings fine-tune works) and an MP3 decoder.
