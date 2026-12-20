@@ -34,7 +34,6 @@ The songs are meant to be sold, so every model that shapes the audio must allow 
 | ffmpeg | Mastering, clips, video | LGPL/GPL tool; the output is yours | docs/plan/03-verified-stack.md |
 | Seed-VC | Singing a take in your own voice | GPL-3.0 code and weights; the songs are yours to sell, but redistributing the app would carry GPL terms | engine/README.md |
 | Built-in drum kit and effects | Sounds added in the editor | Synthesized here, no samples, so no license | engine/README.md |
-| CMU Pronouncing Dictionary (optional, not shipped) | Lyric map: which syllable of a long word is stressed (`--dict`, off by default) | BSD-style: use and redistribution allowed, commercial included, keep the copyright notice with any copy | studio/src/lyricmap/dict.ail |
 
 Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial, instrumental only), MiniMax-Music (revenue cap), and MMS_FA (non-commercial).
 
