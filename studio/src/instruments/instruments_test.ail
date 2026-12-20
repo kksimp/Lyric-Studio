@@ -431,3 +431,25 @@ fn peak_in(x List[float], a int, b int) float
         fund.push(l)
     # nothing eats the bottom: 34.6 Hz within 1 dB of 49 Hz
     assert((db(fund[1]) - db(fund[2])).abs() < 1.0, "{db(fund[1]) - db(fund[2])}")
+
+fn rms_in(x List[float], a int, b int) float
+    mut e := 0.0
+    for i in a..b
+        e += x[i] * x[i]
+    (e / (b - a).to_float()).sqrt()
+
+@test fn the_808_presets_sound_clearly_different() !
+    note := [Note(t: 0.0, d: 1.5, pitch: 29.0, v: 1.0)]
+    f := midi_hz(29.0)
+    mut fall_db := Map[str, float]()
+    mut h2_db := Map[str, float]()
+    for p in PRESETS_808
+        x := play(Opts(kind: "808", texts: {"preset": p}), note, RATE, RATE * 2)?.ch[0]
+        fall_db[p] = db(rms_in(x, 44100, 57330) / rms_in(x, 2205, 11025))
+        h2_db[p] = db(level_at(x, 2205, 44100, 2.0 * f)) - db(level_at(x, 2205, 44100, f))
+    # length: punchy is gone by 1 s, long holds, warm fades in between
+    assert(fall_db["punchy"] < -15.0, "punchy {fall_db["punchy"]}")
+    assert(fall_db["long"] > -1.0, "long {fall_db["long"]}")
+    assert(fall_db["warm"] < -2.0 and fall_db["warm"] > -10.0, "warm {fall_db["warm"]}")
+    # colour: warm carries far more 2nd harmonic than the clean long one
+    assert(h2_db["warm"] > h2_db["long"] + 4.0, "{h2_db}")
