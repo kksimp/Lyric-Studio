@@ -2,8 +2,8 @@
 # (claude/project-thread-iqdd3z).
 #
 # Auto-tune tracks pitch with WORLD's DIO + StoneMask (world.ail), as the Python does through
-# pyworld. One difference: without Rubber Band the Python falls back to WORLD resynthesis;
-# here the vocal is left as it is.
+# pyworld, and moves it with PSOLA (psola.ail), formants kept, where the Python ran Rubber
+# Band's R3 engine (no outside program).
 use dsp
 use std.stats
 
@@ -105,67 +105,6 @@ pub fn track_f0(mono List[float], sr int, hop_s float = 0.01, fmin float = 70.0,
         f0[k] = a_sr.to_float() / T
     f0
 
-## The Rubber Band program (Homebrew's), or none.
-pub fn rubberband() str?
-    for p in ["/opt/homebrew/bin/rubberband", "/usr/local/bin/rubberband"]
-        if fs.exists(p)
-            return p
-    proc.which("rubberband")
-
-# Runs Rubber Band (R3, formants kept) with a pitch map of (frame, semitones) lines.
-fn rubberband_run(rb str, x dsp.Audio, sr int, map List[(int, float)]) dsp.Audio ! str
-    dir := fs.temp_dir()
-    tag := "{proc.pid()}-{time.mono_ns()}"
-    src := path.join(dir, "rb-in-{tag}.wav")
-    dst := path.join(dir, "rb-out-{tag}.wav")
-    mp := path.join(dir, "rb-map-{tag}.txt")
-    defer cleanup([src, dst, mp])
-    fs.write_bytes(src, dsp.wav32(x, sr)) else return "could not write {src}"
-    fs.write_text(mp, ["{pt.0} {pt.1:.4}\n" for pt in map].join("")) else return "could not write {mp}"
-    out := proc.run(rb, ["-3", "-F", "--pitchmap", mp, "-q", src, dst], none, none) else return "Rubber Band did not start"
-    if out.status != 0
-        return "Rubber Band failed: {out.err}"
-    y, _ := dsp.read_wav(fs.read_bytes(dst) else return "Rubber Band wrote nothing")?
-    y
-
-fn cleanup(paths List[str])
-    for p in paths
-        fs.remove(p) else continue
-
-# Rubber Band's real-time-mode delay (samples), measured once per run on a click.
-fn rubberband_latency(rb str, sr int, chans int) int ! str
-    mut x := dsp.silence(chans, sr * 2)
-    for c in 0..chans
-        x.ch[c][sr / 2] = 0.9
-    y := rubberband_run(rb, x, sr, [(0, 0.0)])?
-    mut best := 0
-    mut top := -1.0
-    for i in 0..y.frames()
-        mut v := 0.0
-        for c in 0..y.channels()
-            v = v.max(y.ch[c][i].abs())
-        if v > top
-            top = v
-            best = i
-    0.max(best - sr / 2)
-
-# x pitch-shifted by `semis` (one value per `period` ms frame) with Rubber Band's R3 engine,
-# formants kept (so it still sounds like the same singer), lined up sample-exact with x.
-fn rubberband_map(rb str, x dsp.Audio, sr int, semis List[float], period float) dsp.Audio ! str
-    lat := rubberband_latency(rb, sr, x.channels())?
-    step := 1.max((10.0 / period).round().to_int())       # a map point every ~10 ms
-    mut pts := [(0, semis[0])]
-    mut i := 0
-    while i < semis.len()
-        # map points are scheduled one delay early, so each change lands on the audio meant for it
-        fr := 0.max((i.to_float() * period / 1000.0 * sr.to_float()).to_int() - lat)
-        if fr > 0
-            pts.push((fr, semis[i]))
-        i += step
-    y := rubberband_run(rb, x, sr, pts)?
-    n := x.frames()
-    dsp.Audio(ch: [[if lat + k < c.len() then c[lat + k] else 0.0 for k in 0..n] for c in y.ch])
-
 # start..end of each run of true values
 fn runs(flags List[bool]) List[(int, int)]
     mut out := List[(int, int)]()
@@ -185,7 +124,6 @@ fn runs(flags List[bool]) List[(int, int)]
 ## slower retune (natural pitch fixing). Only the moments that are actually off pitch are
 ## changed; everywhere else the original vocal passes through untouched.
 pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
-    rb := rubberband() else return x
     period := 5.0
     # the mid channel in float32, as NumPy's mean of the float32 take gives it
     mid := [v.to_f32().to_float() for v in x.mono()]
@@ -246,7 +184,7 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     need := [sm[i].abs() > 0.04 and (use_[i] or sm[i].abs() > 0.1) for i in 0..nf]   # > 4 cents off on a note
     if not need.any(|v| v)
         return x
-    shifted := rubberband_map(rb, x, sr, sm, period) else return x
+    shifted := retune(x, sr, f0, sm, period)
     # mask: shifted audio only where a fix is needed (40 ms fades, kept on through short gaps)
     hop := (period / 1000.0 * sr.to_float()).to_int()
     n := x.frames()

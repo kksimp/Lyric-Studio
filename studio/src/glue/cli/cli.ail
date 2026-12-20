@@ -18,6 +18,7 @@
 #   words, words-lock, wordedit, tracks rows   word timing (src/words: studio words align|lock|wordedit|rows)
 #   voice prepare|convert|train|list, resing   the voice copier and line re-sing (src/voicecopy, src/resing)
 #   score render <S.score.json> [--only TRACK]   play a score-first take (src/score/render)
+#   score keep|closeness   a take's beat as a score (src/keepbeat)
 use std.fs
 use std.io
 use std.path
@@ -38,6 +39,7 @@ use words
 use voicecopy
 use resing
 use score.render as scorerender
+use keepbeat
 use composer
 
 pub struct Parsed
@@ -134,6 +136,7 @@ pub fn main(args List[str]) int
     rest := args[1..]
     match cmd
         "score" if composer.handles(rest) => composer.score_cli(rest)
+        "score" if keepbeat.handles(rest) => keepbeat.score_cmd(rest)
         "render" =>
             p := parse_args(rest, [])
             if p.pos.is_empty() or opt(p, "out", "") == ""
