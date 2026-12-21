@@ -170,10 +170,14 @@ fn kinds_of(es List[Effect]) str
     mut after := before
     after.tracks[1].gain_db = -3.0
     sc.now_ms = 10000
+    p0 := "file={sc.model.score_file else "-"} take={sc.model.take else "-"} loaded={sc.model.loaded_take else "-"}"
+    sc.emit(Effect.Stop)
+    p1 := "after_emit={sc.effects.len()}"
     sc.change_score(after, "808 at -3 dB.")
-    a := "len={sc.effects.len()} kinds={kinds_of(sc.effects)}"
-    x := sc.effects
-    b := "copy_len={x.len()}"
-    es := sc.take_effects()
-    c := "took={es.len()} kinds={kinds_of(es)} left={sc.effects.len()} x_after={x.len()} saves={saves(es)} args={engine_args(es).len()}"
-    assert_eq("{a} | {b} | {c}", "")
+    p2 := "after_change={sc.effects.len()} hist={sc.model.history.len()} is_after={sc.model.score? == after} rendering={sc.beat_rendering else "-"} waiting={sc.beat_renders.join(",")} job={sc.job != none} note={sc.model.note else "-"}"
+    sc.score_saved(["drums"])
+    p3 := "after_saved={sc.effects.len()} waiting={sc.beat_renders.join(",")}"
+    sc.beat_rendering = none
+    sc.render_next()
+    p4 := "after_next={sc.effects.len()} rendering={sc.beat_rendering else "-"}"
+    assert_eq("{p0} | {p1} | {p2} | {p3} | {p4} | {kinds_of(sc.effects)}", "")
