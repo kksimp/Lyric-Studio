@@ -505,10 +505,28 @@ fn snap(g score.Grid, t float) float
         return t
     r4(g.bar0 + ((t - g.bar0) / st).round() * st)
 
+## `s` with `t` in place of the track with its id (or added): a new track list, never
+## an element set through a copy (kksimp/ail#2886).
 fn put(s score.Score, t score.Track) score.Score
+    mut tracks := List[score.Track]()
+    mut placed := false
+    for x in s.tracks
+        if x.id == t.id
+            tracks.push(t)
+            placed = true
+        else
+            tracks.push(x)
+    if not placed
+        tracks.push(t)
     mut out := s
-    out.put_track(t)
+    out.tracks = tracks
     out
+
+## The instrument with `key` set to `v`: a new settings list.
+fn with_setting(ins score.Instrument, key str, v Json) score.Instrument
+    mut settings := [JsonMember(key: m.key, value: m.value) for m in ins.settings if m.key != key]
+    settings.push(JsonMember(key: key, value: v))
+    score.Instrument(type: ins.type, settings: settings)
 
 fn need(s score.Score, id str) score.Track ! Fail
     s.track(id) else return fail("This beat has no “{id}” track any more.")
@@ -538,8 +556,7 @@ pub fn apply(s score.Score, ctx Ctx, e Edit) Applied ! Fail
             if key == "preset" or key == "patch"
                 # a named sound is the whole sound: its other sound settings make way
                 ins.settings = [m for m in ins.settings if knob(ins.type, m.key) == none and m.key != "preset" and m.key != "patch"]
-            ins.set(key, v)
-            t.instrument = ins
+            t.instrument = with_setting(ins, key, v)
             put(s, t)
         Pick(part, opt, bars) => pick(s, ctx, part, opt, bars)?
         Rewrite(id, bars, seed) => rewrite(s, ctx, id, bars, seed)?
@@ -696,7 +713,7 @@ fn pick(s score.Score, ctx Ctx, part str, opt str, bars List[Bars]) score.Score 
         if named
             ins.settings = [m for m in ins.settings if knob(ins.type, m.key) == none and m.key != "preset"]
         for m in o.settings
-            ins.set(m.key, m.value)
+            ins = with_setting(ins, m.key, m.value)
         t.instrument = ins
         out = put(out, t)
     else
