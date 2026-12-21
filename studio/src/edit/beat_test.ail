@@ -151,3 +151,28 @@ fn bjs(text str) Json
     assert_eq(layout_from(layout_name(Layout.Beat)), Layout.Beat)
     assert_eq(layout_at(layout_index(Layout.Beat)), Layout.Beat)
     assert_eq(layout_at(7), Layout.Lines)
+
+fn kinds_of(es List[Effect]) str
+    mut out := List[str]()
+    for e in es
+        out.push(match e
+            SaveScore(_) => "save"
+            RunEngine(_, args, _) => "run {args.join(" ")}"
+            Play(_, _, _) => "play"
+            _ => "other")
+    out.join(",")
+
+@test fn probe_where_the_effects_go()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    mut after := before
+    after.tracks[1].gain_db = -3.0
+    sc.now_ms = 10000
+    sc.change_score(after, "808 at -3 dB.")
+    a := "len={sc.effects.len()} kinds={kinds_of(sc.effects)}"
+    x := sc.effects
+    b := "copy_len={x.len()}"
+    es := sc.take_effects()
+    c := "took={es.len()} kinds={kinds_of(es)} left={sc.effects.len()} x_after={x.len()} saves={saves(es)} args={engine_args(es).len()}"
+    assert_eq("{a} | {b} | {c}", "")
