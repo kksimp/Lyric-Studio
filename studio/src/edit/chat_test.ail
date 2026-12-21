@@ -3,6 +3,7 @@
 
 use layers
 use timing
+use score
 
 LYR := "[Verse]\nhey you there\nhold on\n[Chorus]\nhey hey now"
 
@@ -221,3 +222,114 @@ fn kind_fx(op Op) List[layers.VocalFX]
     match op
         AddEffects(fx, _) => fx
         _ => []
+
+# ---- Score steps (score-first lane 7) ----------------------------------------------
+
+## A kept beat: 4 bars of 2 s from 0.0, drums and 808 as notes, the vocal as a recording.
+fn kept_score() score.Score
+    score.Score(
+        duration: 8.0,
+        grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+        sections: [score.Section(name: "verse", bar: 0, bars: 2), score.Section(name: "chorus", bar: 2, bars: 2)],
+        tracks: [
+            score.note_track("drums", "Drums", "drums", score.sampler("synth:default"), [
+                score.hit(0.0, 0.0, "kick", 0.9), score.hit(0.5, 0.0, "hat", 0.5), score.hit(1.0, 0.0, "snare", 0.8),
+                score.hit(1.5, 0.0, "hat", 0.5), score.hit(4.0, 0.0, "kick", 0.9), score.hit(4.5, 0.0, "hat", 0.5),
+                score.hit(5.0, 0.0, "hat", 0.5), score.hit(5.5, 0.0, "hat", 0.5),
+            ]),
+            score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), [
+                score.tone(0.0, 1.0, 26.0, 1.0), score.tone(4.0, 1.0, 29.0, 1.0),
+            ]),
+            score.audio_track("vocals", "Vocal", "vocals.wav"),
+        ],
+    )
+
+fn chat_score_model() EditModel
+    mut m := song_model()
+    m.open_score("/tmp/t (kept beat).score.json", kept_score())
+    m
+
+fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
+    mut out := List[Step]()
+    for a in actions
+        step, no, _ := c.score_step(m, act(a))
+        if n := no
+            unreachable("refused {a}: {n}")
+        out.push(step else unreachable("no step for {a}"))
+    out
+
+@test fn a_score_turn_changes_only_its_tracks_and_is_one_undo_step()
+    mut m := chat_score_model()
+    mut c := ChatModel(request: "darker 808, no hats in the chorus")
+    before := m.score else unreachable("score")
+    steps := score_steps(c, m, [
+        """\{"type": "score_sound", "track": "bass", "setting": "drive", "value": 0.9}""",
+        """\{"type": "score_hits", "track": "drums", "hit": "hat", "op": "remove", "section": "chorus"}""",
+    ])
+    _ := c.perform(mut m, steps, 1000)
+    after := m.score else unreachable("score")
+    assert_eq(after.track("vocals"), before.track("vocals"))
+    assert_eq(m.rerender, ["drums", "bass"])
+    b := after.track("bass") else unreachable("bass")
+    ins := b.instrument else unreachable("808")
+    assert_eq(ins.num("drive", 0.0), 0.9)
+    d := after.track("drums") else unreachable("drums")
+    assert_eq([n.t for n in d.notes if n.name == "hat"], [0.5, 1.5])
+    said := c.messages.last() else unreachable("no answer")
+    assert(said.text.starts_with("Done: set 808's drive to 0.9; remove the hats from Drums in chorus 1"))
+    # one ⌘Z takes back the whole turn
+    m.undo()
+    assert_eq(m.score, before)
+    m.redo()
+    assert_eq(m.score, after)
+    # and the chat's own undo puts back exactly what it changed
+    m.rerender = []
+    assert(c.undo(mut m))
+    assert_eq(m.score, before)
+    assert_eq(m.rerender, ["drums", "bass"])
+
+@test fn a_808_turn_leaves_every_other_track_alone()
+    mut m := chat_score_model()
+    mut c := ChatModel(request: "808 down 3")
+    before := m.score else unreachable("score")
+    _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_level", "track": "bass", "change_db": -3}"""]), 1000)
+    after := m.score else unreachable("score")
+    assert_eq(m.rerender, ["bass"])
+    for t in before.tracks
+        if t.id != "bass"
+            assert_eq(after.track(t.id), t)
+
+@test fn chat_undo_keeps_a_hand_edit_made_since()
+    mut m := chat_score_model()
+    mut c := ChatModel(request: "keys down")
+    _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_level", "track": "bass", "change_db": -3}"""]), 1000)
+    # a hand edit on the drums afterwards
+    mut s := m.score else unreachable("score")
+    mut d := s.track("drums") else unreachable("drums")
+    d.gain_db = 2.0
+    s.put_track(d)
+    m.score = s
+    assert(c.undo(mut m))
+    back := m.score else unreachable("score")
+    assert_eq((back.track("bass") else unreachable("bass")).gain_db, 0.0)
+    assert_eq((back.track("drums") else unreachable("drums")).gain_db, 2.0)
+
+@test fn score_requests_the_list_cant_do_are_refused()
+    m := chat_score_model()
+    c := ChatModel()
+    _, no, _ := c.score_step(m, act("""\{"type": "score_pick", "part": "808", "option": "long"}"""))
+    assert((no else "").contains("kept from the take"))
+    _, no2, _ := c.score_step(m, act("""\{"type": "score_sound", "track": "bass", "setting": "drive", "value": 3}"""))
+    assert((no2 else "").contains("0 to 1"))
+    _, no3, _ := c.score_step(song_model(), act("""\{"type": "score_level", "track": "bass", "gain_db": 0}"""))
+    assert((no3 else "").contains("isn't a score"))
+    _, _, why := c.score_step(m, act("""\{"type": "score_why"}"""))
+    assert((why else "").contains("kept from the take"))
+
+@test fn the_model_gets_the_score_only_on_a_score_take()
+    c := ChatModel()
+    plain := c.score_context(song_model(), song_context(song_model(), view()))
+    assert(plain.get("score") == none)
+    scored := c.score_context(chat_score_model(), song_context(chat_score_model(), view()))
+    sc := scored.get("score") else unreachable("no score member")
+    assert((sc.str("map") else "").contains("bass: 808"))

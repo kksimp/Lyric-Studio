@@ -55,7 +55,7 @@ fn override_json(o Override) Json
     ])
 
 ## The recipe's instrument, with `over` (the song's 808 sound) laid on top.
-fn instrument_of(j Json, over List[JsonMember]) score.Instrument
+pub fn instrument_of(j Json, over List[JsonMember]) score.Instrument
     mut settings := List[JsonMember]()
     for m in j.as_obj() else []
         # a named sound (preset) is the whole sound: the recipe's own settings make way
@@ -168,13 +168,15 @@ pub fn swap_notes(
     tr.sort_notes()
     mut out := s
     out.put_track(tr)
-    mut comp := composer_of(s)
-    if comp.as_obj() == none
-        comp = Json.Obj([])
-    mut rw := comp.arr("rewrites") else []
+    # new JSON values: `set`/`push` on a member read out of `s` changed the caller's score too
+    comp := composer_of(s)
+    old := comp.arr("rewrites") else []
+    mut rw := [x for x in old]
     rw.push(override_json(o))
-    comp.set("rewrites", Json.Arr(rw))
+    old_members := comp.as_obj() else []
+    mut members := [mem(m.key, m.value) for m in old_members if m.key != "rewrites"]
+    members.push(mem("rewrites", Json.Arr(rw)))
     mut rest := [m for m in s.rest if m.key != "composer"]
-    rest.push(mem("composer", comp))
+    rest.push(mem("composer", Json.Obj(members)))
     out.rest = rest
     out
