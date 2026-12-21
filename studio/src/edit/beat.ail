@@ -1,0 +1,242 @@
+# The Edit step's beat switch and score edits (score-first lane 6): "Keep this beat" turns
+# the take's beat into a score take (`score keep`), "Write a new beat" composes one from the
+# lyrics (`lyricmap`, then `score write`), "Try another" writes again with the next seed,
+# "Rewrite these bars" re-composes one track over a bar range (`score rewrite`). On a score
+# take every hand edit writes the score and re-renders only the tracks it changed
+# (`score render S --only ID`, one at a time), and is one step of the take's undo.
+#
+# No I/O here, as in the rest of the screen: runs and saves are `Effect`s for the shell.
+
+use score
+
+## Which beat run a job is.
+pub enum BeatStep
+    ## `score keep TAKE`.
+    Keep
+    ## `lyricmap SOURCE` for a new beat; `score write` with `seed` follows.
+    Map(source str, out str, seed int)
+    ## `score write SOURCE --lyricmap M --seed N`.
+    Write(seed int)
+    ## `score render S --only TRACK`.
+    Render(track str)
+    ## `score rewrite S --track TRACK --bars A-B`.
+    Rewrite(track str, bars str)
+
+## Runs that make a take or ask the language model go through the one-big-job gate, so
+## the lyric map's model question never runs beside another model (8 GB Macs).
+pub fn BeatStep.heavy(self) bool
+    match self
+        Render(_) => false
+        Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) => true
+
+## A track's re-render after an edit shows no progress bar (the note line says it).
+pub fn BeatStep.quiet(self) bool
+    match self
+        Render(_) => true
+        Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) => false
+
+## `beat_renders` entry for a whole `score render` (no --only).
+pub ALL_TRACKS := ""
+
+## The take is a score take (its score is loaded).
+pub fn Screen.has_score(self) bool
+    self.model.score != none
+
+## The shell read the take's score (`<Take>.score.json`), after `take_loaded`.
+pub fn Screen.score_loaded(mut self, take str, file str, s score.Score)
+    if self.model.take != take
+        return
+    if b := self.rewrite_before
+        # a rewrite finished: its new notes are one undo step
+        self.rewrite_before = none
+        self.model.score = s
+        self.model.score_file = file
+        self.model.commit_score(b, self.now_ms)
+        return
+    self.model.open_score(file, s)
+    self.beat_renders = []
+
+## The take the beat runs start from: a score take's source, else the take itself.
+pub fn Screen.beat_source(self) str?
+    if s := self.model.score
+        if s.source_take != ""
+            return s.source_take
+    self.model.take
+
+## The track folder that holds `.stems/<Take>/` for the take.
+pub fn Screen.stems_for(self, take str) str
+    path.join(path.dir(take), ".stems")
+
+## "Keep this beat": the take's beat as a score take beside it.
+pub fn Screen.keep_beat(mut self)
+    take := self.model.take else return
+    if not self.idle()
+        return
+    self.model.note = "Turning the beat into notes and sounds you can change…"
+    self.run(JobKind.Beat(BeatStep.Keep), ["score", "keep", take, "--stems-dir", self.stems_for(take)], "")
+
+## The seed for a new written beat of `source`: one past the beats written from it so far.
+pub fn Screen.next_seed(self, source str) int
+    stem := path.stem(source)
+    mut n := 0
+    for r in self.renders
+        name := path.stem(r)
+        if name.starts_with("{stem} (new beat ") and name.ends_with(")")
+            n += 1
+    mut seed := n + 1
+    if s := self.model.score
+        if s.mode == "written" and s.source_take == source
+            seed = seed.max((s.seed else 0) + 1)
+    seed
+
+## "Write a new beat" (and "Try another"): from the source take's lyric map, building it
+## first when `lyricmap` is none. `lyrics` is the song's .lyric file.
+pub fn Screen.write_beat(mut self, lyricmap str?, lyrics str)
+    source := self.beat_source() else return
+    if not self.idle()
+        return
+    seed := self.next_seed(source)
+    if lm := lyricmap
+        self.run_write(source, lm, seed)
+        return
+    out := path.join(path.dir(source), "{path.stem(source)}.lyricmap.json")
+    words := path.join(path.dir(source), "{path.stem(source)}.words.json")
+    self.model.note = "Reading the lyrics for the new beat…"
+    self.run(
+        JobKind.Beat(BeatStep.Map(source: source, out: out, seed: seed)),
+        ["lyricmap", source, "--timing", words, "--lyrics", lyrics, "--out", out],
+        "",
+    )
+
+fn Screen.run_write(mut self, source str, lyricmap str, seed int)
+    self.model.note = "Writing a new beat from the lyrics (seed {seed})…"
+    self.run(
+        JobKind.Beat(BeatStep.Write(seed: seed)),
+        ["score", "write", source, "--lyricmap", lyricmap, "--seed", "{seed}", "--stems-dir", self.stems_for(source)],
+        "",
+    )
+
+## "Rewrite these bars": re-compose `track` over bars "A-B".
+pub fn Screen.rewrite_bars(mut self, track str, bars str)
+    file := self.model.score_file else return
+    before := self.model.score else return
+    if not self.idle()
+        return
+    self.rewrite_before = before
+    self.model.note = "Rewriting bars {bars} of {track}…"
+    self.run(JobKind.Beat(BeatStep.Rewrite(track: track, bars: bars)), ["score", "rewrite", file, "--track", track, "--bars", bars], "")
+
+## A hand edit (or a chat step) changed the score to `after`: one undo step, the score saved,
+## the changed tracks re-rendered. `what` goes on the note line.
+pub fn Screen.change_score(mut self, after score.Score, what str)
+    before := self.model.score else return
+    if after == before
+        return
+    self.model.score = after
+    self.model.commit_score(before, self.now_ms)
+    self.score_saved(changed_tracks(before, after))
+    if what != ""
+        self.model.note = what
+
+## Undo or redo put an older score back: save it and re-render what differs.
+pub fn Screen.score_restored(mut self)
+    ids := self.model.take_rerender()
+    if not ids.is_empty()
+        self.score_saved(ids)
+
+fn Screen.score_saved(mut self, ids List[str])
+    file := self.model.score_file else return
+    s := self.model.score else return
+    self.emit(Effect.SaveScore(file: file))
+    if ids.any(|id| s.track(id) == none)
+        # a track was removed: only a whole render takes its sound out of the sums and the mix
+        self.beat_renders = [ALL_TRACKS]
+    elif not self.beat_renders.contains(ALL_TRACKS)
+        for id in ids
+            if not self.beat_renders.contains(id)
+                self.beat_renders.push(id)
+    self.render_next()
+
+## Re-render the next waiting track (one at a time: every render also rebuilds the mix).
+fn Screen.render_next(mut self)
+    if self.beat_rendering != none or self.beat_renders.is_empty()
+        return
+    file := self.model.score_file else return
+    id := self.beat_renders.remove_at(0)
+    self.beat_rendering = id
+    args := if id == ALL_TRACKS then ["score", "render", file] else ["score", "render", file, "--only", id]
+    self.run(JobKind.Beat(BeatStep.Render(track: id)), args, "")
+
+## Tracks still to re-render, the one running first.
+pub fn Screen.renders_waiting(self) List[str]
+    mut out := List[str]()
+    if r := self.beat_rendering
+        out.push(r)
+    out.extend(self.beat_renders)
+    [if x == ALL_TRACKS then "every track" else x for x in out]
+
+## A beat run ended.
+pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_kind str)
+    failed := err_ != "" or error_kind != ""
+    match step
+        Keep =>
+            if failed
+                self.model.note = if error_kind == "cancelled" then "Cancelled. Nothing was saved." else "Couldn't keep this beat: {err_}"
+                return
+            take := result.str("take") else return
+            self.model.pending_note = keep_note(result)
+            self.add_render(take)
+            self.pick(take)
+        Map(source, out, seed) =>
+            if failed
+                self.model.note = if error_kind == "cancelled" then "Cancelled." else "Couldn't read the lyrics for a new beat: {err_}"
+                return
+            self.job = none
+            self.run_write(source, result.str("lyricmap") else out, seed)
+        Write(seed) =>
+            if failed
+                self.model.note = if error_kind == "cancelled" then "Cancelled. Nothing was saved." else "Couldn't write a new beat: {err_}"
+                return
+            take := result.str("take") else return
+            picks := result.str("choices") else ""
+            self.model.pending_note = if picks == "" then "New beat (seed {seed})." else "New beat (seed {seed}): {picks}."
+            self.add_render(take)
+            self.pick(take)
+        Render(track) =>
+            self.beat_rendering = none
+            if failed
+                what := if track == ALL_TRACKS then "the beat" else "the {track} track"
+                self.model.note = "Couldn't play {what} again: {err_}"
+            elif self.beat_renders.is_empty()
+                self.reload_player()
+            self.render_next()
+        Rewrite(track, bars) =>
+            if failed
+                self.rewrite_before = none
+                self.model.note = if error_kind == "cancelled" then "Cancelled." else "Couldn't rewrite {track}: {err_}"
+                return
+            self.model.note = "Rewrote bars {bars} of {track}. ⌘Z puts them back."
+            if take := self.model.take
+                self.emit(Effect.ReloadScore(take: take))
+            self.reload_player()
+
+## The take's mix changed on disk: load it again where the playhead is.
+fn Screen.reload_player(mut self)
+    take := self.model.take else return
+    if self.model.preview != none
+        return
+    self.playing = take
+    self.emit(Effect.Play(path: take, from: self.time, play: self.is_playing))
+
+## "Kept the beat: drums 2.4 dB, 808 1.2 dB from the original." from `score keep`'s closeness.
+pub fn keep_note(result Json) str
+    mut parts := List[str]()
+    if c := result.get("closeness")
+        for m in c.as_obj() else []
+            if db := m.value.num("tone_db")
+                kept := m.value.str("as") else "notes"
+                r := (db * 10.0).round() / 10.0
+                parts.push(if kept == "audio" then "{m.key} kept as audio" else "{m.key} {r} dB")
+    if parts.is_empty()
+        return "Kept this beat as notes you can change."
+    "Kept this beat as notes you can change ({parts.join(", ")} from the original)."

@@ -8,6 +8,7 @@
 # change goes through `set_edits` and `commit`, which do the same work.
 
 use layers
+use score
 use timing
 
 ## Changes closer together than this (one drag) are one undo step.
@@ -20,18 +21,40 @@ pub MAX_PPS := 400.0
 ## The waveform has one peak per 20 ms.
 pub PEAK_STEP := 0.02
 
+## One undo step: the layer stack and, on a score take, the score.
+pub struct Snapshot
+    pub stack layers.LayerStack
+    pub score score.Score? = none
+
 ## Which page the Edit step shows (the Swift app's `edit.layout` setting).
 pub enum Layout
     Lines
     Timeline
+    ## The beat switch and, on a score take, its tracks as rows of notes (score-first lane 6).
+    Beat
 
 pub fn layout_name(l Layout) str
     match l
         Lines => "lines"
         Timeline => "timeline"
+        Beat => "beat"
+
+## The layout's place in the header's Lines | Timeline | Beat control, and back.
+pub fn layout_index(l Layout) int
+    match l
+        Lines => 0
+        Timeline => 1
+        Beat => 2
+
+pub fn layout_at(index int) Layout
+    if index == 1
+        return Layout.Timeline
+    if index == 2 then Layout.Beat else Layout.Lines
 
 pub fn layout_from(name str) Layout
-    if name == "timeline" then Timeline else Lines
+    if name == "timeline"
+        return Timeline
+    if name == "beat" then Beat else Lines
 
 ## Everything the Edit step holds for the take being edited.
 pub struct EditModel
@@ -47,8 +70,14 @@ pub struct EditModel
     pub pps float = 260.0
     ## Vocal waveform, one value per PEAK_STEP.
     pub peaks List[float] = []
-    pub history List[layers.LayerStack] = []
-    pub future List[layers.LayerStack] = []
+    pub history List[Snapshot] = []
+    pub future List[Snapshot] = []
+    ## A score take's score (`<Take>.score.json`) and its file; none on other takes.
+    pub score score.Score? = none
+    pub score_file str? = none
+    ## Score tracks changed by undo or redo that still need `score render S --only ID` and a
+    ## save of the score. The shell takes them (`take_rerender`).
+    pub rerender List[str] = []
     ## When the last change was made; far in the past at first (Swift: .distantPast).
     pub last_change_ms int = -1000000000
     ## What's being done ("words", "bake", "resing", or a short status like "Mixing the layers…").
@@ -76,6 +105,9 @@ pub fn EditModel.open(mut self, take str?, stack layers.LayerStack, t timing.Wor
     self.selected = none
     self.history = []
     self.future = []
+    self.score = none
+    self.score_file = none
+    self.rerender = []
     self.last_change_ms = -1000000000
     self.grid_phase = none
     self.bar_phase = none
@@ -159,12 +191,35 @@ pub fn EditModel.commit(mut self, before layers.LayerStack, now_ms int)
     if before == self.stack or self.loaded_take != self.take
         return
     self.preview = none
+    self.record(Snapshot(stack: before, score: self.score), now_ms)
+
+## Load a score take's score after `open` (open forgets any earlier one).
+pub fn EditModel.open_score(mut self, file str, s score.Score)
+    self.score = s
+    self.score_file = file
+    self.rerender = []
+
+## After a change to the score (the caller has set `self.score`): one undo step, the same
+## way `commit` does for the stack (changes within UNDO_MERGE_MS are one step). Writing the
+## score and re-rendering its changed tracks is the caller's.
+pub fn EditModel.commit_score(mut self, before score.Score, now_ms int)
+    now := self.score else return
+    if now == before or self.loaded_take != self.take
+        return
+    self.preview = none
+    self.record(Snapshot(stack: self.stack, score: before), now_ms)
+
+fn EditModel.record(mut self, before Snapshot, now_ms int)
     if now_ms - self.last_change_ms > UNDO_MERGE_MS
         self.history.push(before)
         if self.history.len() > UNDO_LIMIT
             self.history.remove_at(0)
     self.last_change_ms = now_ms
     self.future = []
+
+## What the model holds now, as an undo step.
+pub fn EditModel.snapshot(self) Snapshot
+    Snapshot(stack: self.stack, score: self.score)
 
 ## Put a stack back (undo, redo): the word edits follow it.
 pub fn EditModel.restore(mut self, st layers.LayerStack)
@@ -177,6 +232,40 @@ pub fn EditModel.restore(mut self, st layers.LayerStack)
     self.preview = none
     self.last_change_ms = 0
 
+## Put an undo step back: the stack, and the score when the step has one. The score tracks
+## that differ go on `rerender`.
+pub fn EditModel.restore_snapshot(mut self, snap Snapshot)
+    self.restore(snap.stack)
+    if s := snap.score
+        for id in changed_tracks(self.score, s)
+            if not self.rerender.contains(id)
+                self.rerender.push(id)
+        self.score = s
+
+## Takes the tracks waiting for a re-render (and the score save that goes with them).
+pub fn EditModel.take_rerender(mut self) List[str]
+    out := self.rerender
+    self.rerender = []
+    out
+
+## Ids of the tracks whose content differs between two scores: in `b` and changed or new,
+## or in `a` and gone from `b`. Track order follows `b`, then the removed ones.
+pub fn changed_tracks(a score.Score?, b score.Score?) List[str]
+    before := if x := a then x.tracks else []
+    after := if x := b then x.tracks else []
+    mut out := List[str]()
+    for t in after
+        mut same := false
+        for o in before
+            if o.id == t.id
+                same = o == t
+        if not same
+            out.push(t.id)
+    for o in before
+        if not after.any(|t| t.id == o.id)
+            out.push(o.id)
+    out
+
 pub fn EditModel.can_undo(self) bool
     not self.history.is_empty()
 
@@ -185,13 +274,13 @@ pub fn EditModel.can_redo(self) bool
 
 pub fn EditModel.undo(mut self)
     prev := self.history.pop() else return
-    self.future.push(self.stack)
-    self.restore(prev)
+    self.future.push(self.snapshot())
+    self.restore_snapshot(prev)
 
 pub fn EditModel.redo(mut self)
     next := self.future.pop() else return
-    self.history.push(self.stack)
-    self.restore(next)
+    self.history.push(self.snapshot())
+    self.restore_snapshot(next)
 
 ## Switch one word-edit layer off (its words go back to where they were sung) or on again.
 pub fn EditModel.toggle_word_layer(mut self, group int, now_ms int)
