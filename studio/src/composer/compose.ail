@@ -348,7 +348,19 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
         bname := sr.style("808", bseed, p.seed)
         bstyle := bass_style(bname)
         if role.bass and bstyle == "long"
-            for x in long_bar(r, p, b, chord, t0, S, stop, bseed, prev_bass, glide_share(bname))
+            for x in long_bar(
+                r,
+                p,
+                b,
+                chord,
+                t0,
+                S,
+                stop,
+                bseed,
+                prev_bass,
+                glide_share(bname),
+                if bname == "gliding" then 2 else 3,
+            )
                 out["bass"].push(x)
                 prev_bass = x.p.to_int()
         elif role.bass
@@ -395,7 +407,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                         human(r, kseed, "sustain", b.bar, k, kv),
                     ))
             elif kstyle == "stabs"
-                # stabs are short and sparse: played harder to sit at the same level as a pluck
+                # stabs are whole chords: played softer to sit at the same level as a pluck
                 hits := if thin then [0, 10] else [0, 3, 6, 10, 12]
                 for s in hits
                     if s < stop
@@ -404,7 +416,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                                 t0 + s.to_float() * S,
                                 2.0 * S,
                                 note,
-                                human(r, kseed, "stab", b.bar, s, kv * 1.4),
+                                human(r, kseed, "stab", b.bar, s, kv * 0.75),
                             ))
             elif kstyle == "arp"
                 pat := [0, 1, 2, 1]
@@ -528,6 +540,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
 ## words, the second and third notes start on stressed words (at least 4 steps
 ## apart); otherwise on a seeded pattern. With the rule "glide", a share of the
 ## moves slide into their note.
+## `most`: notes a bar at most (long 3; gliding 2, so each held note has room to slide).
 fn long_bar(
     r Recipe,
     p Plan,
@@ -539,12 +552,13 @@ fn long_bar(
     seed int,
     prev int,
     share float,
+    most int,
 ) List[Note]
     pats := [[0, 6, 11], [0, 5, 10], [0, 8, 12], [0, 10]]
     mut starts := [0]
     if p.aware
         for s in b.stress_steps.reversed()
-            if starts.len() < 3 and s >= 4 and s < stop and starts.all(|x| (x - s).abs() >= 4)
+            if starts.len() < most and s >= 4 and s < stop and starts.all(|x| (x - s).abs() >= 4)
                 starts.push(s)
         starts = starts.sorted()
     if starts.len() < 2
@@ -552,6 +566,7 @@ fn long_bar(
             s
             for s in pats[(draw(seed, "long-pattern", b.bar, 0) * 4.0).to_int().min(3)] if s < stop
         ]
+    starts = starts.slice(0, most.min(starts.len()))
     root := bass_root(p.key, c, r.bass_lo)
     third := if c.quality == "min" or c.quality == "dim" then 3 else 4
     moves := [third, 5, -2, 0]

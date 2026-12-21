@@ -111,7 +111,9 @@ fn flow_of(j Json?) Flow?
 ## The palette parts a brief may pick, under these keys.
 pub BRIEF_PARTS := ["808", "808 sound", "drums", "music", "brightness"]
 
-fn brief_of(j Json?) Brief?
+## `measured`: the map wrote the brief from its own measured numbers, so its
+## mood is only the energy in words: left out.
+fn brief_of(j Json?, measured bool) Brief?
     b := j?
     if b.as_obj() == none
         return none
@@ -119,7 +121,7 @@ fn brief_of(j Json?) Brief?
     for part in BRIEF_PARTS
         if v := b.str(part)
             picks[part] = v
-    Brief(mood: b.text("mood", ""), energy: b.num("energy"), picks: picks)
+    Brief(mood: if measured then "" else b.text("mood", ""), energy: b.num("energy"), picks: picks)
 
 pub fn map_from(j Json) LyricMap ! Fail
     g := grid_from(j.get("grid") else return Fail(msg: "The lyric map has no beat grid."))?
@@ -157,32 +159,39 @@ pub fn map_from(j Json) LyricMap ! Fail
     mut secs := List[MapSection]()
     brief_j := j.get("brief") else Json.Null
     briefs := brief_j.arr("sections") else []
+    brief_measured := brief_j.text("source", "") == "measured"
     for s in j.arr("sections") else []
         bar := s.int("bar") else 0
         # the brief: inside the section, or in brief.sections by bar
-        mut br := brief_of(s.get("brief"))
+        mut br := brief_of(s.get("brief"), brief_measured)
         if br == none
             for x in briefs
                 if (x.int("bar") else -1) == bar
-                    br = brief_of(x)
+                    br = brief_of(x, brief_measured)
         secs.push(MapSection(
-            name: s.text("name", "verse"),
-            bar: bar,
-            bars: s.int("bars") else 0,
-            mood: s.text("mood", ""),
-            energy: s.num("energy"),
-            flow: flow_of(s.get("flow")),
-            brief: br,
-        ))
+                name: s.text("name", "verse"),
+                bar: bar,
+                bars: s.int("bars") else 0,
+                # a mood the map measured from the energy alone ("steady", "intense")
+                # says nothing about the feeling: read it as no mood
+                mood: if s.text("mood_from", "") == "measured" then "" else s.text("mood", ""),
+                energy: s.num("energy"),
+                flow: flow_of(s.get("flow")),
+                brief: br,
+            ))
     if bars.is_empty()
         return Fail(msg: "The lyric map has no bars.")
+    mut song_flow := flow_of(j.get("flow"))
+    if song_flow == none
+        song_flow = flow_of((j.get("song") else Json.Null).get("flow"))
     LyricMap(
         grid: g,
         words: words,
         gaps: gaps,
         bars: bars,
         sections: secs,
-        flow: flow_of(j.get("flow")),
+        # the song's flow: top-level `flow`, or the lyric map lane's `song.flow`
+        flow: song_flow,
         intro: brief_j.text("intro", ""),
         brief_source: brief_j.text("source", ""),
     )
