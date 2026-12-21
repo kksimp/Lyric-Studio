@@ -525,3 +525,49 @@ fn song(n int, held float, mood str, gaps List[Gap]) LyricMap
     tb := compose(t, builtin(), Plan(seed: 1, key: dminor()))
     assert_eq(chosen(tb, "verse", "groove"), "triplet hats")
     assert_eq(in_bar(named(tb, "drums", "hat"), 2).len(), 12)
+
+## The lyric map lane's own shape (studio engine lyricmap): song flow under
+## `song.flow`, measured moods, a measured brief in `brief.sections` by bar.
+@test fn reads_the_lyric_map_lanes_fields()
+    text := r"""
+        {"version": 1, "grid": {"bpm": 120, "bar0": 0.5, "bar": 2.0},
+      "bars": [{"bar": 0, "section": "verse", "density": 6, "stress_steps": [0, 6], "starts_section": true}],
+      "sections": [{"name": "verse", "bar": 0, "bars": 1, "mood": "driving", "mood_from": "measured", "energy": 0.7,
+                    "flow": {"label": "straight", "triplet_fit": 0.15, "lag": -0.01}}],
+      "song": {"flow": {"label": "laid-back", "lag": 0.05}},
+      "brief": {"source": "measured", "intro": "808-alone",
+                "sections": [{"bar": 0, "label": "Verse 1", "mood": "driving", "energy": 0.7, "808": "long", "drums": "sparse",
+                              "why": {"808": "x"}, "from": {"808": "measured"}}]}}"""
+    m := map_from(parse_json(text)?)?
+    assert_eq(m.sections[0].mood, "")
+    assert_eq((m.flow?).label, "laid-back")
+    b := m.sections[0].brief?
+    assert_eq(b.mood, "")
+    assert_eq(b.picks["808"], "long")
+    assert_eq(m.intro, "808-alone")
+
+@test fn the_808_sound_goes_with_how_it_plays()
+    for style, sound in [("long", "long"), ("gliding", "warm"), ("punchy", "punchy")]
+        b := compose(
+            song(8, 0.2, "dark", []),
+            builtin(),
+            Plan(seed: 1, key: dminor(), force: {"808": style}),
+        )
+        assert(b.reading.sound.any(|x| x.key == "preset" and x.value.as_str() == sound))
+        assert(not b.reading.sound.any(|x| x.key == "level_db"))
+    # a gliding 808 holds one or two notes a bar
+    g := compose(song(8, 0.2, "dark", []), builtin(), Plan(
+        seed: 1,
+        key: dminor(),
+        force: {"808": "gliding"},
+    ))
+    for bar in 1..7
+        assert(in_bar([n.t for n in g.tracks["bass"]], bar).len() <= 2)
+
+@test fn a_brief_leaves_the_seed_room()
+    mut m := song(14, 0.1, "aggressive", [])
+    m.sections[0].brief = Brief(picks: {"drums": "rolling"})
+    one := compose(m, builtin(), Plan(seed: 1, key: dminor()))
+    two := compose(m, builtin(), Plan(seed: 2, key: dminor()))
+    assert_eq(chosen(one, "verse", "drums"), "rolling")
+    assert(chosen(two, "verse", "drums") != "rolling")
