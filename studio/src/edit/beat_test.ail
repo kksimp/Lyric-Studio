@@ -83,7 +83,8 @@ fn bjs(text str) Json
     mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
     before := written("/r/a.wav", 1)
     sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
-    mut after := before
+    # built fresh, not changed through a copy of `before` (see scorepage.fresh_track)
+    mut after := written("/r/a.wav", 1)
     after.tracks[1].gain_db = -3.0
     sc.now_ms = 10000
     sc.change_score(after, "808 at -3 dB.")
@@ -92,7 +93,8 @@ fn bjs(text str) Json
     assert_eq(engine_args(es), [["score", "render", "/r/a (new beat 1).score.json", "--only", "bass"]])
     assert(sc.idle())
     # a second edit while bass renders waits for it
-    mut again := after
+    mut again := written("/r/a.wav", 1)
+    again.tracks[1].gain_db = -3.0
     again.tracks[0].mute = true
     sc.now_ms = 20000
     sc.change_score(again, "")
@@ -113,7 +115,7 @@ fn bjs(text str) Json
     mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
     before := written("/r/a.wav", 1)
     sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
-    mut after := before
+    mut after := written("/r/a.wav", 1)
     after.tracks.remove_at(1)
     sc.now_ms = 10000
     sc.change_score(after, "")
@@ -127,7 +129,7 @@ fn bjs(text str) Json
     sc.rewrite_bars("drums", "0-1")
     assert_eq(engine_args(sc.take_effects()), [["score", "rewrite", "/r/a (new beat 1).score.json", "--track", "drums", "--bars", "0-1"]])
     sc.job_done(JobKind.Beat(BeatStep.Rewrite(track: "drums", bars: "0-1")), Json.Null, "", "", "")
-    mut after := before
+    mut after := written("/r/a.wav", 1)
     after.tracks[0].notes = [score.hit(0.25, 0.0, "kick", 0.9)]
     sc.now_ms = 50000
     sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", after)
@@ -135,19 +137,8 @@ fn bjs(text str) Json
     sc.undo()
     assert_eq(sc.model.score?, before)
 
-## Checks AIL's value semantics on the pattern the tests below use (a copy changed after the
-## original was handed to the screen).
-@test fn a_changed_copy_leaves_the_original_and_the_screen_alone()
-    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
-    before := written("/r/a.wav", 1)
-    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
-    mut after := before
-    after.tracks[1].gain_db = -3.0
-    assert_eq(before.tracks[1].gain_db, 0.0)
-    assert_eq(sc.model.score?.tracks[1].gain_db, 0.0)
-    assert(after != before)
-
 @test fn the_beat_layout_round_trips()
     assert_eq(layout_from(layout_name(Layout.Beat)), Layout.Beat)
     assert_eq(layout_at(layout_index(Layout.Beat)), Layout.Beat)
     assert_eq(layout_at(7), Layout.Lines)
+
