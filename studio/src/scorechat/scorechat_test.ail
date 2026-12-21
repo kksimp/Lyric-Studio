@@ -290,3 +290,57 @@ CHORUS := (12.5, 16.5)
         _ := run(s, a)
         assert_eq(s.to_text(), text)
 
+
+## The written beat with its chorus 808 on its own track, as the composer writes a
+## section whose 808 plays another sound.
+fn two_808s() score.Score
+    s := written()
+    b := track(s, "bass")
+    ins := b.instrument else unreachable("808")
+    mut main := b
+    main.notes = [n for n in b.notes if n.t < CHORUS.0 - 1e-6]
+    mut warm := score.note_track("bass-warm", "808 (warm)", "bass", ins, [n for n in b.notes if n.t >= CHORUS.0 - 1e-6])
+    warm.gain_db = b.gain_db
+    mut tracks := List[score.Track]()
+    for t in s.tracks
+        if t.id == "bass"
+            tracks.push(main)
+            tracks.push(warm)
+        else
+            tracks.push(t)
+    mut out := s
+    out.tracks = tracks
+    out
+
+fn edits_for(s score.Score, text str) List[Edit]
+    resolve_all(s, ctx(), act(text)) else err
+        unreachable("refused {text}: {err.msg}")
+
+@test fn the_808_means_every_808_track()
+    s := two_808s()
+    es := edits_for(s, """\{"type": "score_sound", "track": "808", "setting": "decay", "value": 3}""")
+    assert_eq(es.len(), 2)
+    mut cur := s
+    for e in es
+        cur = (apply(cur, ctx(), e) else unreachable("apply")).score
+    for id in ["bass", "bass-warm"]
+        ins := track(cur, id).instrument else unreachable("808")
+        assert_eq(ins.num("decay", 0.0), 3.0)
+    # in the chorus only the chorus's own 808
+    only := edits_for(s, """\{"type": "score_level", "track": "bass", "change_db": -2, "section": "chorus"}""")
+    assert_eq(only.len(), 1)
+    assert_eq(apply(s, ctx(), only[0])?.changed, ["bass-warm"])
+    # a track named exactly is just that track
+    assert_eq(edits_for(s, """\{"type": "score_mute", "track": "bass-warm"}""").len(), 1)
+    # other tracks are untouched
+    assert_eq(edits_for(s, """\{"type": "score_mute", "track": "keys"}""").len(), 1)
+
+@test fn one_808_sound_for_the_song_folds_the_808_tracks()
+    s := two_808s()
+    a := run(s, """\{"type": "score_pick", "part": "808 sound", "option": "long"}""")
+    assert_eq(a.score.track("bass-warm"), none)
+    assert(a.changed.contains("bass"))
+    assert(a.changed.contains(""))
+    ins := track(a.score, "bass").instrument else unreachable("808")
+    assert_eq(ins.text("preset", ""), "long")
+    others_same(s, a.score, ["bass", "bass-warm"])

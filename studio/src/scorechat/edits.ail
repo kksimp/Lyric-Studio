@@ -273,6 +273,44 @@ fn options_of(r composer.Recipe, part str) List[str]
 
 PARTS := ["808", "808 sound", "drums", "music", "brightness", "intro"]
 
+## The 808 tracks an action means: all of them for "808"/"bass", or the ones that
+## play in its section or bars; none when the action names another track.
+pub fn the_808s(s score.Score, ctx Ctx, a Json) List[str] ! Fail
+    id := a.text("track", "").to_lower().trim()
+    if id == ""
+        return List[str]()
+    if t := s.track(id)
+        if t.id != "bass"
+            return List[str]()
+    elif not ["808", "808s", "the 808", "bass", "bass line", "sub"].contains(id)
+        return List[str]()
+    all := [t for t in s.tracks if is_808(t)]
+    bars := where_bars(s, ctx, a)?
+    if bars.is_empty()
+        return [t.id for t in all]
+    there := [t.id for t in all if t.notes.any(|n| in_bars(s.grid, bars, n.t))]
+    if there.is_empty() then [t.id for t in all] else there
+
+## The action with "track" set to `id` (a new object).
+fn on_track(a Json, id str) Json
+    old := a.as_obj() else []
+    mut ms := [JsonMember(key: m.key, value: m.value) for m in old if m.key != "track"]
+    ms.push(JsonMember(key: "track", value: Json.Str(id)))
+    Json.Obj(ms)
+
+## Like `resolve`, but "the 808" on a score with several 808 tracks (a section's own
+## sound plays on "bass-NAME") means each of them: one step per track.
+pub fn resolve_all(s score.Score, ctx Ctx, a Json) List[Edit] ! Fail
+    kind := a.text("type", "")
+    ids := if ["score_level", "score_mute", "score_sound", "score_rewrite", "score_notes", "score_track"].contains(kind) then the_808s(s, ctx, a)? else List[str]()
+    if ids.len() <= 1
+        one := if ids.len() == 1 then on_track(a, ids[0]) else a
+        return [resolve(s, ctx, one)?]
+    mut out := List[Edit]()
+    for id in ids
+        out.push(resolve(s, ctx, on_track(a, id))?)
+    out
+
 ## Turns one model action into a step, or a plain refusal that says what is possible.
 pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
     kind := a.text("type", "")
@@ -684,6 +722,52 @@ fn with_composer(s score.Score, comp Json) score.Score
     out.rest = rest
     out
 
+## The 808 tracks: "bass" and a section's own-sound "bass-NAME" (kind "bass").
+pub fn is_808(t score.Track) bool
+    t.kind == "bass"
+
+## Every 808 track spliced from `beat` over `bars`: tracks the beat now uses are
+## added (as the composer writes them), and own-sound tracks left with no notes go.
+fn splice_808s(s score.Score, r composer.Recipe, beat composer.Beat, bars List[Bars]) score.Score ! Fail
+    mut ids := [t.id for t in s.tracks if is_808(t)]
+    for id, _ in beat.tracks
+        if id.starts_with("bass") and not ids.contains(id)
+            ids.push(id)
+    ids = ids.sorted()
+    mut out := s
+    for id in ids
+        fresh := beat.tracks.get(id) else []
+        if out.track(id) == none
+            if not fresh.any(|x| in_bars(s.grid, bars, x.t))
+                continue
+            out = insert_808(out, r, beat, id)?
+        out = splice(out, id, bars, fresh)?
+    # an own-sound 808 that no longer plays anywhere goes
+    out.tracks = [t for t in out.tracks if not (is_808(t) and t.id != "bass" and t.notes.is_empty())]
+    out
+
+## A new own-sound 808 track ("bass-warm"), empty, right after the other 808s.
+fn insert_808(s score.Score, r composer.Recipe, beat composer.Beat, id str) score.Score ! Fail
+    spec := r.tracks.find(|x| x.kind == "bass") else return fail("The recipe {r.name} has no 808.")
+    snd := id.slice(5, id.len())
+    rd := beat.reading
+    settings := rd.sound_settings.get(snd) else []
+    mut t := score.note_track(id, "{spec.name} ({snd})", spec.kind, composer.instrument_of(spec.instrument, settings), [])
+    t.gain_db = ((spec.gain_db + (rd.sound_db.get(snd) else 0.0)) * 1000.0).round() / 1000.0
+    mut tracks := List[score.Track]()
+    mut placed := false
+    for i, x in s.tracks.enumerate()
+        tracks.push(x)
+        nxt := if i + 1 < s.tracks.len() then s.tracks[i + 1].kind else ""
+        if not placed and is_808(x) and nxt != "bass"
+            tracks.push(t)
+            placed = true
+    if not placed
+        tracks.push(t)
+    mut out := s
+    out.tracks = tracks
+    out
+
 ## `notes` of a track from the composer, spliced in over `bars` (all bars when empty).
 fn splice(s score.Score, id str, bars List[Bars], fresh List[composer.Note]) score.Score ! Fail
     mut t := need(s, id)?
@@ -704,20 +788,25 @@ fn pick(s score.Score, ctx Ctx, part str, opt str, bars List[Bars]) score.Score 
     mut force := composer.forced_of(s)
     force[part] = opt
     mut out := s
+    beat := composer.compose(lm, r, plan_of(s, force))
+    if part == "808" or part == "808 sound"
+        # a section's 808 may play on its own track ("bass-warm"): the notes go
+        # to whichever 808 track the beat written again puts them on
+        out = splice_808s(out, r, beat, bars)?
     if part == "808 sound"
-        # only the sound: the 808's notes stay
+        # one sound for the whole song now: the main 808 takes it, your own settings stay
         o := r.options(part).find(|x| x.name == opt) else return fail("{part} can be: {options_of(r, part).join(", ")}.")
-        mut t := need(s, "bass")?
+        mut t := need(out, "bass")?
         mut ins := t.instrument else return fail("The 808 has no instrument.")
         named := o.settings.any(|m| m.key == "preset")
         if named
             ins.settings = [m for m in ins.settings if knob(ins.type, m.key) == none and m.key != "preset"]
         for m in o.settings
-            ins = with_setting(ins, m.key, m.value)
+            if m.key != "level_db"
+                ins = with_setting(ins, m.key, m.value)
         t.instrument = ins
         out = put(out, t)
-    else
-        beat := composer.compose(lm, r, plan_of(s, force))
+    elif part != "808"
         for id in part_tracks(part)
             if s.track(id) == none
                 continue

@@ -87,16 +87,18 @@ pub fn ChatModel.score_context(self, m EditModel, ctx Json) Json
 
 ## One score action from the model: a step to confirm, or why it can't be done
 ## (`.1`), or a "why" answer (`.2`, nothing changes).
-pub fn ChatModel.score_step(self, m EditModel, a Json)(Step?, str?, str?)
+## "The 808" on a beat with several 808 tracks gives one step per track.
+pub fn ChatModel.score_step(self, m EditModel, a Json)(List[Step], str?, str?)
     kind := a.text("type", "")
+    none_yet := List[Step]()
     s := m.score else
-        return (none, "This take's beat isn't a score, so I can't change its notes. Keep this beat or write a new one first.", none)
+        return (none_yet, "This take's beat isn't a score, so I can't change its notes. Keep this beat or write a new one first.", none)
     ctx := self.score_ctx else scorechat.Ctx()
     if kind == "score_why"
-        return (none, none, scorechat.why_text(s, ctx, a.text("part", ""), a.text("section", "")))
-    e := scorechat.resolve(s, ctx, a) else err
-        return (none, err.msg, none)
-    (Step(text: scorechat.describe(s, e), op: Op.Score(edit: e)), none, none)
+        return (none_yet, none, scorechat.why_text(s, ctx, a.text("part", ""), a.text("section", "")))
+    es := scorechat.resolve_all(s, ctx, a) else err
+        return (none_yet, err.msg, none)
+    ([Step(text: scorechat.describe(s, e), op: Op.Score(edit: e)) for e in es], none, none)
 
 ## Is this one of the chat's score actions?
 pub fn is_score_action(a Json) bool
