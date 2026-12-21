@@ -252,10 +252,12 @@ fn chat_score_model() EditModel
 fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     mut out := List[Step]()
     for a in actions
-        step, no, _ := c.score_step(m, act(a))
+        more, no, _ := c.score_step(m, act(a))
         if n := no
             unreachable("refused {a}: {n}")
-        out.push(step else unreachable("no step for {a}"))
+        if more.is_empty()
+            unreachable("no step for {a}")
+        out.extend(more)
     out
 
 @test fn a_score_turn_changes_only_its_tracks_and_is_one_undo_step()
