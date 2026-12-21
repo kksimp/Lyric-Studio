@@ -6,6 +6,57 @@
 
 use score
 
+# ---- Fresh values ------------------------------------------------------------------
+# Every edit builds new lists and structs instead of changing a copy in place: on AIL
+# 7197243 a change through a copy's nested list (`mut out := s; out.tracks[i].gain_db = x`)
+# can also change the score the copy came from (kksimp/ail#2886 is the Json case), which
+# made the caller's score equal to the edited one and dropped the edit.
+
+## A copy of note `n` (new list for its extra members).
+pub fn fresh_note(n score.Note) score.Note
+    score.Note(t: n.t, d: n.d, midi: n.midi, name: n.name, v: n.v, slide: n.slide, rest: [m for m in n.rest])
+
+## Track `t` with `notes` (or its own notes, copied, when none) and the given level and mute.
+pub fn fresh_track(t score.Track, notes List[score.Note]?, gain_db float, mute bool) score.Track
+    ns := notes else [fresh_note(n) for n in t.notes]
+    score.Track(
+        id: t.id,
+        name: t.name,
+        kind: t.kind,
+        gain_db: gain_db,
+        mute: mute,
+        instrument: t.instrument,
+        notes: ns,
+        file: t.file,
+        rest: [m for m in t.rest],
+    )
+
+## Score `s` with track `i` replaced by `t`, in new lists.
+pub fn with_track(s score.Score, i int, t score.Track) score.Score
+    mut ts := List[score.Track]()
+    for k, x in s.tracks.enumerate()
+        ts.push(if k == i then t else fresh_track(x, none, x.gain_db, x.mute))
+    score.Score(
+        version: s.version,
+        source_take: s.source_take,
+        mode: s.mode,
+        sample_rate: s.sample_rate,
+        duration: s.duration,
+        grid: s.grid,
+        key: s.key,
+        sections: [x for x in s.sections],
+        recipe: s.recipe,
+        seed: s.seed,
+        lyric_aware: s.lyric_aware,
+        tracks: ts,
+        rest: [m for m in s.rest],
+    )
+
+## Score `s` with track `i`'s notes replaced.
+fn with_notes(s score.Score, i int, notes List[score.Note]) score.Score
+    t := s.tracks[i]
+    with_track(s, i, fresh_track(t, notes, t.gain_db, t.mute))
+
 ## Selected notes: one track and the indices of its notes (ascending).
 pub struct Sel
     pub track str
@@ -82,16 +133,15 @@ pub fn move_notes(s score.Score, sel Sel, dt float, semis float, snapped bool) C
     mut tagged := List[Tagged]()
     for k, n in t.notes.enumerate()
         if idx.contains(k)
-            mut m := n
+            mut m := fresh_note(n)
             m.t = n.t + shift
             if p := n.midi
                 m.midi = (p + semis).max(0.0).min(127.0)
             tagged.push(Tagged(note: m, sel: true))
         else
-            tagged.push(Tagged(note: n, sel: false))
+            tagged.push(Tagged(note: fresh_note(n), sel: false))
     ns, now := sorted(tagged)
-    mut out := s
-    out.tracks[i].notes = ns
+    out := with_notes(s, i, ns)
     mut what := "Moved {plural(idx.len(), "note")}"
     if semis != 0.0 and t.notes[idx[0]].midi != none
         what = "{what} {if semis > 0.0 then "up" else "down"} {semis.abs().round().to_int()} semitone{if semis.abs() == 1.0 then "" else "s"}"
@@ -106,12 +156,11 @@ pub fn delete_notes(s score.Score, sel Sel) Change?
     idx := valid(t, sel)
     if idx.is_empty()
         return none
-    mut out := s
     mut kept := List[score.Note]()
     for k, n in t.notes.enumerate()
         if not idx.contains(k)
-            kept.push(n)
-    out.tracks[i].notes = kept
+            kept.push(fresh_note(n))
+    out := with_notes(s, i, kept)
     Change(
         score: out,
         track: t.id,
@@ -170,11 +219,10 @@ pub fn add_note(s score.Score, track str, at float, name str?, midi float?, snap
         when = when.min(s.duration)
     d := usual_d(s, t, name)
     n := if x := name then score.hit(when, d, x, usual_v(t)) else score.tone(when, d, midi else 60.0, usual_v(t))
-    mut tagged := [Tagged(note: x, sel: false) for x in t.notes]
+    mut tagged := [Tagged(note: fresh_note(x), sel: false) for x in t.notes]
     tagged.push(Tagged(note: n, sel: true))
     ns, now := sorted(tagged)
-    mut out := s
-    out.tracks[i].notes = ns
+    out := with_notes(s, i, ns)
     label := if x := name then x else note_name(midi else 60.0)
     Change(score: out, track: t.id, sel: Sel(track: t.id, notes: now), what: "Added a {label} to {t.name}.")
 
@@ -191,11 +239,13 @@ pub fn set_length(s score.Score, sel Sel, end float, snapped bool) Change?
     first := t.notes[idx[0]]
     e := if snapped then snap(s.grid, end) else end
     d := (e - first.t).max(MIN_LEN)
-    mut out := s
-    for k in idx
-        mut n := t.notes[k]
-        n.d = if s.duration > 0.0 then d.min((s.duration - n.t).max(MIN_LEN)) else d
-        out.tracks[i].notes[k] = n
+    mut ns := List[score.Note]()
+    for k, x in t.notes.enumerate()
+        mut n := fresh_note(x)
+        if idx.contains(k)
+            n.d = if s.duration > 0.0 then d.min((s.duration - n.t).max(MIN_LEN)) else d
+        ns.push(n)
+    out := with_notes(s, i, ns)
     ms := (d * 1000.0).round().to_int()
     Change(score: out, track: t.id, sel: Sel(track: t.id, notes: idx), what: "Length set to {ms} ms.")
 
@@ -209,9 +259,13 @@ pub fn set_loudness(s score.Score, sel Sel, v float) Change?
     if idx.is_empty()
         return none
     x := v.max(0.0).min(1.0)
-    mut out := s
-    for k in idx
-        out.tracks[i].notes[k].v = x
+    mut ns := List[score.Note]()
+    for k, n0 in t.notes.enumerate()
+        mut n := fresh_note(n0)
+        if idx.contains(k)
+            n.v = x
+        ns.push(n)
+    out := with_notes(s, i, ns)
     pct := (x * 100.0).round().to_int()
     Change(score: out, track: t.id, sel: Sel(track: t.id, notes: idx), what: "Loudness {pct}%.")
 
@@ -220,8 +274,8 @@ pub fn set_mute(s score.Score, track str, on bool) Change?
     i := s.track_index(track)
     if i < 0 or s.tracks[i].mute == on
         return none
-    mut out := s
-    out.tracks[i].mute = on
+    t := s.tracks[i]
+    out := with_track(s, i, fresh_track(t, none, t.gain_db, on))
     name := s.tracks[i].name
     Change(score: out, track: track, sel: Sel(track: track), what: if on then "{name} muted." else "{name} back on.")
 
@@ -233,8 +287,8 @@ pub fn set_gain(s score.Score, track str, db float) Change?
     x := ((db.max(MIN_DB).min(MAX_DB)) * 10.0).round() / 10.0
     if s.tracks[i].gain_db == x
         return none
-    mut out := s
-    out.tracks[i].gain_db = x
+    t := s.tracks[i]
+    out := with_track(s, i, fresh_track(t, none, x, t.mute))
     Change(score: out, track: track, sel: Sel(track: track), what: "{s.tracks[i].name} at {db_text(x)}.")
 
 ## The bars the selection covers, "A-B" as `score rewrite --bars` takes them.
@@ -330,6 +384,18 @@ fn test_score() score.Score
     assert_eq(g.score.tracks[0].gain_db, MIN_DB)
     assert_eq(bars_of(s, Sel(track: "bass", notes: [0, 2]))?, "0-0")
     assert_eq(notes_between(s, "drums", 1.2, 0.4).notes, [1, 2])
+
+@test fn an_edit_leaves_the_score_it_was_given_alone()
+    s := test_score()
+    text := s.to_text()
+    _ := move_notes(s, Sel(track: "bass", notes: [0, 1]), 0.5, 1.0, true)?
+    _ := delete_notes(s, Sel(track: "drums", notes: [0]))?
+    _ := add_note(s, "drums", 0.25, "hat", none, true)?
+    _ := set_length(s, Sel(track: "bass", notes: [0]), 1.0, true)?
+    _ := set_loudness(s, Sel(track: "drums", notes: [1]), 0.2)?
+    _ := set_mute(s, "bass", true)?
+    _ := set_gain(s, "drums", -4.0)?
+    assert_eq(s.to_text(), text)
 
 @test fn an_edit_survives_save_and_load()
     s := test_score()
