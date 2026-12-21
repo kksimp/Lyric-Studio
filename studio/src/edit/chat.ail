@@ -8,6 +8,8 @@
 
 use layers
 use timing
+use score
+use scorechat
 
 pub struct Message
     pub from_user bool
@@ -21,6 +23,9 @@ pub struct Change
     pub after layers.LayerStack
     pub made List[str]
     pub undone bool = false
+    ## On a score take: the score before and after (none when the chat didn't change it).
+    pub score_before score.Score? = none
+    pub score_after score.Score? = none
 
 pub struct ChatModel
     pub messages List[Message] = []
@@ -32,6 +37,9 @@ pub struct ChatModel
     pub changes List[Change] = []
     ## The request the current proposal answers.
     pub request str = ""
+    ## What the score steps read beside the take's score (lyric map, recipe), and its file.
+    pub score_ctx scorechat.Ctx? = none
+    pub score_ctx_file str = ""
 
 pub HISTORY_KEEP := 6
 pub CHANGES_KEEP := 30
@@ -57,6 +65,44 @@ pub fn ChatModel.made_ids(self) Set[str]
 pub fn ChatModel.forget_take(mut self)
     self.proposal = []
     self.changes = []
+
+## Loads what the score steps read beside the loaded take's score, once per score file.
+pub fn ChatModel.sync_score(mut self, m EditModel)
+    f := m.score_file else
+        self.score_ctx = none
+        self.score_ctx_file = ""
+        return
+    if f == self.score_ctx_file and self.score_ctx != none
+        return
+    s := m.score else return
+    self.score_ctx = scorechat.load_ctx(f, s)
+    self.score_ctx_file = f
+
+## The song map with the score added on a score take (the model then gets the score actions).
+pub fn ChatModel.score_context(self, m EditModel, ctx Json) Json
+    s := m.score else return ctx
+    mut out := ctx
+    out.set("score", scorechat.context_json(s, self.score_ctx else scorechat.Ctx()))
+    out
+
+## One score action from the model: a step to confirm, or why it can't be done
+## (`.1`), or a "why" answer (`.2`, nothing changes).
+## "The 808" on a beat with several 808 tracks gives one step per track.
+pub fn ChatModel.score_step(self, m EditModel, a Json)(List[Step], str?, str?)
+    kind := a.text("type", "")
+    none_yet := List[Step]()
+    s := m.score else
+        return (none_yet, "This take's beat isn't a score, so I can't change its notes. Keep this beat or write a new one first.", none)
+    ctx := self.score_ctx else scorechat.Ctx()
+    if kind == "score_why"
+        return (none_yet, none, scorechat.why_text(s, ctx, a.text("part", ""), a.text("section", "")))
+    es := scorechat.resolve_all(s, ctx, a) else err
+        return (none_yet, err.msg, none)
+    ([Step(text: scorechat.describe(s, e), op: Op.Score(edit: e)) for e in es], none, none)
+
+## Is this one of the chat's score actions?
+pub fn is_score_action(a Json) bool
+    a.text("type", "").starts_with("score_")
 
 # ---- Talking to the model ---------------------------------------------------
 
@@ -150,26 +196,86 @@ pub enum Follow
 pub fn ChatModel.perform(mut self, mut m EditModel, steps List[Step], now_ms int) List[Follow]
     before := m.stack
     mut follow := List[Follow]()
+    mut score_steps := List[Step]()
     for s in steps
-        if f := apply_step(mut m, s.op, now_ms)
-            follow.push(f)
+        match s.op
+            Score(_) => score_steps.push(s)
+            _ =>
+                if f := apply_step(mut m, s.op, now_ms)
+                    follow.push(f)
     after := m.stack
-    made := describe_change_named(before, after, m.word_timing, kind_title, rhythm_or_raw)
-    if before != after
-        self.changes.push(Change(request: self.request, before: before, after: after, made: made))
+    layer_made := describe_change_named(before, after, m.word_timing, kind_title, rhythm_or_raw)
+    # the score steps last, so the layer steps' undo snapshot holds the score as it was
+    sb := m.score
+    score_made, failed := self.apply_score(mut m, score_steps, now_ms)
+    mut made := layer_made
+    made.extend(score_made)
+    if before != after or sb != m.score
+        self.changes.push(Change(
+            request: self.request,
+            before: before,
+            after: after,
+            made: made,
+            score_before: if sb != m.score then sb else none,
+            score_after: if sb != m.score then m.score else none,
+        ))
         if self.changes.len() > CHANGES_KEEP
             self.changes.remove_at(0)
     rest := [s.text.to_lower() for s in steps if s.text.starts_with("Have the AI") or s.text.starts_with("Bake")
         or s.text.starts_with("Play")]
     mut answer := ""
-    if not made.is_empty()
+    if not layer_made.is_empty()
         answer = "Done: {made.join("; ")}. They're in Layers, marked with ✨. Say “undo” to take this back."
+    elif not score_made.is_empty()
+        answer = "Done: {score_made.join("; ")}. Only the tracks that changed play again. Say “undo” to take this back."
+    if not failed.is_empty()
+        sep := if answer == "" then "" else " "
+        answer = "{answer}{sep}Not done: {failed.join(" ")}"
     if not rest.is_empty()
         sep := if answer == "" then "" else " "
         answer = "{answer}{sep}Also started: {rest.join("; ")}."
     if answer != ""
         self.say(answer)
     follow
+
+## The score steps of one chat turn, in order, as one undo step: the tracks they
+## changed are queued to play again. Returns what was done and what couldn't be.
+fn ChatModel.apply_score(mut self, mut m EditModel, steps List[Step], now_ms int)(List[str], List[str])
+    mut made := List[str]()
+    mut failed := List[str]()
+    if steps.is_empty()
+        return (made, failed)
+    sb := m.score else
+        failed.push("This take's beat isn't a score any more.")
+        return (made, failed)
+    ctx := self.score_ctx else scorechat.Ctx()
+    mut sc := sb
+    for st in steps
+        e := match st.op
+            Score(x) => x
+            _ => continue
+        done := scorechat.apply(sc, ctx, e) else err
+            failed.push(err.msg)
+            continue
+        if not done.changed.is_empty()
+            made.push(lower_first(st.text))
+            sc = done.score
+    if sc != sb
+        m.score = sc
+        m.commit_score(sb, now_ms)
+        queue_rerender(mut m, changed_tracks(sb, sc))
+    (made, failed)
+
+## Queues tracks to play again and the score to be saved (the screen's `score_restored` takes them).
+fn queue_rerender(mut m EditModel, ids List[str])
+    for id in ids
+        if not m.rerender.contains(id)
+            m.rerender.push(id)
+
+fn lower_first(s str) str
+    if s == ""
+        return s
+    "{s.slice(0, 1).to_lower()}{s.slice(1, s.len())}"
 
 ## The lowest index of `id` in a list of sound layers.
 fn sound_at(st layers.LayerStack, id str) int?
@@ -272,6 +378,8 @@ pub fn apply_step(mut m EditModel, op Op, now_ms int) Follow?
             Follow.Mix(focus: (m.edits?.spans[g].start))
         HearMix => Follow.HearMix
         Bake(q) => Follow.Bake(quality: q)
+        # the score steps run together in ChatModel.perform (one undo step)
+        Score(_) => none
 
 # ---- Naming, explaining and undoing chat changes -------------------------------------
 
@@ -370,6 +478,35 @@ pub fn put_back_fx(now List[layers.VocalFX], before List[layers.VocalFX], after 
             out = out.filter(|f| f.id != id)
     out
 
+## `now` with every track the chat change touched put back the way it was before,
+## where it is still as the chat left it (a track you edited by hand since stays).
+pub fn put_back_score(now score.Score, before score.Score, after score.Score) score.Score
+    if now == after
+        return before
+    mut out := now
+    mut ids := [t.id for t in after.tracks]
+    ids.extend([t.id for t in before.tracks if after.track(t.id) == none])
+    for id in ids
+        b := before.track(id)
+        a := after.track(id)
+        if b == a or now.track(id) != a
+            continue
+        if old := b
+            if out.track(id) == none
+                # back in its old place
+                at := before.track_index(id).min(out.tracks.len())
+                mut tracks := out.tracks.slice(0, at)
+                tracks.push(old)
+                tracks.extend(out.tracks.slice(at, out.tracks.len()))
+                out.tracks = tracks
+            else
+                out.tracks = [if x.id == id then old else x for x in out.tracks]
+        else
+            out.tracks = out.tracks.filter(|t| t.id != id)
+    if now.rest == after.rest
+        out.rest = before.rest
+    out
+
 ## Take back the last chat change still in effect. If you changed things by hand since,
 ## only what the chat did is put back. Returns whether anything was undone (then the
 ## mix is rebuilt).
@@ -391,8 +528,14 @@ pub fn ChatModel.undo(mut self, mut m EditModel) bool
         if st.words == c.after.words and st.hidden_words == c.after.hidden_words
             st.words = c.before.words
             st.hidden_words = c.before.hidden_words
-    m.future.push(m.stack) # like ⌘Z: ⇧⌘Z brings it back
+    m.future.push(m.snapshot()) # like ⌘Z: ⇧⌘Z brings it back
     m.restore(st)
+    if now := m.score
+        if b := c.score_before
+            back := put_back_score(now, b, c.score_after else b)
+            if back != now
+                m.score = back
+                queue_rerender(mut m, changed_tracks(now, back))
     self.changes[k].undone = true
     what := if c.made.is_empty() then "" else ": {c.made.join("; ")}"
     self.say("Undid “{c.request}”{what}. ⌘⇧Z brings it back.")

@@ -9,6 +9,7 @@
 # voice screen.
 
 use layers
+use score
 use song
 use timing
 
@@ -40,6 +41,8 @@ pub enum JobKind
     LockWord(word int, done str)
     ## `resing-pick`: switch a line to another of its takes.
     PickLineTake(line int, id str)
+    ## A beat switch or score run (beat.ail).
+    Beat(step BeatStep)
 
 pub struct Job
     pub kind JobKind
@@ -78,6 +81,11 @@ pub enum Effect
     EditEffect(fx layers.VocalFX?)
     ## Copy the take's plan next to a new take.
     CopyPlan(to str)
+    ## Write the score take's score (`model.score`) to `file` (`<Take>.score.json`). The
+    ## score itself isn't carried: the shell writes what the model holds when it runs this.
+    SaveScore(file str)
+    ## Read the take's score again and call `score_loaded` (after `score rewrite`).
+    ReloadScore(take str)
     Back
 
 pub struct Screen
@@ -108,6 +116,11 @@ pub struct Screen
     pub now_ms int = 0
     ## Effect presets for the chat, built-ins first; the shell sets `PresetStore.all()`.
     pub presets List[layers.Preset] = []
+    ## Score tracks waiting to be re-rendered after an edit, and the one rendering now.
+    pub beat_renders List[str] = []
+    pub beat_rendering str? = none
+    ## The score before a running `score rewrite` (its result is one undo step).
+    pub rewrite_before score.Score? = none
 
 pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?) Screen
     mut sc := Screen(
@@ -193,9 +206,11 @@ pub fn Screen.take_loaded(
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
         Bake(_) | Resing(_) | Harmonize(_, _) => true
+        Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
+        Beat(b) => b.quiet()
         FindWords | Relearn | Resing | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
@@ -281,10 +296,12 @@ pub fn Screen.resize(mut self, i int, end_edge bool, t float)
 pub fn Screen.undo(mut self)
     self.model.undo()
     self.saved()
+    self.score_restored()
 
 pub fn Screen.redo(mut self)
     self.model.redo()
     self.saved()
+    self.score_restored()
 
 ## A layer's eye: show or hide it, then rebuild the mix and keep listening there.
 pub fn Screen.toggle_layer(mut self, kind RowKind)
@@ -568,6 +585,7 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
             ]
             self.new_take(take_of(file), name, true, regions)
         Resing(line) => self.resing_done(line, result, file, error_kind)
+        Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
             self.model.pending_note = if err_
@@ -727,13 +745,16 @@ pub fn Screen.send_chat(mut self, text str)
             Undo =>
                 if self.chat.undo(mut self.model)
                     self.saved()
+                    self.score_restored()
                     self.auto_mix(none)
             Explain => self.chat.explain()
         return
     self.chat.thinking = true
     self.chat.proposal = []
     self.chat.request = t
-    payload := chat_payload(self.chat, t, song_context(self.model, self.view()), none)
+    self.chat.sync_score(self.model)
+    ctx := self.chat.score_context(self.model, song_context(self.model, self.view()))
+    payload := chat_payload(self.chat, t, ctx, none)
     self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
 
 ## The model answered (its stdout in `out`).
@@ -753,8 +774,18 @@ fn Screen.chat_done(mut self, request str, out str, err_ str)
         return
     mut steps := List[Step]()
     mut skipped := List[str]()
+    mut whys := List[str]()
     mut waiting := 0
+    self.chat.sync_score(self.model)
     for a in reply.actions
+        if is_score_action(a)
+            more, why_not_, why := self.chat.score_step(self.model, a)
+            steps.extend(more)
+            if w := why_not_
+                skipped.push(w)
+            if w := why
+                whys.push(w)
+            continue
         if q := bass_query(self.model, self.view(), a)
             if take := self.model.take
                 self.run(JobKind.BassNote(action: a), ["bassnote", take, "--at", "{q}"], "")
@@ -764,7 +795,15 @@ fn Screen.chat_done(mut self, request str, out str, err_ str)
             steps.push(s)
         else
             skipped.push(why_not(self.model, self.view(), a))
-    self.chat.say(answer_text(reply.text, steps.len() + waiting, skipped))
+    if whys.is_empty()
+        self.chat.say(answer_text(reply.text, steps.len() + waiting, skipped))
+    elif steps.is_empty() and waiting == 0
+        # only a "why": the picks and their reasons, nothing to do
+        mut lines := whys
+        lines.extend(skipped)
+        self.chat.say(lines.join("\n"))
+    else
+        self.chat.say("{answer_text(reply.text, steps.len() + waiting, skipped)}\n{whys.join("\n")}")
     self.chat.proposal = steps
 
 ## A step that waited for a bass note joins the proposal.
@@ -778,6 +817,7 @@ pub fn Screen.do_it(mut self)
     self.chat.proposal = []
     follow := self.chat.perform(mut self.model, steps, self.now_ms)
     self.saved()
+    self.score_restored() # the score steps' tracks: save the score, play them again
     for f in follow
         match f
             Mix(focus) => self.auto_mix(focus)
@@ -791,6 +831,7 @@ pub fn Screen.cancel_proposal(mut self)
 pub fn Screen.undo_chat(mut self)
     if self.chat.undo(mut self.model)
         self.saved()
+        self.score_restored()
         self.auto_mix(none)
 
 ## Ask the AI for backing vocals on `fx`'s range.

@@ -116,7 +116,10 @@ fn pick_int(seed int, what str, xs List[int], fallback int) int
 fn seed_at(p Plan, track str, b int) int
     mut s := p.seed
     for o in p.overrides
-        if o.track == track and b >= o.from_bar and b <= o.to_bar
+        # a rewrite of "bass-long" (a section's own 808 sound) moves the 808's seed
+        if (o.track == track or o.track.starts_with("{track}-"))
+            and b >= o.from_bar
+            and b <= o.to_bar
             s = o.seed
     s
 
@@ -348,7 +351,19 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
         bname := sr.style("808", bseed, p.seed)
         bstyle := bass_style(bname)
         if role.bass and bstyle == "long"
-            for x in long_bar(r, p, b, chord, t0, S, stop, bseed, prev_bass, glide_share(bname))
+            for x in long_bar(
+                r,
+                p,
+                b,
+                chord,
+                t0,
+                S,
+                stop,
+                bseed,
+                prev_bass,
+                glide_share(bname),
+                if bname == "gliding" then 2 else 3,
+            )
                 out["bass"].push(x)
                 prev_bass = x.p.to_int()
         elif role.bass
@@ -395,7 +410,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                         human(r, kseed, "sustain", b.bar, k, kv),
                     ))
             elif kstyle == "stabs"
-                # stabs are short and sparse: played harder to sit at the same level as a pluck
+                # stabs are whole chords: played softer to sit at the same level as a pluck
                 hits := if thin then [0, 10] else [0, 3, 6, 10, 12]
                 for s in hits
                     if s < stop
@@ -404,7 +419,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                                 t0 + s.to_float() * S,
                                 2.0 * S,
                                 note,
-                                human(r, kseed, "stab", b.bar, s, kv * 1.4),
+                                human(r, kseed, "stab", b.bar, s, kv * 0.75),
                             ))
             elif kstyle == "arp"
                 pat := [0, 1, 2, 1]
@@ -519,7 +534,23 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                 out["drums"].push(hit(w.t, "kick", 1.0))
                 out["drums"].push(hit(w.t, "crash", 0.35))
     mut sorted := Map[str, List[Note]]()
-    for id in TRACK_IDS
+    # an 808 note in a section with its own sound moves to that sound's track
+    g0 := m.grid
+    mut bass_out := Map[str, List[Note]]()
+    bass_out["bass"] = []
+    for x in out["bass"]
+        bi := ((x.t + 1e-6 - g0.bar0) / g0.bar).floor().to_int()
+        mut id := "bass"
+        for k in 0..n
+            if bars[k].bar == bi
+                id = bass_track(rd.sections[rd.of_bar[k]].sound, rd.main_sound)
+                break
+        if not bass_out.contains(id)
+            bass_out[id] = []
+        bass_out[id].push(x)
+    for id, ns in bass_out
+        out[id] = ns
+    for id, _ in out
         sorted[id] = out[id].sorted(by: |x| ((x.t * 1000000.0).round().to_int(), x.name, (x.p * 1000.0).round().to_int()))
     Beat(tracks: sorted, reading: rd)
 
@@ -528,6 +559,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
 ## words, the second and third notes start on stressed words (at least 4 steps
 ## apart); otherwise on a seeded pattern. With the rule "glide", a share of the
 ## moves slide into their note.
+## `most`: notes a bar at most (long 3; gliding 2, so each held note has room to slide).
 fn long_bar(
     r Recipe,
     p Plan,
@@ -539,12 +571,13 @@ fn long_bar(
     seed int,
     prev int,
     share float,
+    most int,
 ) List[Note]
     pats := [[0, 6, 11], [0, 5, 10], [0, 8, 12], [0, 10]]
     mut starts := [0]
     if p.aware
         for s in b.stress_steps.reversed()
-            if starts.len() < 3 and s >= 4 and s < stop and starts.all(|x| (x - s).abs() >= 4)
+            if starts.len() < most and s >= 4 and s < stop and starts.all(|x| (x - s).abs() >= 4)
                 starts.push(s)
         starts = starts.sorted()
     if starts.len() < 2
@@ -552,6 +585,7 @@ fn long_bar(
             s
             for s in pats[(draw(seed, "long-pattern", b.bar, 0) * 4.0).to_int().min(3)] if s < stop
         ]
+    starts = starts.slice(0, most.min(starts.len()))
     root := bass_root(p.key, c, r.bass_lo)
     third := if c.quality == "min" or c.quality == "dim" then 3 else 4
     moves := [third, 5, -2, 0]

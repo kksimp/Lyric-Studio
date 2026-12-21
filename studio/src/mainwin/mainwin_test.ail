@@ -478,3 +478,25 @@ fn meta_key(k str) app.Event
     m.update(pick)
     assert_eq((m.sh.lib.song_at(p) else unreachable("listed")).file.status, song.Status.Released)
     assert(m.popup() == none)
+
+## ⌘, opened Settings and typed "÷" and U+F746 into the lyrics on the Mac: shortcuts and
+## keys with no character never reach the lyrics as text.
+@needs(fs) @test fn shortcuts_and_function_keys_type_nothing_into_the_lyrics()
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    assert(m.lyr.screen.editing)
+    before := m.lyr.editor.text()
+    m.update(meta_key(","))
+    mut up := app.event(app.EventKind.KeyUp)
+    up.text = ","
+    up.meta = true
+    m.update(up)
+    for k in ["\u{F746}", "\u{F727}", "\u{F710}"]
+        m.update(app.key(k))
+    assert_eq(m.lyr.editor.text(), before)
+    # an ordinary key still types
+    m.update(app.key("x"))
+    assert(m.lyr.editor.text() != before)
+    assert(function_char("\u{F746}"))
+    assert(not function_char("÷"))
+    assert(not function_char("x"))

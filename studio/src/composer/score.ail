@@ -55,7 +55,7 @@ fn override_json(o Override) Json
     ])
 
 ## The recipe's instrument, with `over` (the song's 808 sound) laid on top.
-fn instrument_of(j Json, over List[JsonMember]) score.Instrument
+pub fn instrument_of(j Json, over List[JsonMember]) score.Instrument
     mut settings := List[JsonMember]()
     for m in j.as_obj() else []
         # a named sound (preset) is the whole sound: the recipe's own settings make way
@@ -70,6 +70,8 @@ fn instrument_of(j Json, over List[JsonMember]) score.Instrument
 pub fn track_gain(spec TrackSpec, rd Reading) float
     if spec.kind == "keys" or spec.kind == "lead"
         return r3(spec.gain_db + BASE_MUSIC_UNDER - rd.music_under)
+    if spec.kind == "bass"
+        return r3(spec.gain_db + rd.bass_db)
     if spec.kind == "drums"
         return r3(spec.gain_db + BASE_DRUMS_UNDER - rd.drums_under)
     spec.gain_db
@@ -88,6 +90,25 @@ pub fn written_score(w Written, r Recipe, beat Beat) score.Score
         )
         t.gain_db = track_gain(spec, beat.reading)
         tracks.push(t)
+        if spec.kind == "bass"
+            # a section whose 808 plays another sound: that sound's own track
+            rd := beat.reading
+            for snd, settings in rd.sound_settings
+                id := bass_track(snd, rd.main_sound)
+                if id == "bass"
+                    continue
+                ns := beat.tracks.get(id) else []
+                if ns.is_empty()
+                    continue
+                mut extra := score.note_track(
+                    id,
+                    "{spec.name} ({snd})",
+                    spec.kind,
+                    instrument_of(spec.instrument, settings),
+                    [to_score_note(spec.kind, x) for x in ns],
+                )
+                extra.gain_db = r3(spec.gain_db + (rd.sound_db.get(snd) else 0.0))
+                tracks.push(extra)
     tracks.push(score.audio_track("vocals", "Vocal", w.vocals_file))
     mut forced := List[JsonMember]()
     for k, v in w.plan.force
@@ -168,13 +189,15 @@ pub fn swap_notes(
     tr.sort_notes()
     mut out := s
     out.put_track(tr)
-    mut comp := composer_of(s)
-    if comp.as_obj() == none
-        comp = Json.Obj([])
-    mut rw := comp.arr("rewrites") else []
+    # new JSON values: `set`/`push` on a member read out of `s` changed the caller's score too
+    comp := composer_of(s)
+    old := comp.arr("rewrites") else []
+    mut rw := [x for x in old]
     rw.push(override_json(o))
-    comp.set("rewrites", Json.Arr(rw))
+    old_members := comp.as_obj() else []
+    mut members := [mem(m.key, m.value) for m in old_members if m.key != "rewrites"]
+    members.push(mem("rewrites", Json.Arr(rw)))
     mut rest := [m for m in s.rest if m.key != "composer"]
-    rest.push(mem("composer", comp))
+    rest.push(mem("composer", Json.Obj(members)))
     out.rest = rest
     out

@@ -37,15 +37,25 @@ pub struct SectionRead
     pub swing float = 0.0
     ## Low energy: no clap, no open hat.
     pub strip bool = false
+    ## The 808 sound this section's 808 plays with (from its "808" option, or picked).
+    pub sound str = ""
 
 pub struct Reading
     pub sections List[SectionRead]
     ## The section index of each bar of the map.
     pub of_bar List[int]
     pub intro str = "full"
-    ## The 808's sound (instrument settings merged over the recipe's).
+    ## The 808's sound most bars use (instrument settings merged over the
+    ## recipe's): the "bass" track's. A section whose 808 plays another sound gets
+    ## its own track, "bass-NAME" (bass_track), with that sound's settings and trim.
     pub sound List[JsonMember] = []
+    pub main_sound str = ""
+    pub sound_settings Map[str, List[JsonMember]] = {}
+    pub sound_db Map[str, float] = {}
     ## How far under the 808 the music and the drums sit, dB.
+    ## The 808 sound's own level trim (its option's "level_db"), so every sound
+    ## sits at the level the track gains assume.
+    pub bass_db float = 0.0
     pub music_under float = 14.0
     pub drums_under float = 3.5
     pub picks List[Pick]
@@ -151,13 +161,29 @@ fn choose(
                     why: "the brief asked for {o.name}, but {because(best, tags)}",
                 ))
                 return (best.name, names)
+            # the brief's option first, then the other fitting ones: seed 1 takes
+            # the brief's, other seeds move among them
+            mut with_brief := [o.name]
+            for x in names
+                if x != o.name
+                    with_brief.push(x)
+            taken := with_brief[pick_index(seed, "read-{part}", with_brief.len())]
+            if taken != o.name
+                if t := opt_named(opts, taken)
+                    picks.push(Pick(
+                        section: section,
+                        part: part,
+                        value: taken,
+                        why: "{because(t, tags)} (seed {seed}: another fitting option than the brief's {o.name})",
+                    ))
+                    return (taken, with_brief)
             picks.push(Pick(
                 section: section,
                 part: part,
                 value: o.name,
                 why: "the brief asked for it; {because(o, tags)}",
             ))
-            return (o.name, [o.name])
+            return (o.name, with_brief)
     why := if seed > 1
         and best.name != fits[0].name then "{because(best, tags)} (seed {seed}: another fitting option)" else because(
             best,
@@ -358,6 +384,8 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
             swing: if laid then 0.25 else 0.0,
             strip: strip,
         ))
+    if p.aware and m.brief_source != "model"
+        lift_hooks(r, p, mut sections, mut picks)
     if not inferred.is_empty()
         picks.push(Pick(
             section: "",
@@ -367,12 +395,67 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
         ))
     # the whole song: the 808's sound, the intro, the levels
     mut sound := List[JsonMember]()
+    mut bass_db := 0.0
     mut song_brief := Map[str, str]()
     if m.intro != ""
         song_brief["intro"] = m.intro
-    if c := choose(r, "808 sound", song_w, song_brief, p.force, p.seed, "", mut picks)
-        if o := opt_named(r.options("808 sound"), c.0)
-            sound = o.settings
+    # the 808's sound goes with how it plays (an option's "sound"): the style most
+    # bars play picks it, so a long 808 isn't a short punchy one held out
+    mut style_bars := Map[str, int]()
+    for sr in sections
+        if st := sr.chosen.get("808")
+            style_bars[st] = (style_bars.get(st) else 0) + sr.count
+    mut main_style := ""
+    for st, k in style_bars
+        if main_style == ""
+            or k > (style_bars.get(main_style) else 0)
+            or (k == (style_bars.get(main_style) else 0) and st < main_style)
+            main_style = st
+    mut sound_name := ""
+    if so := opt_named(r.options("808"), main_style)
+        for mm in so.settings
+            if mm.key == "sound"
+                sound_name = mm.value.as_str() else ""
+    if want := p.force.get("808 sound")
+        sound_name = want
+        picks.push(Pick(section: "", part: "808 sound", value: want, why: "you picked it"))
+    elif sound_name != ""
+        share := (100 * (style_bars.get(main_style) else 0)) / n.max(1)
+        picks.push(Pick(
+            section: "",
+            part: "808 sound",
+            value: sound_name,
+            why: "the 808 plays {main_style} in {share}% of the bars: its sound goes with that",
+        ))
+    elif c := choose(r, "808 sound", song_w, song_brief, p.force, p.seed, "", mut picks)
+        sound_name = c.0
+    if o := opt_named(r.options("808 sound"), sound_name)
+        sound = [x for x in o.settings if x.key != "level_db"]
+        bass_db = o.num("level_db", 0.0)
+    # each section's own sound: its 808 option's, unless one was picked for the song
+    mut sound_settings := Map[str, List[JsonMember]]()
+    mut sound_db := Map[str, float]()
+    for i in 0..sections.len()
+        mut own := sound_name
+        if p.force.get("808 sound") == none
+            if so := opt_named(r.options("808"), sections[i].chosen.get("808") else "")
+                for mm in so.settings
+                    if mm.key == "sound"
+                        own = mm.value.as_str() else sound_name
+        if opt_named(r.options("808 sound"), own) == none
+            own = sound_name
+        sections[i].sound = own
+        if o := opt_named(r.options("808 sound"), own)
+            sound_settings[own] = [x for x in o.settings if x.key != "level_db"]
+            sound_db[own] = o.num("level_db", 0.0)
+        if own != sound_name
+            picks.push(Pick(
+                section: sections[i].name,
+                part: "808 sound",
+                value: own,
+                why: "its 808 plays {sections[i].chosen.get("808") else ""}: its own sound, on its own track ({bass_track(own, sound_name)})",
+            ))
+    sustained := main_style == "long" or main_style == "gliding"
     mut intro := "full"
     if p.aware and sections.any(|s| r.role_name(s.name) == "intro")
         if c := choose(r, "intro", song_w, song_brief, p.force, p.seed, "", mut picks)
@@ -380,7 +463,10 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
     music_lean := lean(song_w, ["dark", "sad", "heavy", "slow"], ["bright", "high", "drawn"])
     music_under := r2((BASE_MUSIC_UNDER + 1.5 * music_lean.0).max(r.music_under.0).min(r.music_under.1))
     drums_lean := lean(song_w, ["slow", "sad", "drawn"], ["aggressive", "fast", "dense"])
-    drums_under := r2((BASE_DRUMS_UNDER + 0.75 * drums_lean.0).max(r.drums_under.0).min(r.drums_under.1))
+    # under a held 808 the drums sit a dB further back, so its sustain is heard
+    held_back := if sustained then 1.0 else 0.0
+    held_note := if sustained then "; a dB further back under the held 808" else ""
+    drums_under := r2((BASE_DRUMS_UNDER + 0.75 * drums_lean.0 + held_back).max(r.drums_under.0).min(r.drums_under.1))
     picks.push(Pick(
         section: "",
         part: "music level",
@@ -391,28 +477,90 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
         section: "",
         part: "drums level",
         value: "{drums_under} dB under the 808",
-        why: drums_lean.1.replace("@", "the drums"),
+        why: "{drums_lean.1.replace("@", "the drum kit")}{held_note}",
     ))
     Reading(
         sections: sections,
         of_bar: of_bar,
         intro: intro,
         sound: sound,
+        main_sound: sound_name,
+        sound_settings: sound_settings,
+        sound_db: sound_db,
+        bass_db: bass_db,
         music_under: music_under,
         drums_under: drums_under,
         picks: picks,
     )
 
+## The track an 808 sound plays on: "bass" for the song's main sound, else "bass-NAME".
+pub fn bass_track(sound str, main str) str
+    if sound == main or sound == "" then "bass" else "bass-{sound}"
+
+## The palette's next option after `v` (the options run quiet to busy, dark to
+## bright), or none at the end.
+fn next_up(r Recipe, part str, v str) str?
+    opts := r.options(part)
+    for i, o in opts.enumerate()
+        if o.name == v and i + 1 < opts.len()
+            return opts[i + 1].name
+    none
+
+## A hook that would play exactly what a verse plays lifts one part: busier
+## drums, else brighter music, else a bell on top. Parts picked explicitly stay.
+fn lift_hooks(r Recipe, p Plan, mut sections List[SectionRead], mut picks List[Pick])
+    parts := ["808", "drums", "music", "brightness"]
+    verses := [x for x in sections if r.role_name(x.name) == "verse"]
+    if verses.is_empty()
+        return
+    for i in 0..sections.len()
+        if r.role_name(sections[i].name) != "chorus"
+            continue
+        same := verses.any(|v| parts.all(|k| (v.chosen.get(k) else "") == (sections[i].chosen.get(k) else "")))
+        if not same
+            continue
+        name := sections[i].name
+        mut lifted := false
+        for part, how in [("drums", "one step busier"), ("brightness", "one step brighter")]
+            if lifted or p.force.contains(part)
+                continue
+            if up := next_up(r, part, sections[i].chosen.get(part) else "")
+                sections[i].chosen[part] = up
+                sections[i].fits[part] = [up]
+                picks = [x for x in picks if not (x.section == name and x.part == part)]
+                picks.push(Pick(
+                    section: name,
+                    part: part,
+                    value: up,
+                    why: "it's the hook: {how} than the verse",
+                ))
+                lifted = true
+        if not lifted
+            and not p.force.contains("music")
+            and (sections[i].chosen.get("music") else "") != "bell"
+            sections[i].chosen["music"] = "bell"
+            sections[i].fits["music"] = ["bell"]
+            picks = [x for x in picks if not (x.section == name and x.part == "music")]
+            picks.push(Pick(
+                section: name,
+                part: "music",
+                value: "bell",
+                why: "it's the hook: a bell on top of the verse's music",
+            ))
+
 ## How far a level leans back (> 0) or forward (< 0) from the song's traits
 ## (weights: the share of bars), and why, with "@" for what moves.
 fn lean(w Map[str, float], back List[str], front List[str])(float, str)
     sum := |ts List[str]| ts.fold(0.0, |acc, t| acc + (w.get(t) else 0.0))
-    named := |ts List[str]| [t for t in ts if (w.get(t) else 0.0) >= 0.25]
+    named := |ts List[str]| [
+        t
+        for t in ts if (w.get(t) else 0.0) > 0.0
+    ].sorted(by: |t| -((w.get(t) else 0.0) * 1000.0).round().to_int())
     d := sum(back) - sum(front)
     if d > 0.0
-        return (d, "the song is mostly {named(back).join(", ")}: @ sits back")
+        return (d, "the song is mostly {named(back).join(", ")}, so @ goes further back")
     if d < 0.0
-        return (d, "the song is mostly {named(front).join(", ")}: @ comes forward")
+        return (d, "the song is mostly {named(front).join(", ")}, so @ comes further forward")
     (0.0, "the song's traits balance: @ in the middle of the range")
 
 fn flow_tags(f Flow) List[str]

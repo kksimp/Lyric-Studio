@@ -525,3 +525,132 @@ fn song(n int, held float, mood str, gaps List[Gap]) LyricMap
     tb := compose(t, builtin(), Plan(seed: 1, key: dminor()))
     assert_eq(chosen(tb, "verse", "groove"), "triplet hats")
     assert_eq(in_bar(named(tb, "drums", "hat"), 2).len(), 12)
+
+## The lyric map lane's own shape (studio engine lyricmap): song flow under
+## `song.flow`, measured moods, a measured brief in `brief.sections` by bar.
+@test fn reads_the_lyric_map_lanes_fields()
+    text := r"""
+        {"version": 1, "grid": {"bpm": 120, "bar0": 0.5, "bar": 2.0},
+      "bars": [{"bar": 0, "section": "verse", "density": 6, "stress_steps": [0, 6], "starts_section": true}],
+      "sections": [{"name": "verse", "bar": 0, "bars": 1, "mood": "driving", "mood_from": "measured", "energy": 0.7,
+                    "flow": {"label": "straight", "triplet_fit": 0.15, "lag": -0.01}}],
+      "song": {"flow": {"label": "laid-back", "lag": 0.05}},
+      "brief": {"source": "measured", "intro": "808-alone",
+                "sections": [{"bar": 0, "label": "Verse 1", "mood": "driving", "energy": 0.7, "808": "long", "drums": "sparse",
+                              "why": {"808": "x"}, "from": {"808": "measured"}}]}}"""
+    m := map_from(parse_json(text)?)?
+    assert_eq(m.sections[0].mood, "")
+    assert_eq((m.flow?).label, "laid-back")
+    b := m.sections[0].brief?
+    assert_eq(b.mood, "")
+    assert_eq(b.picks["808"], "long")
+    assert_eq(m.intro, "808-alone")
+
+@test fn the_808_sound_goes_with_how_it_plays()
+    for style, sound in [("long", "long"), ("gliding", "warm"), ("punchy", "punchy")]
+        b := compose(
+            song(8, 0.2, "dark", []),
+            builtin(),
+            Plan(seed: 1, key: dminor(), force: {"808": style}),
+        )
+        assert(b.reading.sound.any(|x| x.key == "preset" and x.value.as_str() == sound))
+        assert(not b.reading.sound.any(|x| x.key == "level_db"))
+    # a gliding 808 holds one or two notes a bar
+    g := compose(song(8, 0.2, "dark", []), builtin(), Plan(
+        seed: 1,
+        key: dminor(),
+        force: {"808": "gliding"},
+    ))
+    for bar in 1..7
+        assert(in_bar([n.t for n in g.tracks["bass"]], bar).len() <= 2)
+
+@test fn a_brief_leaves_the_seed_room()
+    mut m := song(14, 0.1, "aggressive", [])
+    m.sections[0].brief = Brief(picks: {"drums": "rolling"})
+    one := compose(m, builtin(), Plan(seed: 1, key: dminor()))
+    two := compose(m, builtin(), Plan(seed: 2, key: dminor()))
+    assert_eq(chosen(one, "verse", "drums"), "rolling")
+    assert(chosen(two, "verse", "drums") != "rolling")
+
+## Two sections of the same words: one a verse, one a hook.
+fn verse_and_hook(n int, held float, mood str) LyricMap
+    mut m := song(n, held, mood, [])
+    m.bars = [
+        sbar(b, if b < 4 then "verse" else "chorus", n, [0, 6, 10], b == 0 or b == 4)
+        for b in 0..8
+    ]
+    m.sections = [
+        MapSection(name: "verse", bar: 0, bars: 4, mood: mood),
+        MapSection(name: "chorus", bar: 4, bars: 4, mood: mood),
+    ]
+    m
+
+@test fn the_hook_lifts_over_the_verse()
+    for n, held, mood in [(14, 0.1, "aggressive"), (5, 0.45, "sad"), (9, 0.2, "dark")]
+        b := compose(verse_and_hook(n, held, mood), builtin(), Plan(seed: 1, key: dminor()))
+        parts := ["808", "drums", "music", "brightness"]
+        assert(not parts.all(|k| chosen(b, "verse", k) == chosen(b, "chorus", k)))
+    # a hook that measured the same as the verse says why it differs
+    same := compose(verse_and_hook(14, 0.1, "aggressive"), builtin(), Plan(seed: 1, key: dminor()))
+    assert(same.reading.picks.any(|x| x.section == "chorus" and x.why.starts_with("it's the hook")))
+
+## A slow sad intro and fast hard verses: the intro's 808 gets its own sound and track.
+fn two_feels() LyricMap
+    mut m := tiny_map()
+    mut words := List[MapWord]()
+    for b in 0..8
+        words.extend(words_in(b, if b < 4 then 3 else 14, if b < 4 then 0.6 else 0.1))
+    m.words = words
+    m.gaps = []
+    m.bars = [
+        sbar(
+            b,
+            if b < 4 then "intro" else "verse",
+            if b < 4 then 3 else 14,
+            [0, 6, 10],
+            b == 0 or b == 4,
+        )
+        for b in 0..8
+    ]
+    m.sections = [
+        MapSection(name: "intro", bar: 0, bars: 4, mood: "sad"),
+        MapSection(name: "verse", bar: 4, bars: 4, mood: "aggressive"),
+    ]
+    m
+
+@test fn each_808_sound_gets_its_own_track()
+    r := builtin()
+    b := compose(two_feels(), r, Plan(seed: 1, key: dminor(), force: {"intro": "808-alone"}))
+    intro_sound := b.reading.sections[0].sound
+    verse_sound := b.reading.sections[1].sound
+    assert(intro_sound != verse_sound)
+    id := bass_track(intro_sound, b.reading.main_sound)
+    other := if id == "bass" then bass_track(verse_sound, b.reading.main_sound) else id
+    assert(other != "bass")
+    # each track's notes sit in its own sections only
+    on_other := b.tracks[other]
+    assert(not on_other.is_empty())
+    w := Written(
+        source_take: "/x/T.wav",
+        duration: 16.5,
+        grid: tiny_map().grid,
+        key: KeyChoice(key: dminor(), fit: 1.0, asked_fit: 1.0, how: "kept"),
+        asked_key: "D minor",
+        sections: two_feels().sections,
+        recipe: r.name,
+        plan: Plan(seed: 1, key: dminor()),
+    )
+    s := written_score(w, r, b)
+    assert(score.validate(s).is_empty())
+    t := s.track(other)?
+    assert_eq(t.kind, "bass")
+    assert(t.instrument != (s.track("bass")?).instrument)
+    # a rewrite of the extra track moves only its notes in its bars
+    o := Override(track: other, from_bar: 0, to_bar: 7, seed: 9)
+    again := compose(two_feels(), r, Plan(
+        seed: 1,
+        key: dminor(),
+        force: {"intro": "808-alone"},
+        overrides: [o],
+    ))
+    assert(again.tracks["drums"] == b.tracks["drums"])

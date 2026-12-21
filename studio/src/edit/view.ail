@@ -79,7 +79,27 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
     y = header(mut c, sc, ui, left, y) + SPACING
     bottom := r.bottom() - 22.0
     chat_top := bottom - SPACING - chat_height(sc, v, ui, left.w)
-    if sc.model.word_timing != none and sc.model.edits != none
+    if sc.model.layout == Layout.Beat and sc.model.take != none
+        # the Beat page (scorepage, drawn by the window) fills the space above the mix controls
+        mix_h := 86.0
+        page := kit.Rect(
+            x: left.x,
+            y: y,
+            w: left.w,
+            h: (chat_top - SPACING - mix_h - SPACING - y).max(0.0),
+        )
+        c.hit("score-page", page.x, page.y, page.w, page.h)
+        card_y := page.bottom() + SPACING
+        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_h), false)
+        _ := mix_controls(
+            mut c,
+            sc,
+            ui,
+            left.x + kit.CARD_PADDING,
+            card_y + kit.CARD_PADDING,
+            left.w - 2.0 * kit.CARD_PADDING,
+        )
+    elif sc.model.word_timing != none and sc.model.edits != none
         if sc.model.layout == Layout.Timeline
             y = karaoke(mut c, sc, ui, left.x, y, left.w) + SPACING
             tl := kit.Rect(x: left.x, y: y, w: left.w, h: TIMELINE_H)
@@ -191,8 +211,8 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
         "layout",
         pop.right() + 8.0,
         y + 2.0,
-        ["Lines", "Timeline"],
-        if sc.model.layout == Layout.Lines then 0 else 1,
+        ["Lines", "Timeline", "Beat"],
+        layout_index(sc.model.layout),
     )
     if sc.model.word_timing != none and sc.model.layout == Layout.Timeline
         zx := r.right() - 14.0 - 140.0 - 14.0 - 8.0
@@ -1631,7 +1651,7 @@ pub fn choose(mut sc Screen, id str, index int)
         "take" =>
             if index >= 0 and index < sc.renders.len()
                 sc.pick(sc.renders[index])
-        "layout" => sc.model.layout = if index == 1 then Layout.Timeline else Layout.Lines
+        "layout" => sc.model.layout = layout_at(index)
         "strength" => sc.strength = ["light", "medium", "strong"][index.max(0).min(2)]
         "use" =>
             if i := sc.model.selected
