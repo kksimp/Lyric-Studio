@@ -1,5 +1,5 @@
 # The one optional question to the app's language model (the local lyric
-# assistant, `glue.common.ask_llm`): each section's mood and energy, and the
+# assistant, `glue.common.answer`): each section's mood and energy, and the
 # words a hit should land on. The map is complete without it; the answer is
 # cached in the map file under `model`, keyed by a hash of the question, so a
 # rebuild of the same lyric sheet doesn't ask again.
@@ -125,10 +125,13 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
         song_energy: song_energy,
     )
 
+pub fn question(prompt_ str) common.Ask
+    common.ask(prompt_, 1400)
+
 ## Asks the model (once), or none when it isn't installed or answered nothing usable.
 ## The model runs alone in its own memory-guarded process (text only) and exits before anything
 ## else loads.
 pub fn ask(lyrics str, m LyricMap, taste str, limit_gb float) ModelNotes?
     q := prompt(lyrics, m, taste)
-    answer := common.ask_llm(q, limit_gb: limit_gb, max_tokens: 1400) else return none
+    answer := common.answer(question(q), limit_gb) else return none
     parse_answer(key_of(q), answer, lyrics)

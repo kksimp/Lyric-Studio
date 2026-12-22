@@ -185,20 +185,14 @@ pub fn json_list(text str) List[str]
             out.push(w)
     out
 
-## A question for the local AI.
-pub struct Ask
-    pub prompt str
-    pub max_tokens int
-    pub sampler bool
-    pub system str
-    pub prefill str
-
 pub struct Fix
-    pub ask Ask
+    pub ask common.Ask
     pub n int
     pub original str
     pub goal str
     pub target int
+    ## The word the new line should rhyme with.
+    pub rhyme str
 
 ## The question behind `--fix N`: three rewrites of line n that keep its meaning.
 pub fn fix_ask(lines List[Line], n int, goal str, style str) Fix
@@ -219,7 +213,7 @@ pub fn fix_ask(lines List[Line], n int, goal str, style str) Fix
     before := if prev != "" then prev else "(none)"
     after := if next != "" then next else "(none)"
     prompt := "You help a songwriter polish one lyric line. Keep the meaning, the voice, the slang and any swear words exactly as raw as they are (never clean them up). Write 3 different versions of the line with {want}. Each version is ONE short line: rewrite only THE LINE, never merge in the lines around it. Never mention or imitate any artist.\nLine before: {before}\nTHE LINE: {row.text}\nLine after: {after}\nAnswer with only a JSON array of 3 strings, like [\"...\", \"...\", \"...\"]."
-    Fix(ask: Ask(prompt: prompt, max_tokens: 300, sampler: true, system: LYRIC_SYSTEM, prefill: "["), n: n, original: row.text, goal: goal, target: target)
+    Fix(ask: common.ask(prompt, 300, varied: true, system: LYRIC_SYSTEM, prefill: "["), n: n, original: row.text, goal: goal, target: target, rhyme: rhyme_with)
 
 ## `fix_line`'s answer from the model's text.
 pub fn fix_result(f Fix, answer str) List[py.Member]
@@ -229,7 +223,7 @@ pub fn fix_result(f Fix, answer str) List[py.Member]
         py.kv("options", py.arr([py.obj([py.kv("text", py.str_(o)), py.kv("syllables", py.int_(syl.line_syllables(o)))]) for o in opts]))]
 
 pub struct Rhymes
-    pub ask Ask
+    pub ask common.Ask
     pub word str
     ## Words already in the song that rhyme, first seen first.
     pub in_song List[str]
@@ -251,14 +245,14 @@ pub fn rhymes_ask(lines List[Line], word str, n int?) Rhymes
         if i >= 0 and i < lines.len()
             context = " The line is: \"{lines[i].text}\"."
     prompt := "List 12 words or short phrases that rhyme with \"{word}\", good for rap or pop lyrics.{context} Mix perfect rhymes and near rhymes. No artist names. Explicit words are fine; never censor or soften swear words. Answer with only a JSON array of strings, like [\"light\", \"fight\", \"all night\"]."
-    Rhymes(ask: Ask(prompt: prompt, max_tokens: 200, sampler: true, system: LYRIC_SYSTEM, prefill: "["), word: word, in_song: own, seen: seen)
+    Rhymes(ask: common.ask(prompt, 200, varied: true, system: LYRIC_SYSTEM, prefill: "["), word: word, in_song: own, seen: seen)
 
 pub fn rhymes_result(r Rhymes, answer str) List[py.Member]
     ai := json_list(answer).filter(|w| not r.seen.contains(syl.clean(w))).take(12)
     [py.kv("word", py.str_(r.word)), py.kv("in_song", py.strs(r.in_song.take(12))), py.kv("ideas", py.strs(ai))]
 
-fn ask_model(a Ask, limit_gb float) str
-    common.ask_llm(a.prompt, limit_gb: limit_gb, max_tokens: a.max_tokens, sampler: a.sampler, system: a.system, prefill: a.prefill) else ""
+fn ask_model(a common.Ask, limit_gb float) str
+    common.answer(a, limit_gb) else ""
 
 pub struct Args
     pub song str
@@ -333,16 +327,16 @@ fn asked(g Json, kind str) List[Json]
     for k in 0..cases.len()
         n, goal := cases[k]
         f := fix_ask(lines, n, goal, "chicago drill")
-        assert_eq(f.ask.prompt, asks[k].str("prompt") else "")
+        assert_eq(f.ask.messages[1].content, asks[k].str("prompt") else "")
         assert_eq(f.ask.max_tokens, py.int_of(asks[k].get("max_tokens")))
-        assert_eq(f.ask.system, asks[k].str("system") else "")
+        assert_eq(f.ask.messages[0].content, asks[k].str("system") else "")
         answer := "[\"Ride through the night and we never fold\", \"Rolling through the night, never fold\" (x), \"We ride all night and never fold\"]"
         assert_eq(py.dumps(py.obj(fix_result(f, answer))), py.dumps(py.from_json(fixes[k])))
     rs := g.arr("rhymes_for") else []
     rasks := asked(g, "rhymes")
     for k in 0..2
         r := if k == 0 then rhymes_ask(lines, "night", 6) else rhymes_ask(lines, "show", none)
-        assert_eq(r.ask.prompt, rasks[k].str("prompt") else "")
+        assert_eq(r.ask.messages[1].content, rasks[k].str("prompt") else "")
         answer := "[light\", \"fight\", \"all night\", \"tonight\", \"bite\", \"night\"]"
         assert_eq(py.dumps(py.obj(rhymes_result(r, answer))), py.dumps(py.from_json(rs[k])))
     for pair in g.arr("json_list") else []

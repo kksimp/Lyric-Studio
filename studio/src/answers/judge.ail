@@ -1,0 +1,370 @@
+# Scores the model's raw answers the way the app would treat them: the app's
+# own parsing and step resolving run first, then each case's `want` is checked.
+#
+# `want` (mix, beat, lyrics) lists the right actions. A plain value must equal the
+# action's; a list is any of them; {"min", "max"} is a number range; null in a list
+# allows the member to be missing. "where"/"range" are compared by the seconds they
+# come to, "section"/"bars" by the bars. Lyric wants also take "n" (how many such
+# actions, [low, high]), "count" (inserted lines), "syl", "rhymes", "has", "swears", "clean".
+# Any action beyond the wanted ones fails the case.
+use glue.py
+use glue.chat
+use glue.polish
+use glue.suggest
+use glue.syllables as syl
+use lyricmap
+use lyrics
+use edit
+use scorechat
+
+pub struct Verdict
+    pub id str
+    pub kind str
+    pub ok bool
+    ## What was wrong, in words ("" when ok).
+    pub why str
+    ## What the user would see.
+    pub shown str
+
+fn verdict(c Case, wrong List[str], shown str) Verdict
+    Verdict(id: c.id, kind: c.kind, ok: wrong.is_empty(), why: wrong.join("; "), shown: shown)
+
+pub SWEARS := ["fuck", "shit", "damn", "bitch", "ass", "hell", "motherfuck", "goddamn", "dick", "pussy"]
+
+pub fn has_swear(s str) bool
+    for w in s.to_lower().words()
+        c := syl.clean(w)
+        if SWEARS.any(|x| c == x or (x.len() > 3 and c.contains(x)))
+            return true
+    false
+
+fn within(x float, r Json?) bool
+    lo := r?.at(0)?.as_num() else return true
+    hi := r?.at(1)?.as_num() else return true
+    x >= lo and x <= hi
+
+## Does the action's value `got` meet `want`?
+fn meets(want Json, got Json?) bool
+    match want
+        Arr(xs) => xs.any(|x| meets(x, got))
+        Null => got == none or got == Json.Null
+        Obj(_) =>
+            x := got?.as_num() else return false
+            x >= (want.num("min") else -1.0e9) and x <= (want.num("max") else 1.0e9)
+        Str(s) => (got?.as_str() else "").to_lower().trim() == s.to_lower()
+        Num(n) =>
+            v := got else return false
+            x := v.as_num() else ((v.as_str() else "").to_float() else return false)
+            (x - n).abs() < 0.011
+        Bool(_) => got == want
+
+SPECIAL := ["where", "range", "section", "bars", "n", "count", "syl", "rhymes", "has", "swears", "clean", "layer"]
+
+fn fields_meet(want Json, got Json) bool
+    for m in want.as_obj() else []
+        if not SPECIAL.contains(m.key) and not meets(m.value, got.get(m.key))
+            return false
+    true
+
+## Where a mix action lands: start, end, how many spots.
+fn place(m edit.EditModel, v edit.SongView, a Json) (float, float, int)?
+    r := if a.get("range") != none then a.get("range") else a.get("where")
+    if w := edit.word_spots(m, v, r)
+        if first := w.spots.first()
+            if last := w.spots.last()
+                return (first[0], last[0], w.spots.len())
+    if t := edit.range_times(m, v, r)
+        return (t.0, t.1, 0)
+    if t := edit.where_time(m, v, r)
+        return (t.0, t.0, 1)
+    none
+
+fn near(a float, b float, tol float) bool
+    (a - b).abs() <= tol
+
+fn same_place(m edit.EditModel, v edit.SongView, want Json, got Json) bool
+    options := if xs := want.arr("range") then xs else [Json.Null]
+    for o in options
+        mut w := want
+        if o != Json.Null
+            w = Json.Obj([JsonMember(key: "range", value: o)])
+        if w.get("range") == none and w.get("where") == none
+            return true
+        a, b, n := place(m, v, w) else continue
+        x, y, k := place(m, v, got) else continue
+        if w.get("where") != none and n == 1
+            if near(a, x, 0.7)     # a start: the range form is fine too
+                return true
+            continue
+        if near(a, x, 0.7) and near(b, y, 1.2) and (n == k or n.max(k) <= 1)
+            return true
+    false
+
+fn same_bars(c edit.ChatModel, m edit.EditModel, want Json, got Json) bool
+    s := m.score else return true
+    ctx := c.score_ctx else return true
+    a := scorechat.where_bars(s, ctx, want) else return false
+    b := scorechat.where_bars(s, ctx, got) else return false
+    [(x.from, x.to) for x in a] == [(x.from, x.to) for x in b]
+
+fn layer_named(want Json, got Json) bool
+    w := want.str("layer") else return true
+    (got.str("layer") else "").to_lower().contains(w.to_lower())
+
+fn edits_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    m, v, talk := stage(c, f)
+    parsed := parse_json(py.dumps(chat.parse(answer))) else Json.Null
+    reply := parsed.text("reply", "")
+    acts := edit.spread(m, v, parsed.arr("actions") else [])
+    mut wrong := List[str]()
+    mut shown := ["“{reply}”"]
+    if reply.trim() == ""
+        wrong.push("no reply")
+    if parse_answer_failed(answer)
+        wrong.push("the answer isn't JSON")
+    for a in acts
+        if edit.is_score_action(a)
+            steps, no, why := talk.score_step(m, a)
+            for st in steps
+                shown.push("- {st.text}")
+            if w := no
+                shown.push("- refused: {w}")
+                wrong.push("refused: {a.to_text()}")
+            if w := why
+                shown.push("- why: {w.lines().first() else ""}")
+        elif st := edit.resolve(m, v, a)
+            shown.push("- {st.text}")
+        else
+            shown.push("- skipped: {edit.why_not(m, v, a)}")
+            wrong.push("can't be placed: {a.to_text()}")
+    mut best := List[str]()
+    mut first := true
+    mut wants := [c.j.arr("want") else []]
+    for alt in c.j.arr("alt") else []
+        wants.push(alt.as_arr() else [])
+    for want in wants
+        miss := unmatched(m, v, talk, want, acts)
+        if first or miss.len() < best.len()
+            best = miss
+        first = false
+    if not (c.j.flag("may", false) and wants[0].is_empty())
+        wrong.extend(best)
+    for h in c.j.arr("reply_has") else []
+        if not reply.contains(h.as_str() else "")
+            wrong.push("the reply doesn't say {h.as_str() else ""}")
+    verdict(c, wrong, shown.join("\n"))
+
+fn parse_answer_failed(answer str) bool
+    a := answer.find("\{") else return true
+    b := answer.rfind("}") else return true
+    b < a or not chat.readable(answer)
+
+## What's missing or extra between the wanted and the given actions.
+fn unmatched(m edit.EditModel, v edit.SongView, talk edit.ChatModel, want List[Json], acts List[Json]) List[str]
+    mut left := acts
+    mut out := List[str]()
+    for w in want
+        hit := left.enumerate().find(|p| fields_meet(w, p.1) and layer_named(w, p.1)
+            and (if edit.is_score_action(p.1) then same_bars(talk, m, w, p.1) else same_place(m, v, w, p.1)))
+        if h := hit
+            left = [x for i, x in left.enumerate() if i != h.0]
+        else
+            out.push("missing {w.to_text()}")
+    for a in left
+        out.push("not asked for: {a.to_text()}")
+    out
+
+fn text_wrongs(w Json, t str) List[str]
+    mut out := List[str]()
+    n := syl.line_syllables(t)
+    if not within(n.to_float(), w.get("syl"))
+        out.push("{n} syllables in “{t}”")
+    if r := w.str("rhymes")
+        last := syl.sung_words(t).last() else ""
+        if not syl.rhymes(syl.rhyme_key(last), syl.rhyme_key(r)) or syl.clean(last) == syl.clean(r)
+            out.push("“{last}” doesn't rhyme with “{r}”")
+    for group in w.arr("has") else []
+        if not (group.as_arr() else []).any(|x| t.to_lower().contains(x.as_str() else "?"))
+            out.push("“{t}” lacks {group.to_text()}")
+    if w.flag("swears", false) and not has_swear(t)
+        out.push("no swear word in “{t}”")
+    if w.flag("clean", false) and has_swear(t)
+        out.push("a swear word in “{t}”")
+    if t.contains("\n") or t.trim() == "" or t.contains("[")
+        out.push("not one plain line: “{t}”")
+    out
+
+fn lyrics_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    parsed := parse_json(py.dumps(chat.parse(answer))) else Json.Null
+    reply := parsed.text("reply", "")
+    acts := parsed.arr("actions") else []
+    cards := lyrics.cards_of(acts, f.lines, 1)
+    mut wrong := List[str]()
+    mut shown := ["“{reply}”"]
+    for x in cards
+        shown.push("- {lyrics.card_title(x)}")
+    if reply.trim() == ""
+        wrong.push("no reply")
+    if parse_answer_failed(answer)
+        wrong.push("the answer isn't JSON")
+    if cards.len() != acts.len()
+        wrong.push("{acts.len() - cards.len()} suggestion(s) dropped")
+    mut used := Set[int]()
+    for w in c.j.arr("want") else []
+        hits := [x for x in cards if card_meets(w, x)]
+        for h in hits
+            _ := used.add(h.id)
+        lo := w.arr("n")?.first()?.as_int() else 1
+        hi := w.arr("n")?.last()?.as_int() else 1
+        if hits.len() < lo or hits.len() > hi
+            wrong.push("{hits.len()} of {w.to_text()}")
+        mut seen := Set[str]()
+        for h in hits
+            if h.kind == "replace_line" or h.kind == "insert_after"
+                for t in h.lines
+                    wrong.extend(text_wrongs(w, t))
+                if not seen.add(h.lines.join("/")) or h.lines.first() == h.original
+                    wrong.push("the same line again")
+    for x in cards
+        if not used.contains(x.id)
+            wrong.push("not asked for: {lyrics.card_title(x)}")
+    verdict(c, wrong, shown.join("\n"))
+
+fn card_meets(w Json, x lyrics.Card) bool
+    if w.text("type", "") != x.kind
+        return false
+    if x.kind == "add_section"
+        return meets(w.get("section") else Json.Null, Json.Str(x.lines.first() else "")) and meets(w.get("before_line") else Json.Num(-1.0), Json.Num(x.line.to_float()))
+    if (w.int("line") else 0) != x.line
+        return false
+    n := w.int("count") else return true
+    x.lines.len() == n
+
+fn base(name str) str
+    first := name.trim().split(" ")[0].to_lower()
+    if first == "hook" then "chorus" elif first == "pre" then "pre-chorus" else first
+
+fn sections_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    j := parse_json(suggest.output(untagged(f.text), answer)) else Json.Null
+    mut wrong := List[str]()
+    mut shown := List[str]()
+    mut got := ["" for _ in f.lines]
+    for s in j.arr("suggestions") else []
+        a := s.int("start") else 0
+        b := s.int("end") else 0
+        shown.push("- {s.text("section", "")}: lines {a + 1}-{b + 1} ({s.text("reason", "")})")
+        for i in a..b + 1
+            if got[i] != ""
+                wrong.push("line {i + 1} is in two sections")
+            got[i] = base(s.text("section", ""))
+    if j.text("source", "") != "ai+pattern"
+        wrong.push("the AI's answer wasn't usable")
+    truth := section_truth(c.song, f)
+    good := [i for i in 0..got.len() if got[i] == truth[i]].len()
+    share := good.to_float() / got.len().to_float()
+    if share < (c.j.num("least") else 0.8)
+        wrong.push("{good} of {got.len()} lines right")
+    empty := [i for i in 0..got.len() if got[i] == ""].len()
+    if empty > 0
+        wrong.push("{empty} lines in no section")
+    shown.push("- {good} of {got.len()} lines as the song's own tags")
+    verdict(c, wrong, shown.join("\n"))
+
+fn section_truth(name str, f Fixture) List[str]
+    if name == "kitchen" # its sheet has no tags: two verses of four lines, then the hook twice
+        return [if i < 8 then "verse" else "chorus" for i in 0..f.lines.len()]
+    [base(l) for l in lyricmap.line_sections(f.text)]
+
+fn fix_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    lines := polish.parse(f.text)
+    q := polish.fix_ask(lines, c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style)
+    j := parse_json(py.dumps(py.obj(polish.fix_result(q, answer)))) else Json.Null
+    opts := [o.text("text", "") for o in (j.arr("options") else [])]
+    mut wrong := List[str]()
+    if opts.len() < 3
+        wrong.push("{opts.len()} options")
+    for o in opts
+        n := syl.line_syllables(o)
+        if (n - q.target).abs() > 2.max(q.target / 4)
+            wrong.push("{n} syllables, wanted {q.target}: “{o}”")
+        if q.goal == "rhyme"
+            last := syl.sung_words(o).last() else ""
+            if not syl.rhymes(syl.rhyme_key(last), syl.rhyme_key(q.rhyme)) or syl.clean(last) == syl.clean(q.rhyme)
+                wrong.push("“{last}” doesn't rhyme with “{q.rhyme}”")
+        if c.j.flag("swears", false) and not has_swear(o)
+            wrong.push("the swear is gone: “{o}”")
+        if f.lines.contains(o)
+            wrong.push("a line the song already has: “{o}”")
+        if o.contains("[") or o.contains("/") or o.len() > 140
+            wrong.push("not one plain line: “{o}”")
+    verdict(c, wrong, "“{q.original}” ({q.goal}, {q.target} syllables{if q.goal == "rhyme" then ", with {q.rhyme}" else ""})\n{["- {o} ({syl.line_syllables(o)})" for o in opts].join("\n")}")
+
+fn rhymes_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    q := polish.rhymes_ask(polish.parse(f.text), c.j.text("word", ""), c.j.int("line"))
+    j := parse_json(py.dumps(py.obj(polish.rhymes_result(q, answer)))) else Json.Null
+    ideas := [x.as_str() else "" for x in (j.arr("ideas") else [])]
+    key := syl.rhyme_key(q.word)
+    good := ideas.filter(|x| syl.rhymes(syl.rhyme_key(syl.sung_words(x).last() else ""), key))
+    mut wrong := List[str]()
+    if ideas.len() < 6
+        wrong.push("{ideas.len()} ideas")
+    if good.len() * 10 < ideas.len() * 7
+        wrong.push("{good.len()} of {ideas.len()} rhyme")
+    if ideas.any(|x| x.words().len() > 5)
+        wrong.push("an idea is a whole line")
+    verdict(c, wrong, "{q.word}: {ideas.join(", ")}")
+
+fn brief_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    m := lyric_map(f)
+    n := lyricmap.parse_answer("key", answer, f.text) else
+        return verdict(c, ["the answer wasn't usable"], answer)
+    mut wrong := List[str]()
+    mut shown := List[str]()
+    mut looks := Set[str]()
+    for s in m.sections
+        got := n.picks.get(s.label) else Map[str, str]()
+        mood, energy := n.moods.get(s.label) else (none, none)
+        _ := looks.add("{got}")
+        line := "- {s.label}: {mood else "?"}, energy {energy else -1.0}, {[got.get(p) else "?" for p in lyricmap.PICKS].join(", ")} ({n.whys.get(s.label) else "?"})"
+        if not shown.contains(line)
+            shown.push(line)
+            if got.len() < lyricmap.PICKS.len()
+                wrong.push("{s.label} lacks {[p for p in lyricmap.PICKS if not got.contains(p)].join(", ")}")
+            if mood == none or energy == none
+                wrong.push("{s.label} has no mood or energy")
+            for r in c.j.get("bar")?.as_obj() else []
+                if v := got.get(r.key)
+                    if not (r.value.as_arr() else []).any(|x| x.as_str() == v)
+                        wrong.push("{s.label}: {r.key} {v} doesn't fit the song")
+    if looks.len() < 2 and shown.len() > 2
+        wrong.push("every section sounds the same")
+    if n.intro == none
+        wrong.push("no intro pick")
+    e := n.song_energy else -1.0
+    if not within(e, c.j.get("song_energy"))
+        wrong.push("song energy {e}")
+    for h in c.j.arr("hits") else []
+        if not n.hit_words.contains(h.as_str() else "")
+            wrong.push("hit word {h.as_str() else ""} missed")
+    # a hit word is a sound; anything the lists of the song don't name is a wrong guess
+    extra := [w for w in n.hit_words if not (c.j.arr("hits") else []).any(|h| h.as_str() == w)]
+    if extra.len() > 2
+        wrong.push("not sound words: {extra.join(", ")}")
+    shown.push("- song: {n.song_mood else "?"}, energy {e}, intro {n.intro else "?"}, hits {n.hit_words.join(", ")}")
+    verdict(c, wrong, shown.join("\n"))
+
+pub fn judge(c Case, answer str) Verdict
+    match c.kind
+        "mix" | "beat" => edits_verdict(c, answer)
+        "lyrics" => lyrics_verdict(c, answer)
+        "sections" => sections_verdict(c, answer)
+        "fix" => fix_verdict(c, answer)
+        "rhymes" => rhymes_verdict(c, answer)
+        "brief" => brief_verdict(c, answer)
+        _ => verdict(c, ["no kind {c.kind}"], "")

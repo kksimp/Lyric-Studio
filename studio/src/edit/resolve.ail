@@ -949,6 +949,36 @@ fn resolve_adjust(m EditModel, a Json) Step?
             )
         WordRef(_) => none
 
+## The model's actions, one per place: "occurrence": "all" (or "every") of a section becomes one
+## action for each time it comes, "last" the last one. Words and phrases keep their own "all".
+pub fn spread(m EditModel, v SongView, actions List[Json]) List[Json]
+    mut out := List[Json]()
+    for a in actions
+        mut placed := false
+        for key in ["range", "where"]
+            r := a.get(key) else continue
+            name := r.str("section") else continue
+            occ := (r.str("occurrence") else "").to_lower().trim()
+            if occ == ""
+                continue
+            all := sections(m, v.lyrics)
+            exact := all.filter(|s| norm(s.name) == norm(name))
+            hits := if exact.is_empty() then all.filter(|s| norm(s.name).starts_with(norm(name))) else exact
+            picks := if ["all", "every", "each"].contains(occ) then [1 + i for i in 0..hits.len()] elif occ == "last" then [hits.len()] else [occ.to_int() else continue]
+            for n in picks
+                out.push(with_member(a, key, with_member(r, "occurrence", Json.Num(n.to_float()))))
+            placed = not picks.is_empty()
+            break
+        if not placed
+            out.push(a)
+    out
+
+## A new object with one member replaced (never set through a copy: kksimp/ail#2886).
+fn with_member(a Json, key str, value Json) Json
+    mut ms := [JsonMember(key: m.key, value: m.value) for m in (a.as_obj() else []) if m.key != key]
+    ms.push(JsonMember(key: key, value: value))
+    Json.Obj(ms)
+
 ## A plain explanation for an action that couldn't be turned into a step.
 pub fn why_not(m EditModel, v SongView, a Json) str
     kind := a.text("type", "")

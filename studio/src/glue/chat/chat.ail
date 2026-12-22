@@ -118,6 +118,12 @@ pub fn build_lyric_messages(req Json) List[common.Message]
     msgs.push(msg("user", "{lyric_sheet(context(req))}\n\nREQUEST: {req.str("message") else ""}"))
     msgs
 
+## Whether `parse` finds JSON in the answer (else it can only pass the text on).
+pub fn readable(text str) bool
+    re := regex.compile(r"(?s)\{.*\}") else return false
+    m := re.find(text) else return false
+    if _ := py.loads(m.text) then true else false
+
 fn reply_only(reply str) py.Val
     py.obj([py.kv("reply", py.str_(reply)), py.kv("actions", py.arr([]))])
 
@@ -133,15 +139,19 @@ pub fn parse(text str) py.Val
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
 
+## The question behind a chat request: the lyric chat's when its "mode" is "lyrics",
+## else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
+## 800 tokens for both: edits were cut off at 500.
+pub fn question(req Json) common.Ask
+    if (req.str("mode") else "") == "lyrics"
+        return common.Ask(messages: build_lyric_messages(req), max_tokens: 800, sampler: "lyrics")
+    common.Ask(messages: build_messages(req), max_tokens: 800, sampler: "greedy0")
+
 ## `engine chat`: reads the request on stdin, prints the proposed actions.
 pub fn chat_main(limit_gb float) int ! Fail
     req := parse_json(io.read_all()) else err
         return Fail(msg: "the chat request isn't JSON: {err}")
-    lyrics := (req.str("mode") else "") == "lyrics"
-    msgs := if lyrics then build_lyric_messages(req) else build_messages(req)
-    # lyric ideas get a little variety; mix edits stay deterministic. 800 tokens for
-    # both modes: mix edits were cut off at 500
-    text := common.generate(msgs, limit_gb, 800, if lyrics then "lyrics" else "greedy0", "") else
+    text := common.answer(question(req), limit_gb) else
         return Fail(msg: "The local AI isn't installed or stopped early. It needs ail-llm and the Qwen3.5 4B model.")
     print(py.dumps(parse(text)))
     0

@@ -46,6 +46,9 @@ pub fn llm_prompt(lines List[str]) str
     numbered := [("{i}: {lines[i]}") for i in 0..lines.len()].join("\n")
     "You label song sections. Lines are numbered from 0. Group consecutive lines into sections using only these names: {SECTION_NAMES.join(", ")} (verses may be numbered, e.g. 'Verse 2'). Repeated blocks are usually the Chorus or Hook. Do not change any words. Cover every line exactly once, no gaps or overlaps, in order. Answer with only a JSON array in exactly this shape (example for 8 lines):\n[\{\"start\":0,\"end\":3,\"section\":\"Verse 1\",\"reason\":\"story lines\"},\n \{\"start\":4,\"end\":7,\"section\":\"Chorus\",\"reason\":\"repeated hook\"}]\n\n{numbered}"
 
+pub fn question(lines List[str]) common.Ask
+    common.ask(llm_prompt(lines), 900)
+
 ## Python's `int(x)` of a JSON value: numbers truncate, digit strings parse.
 fn as_int(j Json?) int?
     v := j?
@@ -178,7 +181,7 @@ pub fn output(text str, answer str?) str
 pub fn suggest_cmd(text str, fast bool, limit_gb float) int
     mut answer := none
     if not fast
-        answer = common.ask_llm(llm_prompt(lyric_lines(text)), limit_gb: limit_gb, max_tokens: 900)
+        answer = common.answer(question(lyric_lines(text)), limit_gb)
     print(output(text, answer))
     0
 
