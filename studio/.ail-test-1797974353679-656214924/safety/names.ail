@@ -1,0 +1,330 @@
+# The artist-name block: "never copy, no artist names". Ported from the app's
+# engine/safety.py (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
+#
+# Names come from artist_names.txt (well-known artists, studio/data), the
+# artist tags and "Artist - Title" file names of the songs in the catalog folder,
+# and are matched as whole words, ignoring case, accents and punctuation. Names
+# that are also everyday words ("Future", "Tool", "Queen") only count next to a
+# cue such as "like", "style of" or "type beat", so "future bass" stays fine.
+# The allow list lives in <library>/Safety/allowed-names.txt, one name per line.
+
+use afile
+
+## Audio files the catalog folder may hold.
+pub AUDIO_EXT := [".mp3", ".m4a", ".wav", ".flac", ".aif", ".aiff", ".aac", ".ogg", ".opus"]
+
+CUES_BEFORE := [
+    "like", "style of", "sounds like", "sound of", "inspired by", "similar to", "a la", "ala",
+    "feat", "ft", "featuring", "vs", "meets", "clone", "imitate", "imitating", "voice of",
+]
+CUES_AFTER := ["type beat", "type", "esque", "inspired", "feat", "ft"]
+
+## A known name: how it is shown, and whether it needs a cue next to it.
+pub struct Name
+    pub display str
+    pub cue bool
+
+## A name found in a text: shown name, the text as written, character offsets.
+pub struct Hit
+    pub name str
+    pub text str
+    pub start int
+    pub end int
+
+# ---- places ---------------------------------------------------------------
+
+## The Lyric Studio library folder (songs, profiles, catalog).
+pub fn home() str
+    env.get("LYRIC_STUDIO_HOME") else path.expand_home("~/Music/Lyric Studio")
+
+pub fn catalog_dir() str
+    path.join(home(), "My Catalog")
+
+pub fn allow_file() str
+    path.join(path.join(home(), "Safety"), "allowed-names.txt")
+
+# ---- normalising ----------------------------------------------------------
+
+fn is_word(c char) bool
+    unicode.is_letter(c) or unicode.is_number(c)
+
+## Lower case, no accents, `$` read as `s`, punctuation as spaces, single spaces.
+pub fn norm(s str) str
+    mut out := List[char]()
+    mut space := false
+    for c in unicode.nfkd(s).chars()
+        if unicode.category(c) == "Mn" or unicode.category(c) == "Me"
+            continue
+        k := if c == '$' then 's' else c
+        if is_word(k) or k == '_'
+            if space and out.len() > 0
+                out.push(' ')
+            space = false
+            for l in k.to_str().to_lower().chars()
+                out.push(l)
+        else
+            space = true
+    out.join("")
+
+struct Token
+    word str
+    start int
+    end int
+
+fn word_run(cs List[char], from int) int
+    mut i := from
+    while i < cs.len() and is_word(cs[i])
+        i += 1
+    i
+
+## Normalised tokens with their places in the original text (a word like
+## "don't" gives two tokens with the same place).
+fn tokens(text str) List[Token]
+    cs := text.chars()
+    n := cs.len()
+    mut out := List[Token]()
+    mut i := 0
+    while i < n
+        c := cs[i]
+        dollar := c == '$' and i + 1 < n and is_word(cs[i + 1])
+        if not (is_word(c) or dollar)
+            i += 1
+            continue
+        start := i
+        if dollar
+            i = word_run(cs, i + 1)
+        else
+            i = word_run(cs, i)
+            while i + 1 < n and (cs[i] == '$' or cs[i] == '\'' or cs[i] == '’') and is_word(cs[i + 1])
+                i = word_run(cs, i + 1)
+        if i < n and cs[i] == '$'
+            i += 1
+        for part in norm(text.slice(start, i)).split(" ")
+            if part != ""
+                out.push(Token(word: part, start: start, end: i))
+    out
+
+# ---- the lists ------------------------------------------------------------
+
+## Names in a names file's text: {normalised name: Name}.
+pub fn parse_names(text str) Map[str, Name]
+    mut names := Map[str, Name]()
+    for raw in text.split("\n")
+        line := raw.trim()
+        if line == "" or line.starts_with("#")
+            continue
+        cue := line.starts_with("?")
+        display := (line.strip_prefix("?") else line).trim()
+        k := norm(display)
+        if k == ""
+            continue
+        names[k] = Name(display: display, cue: cue)
+        # "The Weeknd" also as "Weeknd" (next to a cue only)
+        if k.starts_with("the ") and k.len() > 6 and not names.contains(k.slice(4, k.len()))
+            names[k.slice(4, k.len())] = Name(display: display, cue: true)
+    names
+
+## The built-in list, artist_names.txt (empty if it can't be read).
+pub fn load_names(file str) Map[str, Name]
+    parse_names(fs.read_text(file) else "")
+
+## The allow list's names plus `extra`, normalised.
+pub fn allowed(extra List[str]) Set[str]
+    mut out := Set[str]()
+    for a in extra
+        if norm(a) != ""
+            out.add(norm(a))
+    text := fs.read_text(allow_file()) else ""
+    for l in text.split("\n")
+        if norm(l) != ""
+            out.add(norm(l))
+    out
+
+## Remembers "this is not an artist name / it's my own name".
+pub fn allow(name str) ! fs.IoError
+    dir := path.dir(allow_file())
+    fs.make_dir(dir)?
+    if norm(name) == "" or allowed([]).contains(norm(name))
+        return
+    old := fs.read_text(allow_file()) else ""
+    fs.write_text(allow_file(), "{old}{name.trim()}\n")?
+
+## "A feat. B & C" gives ["A", "B", "C"].
+pub fn split_artists(s str) List[str]
+    re := regex.compile(r"(?i)\s*(?:,|;|/|&|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\band\b)\s*") else unreachable("pattern")
+    [p.trim() for p in re.split(s) if norm(p).len() >= 2]
+
+## The "Artist" and "Title" halves of a file name split on a spaced dash (-, –
+## or —), with "(Official Video)"-style endings dropped; none with no dash.
+pub fn name_sides(stem str) (str, str)?
+    dash := regex.compile(r"\s+[-–—]\s+") else unreachable("pattern")
+    m := dash.find(stem) else return none
+    tail := regex.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$") else unreachable("pattern")
+    left := tail.replace(stem.slice(0, m.start), "").trim()
+    right := tail.replace(stem.slice(m.end, stem.len()), "").trim()
+    (left, right)
+
+## {file stem: artist names} from "Artist - Title" file names. Some files are
+## named "Title – Artist" instead: a half that repeats across files is the
+## artist; otherwise the left.
+pub fn filename_artists(stems List[str]) Map[str, List[str]]
+    mut left := Map[str, int]()
+    mut right := Map[str, int]()
+    for s in stems
+        if pair := name_sides(s)
+            left[norm(pair.0)] += 1
+            right[norm(pair.1)] += 1
+    mut out := Map[str, List[str]]()
+    for s in stems
+        pair := name_sides(s) else
+            out[s] = []
+            continue
+        l, r := pair
+        pick := if (right.get(norm(r)) else 0) > 1 and (left.get(norm(l)) else 0) <= 1 then r else l
+        out[s] = split_artists(pick)
+    out
+
+fn is_audio(f str) bool
+    low := f.to_lower()
+    not f.starts_with(".") and AUDIO_EXT.any(|e| low.ends_with(e))
+
+## The audio files of a folder, sorted by name.
+pub fn audio_files(folder str) List[str]
+    entries := fs.list_dir(folder) else return []
+    [e for e in entries if is_audio(e)].sorted()
+
+## Artist names found in a catalog folder: file tags (when `tags`; afile.tags)
+## plus "Artist - Title" file names. Tag reads are cached next to the allow list
+## (by file name, size and date), so each song is read once.
+pub fn catalog_names(folder str, tags bool) Map[str, Name]
+    dir := fs.metadata(folder) else return {}
+    if not dir.is_dir
+        return {}
+    cache_path := path.join(path.join(home(), "Safety"), "catalog-artists.json")
+    cache := parse_json(fs.read_text(cache_path) else "\{}") else Json.Null
+    files := audio_files(folder)
+    by_name := filename_artists([path.stem(f) for f in files])
+    mut out := Map[str, Name]()
+    mut fresh := Json.Obj([])
+    mut report := Json.Obj([])
+    for f in files
+        p := path.join(folder, f)
+        meta := fs.metadata(p) else continue
+        key := "tags|{f}|{meta.size}|{meta.modified_ms / 1000}"
+        mut tagged := List[str]()
+        if old := cache.arr(key)
+            tagged = [x.as_str() else "" for x in old]
+        elif tags
+            for a in afile.artists(p)
+                tagged.extend(split_artists(a))
+        fresh.set(key, Json.Arr([Json.Str(t) for t in tagged]))
+        mut found := by_name[path.stem(f)]
+        found.extend(tagged)
+        report.set(f, Json.Arr([Json.Str(a) for a in found]))
+        for a in found
+            k := norm(a)
+            if k != ""
+                out[k] = Name(display: a, cue: not k.contains(" ") and k.len() <= 3)
+    # for a person to read: which names came from which file
+    fresh.set("names", report)
+    if fresh != cache
+        _ := save_cache(cache_path, fresh) else false
+    out
+
+fn save_cache(file str, j Json) bool ! fs.IoError
+    fs.make_dir(path.dir(file))?
+    fs.write_text(file, j.pretty(1))?
+    true
+
+## The built-in list plus the catalog's artists (catalog artists always count,
+## cue or not).
+pub fn all_names(names_file str, catalog str, tags bool) Map[str, Name]
+    mut n := load_names(names_file)
+    for k, v in catalog_names(catalog, tags)
+        n[k] = v
+    n
+
+# ---- finding and removing -------------------------------------------------
+
+fn cued(words List[str], i int, n int) bool
+    before := words.slice(if i >= 2 then i - 2 else 0, i).join(" ")
+    after := words.slice(i + n, if i + n + 2 < words.len() then i + n + 2 else words.len()).join(" ")
+    CUES_BEFORE.any(|c| before == c or before.ends_with(" {c}")) or CUES_AFTER.any(|c| after == c or after.starts_with("{c} "))
+
+## Artist names in `text`, longest first at each place.
+pub fn find_names(text str, allow_list List[str], names Map[str, Name]) List[Hit]
+    ok := allowed(allow_list)
+    toks := tokens(text)
+    words := [t.word for t in toks]
+    mut longest := 0
+    for k in names.keys()
+        longest = longest.max(k.split(" ").len())
+    mut hits := List[Hit]()
+    mut i := 0
+    while i < words.len()
+        mut found := 0
+        mut display := ""
+        mut n := longest.min(words.len() - i)
+        while n > 0
+            k := words.slice(i, i + n).join(" ")
+            if nm := names.get(k)
+                if not ok.contains(k) and not ok.contains(norm(nm.display)) and (not nm.cue or cued(words, i, n))
+                    found = n
+                    display = nm.display
+                    break
+            n -= 1
+        if found > 0
+            s := toks[i].start
+            e := toks[i + found - 1].end
+            hits.push(Hit(name: display, text: text.slice(s, e), start: s, end: e))
+            i += found
+        else
+            i += 1
+    hits
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+## Applies `re` until nothing changes (stands in for a lookahead, which RE2 has
+## not: the delimiter is matched and put back, so neighbours need a pass more).
+fn replace_all(re regex.Regex, text str, rep str) str
+    mut out := text
+    for _ in 0..8
+        next := re.replace(out, rep)
+        if next == out
+            break
+        out = next
+    out
+
+## `s` without any of `cs` at either end.
+fn trim_chars(s str, cs str) str
+    xs := s.chars()
+    mut a := 0
+    mut b := xs.len()
+    while a < b and cs.contains(xs[a])
+        a += 1
+    while b > a and cs.contains(xs[b - 1])
+        b -= 1
+    s.slice(a, b)
+
+## `text` without artist names and the cue words that pointed at them, and the
+## names removed.
+pub fn clean(text str, allow_list List[str], names Map[str, Name]) (str, List[str])
+    hits := find_names(text, allow_list, names)
+    if hits.is_empty()
+        return (text, [])
+    mut out := text
+    for h in hits.sorted(by: |h| -h.start)
+        out = "{out.slice(0, h.start)}{out.slice(h.end, out.len())}"
+    # "…, like ," -> "…, ,"
+    out = replace_all(rx(r"(?i)\b(?:in the style of|style of|sounds? like|inspired by|similar to|featuring|feat\.?|ft\.?|like|by)(?:\s+(?:and|or|&))*\s*([,;.]|$)"), out, "$1")
+    out = replace_all(rx(r"(?i)(^|[,;])\s*(?:and|or|&)\s*([,;]|$)"), out, "$1$2")
+    out = rx(r"(?i)(^|[,;])\s*-?\s*(?:type beat|type|esque|style|vibes?)\b").replace(out, "$1")
+    out = rx(r"\s+").replace(out, " ")
+    out = rx(r"\s*([,;])(\s*[,;])+").replace(out, "$1")
+    out = rx(r"\s+([,;.])").replace(out, "$1")
+    (trim_chars(out, " ,;"), [h.name for h in hits])
+
+## `text` with artist names taken out.
+pub fn clean_caption(text str, names Map[str, Name]) str
+    clean(text, [], names).0

@@ -1,0 +1,153 @@
+# Sample-rate conversion as ffmpeg's default resampler gives it (`-ar RATE`,
+# libswresample's defaults): a Kaiser-windowed sinc (beta 9), 32 taps at the
+# narrower rate rounded up to an even count, cutting at 0.97 of the lower
+# Nyquist only when going down, one filter phase per output position of the
+# exact rate ratio, the whole table scaled once so phase 0 sums to 1, filtered
+# in floating point, the signal mirrored at both ends. Measured against ffmpeg
+# 6.1 on noise (44.1/48/32/24/22.05/16/4 kHz pairs): all but about 1 in 4,000
+# 16-bit samples identical, none more than a step apart. Written from the
+# measurements, not from ffmpeg's code; std.audio.resampler.to_rate is the
+# general one and is used where the ratio needs more than 1024 phases.
+# Frame counts are ceil(frames * rate / old rate); ffmpeg's are sometimes one
+# fewer.
+
+use std.audio
+use std.audio.resampler
+use dsp
+
+## One filter phase per output position of `up` (rate ratio up/down), `taps`
+## long. Scaled once so that phase 0 sums to 1, not each phase on its own (that
+## is what ffmpeg does: per-phase scaling moved a quarter of its samples a step).
+fn swr_filter(up int, factor float, taps int) List[float]
+    center := (taps - 1) / 2
+    mut out := List[float]()
+    out.reserve(up * taps)
+    for ph in 0..up
+        for i in 0..taps
+            z := (i - center).to_float() - ph.to_float() / up.to_float()
+            x := 3.141592653589793 * z * factor
+            y := if x == 0.0 then 1.0 else x.sin() / x
+            w := 2.0 * z / taps.to_float()
+            a := 1.0 - w * w
+            out.push(y * bessel_i0(9.0 * (if a > 0.0 then a.sqrt() else 0.0)))
+    mut sum := 0.0
+    for i in 0..taps
+        sum += out[i]
+    [v / sum for v in out]
+
+fn bessel_i0(x float) float
+    mut sum := 1.0
+    mut term := 1.0
+    for k in 1..40
+        f := x / (2.0 * k.to_float())
+        term = term * f * f
+        sum += term
+    sum
+
+## `c` at `rate` Hz as ffmpeg's `-ar RATE` makes it.
+pub fn swr_rate(c audio.Clip, rate int) audio.Clip
+    if rate == c.rate
+        return c
+    if rate / c.rate.gcd(rate) > 1024
+        return resampler.to_rate(c, rate)
+    s := swr_ratio(c.rate, rate)
+    n := audio.frames(c)
+    mut out := [0.0 for _ in 0..s.frames(n) * c.channels]
+    for k in 0..c.channels
+        swr_channel(s, c.samples, c.channels, k, n, mut out)
+    audio.Clip(rate: rate, channels: c.channels, samples: out)
+
+## `x` (at `from` Hz, one list per channel) as `swr_rate` makes it at `rate`.
+pub fn swr_audio(x dsp.Audio, from int, rate int) dsp.Audio
+    if rate == from
+        return x
+    n := x.frames()
+    if rate / from.gcd(rate) > 1024
+        return dsp.Audio(ch: [resampler.to_rate(audio.Clip(rate: from, channels: 1, samples: c), rate).samples for c in x.ch])
+    s := swr_ratio(from, rate)
+    mut out := List[List[float]]()
+    for c in x.ch
+        mut y := [0.0 for _ in 0..s.frames(n)]
+        swr_channel(s, c, 1, 0, n, mut y)
+        out.push(y)
+    dsp.Audio(ch: out)
+
+# A rate change of up/down and its filter.
+struct Swr
+    up int
+    down int
+    taps int
+    filt List[float]
+
+fn Swr.frames(self, n int) int
+    (n * up + down - 1) / down
+
+fn swr_ratio(from int, rate int) Swr
+    g := from.gcd(rate)
+    up := rate / g
+    f0 := rate.to_float() * 0.97 / from.to_float()
+    factor := if f0 < 1.0 then f0 else 1.0
+    t0 := (32.0 / factor).ceil().to_int().max(1)
+    taps := t0 + t0 % 2
+    Swr(up: up, down: from / g, taps: taps, filt: swr_filter(up, factor, taps))
+
+# Channel `k` of `x` (`ch` channels, interleaved) at the new rate into channel `k` of `out`.
+fn swr_channel(s Swr, x List[float], ch int, k int, n int, mut out List[float])
+    m := s.frames(n)
+    # a block is `turns` runs through the phases: about 8,000 frames out, or in when going down
+    turns := (8192 / s.up.max(s.down)).max(1)
+    size := turns * s.up
+    par for q in 0..(m + size - 1) / size
+        part := swr_block(s, x, ch, k, n, q * turns, turns)
+        first := q * size
+        for i in 0..size.min(m - first)
+            out[(first + i) * ch + k] = part[i]
+
+## Input frame `j`, mirrored at the ends (x[-j] = x[j], x[n-1+j] = x[n-j]).
+fn mirror(j int, n int) int
+    mut k := j
+    if k < 0
+        k = 0 - k
+    if k >= n
+        k = 2 * n - 1 - k
+    k.max(0).min(n - 1)
+
+# Channel `c`'s output frames of `turns` runs through the `up` phases, from run `turn` on. A
+# phase's frames read the input `down` apart, so the input is first laid out as `down` rows of
+# every `down`-th sample: then one tap of a whole row of frames is one plain loop, several
+# frames at a time. Each frame's taps are still added first to last.
+fn swr_block(s Swr, x List[float], ch int, c int, n int, turn int, turns int) List[float]
+    up := s.up
+    down := s.down
+    taps := s.taps
+    filt := s.filt
+    center := (taps - 1) / 2
+    from := turn * down - center
+    # a row goes on far enough for the taps that run into the next turns
+    wide := turns + (down + taps) / down + 1
+    mut rows := [0.0 for _ in 0..down * wide]
+    inside := from >= 0 and from + down * wide <= n
+    for r in 0..wide
+        at := from + r * down
+        if inside
+            for j in 0..down
+                rows[j * wide + r] = x[(at + j) * ch + c]
+        else
+            for j in 0..down
+                rows[j * wide + r] = x[mirror(at + j, n) * ch + c]
+    mut out := [0.0 for _ in 0..turns * up]
+    mut acc := [0.0 for _ in 0..turns]
+    for ph in 0..up
+        start := ph * down / up
+        for r in 0..turns
+            acc[r] = 0.0
+        base := ph * down % up * taps
+        for k in 0..taps
+            j := start + k
+            row := j % down * wide + j / down
+            f := filt[base + k]
+            for r in 0..turns
+                acc[r] += rows[row + r] * f
+        for r in 0..turns
+            out[r * up + ph] = acc[r]
+    out

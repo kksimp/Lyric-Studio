@@ -1,0 +1,262 @@
+# The Edit step's Beat page in the window: lane 6's `scorepage.ScorePage` fed from the Edit
+# screen, and its requests carried out on the screen (the beat switch runs, hand edits as
+# score changes with undo and a re-render of only the changed track). Score-first lane 6.
+
+use composer
+use edit
+use lyrics
+use scorepage
+use score
+use timing
+use tracks
+use std.fs
+use std.kit
+
+pub struct ScoreHost
+    pub page scorepage.ScorePage
+    ## Where the page sits in the window (the Edit view's "score-page" rect).
+    pub at kit.Rect
+    ## The take the page was last drawn for (a new take resets the selection).
+    pub shown_for str = ""
+    ## What the take's beat was written from, read once per score file.
+    pub origin Origin? = none
+    ## Where each word is now against where the beat has it, worked out again when the
+    ## words, their edits or the score's refits change.
+    pub fit Fit? = none
+
+## The lyric map and the recipe a written beat came from.
+pub struct Origin
+    pub file str
+    pub map composer.LyricMap? = none
+    pub recipe composer.Recipe? = none
+
+pub struct Fit
+    file str
+    spans List[timing.Span]
+    refits int
+    pub now composer.LyricMap? = none
+    pub stale List[(int, int)] = []
+
+pub fn new_score_host() ScoreHost
+    ScoreHost(page: scorepage.new_page(), at: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
+
+## The take's track folder has its tracks (keeping a beat reads them).
+fn split_done(sc edit.Screen, take str) bool
+    tt := if t := sc.model.word_timing then t.tracks else none
+    tracks.has_tracks(take, tt)
+
+## What the page draws this frame.
+pub fn ScoreHost.frame(self, sc edit.Screen) scorepage.Frame
+    take := sc.model.take else ""
+    source := sc.beat_source() else take
+    scorepage.Frame(
+        score: sc.model.score,
+        take_name: path.stem(take),
+        busy: busy_line(sc),
+        has_words: fs.exists(timing.url_for(source)),
+        has_tracks: take != "" and split_done(sc, if sc.has_score() then source else take),
+        time: if sc.model.take != none then sc.time else none,
+        duration: sc.duration,
+        stale: if f := self.fit then (if sc.model.score != none and f.file == (sc.model.score_file else "") then f.stale else []) else [],
+    )
+
+## The take's words where they are now: with the word edits on, where those put them.
+fn words_now(m edit.EditModel) timing.WordTiming?
+    t := m.word_timing?
+    e := m.edits else return t
+    if not m.stack.words_enabled
+        return t
+    # built new, never changed through a copy of the take's timing (kksimp/ail#2886)
+    timing.WordTiming(
+        words: [
+            timing.Word(
+                line: w.line,
+                index: w.index,
+                word: w.word,
+                start: e.spans[i].start,
+                end: e.spans[i].end,
+                matched: w.matched,
+                adlib: w.adlib,
+                extra: w.extra,
+                skipped: w.skipped,
+                heard: w.heard,
+                use_: w.use_,
+                conf: w.conf,
+                locked: w.locked,
+                note: w.note,
+                snapped: w.snapped,
+            )
+            for i, w in t.words.enumerate() if i < e.spans.len()
+        ],
+        lines: t.lines,
+        match_rate: t.match_rate,
+        duration: t.duration,
+        take: t.take,
+    )
+
+## Looks where the words no longer are what the beat was written to (a written beat only).
+pub fn ScoreHost.check_words(mut self, sc edit.Screen)
+    s := sc.model.score else
+        self.fit = none
+        return
+    file := sc.model.score_file else return
+    t := words_now(sc.model) else
+        self.fit = none
+        return
+    if not composer.can_refit(s)
+        self.fit = none
+        return
+    spans := [timing.Span(start: w.start, end: w.end) for w in t.words]
+    refits := composer.refits_of(s)
+    # every refit stores its own words, so the count and the last bars tell them apart
+    mark := refits.fold(refits.len(), |n, r| n * 1009 + r.from_bar * 31 + r.to_bar)
+    if f := self.fit
+        if f.file == file and f.refits == mark and f.spans == spans
+            return
+    if (if o := self.origin then o.file else "") != file
+        self.origin = read_origin(file, s)
+    mut fit := Fit(file: file, spans: spans, refits: mark)
+    if o := self.origin
+        if m := o.map
+            if now := composer.words_now(t, s, m)
+                fit.now = now
+                fit.stale = composer.stale_bars(composer.map_for(s, m), now)
+            else
+                fit.stale = []
+    self.fit = fit
+
+fn read_origin(file str, s score.Score) Origin
+    mut o := Origin(file: file)
+    if m := composer.read_map(composer.map_beside(file))
+        o.map = m
+    else
+        return o
+    if r := composer.load_recipe(s.recipe else "", path.dir(path.dir(path.dir(file))))
+        o.recipe = r
+    else
+        return o
+    o
+
+## "drums, 808 and Keys"
+fn listed(names List[str]) str
+    if names.len() <= 1
+        return names.join("")
+    "{names.slice(0, names.len() - 1).join(", ")} and {names[names.len() - 1]}"
+
+## "Refit the beat here": those bars fitted to the words now, as one hand edit (one undo
+## step, only the changed tracks played again).
+fn ScoreHost.refit(mut self, mut sc edit.Screen, bars List[(int, int)])
+    before := sc.model.score else return
+    o := self.origin else return
+    f := self.fit else return
+    m := o.map else return
+    now := f.now else return
+    r := o.recipe else
+        sc.model.note = "Couldn't read the recipe this beat was written with, so it can't be refitted."
+        return
+    mut s := before
+    mut changed := List[str]()
+    mut kept := 0
+    for q in bars
+        did := composer.refit(s, m, r, now, q.0, q.1) else err
+            sc.model.note = err.msg
+            return
+        s = did.score
+        kept += did.kept
+        for id in did.changed
+            if not changed.contains(id)
+                changed.push(id)
+    sc.change_score(s, refit_note(s, bars, changed, kept))
+    self.page.stale_at = 0
+    # note indices moved with the rewritten bars
+    self.page.sel = none
+
+pub fn refit_note(s score.Score, bars List[(int, int)], changed List[str], kept int) str
+    where := listed([scorepage.bars_text(b.0, b.1) for b in bars])
+    if changed.is_empty()
+        return "The beat in {where} already fits the new words."
+    names := [if t := s.track(id) then t.name else id for id in changed]
+    mine := if kept == 0 then "" elif kept == 1 then " Your own change there stayed." else " Your {kept} own changes there stayed."
+    "Refitted {where} to the new words: {listed(names)}.{mine} ⌘Z puts it back."
+
+## The running job's message, else the tracks being played again after an edit.
+fn busy_line(sc edit.Screen) str?
+    if j := sc.job
+        if j.running
+            return if j.message != "" then j.message else "Working…"
+    waiting := sc.renders_waiting()
+    if waiting.is_empty()
+        return none
+    "Playing {waiting.join(", ")} again with your change…"
+
+## Draws the page into `r` of canvas `c`: its ops and hits moved there, hit ids kept.
+pub fn ScoreHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r kit.Rect)
+    take := sc.model.take else ""
+    if take != self.shown_for
+        self.shown_for = take
+        self.page.reset()
+    self.at = r
+    self.page.view_w = r.w
+    self.page.view_h = r.h
+    self.check_words(sc)
+    f := self.frame(sc)
+    self.page.follow(f, sc.is_playing)
+    d := self.page.draw(f, ui)
+    c.clip(r.x, r.y, r.w, r.h)
+    for op in d.ops
+        c.ops.push(lyrics.shift(op, r.x, r.y))
+    c.unclip()
+    for h in d.hits
+        mut m := h
+        m.x += r.x
+        m.y += r.y
+        c.hits.push(m)
+    for k in d.miss
+        c.miss.push(k)
+
+pub fn ScoreHost.has(self, x float, y float) bool
+    self.at.w > 0.0
+        and x >= self.at.x
+        and x < self.at.right()
+        and y >= self.at.y
+        and y < self.at.bottom()
+
+## The page's own hits this frame (they all start with "sp:").
+pub fn ScoreHost.ids(self, c kit.Canvas) Set[str]
+    {h.id for h in c.hits if h.id.starts_with("sp:")}
+
+## The source take's lyric map when it is there and not older than its word timing.
+fn lyricmap_for(source str) str?
+    lm := path.join(path.dir(source), "{path.stem(source)}.lyricmap.json")
+    if not fs.exists(lm)
+        return none
+    words := timing.url_for(source)
+    a := fs.metadata(lm) else return none
+    b := fs.metadata(words) else return lm
+    if b.modified_ms > a.modified_ms
+        return none
+    lm
+
+## Carry out what the page asked for.
+pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request])
+    for r in reqs
+        match r
+            Keep => sc.keep_beat()
+            Write =>
+                source := sc.beat_source() else continue
+                sc.write_beat(lyricmap_for(source), sc.song_path)
+                sc.effects.insert(0, edit.Effect.SaveSong)
+            TryAnother =>
+                source := sc.beat_source() else continue
+                lm := lyricmap_for(source) else (lyricmap_of_take(sc) else "")
+                sc.write_beat(if lm == "" then none else lm, sc.song_path)
+            Rewrite(track, bars) => sc.rewrite_bars(track, bars)
+            Refit(bars) => self.refit(mut sc, bars)
+            Change(ch) => sc.change_score(ch.score, ch.what)
+            Seek(t) => sc.seek_for(t)
+
+## A written beat's own copy of the lyric map it was written from.
+fn lyricmap_of_take(sc edit.Screen) str?
+    take := sc.model.take else return none
+    lm := path.join(path.dir(take), "{path.stem(take)}.lyricmap.json")
+    if fs.exists(lm) then lm else none

@@ -57,6 +57,11 @@ pub struct MeasureRun
     pub profile str
     pub file str
 
+## A take's mix being matched to the sound profile, for the song it belongs to.
+pub struct MatchRun
+    pub id int
+    pub song_path str
+
 ## A lyric builder timer.
 pub struct Timer
     pub due int
@@ -166,6 +171,8 @@ pub fn Main.answered(mut self, text str)
         return
     if self.measured_song(id, parts[1], body)
         return
+    if self.mix_matched(id, parts[1] == "ok", body)
+        return
     run := self.lyric_runs.find(|r| r.id == id) else return
     self.lyric_runs = self.lyric_runs.filter(|r| r.id != id)
     if self.pane == Pane.Lyrics and run.song_path == self.song_path
@@ -222,7 +229,8 @@ pub fn Main.take_of(self, file str) beat.Take
     rating := if r == taste.Signal.Liked then 1 elif r == taste.Signal.Disliked then -1 else 0
     ps := if have := self.peaks.get(file) then bars_of(have) else []
     dur := playback.header_seconds(file)
-    beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur)
+    beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur,
+        heard: beat.heard_of(plan_text, stem))
 
 ## The local zone's offset from UTC in minutes at `now_ms`: take dates and the
 ## queue's start time are shown in local time, as the Swift app.
@@ -265,6 +273,49 @@ fn Main.rate(mut self, file str, rating int)
             self.bt.takes[i].rating = rating
     self.show_taste()
 
+## The song's sound profile as a file, or none with no profile picked (or its file gone).
+fn Main.profile_file(self, s song.Song) str?
+    n := profiles.profile_name(s) else return none
+    p := path.join(profiles.store_for(self.sh.lib.folder()).folder, profiles.file_name(n))
+    if fs.exists(p) then p else none
+
+## A new take with this one's bass, brightness and loudness moved towards the profile's songs.
+fn Main.match_mix(mut self, take str)
+    if self.match_run != none
+        return
+    p := self.profile_file(self.bt.file) else
+        self.bt.take_note = "Pick a sound profile for this song first (Style, above). The mix is matched to it."
+        return
+    self.next_id += 1
+    self.match_run = MatchRun(id: self.next_id, song_path: self.song_path)
+    self.show_match()
+    self.call(Quick(id: self.next_id, args: ["tone", "match", take, "--profile", p], cfg: self.eng.cfg))
+
+## The beat step's line about a match still running.
+fn Main.show_match(mut self)
+    r := self.match_run else return
+    if r.song_path == self.song_path
+        self.bt.take_note = "Matching the mix to your sound…"
+        self.bt.take_busy = true
+
+fn Main.mix_matched(mut self, id int, ok bool, body str) bool
+    r := self.match_run else return false
+    if r.id != id
+        return false
+    self.match_run = none
+    if self.pane != Pane.Beat or self.song_path != r.song_path
+        return true
+    self.bt.take_busy = false
+    if not ok
+        self.bt.take_note = body
+        return true
+    j := parse_json(body) else Json.Null
+    self.bt.take_note = "Made a new take with {j.text("changed", "its mix matched")}. The take it came from is unchanged; move the new one to the Trash if you don't like it."
+    self.reload_takes()
+    if f := j.str("wav")
+        self.player.play(f)
+    true
+
 # ---- Renders -----------------------------------------------------------------
 
 fn engine_mode(m beat.RenderMode) engine.Mode
@@ -296,7 +347,10 @@ pub fn Main.start_render(mut self, song_path str, style str, mode beat.RenderMod
     self.render_queue_id = queue_id
     self.rendering = true
     self.sh.rendering = true
-    args := ["render", song_path, "--mode", engine.mode_name(j.mode), "--out", out, "--style", style]
+    mut args := ["render", song_path, "--mode", engine.mode_name(j.mode), "--out", out, "--style", style]
+    if e := self.sh.lib.song_at(song_path)
+        if p := self.profile_file(e.file)
+            args.extend(["--profile", p])
     run := JobRun(job: self.render, args: args, cfg: self.eng.cfg)
     if self.worker then self.job_runs.send(run) else self.queued_runs.push(run)
     self.show_render()
@@ -485,6 +539,7 @@ fn Main.beat_action(mut self, a beat.Action)
         AskNotify => self.notes.push(app.notify_ask())
         AddSound(p) => self.open_sound(p, none, false)
         Export(p) => self.open_export(p)
+        MatchMix(p) => self.match_mix(p)
         PickProfile => self.pick_profile(self.bt.picked_profile)
     self.show_player()
 

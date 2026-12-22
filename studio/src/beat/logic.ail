@@ -252,6 +252,42 @@ pub fn plan_summary(text str) str?
             parts.push(k.trim())
     if parts.is_empty() then none else parts.join(" · ")
 
+## How far a take's mix is from its sound profile's songs, as its render measured it.
+pub struct Heard
+    pub profile str
+    pub distance float
+
+## The take's own measure in its plan; a measure copied from the take it was made from doesn't count.
+pub fn heard_of(plan_text str, take str) Heard?
+    j := parse_json(plan_text) else return none
+    m := j.get("sound_match") else return none
+    if m.str("take") != take
+        return none
+    Heard(profile: m.str("profile")?, distance: m.num("distance")?)
+
+## Which take's mix is closest to `profile`'s songs; none until two were measured.
+pub fn closest_take(takes List[Take], profile str) int?
+    mut best := none
+    mut least := 1.0e9
+    mut n := 0
+    for i in 0..takes.len()
+        h := takes[i].heard else continue
+        if h.profile != profile
+            continue
+        n += 1
+        if h.distance < least
+            least = h.distance
+            best = i
+    if n < 2 then none else best
+
+@test fn the_closest_of_the_measured_takes_is_marked()
+    t := |name str, d float, profile str| Take(path: name, name: name, heard: Heard(profile: profile, distance: d))
+    assert_eq(closest_take([t("a", 2.0, "Hard"), t("b", 1.2, "Hard"), t("c", 0.5, "Melodic")], "Hard"), 1)
+    assert_eq(closest_take([t("a", 2.0, "Hard"), Take(path: "b", name: "b")], "Hard"), none)
+    plan := r"""{"bpm": 90, "sound_match": {"take": "Final 1", "profile": "Hard", "distance": 1.5}}"""
+    assert_eq(heard_of(plan, "Final 1"), Heard(profile: "Hard", distance: 1.5))
+    assert_eq(heard_of(plan, "Final 1 + Kaleb"), none)
+
 ## Peaks scaled 0 to 1 (loudest is 1), square-rooted so quiet parts show.
 pub fn normalized(raw List[float]) List[float]
     m := raw.max() else 0.0

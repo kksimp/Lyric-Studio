@@ -1,0 +1,81 @@
+# The Swift app's settings, carried over once. The Swift Lyric Studio keeps them in
+# UserDefaults (domain com.kksimp.lyricstudio): `libraryFolder`, `engineFolder`,
+# `lastSong` and `externalSongs`. The first time the AIL app starts with no prefs file
+# of its own, it reads them from the Swift app's preferences file (a binary plist, read
+# by the AIL plist module, where the first port ran `defaults export`) and saves them as
+# its prefs, so both apps open the same library, engine and song. Nothing is written back
+# to the Swift app's settings.
+
+use std.fs
+use std.path
+use std.plist
+
+## The Swift app's UserDefaults domain (its bundle id).
+pub SWIFT_DOMAIN := "com.kksimp.lyricstudio"
+
+## Where macOS keeps the Swift app's settings (it is not sandboxed).
+pub fn swift_prefs_file(home str) str
+    path.join(home, "Library/Preferences/{SWIFT_DOMAIN}.plist")
+
+## The prefs saved in `file`: read when the file exists; else the Swift app's settings,
+## when its preferences file is there, saved to `file` so this happens once. Settings
+## with nothing carried over (no Swift app, or not macOS) are the defaults, as before.
+pub fn load_or_import(file str) Prefs
+    if file == "" or fs.exists(file)
+        return load_prefs(file)
+    home := env.get("HOME") else return load_prefs(file)
+    data := fs.read_bytes(swift_prefs_file(home)) else return load_prefs(file)
+    mut p := from_plist(data)
+    p.file = file
+    if p.library_folder != "" or p.engine_folder != "" or p.last_song != "" or not p.external.is_empty()
+        p.save()
+    p
+
+## The four settings in a property list (binary or XML); missing or unreadable ones stay
+## at their defaults.
+pub fn from_plist(data bytes) Prefs
+    mut p := Prefs()
+    doc := plist.parse(data) else return p
+    p.library_folder = doc.str("libraryFolder") else ""
+    p.engine_folder = doc.str("engineFolder") else ""
+    p.last_song = doc.str("lastSong") else ""
+    if songs := doc.arr("externalSongs")
+        for s in songs
+            if t := s.as_str()
+                if t != ""
+                    p.external.push(t)
+    p
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

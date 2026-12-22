@@ -32,6 +32,8 @@ pub struct Page
     pub draft Profile
     pub saved bool = true
     pub busy bool = false
+    ## The songs in My Catalog (file names without extension), for "Sounds like these songs".
+    pub catalog List[str] = []
     pub status str? = none
     pub new_name str = ""
     ## What the tempo and key fields hold while typed (numbers and words are read from them).
@@ -403,6 +405,31 @@ fn Page.editor(self, mut c kit.Canvas, x float, y float, w float) float
         ALL_EFFECTS,
         [d.effects.contains(e) for e in ALL_EFFECTS],
     ) + 10.0
+    # the songs whose mix it aims for
+    yy += self.caption(
+        mut c,
+        x,
+        yy,
+        "Sounds like these songs. “Match the mix” on a take moves its bass, brightness and loudness towards theirs. Only those numbers are read, never the melody, words or audio.",
+        w,
+    )
+        + 10.0
+    songs := self.sound_choices()
+    if songs.is_empty()
+        yy += self.caption(mut c, x, yy, "My Catalog is empty. Put songs you own in the “My Catalog” folder beside Songs, or measure one below.", w) + 10.0
+    else
+        aims := d.sound_songs()
+        yy += forms.chip_row(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "aim",
+            x,
+            yy,
+            w,
+            songs,
+            [aims.contains(s) for s in songs],
+        ) + 10.0
     # measuring
     mr := controls.button(
         mut c,
@@ -521,6 +548,21 @@ fn Page.measured_inner(
         icon: "xmark",
     )
     yy += ui.line(kit.CALLOUT) + 6.0
+    if a := m.about
+        yy += self.caption(mut c, x, yy, a, w) + 6.0
+    dirs := self.draft.new_directions(m)
+    if not dirs.is_empty()
+        r := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "useparts{i}",
+            x,
+            yy,
+            "Perform it like this: {["{k} {v}" for k, v in dirs].join(", ")}",
+            controls.Look.Bordered,
+        )
+        yy += r.h + 6.0
     if not fresh.is_empty()
         yy += forms.chip_row(
             mut c,
@@ -633,12 +675,21 @@ fn Page.press(mut self, id str)
                 else
                     self.draft.effects.push(e)
                 self.edited()
+            elif n := tail_int(id, "aim")
+                songs := self.sound_choices()
+                if n < songs.len()
+                    self.draft.toggle_sound(songs[n])
+                    self.edited()
             elif n := tail_int(id, "forget")
                 f := self.draft.measured[n].file
                 self.draft.measured = self.draft.measured.filter(|m| m.file != f)
                 self.edited()
             elif n := tail_int(id, "addall")
                 self.add(fresh_words(self.draft, self.draft.measured[n]))
+            elif n := tail_int(id, "useparts")
+                for k, v in self.draft.new_directions(self.draft.measured[n])
+                    self.draft.sections[k] = v
+                self.edited()
             elif n := tail_int(id, "likefx")
                 m := self.draft.measured[n]
                 for e in m.effects else []
@@ -678,6 +729,10 @@ pub fn Page.picked(mut self, id str, file str)
     self.busy = true
     self.status = none
     self.emit(Action.Measure(file: file, args: ["reference", file, "--deep"]))
+
+## My Catalog's songs, then the ones the profile names that aren't there any more.
+fn Page.sound_choices(self) List[str]
+    self.catalog.concat(self.draft.sound_songs().filter(|s| not self.catalog.contains(s)))
 
 fn Page.focused_text(self) str
     d := self.draft

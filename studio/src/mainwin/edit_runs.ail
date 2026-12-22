@@ -5,9 +5,11 @@
 # takes are read by `serve_peaks` beside the window.
 
 use std.app
+use std.audio
 use std.fs
 use std.path
 use std.kit
+use afile
 use edit
 use engine
 use layers
@@ -17,6 +19,7 @@ use listen
 use shell
 use beat
 use playback
+use safefile
 
 ## An Edit step engine run while it runs: a streaming job, or a quick call (`quick` > 0).
 pub struct EditRun
@@ -34,17 +37,50 @@ pub struct Ask
 
 ## Peaks every 20 ms of `file`, loudest kept, as the Edit step's waveform wants them.
 pub fn peaks_of(file str) List[float]
-    samples := listen.decode_mono(file, 4000, 0.0, 0.0) else return []
+    w := playback.open_wav(afile.source_of(file)) else return peaks_whole(file)
+    down := w.rate / w.rate.gcd(PEAK_RATE)
+    up := PEAK_RATE / w.rate.gcd(PEAK_RATE)
+    if up > 1024
+        return peaks_whole(file)
+    # Ten seconds at a time, so a four-minute take is never in memory whole. A
+    # piece starts on a whole step of the rate ratio and brings a little of the
+    # sound on either side for the filter, so the samples are the same as when
+    # the take is converted in one go.
+    step := down * PEAK_SPAN * (10 * w.rate / (down * PEAK_SPAN)).max(1)
+    edge := down * (1 + 20 * (w.rate / PEAK_RATE + 1) / down)
     mut out := List[float]()
-    mut i := 0
-    while i < samples.len()
-        end := (i + 80).min(samples.len())
+    mut at := 0
+    while at < w.frames
+        from := (at - edge).max(0)
+        end := (at + step).min(w.frames)
+        piece := w.read(from, end + edge - from) else return []
+        clip := audio.Clip(rate: w.rate, channels: w.channels, samples: piece)
+        c := afile.convert(clip, PEAK_RATE, 1, float_mix: true)
+        n := ((end - at) * up + down - 1) / down
+        add_peaks(mut out, c.samples, (at - from) / down * up, n)
+        at = end
+    out
+
+PEAK_RATE := 4000
+## Samples to a peak: 20 ms.
+PEAK_SPAN := 80
+
+fn peaks_whole(file str) List[float]
+    samples := listen.decode_mono(file, PEAK_RATE, 0.0, 0.0) else return []
+    mut out := List[float]()
+    add_peaks(mut out, samples, 0, samples.len())
+    out
+
+fn add_peaks(mut out List[float], samples List[float], start int, n int)
+    last := (start + n).min(samples.len())
+    mut i := start
+    while i < last
+        end := (i + PEAK_SPAN).min(last)
         mut m := 0.0
         for k in i..end
             m = m.max(samples[k].abs())
         out.push(m)
         i = end
-    out
 
 ## Reads waveform peaks off the window's task: posts "peaks" with "FILE\nP1 P2 ...".
 pub fn serve_peaks(files Channel[str], inbox app.Inbox)
@@ -141,7 +177,7 @@ fn Main.edit_effect(mut self, e edit.Effect)
             if from := sc.model.take
                 text := fs.read_text(plan_file(from)) else ""
                 if text != ""
-                    fs.write_text(plan_file(to), text) else
+                    safefile.write_text(plan_file(to), text) else
                         self.sh.lib.last_error = "Couldn't copy the take's plan."
         SaveScore(file) =>
             if s := sc.model.score
@@ -184,7 +220,7 @@ pub fn score_file(take str) str
 fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     self.next_id += 1
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | Harmonize(_, _) => true
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)

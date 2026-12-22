@@ -1,0 +1,256 @@
+# The lyric builder's "Flow & rhyme" side: instant notes on lines that may not fit
+# the beat or break the rhyme, a syllable count per line, and, only when you ask,
+# the local AI's rewrites and rhymes. Nothing changes until you tap Use.
+# Ported from LyricPolish.swift and LyricFile.syllables (claude/project-thread-iqdd3z
+# @ 8461078, 2026-12-19).
+
+use song
+
+## A lyric line: not blank and not a `[Section]` tag (LineNumberRuler.isLyric).
+pub fn is_lyric(line str) bool
+    t := line.trim()
+    t != "" and not song.is_tag(t)
+
+## A line that may not fit the flow or the rhyme of its section (`engine.py polish`).
+pub struct Note
+    ## An index into the lyric lines.
+    pub line int
+    ## long, short, rhyme or fast.
+    pub kind str
+    pub message str
+    pub word str?
+
+impl FromJson for Note
+
+pub fn note_id(n Note) str
+    "{n.line}-{n.kind}"
+
+## One rewrite the AI offers.
+pub struct Rewrite
+    pub text str
+    pub syllables int
+
+impl FromJson for Rewrite
+
+## Rhymes for a word: the song's own words first, then the AI's ideas.
+pub struct Rhymes
+    pub word str
+    pub in_song List[str]
+    pub ideas List[str]
+
+pub struct Polish
+    pub notes List[Note] = []
+    ## The lyrics the notes are for; none until a check has finished.
+    pub checked str? = none
+    pub checking bool = false
+    ## The note the AI is working on (`note_id`); every AI button waits meanwhile.
+    pub thinking str? = none
+    pub fixes Map[int, List[Rewrite]] = {}
+    pub rhymes Map[int, Rhymes] = {}
+    pub message str? = none
+    pub generation int = 0
+    ## The lyrics the pending check reads.
+    pub text str = ""
+    ## "Syllables per line" is open.
+    pub syllables_open bool = false
+
+## Replaces lyric line `index` with `text`, only if it still reads `original`
+## (LyricFile.replaceLyricLine). False when it doesn't.
+pub fn replace_lyric_line(mut s song.Song, index int, original str, text str) bool
+    mut lines := s.lyrics.split("\n")
+    mut k := -1
+    for row in 0..lines.len()
+        if lines[row].trim() == "" or song.is_tag(lines[row])
+            continue
+        k += 1
+        if k == index
+            if lines[row].trim() != original.trim()
+                return false
+            lines[row] = text
+            s.lyrics = lines.join("\n")
+            return true
+    false
+
+## The last sung word of a line: words in parentheses (ad-libs) are skipped and
+## punctuation is trimmed. None when that leaves nothing.
+pub fn last_word(line str) str?
+    mut sung := ""
+    mut rest := line
+    while open := rest.find("(")
+        close := rest.slice(open, rest.len()).find(")") else break
+        sung = "{sung}{rest.slice(0, open)} "
+        rest = rest.slice(open + close + 1, rest.len())
+    sung = "{sung}{rest}"
+    words := [w for w in sung.split(" ") if w != ""]
+    w := words.last() else return none
+    t := trim_punctuation(w)
+    if t == "" then none else t
+
+fn trim_punctuation(w str) str
+    cs := w.chars()
+    mut a := 0
+    mut b := cs.len()
+    while a < b and is_punctuation(cs[a])
+        a += 1
+    while b > a and is_punctuation(cs[b - 1])
+        b -= 1
+    w.slice(a, b)
+
+fn is_punctuation(c char) bool
+    "!\"#%&'()*,-./:;?@[\\]_\{}¡§«¶·»¿‐‑‒–—―‘’‚‛“”„‟†‡•…‰′″‹›".contains(c)
+
+VOWELS := "aeiouyáàâäãéèêëíìîïóòôöõúùûüý"
+
+## A rough syllable count: vowel groups per word, less a silent final e or a
+## silent "-es"/"-ed" (LyricFile.syllables).
+pub fn syllables(line str) int
+    mut total := 0
+    mut word := List[char]()
+    for c in "{line.to_lower()} ".chars()
+        if c.is_alpha() or c == '\'' or c == '’'
+            if c != '\'' and c != '’'
+                word.push(c)
+            continue
+        if not word.is_empty()
+            total += word_syllables(word)
+            word.clear()
+    total
+
+fn vowel(c char) bool
+    VOWELS.contains(c)
+
+fn word_syllables(w List[char]) int
+    mut groups := 0
+    mut prev := false
+    for c in w
+        v := vowel(c)
+        if v and not prev
+            groups += 1
+        prev = v
+    n := w.len()
+    ends := |s str| n >= s.len() and w[n - s.len()..] == s.chars()
+    if n > 2 and ends("e") and not ends("le") and groups > 1 and not vowel(w[n - 2])
+        groups -= 1
+    if (ends("es") or ends("ed")) and n > 3 and groups > 1
+        c := w[n - 3]
+        if not "tdsxzc".contains(c) and not vowel(c)
+            groups -= 1
+    groups.max(1)
+
+## Each lyric line with its section and syllable count, for "Syllables per line".
+pub struct SyllableRow
+    pub text str
+    pub section str?
+    pub count int
+
+pub fn syllable_rows(lyrics str) List[SyllableRow]
+    rows := lyrics.split("\n")
+    sections := song.section_names(rows)
+    mut out := List[SyllableRow]()
+    for i in 0..rows.len()
+        if is_lyric(rows[i])
+            out.push(SyllableRow(text: rows[i], section: sections[i], count: syllables(rows[i])))
+    out
+
+fn Screen.lyric_line(self, n int) str?
+    song.lyric_lines(self.file).get(n)
+
+fn polish_request(s song.Song, extra List[str], heavy bool) Request
+    mut args := ["polish", SONG]
+    args.extend(extra)
+    Request(args: args, song_text: song.text(s), heavy: heavy)
+
+## Schedules a check of every line after `ms`.
+fn Screen.check(mut self, ms int, mut fx List[Effect])
+    self.polish.generation += 1
+    if song.lyric_lines(self.file).len() < 3
+        self.polish.notes = []
+        self.polish.checked = none
+        self.polish.checking = false
+        return
+    fx.push(Wait(job: PolishCheck, generation: self.polish.generation, ms: ms))
+
+fn Screen.check_due(mut self, g int, mut fx List[Effect])
+    if g != self.polish.generation
+        return
+    self.polish.text = self.file.lyrics
+    self.polish.checking = true
+    fx.push(Run(PolishCheck, g, polish_request(self.file, [], false)))
+
+fn Screen.check_done(mut self, g int, o Outcome)
+    if g != self.polish.generation
+        return
+    self.polish.checking = false
+    match o
+        Ok(a, _) =>
+            if self.file.lyrics != self.polish.text
+                return
+            mut notes := List[Note]()
+            for item in a.arr("notes") else []
+                notes.push(Note.from_json(item) else continue)
+            # Ideas were for the old lines.
+            if self.polish.checked != self.polish.text
+                self.polish.fixes = {}
+                self.polish.rhymes = {}
+            self.polish.notes = notes
+            self.polish.checked = self.polish.text
+            self.polish.message = none
+        Busy => self.polish.message = "The AI is busy with a render. Try again when it's done."
+        Failed(m) => self.polish.message = m
+
+fn Screen.suggest_fix(mut self, i int, mut fx List[Effect])
+    n := self.polish.notes.get(i) else return
+    if self.polish.thinking != none
+        return
+    goal := if n.kind == "rhyme" then "rhyme" else "fit"
+    self.polish.thinking = note_id(n)
+    fx.push(Run(PolishFix(n.line), 0, polish_request(
+        self.file,
+        ["--fix", "{n.line}", "--goal", goal],
+        true,
+    )))
+
+fn Screen.find_rhymes(mut self, i int, word str, mut fx List[Effect])
+    n := self.polish.notes.get(i) else return
+    if self.polish.thinking != none
+        return
+    self.polish.thinking = note_id(n)
+    args := ["--rhymes", word, "--line", "{n.line}"]
+    fx.push(Run(PolishRhymes(n.line, word), 0, polish_request(self.file, args, true)))
+
+fn Screen.fix_done(mut self, line int, o Outcome)
+    self.polish.thinking = none
+    match o
+        Ok(a, _) =>
+            mut opts := List[Rewrite]()
+            for item in a.arr("options") else []
+                opts.push(Rewrite.from_json(item) else continue)
+            self.polish.fixes[line] = opts
+        Busy => self.polish.message = "The AI is busy with a render. Try again when it's done."
+        Failed(m) => self.polish.message = m
+
+fn Screen.rhymes_done(mut self, line int, word str, o Outcome)
+    self.polish.thinking = none
+    match o
+        Ok(a, _) =>
+            in_song := strings(a.arr("in_song") else [])
+            ideas := strings(a.arr("ideas") else [])
+            self.polish.rhymes[line] = Rhymes(word: word, in_song: in_song, ideas: ideas)
+        Busy => self.polish.message = "The AI is busy with a render. Try again when it's done."
+        Failed(m) => self.polish.message = m
+
+fn strings(items List[Json]) List[str]
+    [x.as_str() else "" for x in items]
+
+fn Screen.use_option(mut self, i int, k int)
+    n := self.polish.notes.get(i) else return
+    opts := self.polish.fixes.get(n.line) else return
+    o := opts.get(k) else return
+    original := self.lyric_line(n.line) else
+        self.polish.message = "That line changed since, so I left it alone."
+        return
+    if not replace_lyric_line(mut self.file, n.line, original, o.text)
+        self.polish.message = "That line changed since, so I left it alone."
+        return
+    _ := self.polish.fixes.remove(n.line)
+    self.polish.message = "Changed L{n.line + 1}. Your old line was: “{original}”"

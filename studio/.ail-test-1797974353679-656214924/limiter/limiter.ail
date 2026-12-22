@@ -1,0 +1,42 @@
+# A clean, zero-latency look-ahead peak limiter (offline).
+# Ported from engine/limiter.py at app commit 84610786 (claude/project-thread-iqdd3z).
+#
+# Instead of rounding off each sample that would clip (a soft knee, which is distortion), it
+# turns the gain down smoothly a few ms *before* a peak and lets it back up over ~80 ms.
+# Everywhere the audio doesn't come near the ceiling the gain is exactly 1, so those samples
+# stay bit-identical.
+#
+# Two deliberate differences: a held reduction stays put instead of rippling,
+# and peaks in the first 5 ms are limited too (the Python let them through).
+# The limiter itself is std.audio.limiter (lane 13), which has both differences.
+use dsp
+use std.audio.limiter as alim
+
+## x with peaks held under `ceiling`; untouched (the same values) when nothing comes near it.
+## std.audio.limiter (lane 13) does the work, on the samples interleaved.
+pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0, release_ms float = 80.0) dsp.Audio
+    n := x.frames()
+    k := x.channels()
+    if n == 0 or k == 0
+        return x
+    mut il := dsp.zeros(n * k)
+    for c in 0..k
+        for i in 0..n
+            il[i * k + c] = x.ch[c][i]
+    y := alim.limit(il, k, sr, ceiling: ceiling, lookahead_ms: lookahead_ms, release_ms: release_ms)
+    dsp.Audio(ch: [[y[i * k + c] for i in 0..n] for c in 0..k])
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

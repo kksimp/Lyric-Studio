@@ -1,0 +1,362 @@
+# `studio engine score write` and `score rewrite` (contract: "Commands"). Each
+# prints JSON lines; the last is {"event":"done",...} or {"event":"error",...}.
+#
+#   score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick P=O,...] [--stems-dir D] [--no-render]
+#       makes "<Take> (new beat N)" beside TAKE: the score, the lyric map, the
+#       take's words and plan, and its vocal; then plays the score (score.render).
+#   score rewrite S --track ID --bars A-B [--seed N] [--no-render]
+#       writes one track again over bars A to B (both included) with another
+#       seed; every other track, and this track outside the bars, is untouched.
+#       Then plays only that track again (score.render with only: ID).
+#   score refit S --bars A-B [--timing T.words.json] [--no-render]
+#       fits bars A to B to the words as they are sung now (refit.ail): hand edits
+#       and everything outside the bars are untouched. Then plays the tracks it changed.
+#
+# The commands stay a guarded `score` line in glue/cli/cli.ail rather than arms of
+# score.render's score_cmd: the composer plays its scores through score.render,
+# so score.render can't import the composer back.
+
+use pipeout
+use score
+use score.render as scorerender
+use timing
+
+fn ev(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
+
+fn emit(ms List[JsonMember])
+    pipeout.line(Json.Obj(ms).to_text())
+
+fn error_line(msg str) int
+    emit([ev("event", Json.Str("error")), ev("message", Json.Str(msg))])
+    1
+
+fn progress(stage str, msg str)
+    emit([
+        ev("event", Json.Str("progress")),
+        ev("stage", Json.Str(stage)),
+        ev("message", Json.Str(msg)),
+    ])
+
+fn opt(args List[str], name str) str?
+    for i, a in args.enumerate()
+        if a == name and i + 1 < args.len()
+            return args[i + 1]
+    none
+
+fn positional(args List[str], valued List[str]) List[str]
+    mut out := List[str]()
+    mut i := 0
+    while i < args.len()
+        if valued.contains(args[i])
+            i += 2
+            continue
+        if not args[i].starts_with("--")
+            out.push(args[i])
+        i += 1
+    out
+
+## `<dir>/<stem> (new beat N)` with the first N whose score isn't there yet.
+pub fn new_beat_name(dir str, stem str) str
+    mut n := 1
+    while fs.exists(path.join(dir, "{stem} (new beat {n}).score.json"))
+        n += 1
+    "{stem} (new beat {n})"
+
+fn read_json(p str) Json?
+    text := fs.read_text(p) else return none
+    j := parse_json(text) else return none
+    j
+
+## The vocal's sung notes and their lengths from words.json (`note`, MIDI).
+fn sung_notes(words Json?)(List[float], List[float])
+    mut notes := List[float]()
+    mut lens := List[float]()
+    w := words else return (notes, lens)
+    for x in w.arr("words") else []
+        nt := x.num("note") else continue
+        notes.push(nt)
+        lens.push((x.num("end") else 0.0) - (x.num("start") else 0.0))
+    (notes, lens)
+
+fn copy_if(src str, dst str) ! fs.IoError
+    if fs.exists(src)
+        fs.copy(src, dst)?
+
+## Plays the score (score.render, in process): the take's mix and its track
+## files. `only`: just that track again. `false` (with a warning line) when it
+## couldn't play.
+fn play(file str, only str) bool
+    _ := scorerender.render(file, scorerender.Options(only: only, progress: true)) else err
+        emit([ev("event", Json.Str("warning")), ev(
+            "message",
+            Json.Str("The score was written but didn't play: {err.msg}"),
+        )])
+        return false
+    true
+
+pub fn write_cmd(args List[str]) int
+    t0 := time.mono_ns()
+    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir", "--pick"])
+    mp := opt(args, "--lyricmap") else ""
+    if pos.is_empty() or mp == ""
+        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick PART=OPTION,...] [--stems-dir D] [--no-render]")
+        return 2
+    take := pos[0]
+    seed := (opt(args, "--seed") else "1").to_int() else return error_line("--seed takes a whole number.")
+    blind := args.contains("--blind")
+    dir := path.dir(take)
+    stem := path.stem(take)
+    stems := opt(args, "--stems-dir") else path.join(dir, ".stems")
+    home := path.dir(path.dir(dir))
+    progress("map", "Reading the lyric map")
+    lm := read_map(mp) else err
+        return error_line("{err}")
+    r := load_recipe(opt(args, "--recipe") else "", home) else err
+        return error_line("{err}")
+    plan_j := read_json(path.join(dir, "{stem}.plan.json"))
+    words_j := read_json(path.join(dir, "{stem}.words.json"))
+    asked := if pj := plan_j then pj.text("keyscale", "") else ""
+    notes, lens := sung_notes(words_j)
+    kc := check_key(parse_key(asked), notes, lens)
+    src_stems := path.join(stems, stem)
+    tracks_j := read_json(path.join(src_stems, "tracks.json"))
+    mut duration := 0.0
+    for j in [tracks_j, words_j, plan_j]
+        if x := j
+            if d := x.num("duration")
+                if duration == 0.0
+                    duration = d
+    if duration == 0.0
+        duration = lm.grid.bar_start((lm.bars.last() else return error_line("The lyric map has no bars.")).bar + 1)
+    progress(
+        "compose",
+        "Writing the beat (seed {seed}, {r.name}{if blind then ", lyric-blind" else ""})",
+    )
+    force := parse_picks(opt(args, "--pick") else "")
+    for part, v in force
+        if r.options(part).find(|o| o.name == v) == none
+            names := [o.name for o in r.options(part)]
+            return error_line("The recipe {r.name} has no {part} option \"{v}\" (it has: {names.join(", ")}).")
+    p := Plan(seed: seed, aware: not blind, key: kc.key, force: force)
+    beat := compose(lm, r, p)
+    name := new_beat_name(dir, stem)
+    out_stems := path.join(stems, name)
+    fs.make_dir(out_stems) else err
+        return error_line("Couldn't make the track folder {out_stems}: {err}")
+    vocal := path.join(src_stems, "vocals.wav")
+    if not fs.exists(vocal)
+        return error_line("This take hasn't been split into tracks yet, so there's no vocal to put the beat under. Split it first.")
+    w := Written(
+        source_take: take,
+        duration: duration,
+        grid: lm.grid,
+        key: kc,
+        asked_key: asked,
+        sections: lm.sections,
+        recipe: r.name,
+        plan: p,
+    )
+    score_path := path.join(dir, "{name}.score.json")
+    save_written(
+        vocal,
+        out_stems,
+        dir,
+        stem,
+        name,
+        mp,
+        score_path,
+        written_score(w, r, beat),
+    ) else err
+        return error_line("Couldn't write the new beat's files: {err}")
+    mut counts := List[JsonMember]()
+    for id, ns in beat.tracks
+        counts.push(ev(id, Json.Num(ns.len().to_float())))
+    rendered := not args.contains("--no-render") and play(score_path, "")
+    emit([
+        ev("event", Json.Str("done")),
+        ev("take", Json.Str(path.join(dir, "{name}.wav"))),
+        ev("score", Json.Str(score_path)),
+        ev("recipe", Json.Str(r.name)),
+        ev("seed", Json.Num(seed.to_float())),
+        ev("lyric_aware", Json.Bool(not blind)),
+        ev("key", Json.Str(kc.key.name())),
+        ev("key_check", Json.Str(key_note(kc, asked))),
+        ev("choices", Json.Str(beat.reading.summary())),
+        ev("notes", Json.Obj(counts)),
+        ev("rendered", Json.Bool(rendered)),
+        ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
+    ])
+    0
+
+fn save_written(
+    vocal str,
+    out_stems str,
+    dir str,
+    stem str,
+    name str,
+    mp str,
+    score_path str,
+    s score.Score,
+) ! fs.IoError | Fail
+    fs.copy(vocal, path.join(out_stems, "vocals.wav"))?
+    copy_if(path.join(dir, "{stem}.words.json"), path.join(dir, "{name}.words.json"))?
+    copy_if(path.join(dir, "{stem}.plan.json"), path.join(dir, "{name}.plan.json"))?
+    fs.copy(mp, path.join(dir, "{name}.lyricmap.json"))?
+    score.save_score(s, score_path)?
+
+## One line on the key for the app to show.
+pub fn key_note(kc KeyChoice, asked str) str
+    pct := (kc.fit * 100.0).round().to_int()
+    match kc.how
+        "changed" => "The vocal was sung in {kc.key.name()} ({pct}% of the sung notes fit it; {asked} fits {(kc.asked_fit * 100.0).round().to_int()}%), so the beat uses {kc.key.name()}."
+        "kept" => "{kc.key.name()}, as requested; {pct}% of the sung notes fit it."
+        "guessed" => "No key was requested; the sung notes fit {kc.key.name()} best ({pct}%)."
+        _ => "{kc.key.name()} (too few sung notes to check the key)."
+
+## "12-15" or "12": both ends included.
+pub fn parse_bars(text str)(int, int)?
+    parts := text.split("-")
+    if parts.len() == 1
+        b := parts[0].trim().to_int()?
+        return (b, b)
+    if parts.len() != 2
+        return none
+    a := parts[0].trim().to_int()?
+    b := parts[1].trim().to_int()?
+    if a < 0 or b < a
+        return none
+    (a, b)
+
+## The lyric map beside a score: "<Take>.score.json" -> "<Take>.lyricmap.json".
+pub fn map_beside(score_path str) str
+    base := if score_path.ends_with(".score.json") then score_path.slice(
+        0,
+        score_path.len() - 11,
+    ) else path.with_ext(score_path, "")
+    "{base}.lyricmap.json"
+
+pub fn rewrite_cmd(args List[str]) int
+    t0 := time.mono_ns()
+    pos := positional(args, ["--track", "--bars", "--seed"])
+    id := opt(args, "--track") else ""
+    range := parse_bars(opt(args, "--bars") else "")
+    if pos.is_empty() or id == "" or range == none
+        io.eprint("usage: engine score rewrite S --track ID --bars A-B [--seed N] [--no-render]")
+        return 2
+    a, b := range else return 2
+    sp := pos[0]
+    sc := score.load_score(sp) else err
+        return error_line("{err}")
+    if sc.mode != "written"
+        return error_line("Only a written beat can be written again over some bars; this score is \"{sc.mode}\".")
+    lm0 := read_map(map_beside(sp)) else err
+        return error_line("{err}")
+    g := from_score_grid(sc.grid)
+    lm := map_for(sc, lm0)
+    home := path.dir(path.dir(path.dir(sp)))
+    r := load_recipe(sc.recipe else "", home) else err
+        return error_line("{err}")
+    base_seed := sc.seed else 1
+    earlier := overrides_of(sc)
+    # no --seed: a new one each time, so "try again" always gives something else
+    mut seed := base_seed + 1000 * (earlier.len() + 1)
+    if given := opt(args, "--seed")
+        seed = given.to_int() else return error_line("--seed takes a whole number.")
+    key := parse_key(sc.key else "") else Key(tonic: 2, minor: true)
+    o := Override(track: id, from_bar: a, to_bar: b, seed: seed)
+    mut overrides := earlier
+    overrides.push(o)
+    p := Plan(
+        seed: base_seed,
+        aware: sc.lyric_aware,
+        key: key,
+        overrides: overrides,
+        force: forced_of(sc),
+    )
+    progress("compose", "Writing {id} again over bars {a}-{b} (seed {seed})")
+    beat := compose(lm, r, p)
+    fresh := beat.tracks.get(id) else return error_line("The recipe {r.name} doesn't write a track \"{id}\".")
+    out := swap_notes(sc, id, g.bar_start(a), g.bar_start(b + 1), fresh, o) else err
+        return error_line("{err}")
+    score.save_score(out, sp) else err
+        return error_line("{err}")
+    rendered := not args.contains("--no-render") and play(sp, id)
+    emit([
+        ev("event", Json.Str("done")),
+        ev("score", Json.Str(sp)),
+        ev("track", Json.Str(id)),
+        ev("bars", Json.Arr([Json.Num(a.to_float()), Json.Num(b.to_float())])),
+        ev("seed", Json.Num(seed.to_float())),
+        ev("rendered", Json.Bool(rendered)),
+        ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
+    ])
+    0
+
+pub fn refit_cmd(args List[str]) int
+    t0 := time.mono_ns()
+    pos := positional(args, ["--bars", "--timing"])
+    range := parse_bars(opt(args, "--bars") else "")
+    if pos.is_empty() or range == none
+        io.eprint("usage: engine score refit S --bars A-B [--timing T.words.json] [--no-render]")
+        return 2
+    a, b := range else return 2
+    sp := pos[0]
+    sc := score.load_score(sp) else err
+        return error_line("{err}")
+    lm := read_map(map_beside(sp)) else err
+        return error_line("{err}")
+    r := load_recipe(sc.recipe else "", path.dir(path.dir(path.dir(sp)))) else err
+        return error_line("{err}")
+    base := map_beside(sp).strip_suffix(".lyricmap.json") else sp
+    tp := opt(args, "--timing") else "{base}.words.json"
+    tj := read_json(tp) else return error_line("Couldn't read the word timing ({tp}).")
+    t := timing.from_json(tj) else err
+        return error_line("The word timing file is missing something: {err}")
+    now := words_now(t, sc, lm) else err
+        return error_line("{err}")
+    progress("compose", "Fitting bars {a}-{b} to the words")
+    did := refit(sc, lm, r, now, a, b) else err
+        return error_line("{err}")
+    score.save_score(did.score, sp) else err
+        return error_line("{err}")
+    mut rendered := true
+    for id in did.changed
+        rendered = not args.contains("--no-render") and play(sp, id) and rendered
+    emit([
+        ev("event", Json.Str("done")),
+        ev("score", Json.Str(sp)),
+        ev("bars", Json.Arr([Json.Num(a.to_float()), Json.Num(b.to_float())])),
+        ev("changed", Json.Arr([Json.Str(id) for id in did.changed])),
+        ev("kept", Json.Num(did.kept.to_float())),
+        ev("rendered", Json.Bool(rendered)),
+        ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
+    ])
+    0
+
+## "808=long,drums=sparse" -> {"808": "long", "drums": "sparse"}.
+fn parse_picks(text str) Map[str, str]
+    mut out := Map[str, str]()
+    for item in text.split(",")
+        kv := item.split("=")
+        if kv.len() == 2 and kv[0].trim() != ""
+            out[kv[0].trim()] = kv[1].trim()
+    out
+
+## Is this `score write`, `score rewrite` or `score refit` (the composer's; the other `score`
+## commands are lane 1's and lane 3's)?
+pub fn handles(args List[str]) bool
+    args.len() > 0 and ["write", "rewrite", "refit"].contains(args[0])
+
+## `engine score write|rewrite|refit ...`; returns the exit status.
+pub fn score_cli(args List[str]) int
+    if args.is_empty()
+        io.eprint("usage: engine score write|rewrite|refit ...")
+        return 2
+    match args[0]
+        "write" => write_cmd(args[1..])
+        "rewrite" => rewrite_cmd(args[1..])
+        "refit" => refit_cmd(args[1..])
+        _ =>
+            io.eprint("usage: engine score write|rewrite|refit ...")
+            2

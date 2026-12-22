@@ -45,7 +45,11 @@ pub fn demo(name str, dark bool) Page?
                 key: "A# minor",
                 delivery: "rapped",
                 effects: ["stutter", "autotune"],
+                verse: "rap",
+                hook: "melodic sung",
+                about: "Verses rapped, hooks sung and 2.1 dB louder. Vocals start at 0:16. The beat drops out at 1:02.",
             )]
+        p.catalog = ["Night Ride (demo)", "Low Lights (demo)", "Static (demo)"]
         p.profiles = [rap, Profile(name: "Late night R&B"), Profile(name: "Rock hooks")]
         p.open(rap)
         if name != "open"
@@ -74,6 +78,24 @@ pub fn demo(name str, dark bool) Page?
     assert(p.draft.effects.contains("stutter"))
     p.press("forget0")
     assert(p.draft.measured.is_empty())
+
+@test fn a_measured_songs_parts_become_directions()
+    mut p := demo("measured", false) else unreachable("no demo")
+    # its own "aggressive rap" already says so; an empty chorus takes the song's
+    _ := p.draft.sections.remove("chorus")
+    p.press("useparts0")
+    assert_eq(p.draft.sections.get("verse"), "aggressive rap")
+    assert_eq(p.draft.sections.get("chorus"), "melodic sung")
+    assert(p.draft.new_directions(p.draft.measured[0]).is_empty())
+
+@test fn catalog_chips_pick_the_songs_the_mix_aims_for()
+    mut p := demo("measured", false) else unreachable("no demo")
+    assert_eq(p.draft.sound_songs(), ["Night Ride (demo)"])
+    p.press("aim1")
+    assert_eq(p.draft.sound_from, ["Night Ride (demo)", "Low Lights (demo)"])
+    p.press("aim0")
+    assert_eq(p.draft.sound_from, ["Low Lights (demo)"])
+    assert(not p.saved)
 
 @test fn tempo_and_key_fields_read_numbers_and_words()
     mut p := demo("open", false) else unreachable("no demo")

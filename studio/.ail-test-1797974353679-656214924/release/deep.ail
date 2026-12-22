@@ -1,0 +1,103 @@
+# `studio reference SONG --deep`: the slow part of the reference listen, as
+# engine/reference.py deep() (claude/project-thread-iqdd3z, 8461078,
+# 2026-12-19): the vocal split out (htdemucs on ail-llm) for the delivery
+# (rapped, sung or both), and the sound tagger (LAION CLAP on ail-llm) for
+# instruments and feel. Everything is made in a temporary folder and deleted;
+# nothing of the song is kept.
+
+use listen
+use audiomodels
+use vocalfx
+
+## Rapped, sung or both, from a vocal stem (reference.delivery): none when the
+## vocal is too quiet or too short to tell.
+pub fn vocal_delivery(v List[float], sr int) (str, float)?
+    mut sum := 0.0
+    for s in v
+        sum += s * s
+    level := 20.0 * ((sum / v.len().max(1).to_float()).sqrt() + 1e-9).log10()
+    if level < -45.0
+        return none
+    listen.delivery(level, vocalfx.track_f0(v, sr), 0.01)
+
+## The deep listen's fields, in the order reference.py adds them: delivery and
+## held_ratio (or delivery_error), then the tagger's tags, effects and scores
+## (or tags_error). `say` gets each progress step.
+pub fn deep_listen(file str, say fn(float, str)) List[(str, Json)]
+    mut out := List[(str, Json)]()
+    work := audiomodels.work_dir(audiomodels.temp_root(), "profile-") else err
+        out.push(("delivery_error", Json.Str(err.msg)))
+        return out
+    defer audiomodels.remove_tree(work)
+    say(0.2, "Listening to the vocals")
+    out.extend(delivery_fields(file, work))
+    say(0.6, "Naming the instruments and feel")
+    if audiomodels.clap_dir() != none or audiomodels.clap_unconverted() != none
+        out.extend(tag_fields(file))
+    out
+
+fn delivery_fields(file str, work str) List[(str, Json)]
+    got := vocals_of(file, work) else err
+        return [("delivery_error", Json.Str(err))]
+    d := vocal_delivery(got.0, got.1) else return [("delivery", Json.Null), ("held_ratio", Json.Num(0.0))]
+    [("delivery", Json.Str(d.0)), ("held_ratio", Json.Num(d.1))]
+
+fn tag_fields(file str) List[(str, Json)]
+    j := audiomodels.clap_tags(file) else err
+        return [("tags_error", Json.Str(err.msg))]
+    mut out := List[(str, Json)]()
+    for k in ["tags", "effects", "scores"]
+        if v := j.get(k)
+            out.push((k, v))
+    out
+
+## The song's vocal stem as mono samples and its rate.
+fn vocals_of(file str, work str) (List[float], int) ! str
+    clip := audiomodels.to_wav(file, path.join(work, "song.wav"), 44100, 2) else err
+        return err.msg
+    stems := audiomodels.separate(clip, path.join(work, "stems")) else err
+        return err.msg
+    b := fs.read_bytes(stems["vocals"]) else err
+        return "{err}"
+    c := audio.decode_wav(b) else err
+        return "{err}"
+    m := if c.channels == 1 then c.samples else audio.to_mono(c).samples
+    (m, c.rate)
+
+## The style words with the deep listen's added (reference.analyze): the
+## delivery, the tags not already there, and the effects that are sound words
+## (with a space), not the app's own effect names.
+pub fn deep_words(words List[str], extra List[(str, Json)]) List[str]
+    mut w := words
+    for k, v in extra
+        if k == "delivery"
+            if d := v.as_str()
+                if d != ""
+                    w.push(d)
+    for k, v in extra
+        if k == "tags"
+            for t in v.as_arr() else []
+                if s := t.as_str()
+                    if not w.contains(s)
+                        w.push(s)
+    for k, v in extra
+        if k == "effects"
+            for t in v.as_arr() else []
+                if s := t.as_str()
+                    if s.contains(" ") and not w.contains(s)
+                        w.push(s)
+    w
+
+fn deep_words_add_delivery_tags_and_sound_effects() !
+    extra := [("delivery", Json.Str("sung vocals")), ("held_ratio", Json.Num(0.5)),
+        ("tags", Json.Arr([Json.Str("piano"), Json.Str("dark")])),
+        ("effects", Json.Arr([Json.Str("reverb"), Json.Str("distorted vocals"), Json.Str("piano")]))]
+    assert_eq(deep_words(["90 BPM", "dark"], extra), ["90 BPM", "dark", "sung vocals", "piano", "distorted vocals"])
+    assert_eq(deep_words(["x"], [("delivery", Json.Null)]), ["x"])
+
+
+
+
+pub fn ail_run_deep_words_add_delivery_tags_and_sound_effects()
+    deep_words_add_delivery_tags_and_sound_effects() else err
+        assert_eq("{err}", "")

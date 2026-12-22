@@ -48,6 +48,7 @@ pub fn parse(text str) Song
     mut s := Song()
     mut body := List[str]()
     mut in_header := true
+    mut headers := false
     for line in text.split("\n")
         if in_header
             if h := header(line)
@@ -56,9 +57,13 @@ pub fn parse(text str) Song
                     "status" => s.status = if h.value == "released" then Released else InProgress
                     "style" => s.style = h.value
                     _ => s.others.push(h)
+                headers = true
                 continue
-            if line.trim() == "" and body.is_empty()
-                continue
+            # the blank line after the headers ends them, as in the engine: a first lyric line may look like one
+            if line.trim() == "" and headers
+                in_header = false
+        if body.is_empty() and line.trim() == ""
+            continue
         in_header = false
         body.push(line)
     while body.len() > 0 and body[body.len() - 1].trim() == ""
@@ -377,6 +382,14 @@ pub fn clock(seconds float) str
     f := parse("#title: T\n\nline\n#note: not a header\n")
     assert_eq(f.lyrics, "line\n#note: not a header")
     assert(f.others.is_empty())
+
+@test fn a_first_lyric_line_that_looks_like_a_header_is_kept()
+    mut f := new_song()
+    f.title = "T"
+    f.lyrics = "#hook: say it loud\nline two"
+    g := parse(text(f))
+    assert_eq(g.lyrics, f.lyrics)
+    assert(g.others.is_empty())
 
 @test fn new_song_has_no_style_or_genre()
     f := new_song()

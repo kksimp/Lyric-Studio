@@ -1,0 +1,111 @@
+# Writing a file someone would miss: the new bytes go to a file beside it, which
+# then takes its place in one step. A full disk or a crash leaves the old file as
+# it was, and never a half-written one. `fs.write_atomic` does the same for text,
+# but its longer temporary name fails for a name near the 255 byte limit, and it
+# replaces a link instead of the file the link points to.
+use std.fs
+use std.path
+use std.proc
+use std.time
+
+## Writes `data` to `p`, whole or not at all.
+pub fn write_bytes(p str, data bytes) ! fs.IoError
+    dest := real(p)
+    tmp := beside(dest)
+    fs.write_bytes(tmp, data) else err
+        drop(tmp)
+        return err
+    put(tmp, dest)?
+
+## Writes `text` to `p`, whole or not at all.
+pub fn write_text(p str, text str) ! fs.IoError
+    write_bytes(p, text.to_bytes())?
+
+## Copies the file `src` to `dst`, whole or not at all.
+pub fn copy(src str, dst str) ! fs.IoError
+    dest := real(dst)
+    tmp := beside(dest)
+    fs.copy(src, tmp) else err
+        drop(tmp)
+        return err
+    put(tmp, dest)?
+
+## Moves the file `src` to `dst`, to another disk too (where a rename can't).
+pub fn move_file(src str, dst str) ! fs.IoError
+    fs.rename(src, dst) else
+        copy(src, dst)?
+        drop(src)
+
+# A hidden name in the same folder, so taking the place is a rename on one disk.
+fn beside(p str) str
+    path.join(path.dir(p), ".part-{proc.pid()}-{time.mono_ns()}")
+
+# `p`, or the file it links to.
+fn real(p str) str
+    mut at := p
+    for _ in 0..8
+        to := fs.read_link(at) else return at
+        at = if path.is_abs(to) then to else path.join(path.dir(at), to)
+    at
+
+# `tmp` takes `dest`'s place, with its permissions.
+fn put(tmp str, dest str) ! fs.IoError
+    if m := fs.mode(dest)
+        fs.set_mode(tmp, m) else
+            _ := m                                    # keeping them is a nicety
+    else
+        _ := dest                                     # a new file
+    fs.rename(tmp, dest) else err
+        drop(tmp)
+        return err
+
+fn drop(p str)
+    fs.remove(p) else return
+
+fn names(dir str) List[str]
+    (fs.list_dir(dir) else []).sorted()
+
+@test @needs(fs) @needs(proc) fn a_write_never_touches_the_old_file_in_place() !
+    dir := test.temp_dir()
+    p := path.join(dir, "Song.lyric")
+    old := path.join(dir, "old")
+    fs.write_text(p, "old words")?
+    _ := proc.run("ln", [p, old])?                    # a second name for the old file: shows what happens to it
+    write_text(p, "new words")?
+    assert_eq((fs.read_text(p)?, fs.read_text(old)?), ("new words", "old words"))
+    copy(p, old)?
+    assert_eq(names(dir), ["Song.lyric", "old"])
+
+@test @needs(fs) fn a_failed_write_leaves_nothing_behind() !
+    dir := test.temp_dir()
+    p := path.join(dir, "Take")
+    fs.make_dir(path.join(p, "inside"))?
+    write_text(p, "x") else
+        assert_eq(names(dir), ["Take"])
+        return
+    assert(false, "writing over a folder worked")
+
+@test @needs(fs) fn a_link_stays_a_link() !
+    dir := test.temp_dir()
+    p := path.join(dir, "real.lyric")
+    link := path.join(dir, "link.lyric")
+    fs.write_text(p, "old")?
+    fs.symlink("real.lyric", link)?
+    write_text(link, "new")?
+    assert_eq(fs.read_text(p)?, "new")
+    assert_eq(fs.read_link(link)?, "real.lyric")
+
+@test @needs(fs) fn a_file_moves_and_replaces() !
+    dir := test.temp_dir()
+    a := path.join(dir, "a")
+    b := path.join(dir, "b")
+    fs.write_text(a, "new")?
+    fs.write_text(b, "old")?
+    move_file(a, b)?
+    assert_eq((fs.read_text(b)?, names(dir)), ("new", ["b"]))
+
+@test @needs(fs) fn a_very_long_name_can_be_written() !
+    p := path.join(test.temp_dir(), "{"n".repeat(250)}.wav")
+    write_text(p, "x")?
+    write_text(p, "y")?
+    assert_eq(fs.read_text(p)?, "y")

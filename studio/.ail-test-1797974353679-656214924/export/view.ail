@@ -1,0 +1,1098 @@
+# The Export & release sheet (640×720): 1 release folder, 2 song file, 3 Amuse files, 4 TikTok
+# hooks, then the note and the running job. Ported from ExportView.swift (`ExportView.body`,
+# `folderSection`, `quickExport`, `releaseSection`, `coverPreview`, `checklist`, `tiktokSection`)
+# at claude/project-thread-iqdd3z 8461078 (2026-12-19). The sheet's logic is export.ail; the
+# engine runs (lane 12) go out as `Action`s and come back through `finished`.
+use std.app
+use std.image
+use engine
+use forms
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+
+pub W := 640.0
+pub H := 720.0
+PAD := 20.0
+GAP := 18.0
+SUB := 11.0
+
+## What the sheet asks the app to do.
+pub enum Action
+    ## Close the sheet (the prefs and this song's release info are saved first).
+    Done
+    ## Save the prefs (`export.*`, `release.*`, `tiktok.count`).
+    PrefsChanged
+    ## Show a file or folder in Finder.
+    Reveal(path str)
+    ## Open a file in its app (the cover, full size).
+    OpenFile(path str)
+    ## Run a streaming engine command as this sheet's job; `kind` comes back in `finished`
+    ## ("quick", "art", "release", "tiktok"). `heavy`: it uses a big model.
+    Run(kind str, title str, args List[str], heavy bool, out str)
+    CancelJob
+    ## A short engine call; its answer comes back in `answered` ("prompt", "allow").
+    Ask(kind str, args List[str])
+    ## Write `meta` as JSON to `file` (the Amuse run reads it).
+    WriteMeta(file str, meta Json)
+
+## The sheet on screen: export.Sheet plus what only the window has.
+pub struct View
+    pub sheet Sheet
+    pub ui kit.Ui
+    ## The job this sheet started (lane 12's, as shown), its title and where it saves.
+    pub job engine.Job? = none
+    pub job_title str = ""
+    pub out_folder str? = none
+    pub job_kind str = ""
+    ## A scratch file the running job writes into (the painted cover, the meta JSON).
+    pub job_tmp str = ""
+    ## The field being typed in ("artist", "title", "genre", "writers", "producer", "prompt",
+    ## "hook"), or "".
+    pub focus str = ""
+    pub scroll float = 0.0
+    ## The file "Save to folder" would replace, until answered.
+    pub confirm str? = none
+    ## A chooser the sheet wants ("folder" for the release folder, "cover" for a picture).
+    pub picker app.Picker? = none
+    pub asked bool = false
+    ## Bumped when the cover changes so the host reloads it.
+    pub cover_version int = 0
+    pub w float = 640.0
+    pub h float = 720.0
+    cv kit.Canvas
+    content_h float = 0.0
+    out List[Action] = []
+
+pub fn view_of(s Sheet, dark bool) View
+    mut v := View(sheet: s, ui: theme.new_ui(dark), cv: kit.Canvas.new())
+    v.cv = v.render()
+    v
+
+## The sheet opened on a take. The first time for a song it asks where the release folder goes.
+pub fn View.appear(mut self)
+    if self.sheet.should_ask_for_folder() and not self.asked
+        self.asked = true
+        self.choose_folder()
+    if self.sheet.prompt == ""
+        self.emit(Action.Ask(kind: "prompt", args: self.sheet.prompt_args()))
+    self.cv = self.render()
+
+pub fn View.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+fn View.emit(mut self, a Action)
+    self.out.push(a)
+
+# ---- Drawing ---------------------------------------------------------------------
+
+## The whole sheet: header, the scrolling cards, the note and job bars on top.
+pub fn View.render(mut self) kit.Canvas
+    ui := self.ui
+    p := ui.p
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, p.window)
+    head_h := PAD + ui.line(kit.TITLE2) + 10.0
+    foot_h := self.footer_h(mut c)
+    top := head_h
+    bottom := self.h - foot_h
+    # the cards, scrolled
+    cw := self.w - 2.0 * PAD
+    iw := cw - 2.0 * kit.CARD_PADDING
+    self.scroll = self.scroll.min((self.content_h - (bottom - top)).max(0.0)).max(0.0)
+    c.clip(0.0, top, self.w, bottom - top)
+    mut y := top + PAD - self.scroll
+    for i in 0..4
+        mut scratch := kit.Canvas.new()
+        scratch.miss = c.miss
+        ih := self.section(mut scratch, i, 0.0, 0.0, iw)
+        c.miss = scratch.miss
+        panels.card(mut c, ui, kit.Rect(x: PAD, y: y, w: cw, h: ih + 2.0 * kit.CARD_PADDING), false)
+        _ := self.section(mut c, i, PAD + kit.CARD_PADDING, y + kit.CARD_PADDING, iw)
+        y += ih + 2.0 * kit.CARD_PADDING + GAP
+    c.unclip()
+    self.content_h = y + self.scroll - GAP + PAD - top
+    # header on top of anything scrolled under it
+    c.fill(0.0, 0.0, self.w, head_h, p.window)
+    c.hit("bg", 0.0, 0.0, self.w, head_h)
+    ui.text(mut c, PAD, PAD, "Export & release", kit.TITLE2, p.text, 600)
+    tw := ui.text_w(mut c, "Export & release", kit.TITLE2, 600)
+    dw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Done", controls.Look.Bordered)
+    nx := PAD + tw + 8.0
+    c.clip(nx, 0.0, self.w - PAD - dw - 8.0 - nx, head_h)
+    ui.text(mut c, nx, PAD + 4.0, self.sheet.name(), kit.CALLOUT, p.secondary, 400)
+    c.unclip()
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "done",
+        self.w - PAD - dw,
+        PAD - 1.0,
+        "Done",
+        controls.Look.Bordered,
+    )
+    self.footer(mut c, bottom)
+    if d := self.confirm
+        self.confirm_alert(mut c, d)
+    c
+
+## Card `i`'s contents at (x, y), `w` wide; gives the height.
+fn View.section(self, mut c kit.Canvas, i int, x float, y float, w float) float
+    match i
+        0 => self.folder_section(mut c, x, y, w)
+        1 => self.quick_section(mut c, x, y, w)
+        2 => self.release_section(mut c, x, y, w)
+        _ => self.tiktok_section(mut c, x, y, w)
+
+fn View.heading(self, mut c kit.Canvas, x float, y float, t str) float
+    panels.section_title(mut c, self.ui, x, y, t, "").h
+
+## A Grid of label + text field rows; gives its height.
+fn View.grid(
+    self,
+    mut c kit.Canvas,
+    x float,
+    y float,
+    w float,
+    rows List[(str, str, str, str)],
+) float
+    ui := self.ui
+    mut lw := 0.0
+    for r in rows
+        lw = lw.max(ui.text_w(mut c, r.0, kit.BODY, 400))
+    mut yy := y
+    for r in rows
+        ui.text(
+            mut c,
+            x,
+            ui.text_top(yy, forms.FIELD_H, kit.BODY),
+            r.0,
+            kit.BODY,
+            ui.p.text,
+            400,
+        )
+        _ := forms.field(
+            mut c,
+            ui,
+            r.1,
+            x + lw + 10.0,
+            yy,
+            w - lw - 10.0,
+            r.2,
+            r.3,
+            self.focus == r.1,
+        )
+        yy += forms.FIELD_H + 6.0
+    yy - 6.0 - y
+
+fn View.folder_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    s := self.sheet
+    mut yy := y + self.heading(mut c, x, y, "1 · Release folder") + 8.0
+    yy += self.grid(mut c, x, yy, w, [
+        ("Artist", "artist", s.prefs.artist, "Artist name, exactly as on Spotify"),
+        ("Title", "title", s.title, "Song title"),
+    ]) + 8.0
+    if r := s.release
+        sm := kit.ControlSize.Small
+        cw, ch := controls.button_size(ui, mut c, sm, "Change…", controls.Look.Bordered)
+        fw, _ := controls.button_size(ui, mut c, sm, "Show in Finder", controls.Look.Bordered)
+        bx := x + w - cw
+        _ := controls.button(mut c, ui, sm, "change-folder", bx, yy, "Change…", controls.Look.Bordered)
+        _ := controls.button(
+            mut c,
+            ui,
+            sm,
+            "show-release",
+            bx - 8.0 - fw,
+            yy,
+            "Show in Finder",
+            controls.Look.Bordered,
+        )
+        ib := controls.icon_box(kit.BODY)
+        _ := icons.draw_icon(mut c, "folder.fill", x, yy + (ch - ib) / 2.0, ib, ui.p.secondary)
+        px := x + ib + 6.0
+        c.clip(px, yy, bx - 16.0 - fw - px, ch)
+        ui.text(mut c, px, ui.text_top(yy, ch, kit.CAPTION), r, kit.CAPTION, ui.p.text, 400)
+        c.unclip()
+        yy += ch + 8.0
+        yy += forms.caption(
+            mut c,
+            ui,
+            x,
+            yy,
+            "Everything below saves straight into this folder.",
+            w,
+        )
+    else
+        bw, bh := controls.button_size(
+            ui,
+            mut c,
+            kit.ControlSize.Regular,
+            "Make release folder…",
+            self.filled(),
+        )
+        _ := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "make-folder",
+            x + w - bw,
+            yy,
+            "Make release folder…",
+            self.filled(),
+            enabled: s.clean_title() != "",
+        )
+        th := forms.para(
+            mut c,
+            ui,
+            x,
+            yy + 2.0,
+            "Make the folder first: the WAVs, album art and TikToks all go in it.",
+            kit.CALLOUT,
+            ui.p.secondary,
+            400,
+            w - bw - 12.0,
+        )
+        yy += bh.max(th + 2.0)
+    yy - y
+
+fn View.filled(self) controls.Look
+    controls.Look.Filled(color: self.ui.accent)
+
+fn View.quick_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    s := self.sheet
+    mut yy := y + self.heading(mut c, x, y, "2 · Song file") + 8.0
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Save to folder", self.filled())
+    lw := w - bw - 16.0 - 50.0
+    ui.text(mut c, x, yy, "Ready for Spotify / Apple Music", kit.BODY, ui.p.text, 400)
+    capt := "44.1 kHz WAV, loudness −14 LUFS, true peak −1 dB: what the stores and Amuse want."
+    th := ui.line(kit.BODY) + 1.0 + forms.para(
+        mut c,
+        ui,
+        x,
+        yy + ui.line(kit.BODY) + 1.0,
+        capt,
+        kit.CAPTION,
+        ui.p.secondary,
+        400,
+        lw,
+    )
+    tlw := ui
+        .text_w(mut c, "Ready for Spotify / Apple Music", kit.BODY, 400)
+        .max(ui.text_w(mut c, capt, kit.CAPTION, 400))
+        .min(lw)
+    row := th.max(bh)
+    _ := controls.switch(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "streaming",
+        x + tlw + 10.0,
+        yy + (row - 22.0) / 2.0,
+        s.prefs.streaming,
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "quick",
+        x + w - bw,
+        yy + (row - bh) / 2.0,
+        "Save to folder",
+        self.filled(),
+        enabled: s.ready(),
+    )
+    yy += row + 8.0
+    r := controls.popup(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "version",
+        x,
+        yy,
+        ["Main", "Instrumental"],
+        if s.version == "instrumental" then 1 else 0,
+        label: "Version",
+    )
+    mut h := r.h
+    if s.prefs.streaming
+        q := controls.popup(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "bits",
+            r.right() + 16.0,
+            yy,
+            ["16-bit (standard)", "24-bit (Hi-Res)"],
+            if s.prefs.bits == 24 then 1 else 0,
+            label: "Quality",
+        )
+        m := controls.checkbox(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "mp3",
+            q.right() + 16.0,
+            yy + (q.h - 16.0) / 2.0,
+            s.prefs.mp3,
+            "MP3 for sharing",
+        )
+        h = h.max(m.h)
+    yy + h - y
+
+fn View.release_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    s := self.sheet
+    mut yy := y + self.heading(mut c, x, y, "3 · Amuse files") + 10.0
+    yy += forms.caption(
+        mut c,
+        ui,
+        x,
+        yy,
+        "Everything Amuse asks for: the mastered WAV, cover art, lyrics, the credits to copy in, and a checklist.",
+        w,
+    )
+        + 10.0
+    yy += self.grid(mut c, x, yy, w, [
+        ("Genre", "genre", s.prefs.genre, "e.g. Hip-Hop/Rap"),
+        ("Songwriters", "writers", s.prefs.writers, "Legal first and last names, comma-separated (required by Amuse)"),
+        ("Producer", "producer", s.prefs.producer, "Producer name (an alias is fine)"),
+    ])
+        + 10.0
+    # cover and album art
+    side := 150.0
+    if s.has_cover()
+        c.clip_round(x, yy, side, side, 6.0)
+        c.ops.push(app.Op.Pic(x: x, y: yy, w: side, h: side, src: s.cover()))
+        c.unclip()
+        c.hit("cover", x, yy, side, side)
+    else
+        ink := if ui.p.dark then 0xffffff else 0x000000
+        c.round_a(x, yy, side, side, 6.0, ink, if ui.p.dark then 0.1 else 0.05)
+        ib := 30.0
+        _ := icons.draw_icon(
+            mut c,
+            "photo",
+            x + (side - ib) / 2.0,
+            yy + (side - ib) / 2.0,
+            ib,
+            ui.p.secondary,
+        )
+    ax := x + side + 14.0
+    aw := w - side - 14.0
+    mut ay := yy
+    ui.text(mut c, ax, ay, "Album art", SUB, ui.p.text, 600)
+    ay += ui.line(SUB) + 6.0
+    lines := forms.wrap(ui, mut c, s.prompt, kit.BODY, 400, aw - 22.0).len()
+    ph := ui.line(kit.BODY) * lines.max(2).min(4).to_float() + 12.0
+    _ := forms.text_box(
+        mut c,
+        ui,
+        "prompt",
+        ax,
+        ay,
+        aw,
+        ph,
+        s.prompt,
+        "What should the cover show?",
+        self.focus == "prompt",
+    )
+    ay += ph + 6.0
+    lr := controls.checkbox(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "letter",
+        ax,
+        ay,
+        s.letter,
+        "Write the artist and title on it (spelled exactly)",
+    )
+    ay += lr.h + 6.0
+    ar := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "art",
+        ax,
+        ay,
+        s.art_button_title(),
+        controls.Look.Bordered,
+        enabled: s.can_make_art(),
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "choose-cover",
+        ar.right() + 8.0,
+        ay,
+        "Choose image…",
+        controls.Look.Bordered,
+        enabled: s.ready(),
+    )
+    ay += ar.h + 6.0
+    ay += forms.caption(
+        mut c,
+        ui,
+        ax,
+        ay,
+        "Covers can't show URLs, @handles, logos, dates or real people. Check it before you upload.",
+        aw,
+    )
+    yy = (yy + side).max(ay) + 10.0
+    # instrumental, quality and the Amuse run
+    ir := controls.checkbox(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "instrumental",
+        x,
+        yy + 3.0,
+        s.with_instrumental,
+        "Instrumental",
+    )
+    q := controls.popup(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "bits2",
+        ir.right() + 12.0,
+        yy,
+        ["16-bit", "24-bit Hi-Res"],
+        if s.prefs.bits == 24 then 1 else 0,
+        label: "Quality",
+    )
+    fw, fh := controls.button_size(
+        ui,
+        mut c,
+        kit.ControlSize.Regular,
+        "Fill in the Amuse files",
+        self.filled(),
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "release",
+        x + w - fw,
+        yy,
+        "Fill in the Amuse files",
+        self.filled(),
+        enabled: s.release_disabled_help() == none,
+    )
+    yy += q.h.max(fh)
+    if not s.checks.is_empty()
+        yy += 10.0 + self.checklist(mut c, x, yy + 10.0, w)
+    yy - y
+
+fn View.checklist(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    fs := kit.CAPTION
+    lh := ui.line(fs)
+    mut scratch := List[(float, float)]()
+    mut yy := y + 10.0
+    mut rows := List[float]()
+    for i in 0..self.sheet.checks.len()
+        rows.push(yy)
+        yy += lh + 3.0
+    hgt := yy - 3.0 + 10.0 - y
+    ink := if ui.p.dark then 0xffffff else 0x000000
+    c.round_a(x, y, w, hgt, 6.0, ink, if ui.p.dark then 0.07 else 0.04)
+    for i in 0..self.sheet.checks.len()
+        ch := self.sheet.checks[i]
+        ry := rows[i]
+        icon, color := match ch.mark()
+            Failed => ("xmark.circle.fill", ui.p.red)
+            ToDo => ("circle", ui.p.orange)
+            Passed => ("checkmark.circle.fill", ui.p.green)
+        ib := controls.icon_box(fs)
+        forms.symbol(mut c, icon, x + 10.0, ry + (lh - ib) / 2.0, ib, color)
+        tx := x + 10.0 + ib + 6.0
+        head := "{ch.name}: "
+        ui.text(mut c, tx, ry, head, fs, ui.p.text, 700)
+        hw := ui.text_w(mut c, head, fs, 700)
+        mut right := x + w - 10.0
+        if ch.mark() == Failed and not ch.names.is_empty()
+            bw, _ := controls.button_size(
+                ui,
+                mut c,
+                kit.ControlSize.Mini,
+                "That's not an artist",
+                controls.Look.Bordered,
+            )
+            right -= bw
+            _ := controls.button(
+                mut c,
+                ui,
+                kit.ControlSize.Mini,
+                "allow{i}",
+                right,
+                ry,
+                "That's not an artist",
+                controls.Look.Bordered,
+                enabled: self.job_running() == false,
+            )
+            right -= 6.0
+        c.clip(tx + hw, ry, right - tx - hw, lh)
+        ui.text(mut c, tx + hw, ry, ch.detail, fs, ui.p.text, 400)
+        c.unclip()
+    _ := scratch
+    hgt
+
+fn View.tiktok_section(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    s := self.sheet
+    mut yy := y + self.heading(mut c, x, y, "4 · TikTok hooks") + 8.0
+    yy += forms.caption(
+        mut c,
+        ui,
+        x,
+        yy,
+        "The catchiest parts of the song (choruses first) as 9:16 videos: the lyrics light up word by word over the album art. Saved with ready-to-post captions.",
+        w,
+    )
+        + 8.0
+    sr := controls.stepper(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "hooks",
+        x,
+        yy,
+        text: s.hooks_label(),
+        can_up: s.prefs.hook_count < 6,
+        can_down: s.prefs.hook_count > 1,
+    )
+    br := controls.checkbox(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "new-bg",
+        sr.right() + 16.0,
+        yy + (sr.h - 16.0) / 2.0,
+        s.new_background,
+        "New AI background",
+    )
+    yy += sr.h.max(br.h) + 8.0
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Make TikToks", self.filled())
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "tiktok",
+        x + w - bw,
+        yy,
+        "Make TikToks",
+        self.filled(),
+        enabled: s.ready(),
+    )
+    _ := forms.field(
+        mut c,
+        ui,
+        "hook",
+        x,
+        yy + (bh - forms.FIELD_H) / 2.0,
+        w - bw - 8.0,
+        s.hook_text,
+        "Hook text for the first 3 seconds (optional), e.g. “wait for the O”",
+        self.focus == "hook",
+    )
+    yy + bh - y
+
+# ---- The note and the job ---------------------------------------------------------
+
+fn View.job_running(self) bool
+    if j := self.job then j.is_running else false
+
+fn View.show_note(self) bool
+    self.sheet.note != none and not self.job_running()
+
+fn View.footer_h(self, mut c kit.Canvas) float
+    ui := self.ui
+    mut h := 0.0
+    if n := self.sheet.note
+        if not self.job_running()
+            mut probe := kit.Canvas.new()
+            h += 16.0 + forms.para(
+                mut probe,
+                ui,
+                0.0,
+                0.0,
+                n.text,
+                kit.CALLOUT,
+                0,
+                400,
+                self.w - 24.0 - 20.0,
+            )
+    if j := self.job
+        h += 24.0 + ui.line(SUB) + 4.0
+        if j.error_text != none
+            h += ui.line(kit.CALLOUT)
+        else
+            h += 6.0 + 4.0 + ui.line(kit.CAPTION)
+    _ := c
+    h
+
+fn View.footer(self, mut c kit.Canvas, top float)
+    ui := self.ui
+    p := ui.p
+    if top >= self.h
+        return
+    mut y := top
+    c.fill(0.0, top, self.w, self.h - top, p.window)
+    c.hit("bg", 0.0, top, self.w, self.h - top)
+    ink := if p.dark then 0xffffff else 0x000000
+    tint := if p.dark then 0.06 else 0.04
+    if n := self.sheet.note
+        if not self.job_running()
+            mut probe := kit.Canvas.new()
+            nh := 16.0 + forms.para(
+                mut probe,
+                ui,
+                0.0,
+                0.0,
+                n.text,
+                kit.CALLOUT,
+                0,
+                400,
+                self.w - 44.0,
+            )
+            c.fill(0.0, y, self.w, nh, kit.blend(ink, p.window, tint))
+            _ := forms.status(mut c, ui, 12.0, y + 8.0, n.text, n.failed, self.w - 24.0)
+            y += nh
+    if j := self.job
+        jh := self.h - y
+        c.fill(0.0, y, self.w, jh, kit.blend(ink, p.window, tint))
+        yy := y + 12.0
+        ui.text(mut c, 12.0, yy, self.job_title, SUB, p.text, 600)
+        sm := kit.ControlSize.Small
+        if j.is_running
+            bw, _ := controls.button_size(ui, mut c, sm, "Cancel", controls.Look.Bordered)
+            _ := controls.button(
+                mut c,
+                ui,
+                sm,
+                "cancel",
+                self.w - 12.0 - bw,
+                yy - 3.0,
+                "Cancel",
+                controls.Look.Bordered,
+            )
+        elif self.out_folder != none and j.error_text == none
+            bw, _ := controls.button_size(ui, mut c, sm, "Show in Finder", controls.Look.Bordered)
+            _ := controls.button(
+                mut c,
+                ui,
+                sm,
+                "show-out",
+                self.w - 12.0 - bw,
+                yy - 3.0,
+                "Show in Finder",
+                controls.Look.Bordered,
+            )
+        ly := yy + ui.line(SUB) + 4.0
+        if e := j.error_text
+            _ := forms.status(mut c, ui, 12.0, ly, e, true, self.w - 24.0)
+        else
+            _ := controls.progress_bar(
+                mut c,
+                ui,
+                kit.ControlSize.Regular,
+                12.0,
+                ly + 2.0,
+                self.w - 24.0,
+                j.overall,
+            )
+            ui.text(mut c, 12.0, ly + 10.0, j.message, kit.CAPTION, p.secondary, 400)
+
+## "Replace “X”?" (NSAlert), drawn over the sheet.
+fn View.confirm_alert(self, mut c kit.Canvas, dest str)
+    ui := self.ui
+    p := ui.p
+    c.round_a(0.0, 0.0, self.w, self.h, 0.0, 0x000000, 0.25)
+    c.hit("bg", 0.0, 0.0, self.w, self.h)
+    aw := 300.0
+    ax := (self.w - aw) / 2.0
+    ay := 180.0
+    head := "Replace “{path.base(dest)}”?"
+    body := "A file with this name is already in the release folder. The old one will be replaced."
+    mut probe := kit.Canvas.new()
+    hh := forms.para(mut probe, ui, 0.0, 0.0, head, kit.BODY, 0, 700, aw - 40.0)
+    bh := forms.para(mut probe, ui, 0.0, 0.0, body, kit.CAPTION, 0, 400, aw - 40.0)
+    ah := 20.0 + hh + 8.0 + bh + 16.0 + 24.0 + 6.0 + 24.0 + 16.0
+    c.round_a(ax, ay + 4.0, aw, ah, 12.0, 0x000000, 0.25)
+    c.round(ax, ay, aw, ah, 12.0, p.card)
+    mut y := ay + 20.0
+    y += forms.para(mut c, ui, ax + 20.0, y, head, kit.BODY, p.text, 700, aw - 40.0) + 8.0
+    y += forms.para(mut c, ui, ax + 20.0, y, body, kit.CAPTION, p.text, 400, aw - 40.0) + 16.0
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "replace",
+        ax + 20.0,
+        y,
+        "Replace",
+        controls.Look.Prominent,
+        w: aw - 40.0,
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "keep",
+        ax + 20.0,
+        y + 30.0,
+        "Cancel",
+        controls.Look.Bordered,
+        w: aw - 40.0,
+    )
+
+# ---- Acting -----------------------------------------------------------------------
+
+fn View.press(mut self, id str)
+    if self.confirm != none
+        if id == "replace"
+            d := self.confirm else ""
+            self.confirm = none
+            self.save_quick(d)
+        elif id == "keep"
+            self.confirm = none
+        return
+    if id != "bg"
+        self.focus = ""
+    match id
+        "done" =>
+            self.sheet.save_meta()
+            self.emit(Action.Done)
+        "artist" | "title" | "genre" | "writers" | "producer" | "prompt" | "hook" => self.focus = id
+        "make-folder" | "change-folder" => self.choose_folder()
+        "show-release" =>
+            if r := self.sheet.release
+                self.emit(Action.Reveal(path: r))
+        "show-out" =>
+            if o := self.out_folder
+                self.emit(Action.Reveal(path: o))
+        "cover" => self.emit(Action.OpenFile(path: self.sheet.cover()))
+        "quick" => self.quick()
+        "art" => self.make_art()
+        "choose-cover" =>
+            if self.sheet.ready()
+                self.picker = app.Picker(
+                    id: "cover",
+                    prompt: "Pick the cover picture (square, at least 3000×3000 for Amuse).",
+                    folders: false,
+                    start: "",
+                    types: ["jpg", "jpeg", "png"],
+                )
+        "release" => self.make_release()
+        "tiktok" => self.make_tiktoks()
+        "cancel" => self.emit(Action.CancelJob)
+        _ =>
+            if id.starts_with("allow")
+                i := id.chars()[5..].join("").to_int() else return
+                if i < self.sheet.checks.len()
+                    for a in allow_args(self.sheet.checks[i].names)
+                        self.emit(Action.Ask(kind: "allow", args: a))
+                    self.make_release()
+
+fn View.prefs_changed(mut self)
+    self.emit(Action.PrefsChanged)
+
+fn View.choose_folder(mut self)
+    t := self.sheet.title
+    self.picker = app.Picker(
+        id: "folder",
+        prompt: "Where should the release folder for “{t}” go?",
+        folders: true,
+        start: self.sheet.picker_start(),
+    )
+
+## The host's chooser answered (`picked`): `path` is the folder or the picture.
+pub fn View.picked(mut self, id str, chosen str)
+    self.picker = none
+    if chosen == ""
+        return
+    if id == "folder"
+        self.sheet.make_release_folder(chosen)
+    elif id == "cover"
+        self.set_cover(chosen)
+
+## Uses a picture the user already has; the old cover goes to "Old covers".
+fn View.set_cover(mut self, src str)
+    if self.sheet.release == none
+        return
+    ext := path.ext(src).to_lower()
+    if ext != "jpg" and ext != "jpeg" and ext != "png"
+        self.sheet.show("Couldn't use that picture: pick a JPG or PNG.", true)
+        return
+    staged := path.join(self.sheet.out(), ".cover-{time.mono_ns()}.jpg")
+    if ext == "png"
+        # Amuse wants a JPEG: a PNG is converted, not renamed (quality 95, as the Swift app)
+        jpg := png_to_jpeg(src) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
+        fs.write_bytes(staged, jpg) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
+    else
+        fs.copy(src, staged) else err
+            self.sheet.show("Couldn't use that picture: {err}", true)
+            return
+    self.cover_ready(staged, path.base(src))
+
+# A PNG file as JPEG bytes; the error says why it couldn't be read.
+fn png_to_jpeg(src str) bytes ! str
+    data := fs.read_bytes(src) else err
+        return "{err}"
+    img := png.decode(data) else err
+        return "{err.why}"
+    jpeg.encode(img, quality: 95) else err
+        return "{err.why}"
+
+## A staged JPEG becomes the cover.
+fn View.cover_ready(mut self, staged str, from str)
+    self.sheet.archive_cover()
+    s := self.sheet
+    if fs.exists(s.plain_cover())
+        fs.remove(s.plain_cover()) else err
+            self.sheet.show("Couldn't save the cover: {err}", true)
+            return
+    fs.copy(staged, s.plain_cover()) else err
+        self.sheet.show("Couldn't save the cover: {err}", true)
+        return
+    fs.rename(staged, s.cover()) else err
+        self.sheet.show("Couldn't save the cover: {err}", true)
+        return
+    self.sheet.show("Cover set from {from}", false)
+    self.cover_version += 1
+
+fn View.quick(mut self)
+    dest := self.sheet.quick_dest() else return
+    if fs.exists(dest)
+        self.confirm = dest
+        return
+    self.save_quick(dest)
+
+fn View.save_quick(mut self, dest str)
+    self.job = none
+    self.sheet.note = none
+    if self.sheet.quick_is_copy()
+        self.sheet.copy_take(dest)
+        self.out_folder = dest
+        return
+    self.run("quick", "Saving {path.base(dest)}", self.sheet.quick_args(dest), false, dest)
+
+fn View.make_art(mut self)
+    self.sheet.save_meta()
+    if not self.sheet.can_make_art()
+        return
+    self.job_tmp = path.join(fs.temp_dir(), "LyricStudio-cover-{time.mono_ns()}.jpg")
+    self.run("art", "Album art", self.sheet.art_args(self.job_tmp), true, self.sheet.cover())
+
+fn View.make_release(mut self)
+    dest := self.sheet.release else return
+    self.sheet.save_meta()
+    self.job_tmp = path.join(fs.temp_dir(), "LyricStudio-meta-{time.mono_ns()}.json")
+    self.emit(Action.WriteMeta(file: self.job_tmp, meta: self.sheet.meta()))
+    self.sheet.checks = []
+    self.run("release", "Amuse files", self.sheet.release_args(self.job_tmp), false, dest)
+
+fn View.make_tiktoks(mut self)
+    self.sheet.save_meta()
+    if self.sheet.release == none
+        return
+    self.run(
+        "tiktok",
+        "TikTok hooks",
+        self.sheet.tiktok_args(),
+        self.sheet.tiktok_paints(),
+        self.sheet.tiktok_dir(),
+    )
+
+fn View.run(mut self, kind str, title str, args List[str], heavy bool, out str)
+    self.sheet.note = none
+    self.job_kind = kind
+    self.job_title = title
+    self.out_folder = out
+    self.sheet.busy = true
+    self.job = engine.Job.new(kind, engine.Mode.Final)
+    self.emit(Action.Run(kind: kind, title: title, args: args, heavy: heavy, out: out))
+
+## The job's latest state from the engine (lane 12 forwards it while it runs).
+pub fn View.job_update(mut self, j engine.Job)
+    self.job = j
+    self.sheet.busy = j.is_running
+
+## The job finished well; `r` is the engine's "done" line.
+pub fn View.finished(mut self, kind str, r Json)
+    self.sheet.busy = false
+    match kind
+        "quick" =>
+            if o := self.out_folder
+                self.job_title = quick_done_title(o, r)
+        "art" =>
+            if self.sheet.art_done(self.job_tmp, r)
+                self.cover_version += 1
+                self.job_title = art_done_title(r)
+            else
+                self.job = none
+        "release" =>
+            self.sheet.checks = checks_from(r)
+            self.job_title = release_done_title(self.sheet.checks)
+            if fs.exists(self.job_tmp)
+                fs.remove(self.job_tmp) else return
+        "tiktok" => self.job_title = tiktok_done_title(r)
+        _ => return
+
+## A short engine call answered.
+pub fn View.answered(mut self, kind str, r Json)
+    if kind == "prompt" and self.sheet.prompt == ""
+        if p := r.str("prompt")
+            self.sheet.prompt = p
+
+fn View.focused_text(self) str
+    s := self.sheet
+    match self.focus
+        "artist" => s.prefs.artist
+        "title" => s.title
+        "genre" => s.prefs.genre
+        "writers" => s.prefs.writers
+        "producer" => s.prefs.producer
+        "prompt" => s.prompt
+        "hook" => s.hook_text
+        _ => ""
+
+fn View.set_focused_text(mut self, t str)
+    match self.focus
+        "artist" =>
+            self.sheet.prefs.artist = t
+            self.prefs_changed()
+        "title" => self.sheet.title = t
+        "genre" =>
+            self.sheet.prefs.genre = t
+            self.prefs_changed()
+        "writers" =>
+            self.sheet.prefs.writers = t
+            self.prefs_changed()
+        "producer" =>
+            self.sheet.prefs.producer = t
+            self.prefs_changed()
+        "prompt" => self.sheet.prompt = t
+        "hook" => self.sheet.hook_text = t
+        _ => return
+
+pub fn View.key(mut self, k str, cmd bool)
+    if self.confirm != none
+        if k == "escape"
+            self.confirm = none
+        elif k == "enter"
+            self.press("replace")
+        return
+    if self.focus == ""
+        if k == "escape"
+            self.press("done")
+        return
+    match forms.type_key(self.focused_text(), k, cmd, self.focus == "prompt")
+        Text(s) => self.set_focused_text(s)
+        Done => self.focus = ""
+        Ignored => return
+
+pub fn View.paste(mut self, t str)
+    if self.focus != ""
+        multi := self.focus == "prompt"
+        self.set_focused_text("{self.focused_text()}{if multi then t else t.replace("\n", " ")}")
+
+fn View.act(mut self, a kit.Act)
+    match a
+        Press(id) => self.press(id)
+        Toggle(id, on) =>
+            self.focus = ""
+            match id
+                "streaming" =>
+                    self.sheet.prefs.streaming = on
+                    self.prefs_changed()
+                "mp3" =>
+                    self.sheet.prefs.mp3 = on
+                    self.prefs_changed()
+                "letter" => self.sheet.letter = on
+                "instrumental" => self.sheet.with_instrumental = on
+                "new-bg" => self.sheet.new_background = on
+                _ => return
+        Step(_, by) =>
+            self.sheet.prefs.hook_count = (self.sheet.prefs.hook_count + by).max(1).min(6)
+            self.prefs_changed()
+        Pick(id, i) =>
+            match id
+                "version" => self.sheet.version = if i == 1 then "instrumental" else "main"
+                "bits" | "bits2" =>
+                    self.sheet.prefs.bits = if i == 1 then 24 else 16
+                    self.prefs_changed()
+                _ => return
+        Value(_, _, _) => return
+
+impl app.App for View
+    fn update(mut self, ev app.Event)
+        match ev.kind
+            Start | Resize =>
+                if ev.dx > 0.0
+                    self.w = ev.dx
+                    self.h = ev.dy
+            Scroll => self.scroll = (self.scroll + ev.dy).max(0.0)
+            Key => self.key(ev.text, ev.meta or ev.ctrl)
+            Paste => self.paste(ev.text)
+            Picked => self.picked(ev.id, ev.text)
+            PickError =>
+                self.picker = none
+                self.sheet.show("Couldn't open the chooser: {ev.text}", true)
+            Close => self.sheet.save_meta()
+            _ => self.focus = self.focus
+        for a in self.ui.handle(ev, self.cv.hits)
+            self.act(a)
+        self.cv = self.render()
+
+    fn view(self) app.Node
+        app.canvas("export", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        "Export & release"
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.cv = self.render()
+
+    fn hover(self) bool
+        true
+
+    fn popup(self) app.Popup?
+        self.ui.popup
+
+    fn pick(self) app.Picker?
+        self.picker
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 640, h: 720)
+
+
+
+
+
+
+
+
+
+
+
+
+

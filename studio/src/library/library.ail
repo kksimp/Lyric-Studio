@@ -15,6 +15,7 @@ use std.env
 use std.time
 use std.textwrap
 use song
+use safefile
 
 # ---- Settings --------------------------------------------------------------
 
@@ -62,7 +63,7 @@ pub fn Prefs.save(self)
         out.push("swiftExternalSeen={e}")
     fs.make_dir(path.dir(self.file)) else return
     body := out.join("\n")
-    fs.write_text(self.file, "{body}\n") else return
+    safefile.write_text(self.file, "{body}\n") else return
 
 ## Takes over the Swift app's songs opened from elsewhere that this app has
 ## not seen yet; true when anything changed (then save).
@@ -277,9 +278,11 @@ pub fn Library.new_song(mut self) str
     s.title = "New Song"
     p := self.unique_path(s.title)
     text := song.text(s)
-    fs.write_text(p, text) else err
+    mut saved := text
+    safefile.write_text(p, text) else err
         self.last_error = "{err}"
-    self.songs.push(Entry(path: p, file: s, saved: text))
+        saved = ""                                    # not on disk yet: the next save tries again
+    self.songs.push(Entry(path: p, file: s, saved: saved))
     self.sort()
     self.select(p)
     p
@@ -315,9 +318,10 @@ pub fn Library.save(mut self, song_path str)
             self.sort()
         return
     old := fs.read_text(e.path) else ""
-    self.backups(e.path).record(old, time.now_ms(), false)
+    # changed by another app since it was read or saved here: kept whatever the time since the last copy
+    self.backups(e.path).record(old, time.now_ms(), old != e.saved)
     mut wrote := true
-    fs.write_text(e.path, text) else err
+    safefile.write_text(e.path, text) else err
         self.last_error = "Couldn't save {e.file.title}: {err}"
         wrote = false
     if wrote
@@ -482,6 +486,25 @@ fn test_library() Library
     assert(fs.exists(p))
     assert(lib.songs.is_empty())
     assert(lib.prefs.external.is_empty())
+
+@needs(fs) @needs(proc) @test fn a_save_never_cuts_the_old_song_short()
+    mut lib := test_library()
+    p := lib.new_song()
+    old := "{p}.old"
+    before := fs.read_text(p)?
+    _ := proc.run("ln", [p, old])?                    # a second name for the old file: shows what happens to it
+    lib.set_status(p, song.Status.Released)
+    assert((fs.read_text(p)?).contains("#status: released"))
+    assert_eq(fs.read_text(old)?, before)
+
+@needs(fs) @test fn an_edit_made_elsewhere_is_in_the_history()
+    mut lib := test_library()
+    p := lib.new_song()
+    lib.set_status(p, song.Status.Released)
+    fs.write_text(p, "#title: New Song\n\nwritten in another app\n")?
+    lib.set_status(p, song.Status.InProgress)
+    kept := [fs.read_text(b.path) else "" for b in lib.backups(p).list()]
+    assert(kept.any(|t| t.contains("written in another app")))
 
 @needs(fs) @test fn takes_prefer_mp3_and_count_once_per_name()
     mut lib := test_library()
