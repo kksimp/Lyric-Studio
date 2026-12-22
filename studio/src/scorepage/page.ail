@@ -31,8 +31,23 @@ pub enum Request
     ## Fit these stretches of bars (first and last bar, both included) to the words as they
     ## are sung now ("Refit the beat here").
     Refit(bars List[(int, int)])
+    ## Open the take this one was made from, which has the notes.
+    OpenNotes
     ## Move the playhead.
     Seek(t float)
+
+## A take made from a beat with notes that is audio only itself: the take with the notes
+## (its name), and why this one has none.
+pub struct AudioOnly
+    pub from str
+    pub why str
+
+pub fn AudioOnly.line(self) str
+    reason := match self.why
+        "bake" => "the AI played the baked spots again, beat and all"
+        "song-effects" => "its effects work on the whole mix, not on single notes"
+        _ => "its sound no longer matches the notes"
+    "This take is audio only: {reason}. The notes are in “{self.from}”."
 
 ## What the Edit step gives the page each frame.
 pub struct Frame
@@ -51,6 +66,7 @@ pub struct Frame
     ## The stretches of bars (first, last) whose words changed since the beat there was
     ## written: a line sung again, words moved or relearned.
     pub stale List[(int, int)] = []
+    pub audio_only AudioOnly? = none
 
 pub HEAD_W := 176.0
 pub TOP_H := 64.0
@@ -179,14 +195,19 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
     p := ui.p
     size := kit.ControlSize.Regular
     idle := f.busy == none
-    line := if sc := s then made_line(sc) else "This take's beat came from the music model. Make it a beat you can change note by note:"
+    line := if sc := s then made_line(sc) elif a := f.audio_only then a.line() else "This take's beat came from the music model. Make it a beat you can change note by note:"
     c.clip(0.0, 0.0, self.view_w, 20.0)
     ui.text(mut c, 0.0, 2.0, line, kit.CALLOUT, p.text, 600)
     c.unclip()
     by := 24.0
     mut x := 0.0
     if s == none
-        keep := controls.button(mut c, ui, size, "sp:keep", x, by, "Keep this beat", controls.Look.Prominent,
+        if f.audio_only != none
+            open := controls.button(mut c, ui, size, "sp:open-notes", x, by, "Open the take with the notes", controls.Look.Prominent,
+                icon: "music.note.list", enabled: idle)
+            x = open.right() + 8.0
+        keep := controls.button(mut c, ui, size, "sp:keep", x, by, "Keep this beat",
+            if f.audio_only == none then controls.Look.Prominent else controls.Look.Bordered,
             icon: "waveform", enabled: idle and f.has_tracks)
         x = keep.right() + 8.0
     else
@@ -552,6 +573,7 @@ pub fn ScorePage.act(mut self, f Frame, a kit.Act) List[Request]
                 "sp:again" => [Request.TryAnother]
                 "sp:delete" => self.delete(f)
                 "sp:refit" => if f.stale.is_empty() then [] else [Request.Refit([self.stale_now(f)])]
+                "sp:open-notes" => [Request.OpenNotes]
                 "sp:refit-all" => if f.stale.is_empty() then [] else [Request.Refit(f.stale)]
                 "sp:stale-show" =>
                     self.show_stale(f)

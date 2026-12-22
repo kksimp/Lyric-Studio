@@ -11,6 +11,12 @@ pub CONTEXT := 10.0
 pub EDGE := 0.35
 ## Fade in/out of the swap (inside the region).
 pub FADE := 0.06
+## The same for a single word, which has less of a pause to fade in.
+pub WORD_FADE := 0.02
+## Most of the pause beside a single word that is swapped with it (seconds).
+pub WORD_EDGE := 0.15
+## The least the model sings again for a single word (seconds).
+pub WORD_SUNG := 1.2
 ## Extra audio either side of the line given to the vocal splitter.
 pub ZONE_PAD := 2.0
 ## Sample rate the re-sing works at.
@@ -50,6 +56,39 @@ pub fn line_region(words List[Word], line int, total float) Span ! NoLine
     if total > 0.0
         r1 = r1.min(total)
     Span(start: r3(r0), end: r3(r1))
+
+## The stretch word `i` alone is swapped over: the word, with up to half of the gap to the
+## words around it (0.02 s when they touch; words of any line count, as a neighbour may be one).
+pub fn word_region(words List[Word], i int, total float) Span ! NoLine
+    if i < 0 or i >= words.len()
+        return NoLine()
+    me := words[i]
+    mut prev_end := 0.0
+    mut next_start := if total > 0.0 then total else me.end + 2.0 * WORD_EDGE
+    for k, w in words.enumerate()
+        if k == i or w.skipped
+            continue
+        if w.start < me.start
+            prev_end = prev_end.max(w.end)
+        else
+            next_start = next_start.min(w.start)
+    mut r0 := me.start - WORD_EDGE.min((0.02).max((me.start - prev_end) / 2.0))
+    mut r1 := me.end + WORD_EDGE.min((0.02).max((next_start - me.end) / 2.0))
+    r0 = r0.max(0.0)
+    if total > 0.0
+        r1 = r1.min(total)
+    if r1 <= r0
+        return NoLine()
+    Span(start: r3(r0), end: r3(r1))
+
+## The stretch the model sings again for `r`: at least WORD_SUNG long around it, so it has room
+## to sing a whole word in time with its neighbours.
+pub fn sung_region(r Span, total float) Span
+    more := (WORD_SUNG - (r.end - r.start)) / 2.0
+    if more <= 0.0
+        return r
+    e := if total > 0.0 then total.min(r.end + more) else r.end + more
+    Span(start: r3((0.0).max(r.start - more)), end: r3(e))
 
 ## The lyric lines sung between a and b, in order, one per line (what the
 ## model is told). resing.window_lyrics.
@@ -228,3 +267,15 @@ pub fn swap_vocal(mix Track, old_v Track, new_v Track, a int, b int, fade float,
     assert(hears_words(["daydreams"], ["my", "daydreams"], ["my", "day", "dreams"]))
     # "the" is in the line twice: the new one counts only when both are heard
     assert(not hears_words(["the"], ["the", "end", "the"], ["the", "end"]))
+
+@test fn one_word_is_swapped_between_its_neighbours()
+    ws := [Word(line: 0, index: 0, word: "w", start: ab.0, end: ab.1) for ab in [(1.0, 1.4), (1.5, 1.9), (1.9, 2.3), (4.0, 4.4)]]
+    r := word_region(ws, 1, 10.0)?
+    assert_eq((r.start, r.end), (1.45, 1.92))
+    last := word_region(ws, 3, 10.0)?
+    assert_eq((last.start, last.end), (3.85, 4.55)) # never far into a long pause
+    wide := sung_region(r, 10.0)
+    assert(wide.start < 1.1 and wide.end > 2.25 and wide.end - wide.start >= 1.199)
+    assert_eq(sung_region(Span(start: 9.5, end: 9.9), 10.0).end, 10.0)
+    _ := word_region(ws, 4, 10.0) else return
+    assert(false)

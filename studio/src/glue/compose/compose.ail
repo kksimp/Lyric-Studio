@@ -30,6 +30,7 @@ use synth
 use fxcmd
 use afile
 use safefile
+use score.render as scorerender
 
 
 ## A changed stretch of the song, in seconds. fx: an audio effect, which already sounds
@@ -251,9 +252,39 @@ fn split_vocals(spec Json, take str) str ! Fail
         return Fail(msg: "{err}")
     stems["vocals"]
 
+## The word timing at `p` again in `work`, for `take`, with `vocals` as its vocal track. (A new
+## beat's timing file is its source take's, so it may still name that one.)
+fn timing_with_vocal(p str, take str, vocals str, work str) str ! Fail
+    mut t := read_json_file(p) else return Fail(msg: "can't read the word timing {p}")
+    t.set("take", Json.Str(take))
+    t.set("stems", Json.Obj([JsonMember("vocals", Json.Str(vocals))]))
+    out := path.join(work, "timing.json")
+    fs.write_text(out, t.to_text()) else err
+        return Fail(msg: "{err}")
+    out
+
+## b - a, over a's length.
+fn minus(b dsp.Audio, a dsp.Audio) dsp.Audio
+    mut out := dsp.silence(2, b.frames())
+    n := b.frames().min(a.frames())
+    for c in 0..2
+        for i in 0..b.frames()
+            out.ch[c][i] = b.ch[c][i] - (if i < n then a.ch[c][i] else 0.0)
+    out
+
+## Where a new take's parts go (score.render's carry reads them there).
+fn parts_dir(out_wav str) str ! Fail
+    d := path.join(path.dir(out_wav), ".stems/{path.stem(out_wav)}")
+    fs.make_dir(d) else err
+        return Fail(msg: "{err}")
+    d
+
 ## Renders a take and its layers into out_wav; returns the changed regions (compose._compose).
+## `parts` (the new take's path, "" = none): for a take with a score, also what changed, apart:
+## the mix with its words moved, and what was added on top; or, when effects work on the
+## whole mix, a note that the new take is audio only.
 ## spec: {"take", "timing"?, "words": [{i, start, end}], "vocal_fx", "song_fx", "sounds"}.
-pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
+pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     mut spec := read_json_file(spec_path) else return Fail(msg: "can't read the layers file {spec_path}")
     take := spec.str("take") else return Fail(msg: "the layers file names no take")
     work := new_dir(temp_root(), "compose-")?
@@ -265,13 +296,21 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     mut regions := List[Region]()
     # the vocal as it sounds in the mix (warped if words were edited)
     mut vocal_stem := ""
-    timing_path := spec.str("timing") else ""
+    mut timing_path := spec.str("timing") else ""
     if timing_path != "" and fs.exists(timing_path)
         if t := read_json_file(timing_path)
             if st := t.get("stems")
                 v := st.str("vocals") else ""
                 if v != "" and fs.exists(v)
                     vocal_stem = v
+
+    # a score take's vocal, as loud as its mix has it
+    from_score := scorerender.score_beside(take)
+    if f := from_score
+        vocal_stem = scorerender.vocal_in_mix(f) else err
+            return Fail(msg: err.msg)
+        if timing_path != "" and fs.exists(timing_path)
+            timing_path = timing_with_vocal(timing_path, take, vocal_stem, work)?
 
     # 1. word edits
     edits := list_of(spec, "words")
@@ -296,6 +335,9 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
             regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: r.at(1)?.as_num() else 0.0, fx: false))
 
     fx_defaults(mut spec, work)?
+    song_list := list_of(spec, "song_fx")
+    keep := parts != "" and from_score != none and song_list.is_empty()
+    worded := if keep then mix else dsp.silence(2, 0)
 
     # 2. vocal effects and AI harmony stems
     fx_list := list_of(spec, "vocal_fx")
@@ -355,8 +397,17 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
         mix = mixing.mix_add(mix, sound, start, num_or(snd, "gain", 0.0), MIX_SR)
         regions.push(Region(start: start, end: start + length, fx: false))
 
+    if keep
+        d := parts_dir(parts)?
+        if not edits.is_empty()
+            write_take(path.join(d, scorerender.WORDS_PART), worded, MIX_SR)?
+        if not fx_list.is_empty() or not list_of(spec, "sounds").is_empty()
+            write_take(path.join(d, scorerender.LAYERS_PART), minus(mix, worded), MIX_SR)?
+    elif parts != "" and from_score != none
+        scorerender.mark_audio_only(parts, take, "song-effects") else err
+            return Fail(msg: err.msg)
+
     # 4. song effects (beat drop-outs, filter build-ups, tape stops, fades) on the finished mix
-    song_list := list_of(spec, "song_fx")
     if not song_list.is_empty()
         if vocal_stem == ""
             vocal_stem = split_vocals(spec, take)?
@@ -397,9 +448,9 @@ fn error_event(message str) int
     common.emit([py.kv("event", py.str_("error")), py.kv("message", py.str_(message))])
     1
 
-## `engine compose SPEC --out OUT.wav`.
-pub fn compose_cmd(spec_path str, out_wav str) int
-    regions := compose(spec_path, out_wav) else err
+## `engine compose SPEC --out OUT.wav [--parts]` (--parts: OUT is a new take, see `compose`).
+pub fn compose_cmd(spec_path str, out_wav str, parts bool = false) int
+    regions := compose(spec_path, out_wav, parts: if parts then out_wav else "") else err
         return error_event("Couldn't build the mix: {err.msg}")
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)),
         py.kv("regions", py.arr([py.arr([py.num(render.round_to(r.start, 3)), py.num(render.round_to(r.end, 3))]) for r in regions]))])
@@ -435,7 +486,8 @@ pub fn bake_cmd(a BakeArgs) int
         return error_event(err.msg)
     defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
-    all := compose(a.spec, cur) else err
+    out_wav := path.join(a.out, "{a.name}.wav")
+    all := compose(a.spec, cur, parts: out_wav) else err
         return error_event("Couldn't build the mix: {err.msg}")
     regions := merge_regions([(r.start, r.end) for r in all if not r.fx], 2.0 * blend.BLEND_PAD)
     plan_path := spec.str("plan") else ""
@@ -454,7 +506,17 @@ pub fn bake_cmd(a BakeArgs) int
             return error_event(err.msg)
         peak = peak.max(b.peak)
         cur = nxt
-    out_wav := path.join(a.out, "{a.name}.wav")
+    if not regions.is_empty()
+        # the AI played these spots again, beat and all: the notes no longer are what sounds
+        take := spec.str("take") else ""
+        if scorerender.score_beside(take) != none
+            for f in [scorerender.WORDS_PART, scorerender.LAYERS_PART]
+                part := path.join(a.out, ".stems/{a.name}/{f}")
+                if fs.exists(part)
+                    fs.remove(part) else err
+                        return error_event("{err}")
+            scorerender.mark_audio_only(out_wav, take, "bake") else err
+                return error_event(err.msg)
     move_file(cur, out_wav) else err
         return error_event(err.msg)
     mp3 := path.join(a.out, "{a.name}.mp3")

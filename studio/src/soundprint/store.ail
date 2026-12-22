@@ -1,0 +1,117 @@
+# Where sound prints are kept, and the sound a profile aims for.
+#
+# A profile names the songs its sound comes from: `soundFrom` (picked in the Sound profiles
+# tab) and the songs measured for its words. Each song is read once from My Catalog and its
+# print, numbers only, is kept in <library>/Profiles/Prints/<song>.json, so the sound stays
+# after the song's file is gone.
+use std.audio
+use afile
+use safety
+
+pub struct Kept
+    pub song str
+    pub print Print
+    ## The size of the file it was read from, so a changed file is read again.
+    pub size int = 0
+    ## What the sound tagger heard, each word with how strongly ({} until it listened).
+    pub heard Map[str, float] = {}
+
+pub fn prints_dir() str
+    path.join(safety.home(), "Profiles/Prints")
+
+fn print_file(song str) str
+    path.join(prints_dir(), "{song.replace("/", "-").replace(":", "-")}.json")
+
+pub fn load(song str) Kept?
+    j := parse_json(fs.read_text(print_file(song)) else return none) else return none
+    p := print_from_json(j.get("all")?)?
+    mut heard := Map[str, float]()
+    if h := j.get("heard")
+        for m in h.as_obj() else []
+            heard[m.key] = m.value.as_num() else 0.0
+    Kept(song: song, print: p, size: j.int("size") else 0, heard: heard)
+
+pub fn save(k Kept) ! Fail
+    mut o := Json.Obj([
+        JsonMember(key: "v", value: Json.Num(1.0)),
+        JsonMember(key: "size", value: Json.Num(k.size.to_float())),
+        JsonMember(key: "all", value: k.print.to_json()),
+    ])
+    if not k.heard.is_empty()
+        o.set("heard", Json.Obj([JsonMember(key: w, value: Json.Num(k.heard[w])) for w in k.heard.keys().sorted()]))
+    fs.make_dir(prints_dir()) else err
+        return Fail(msg: "Couldn't make {prints_dir()}: {err}")
+    fs.write_atomic(print_file(k.song), o.pretty(1)) else err
+        return Fail(msg: "Couldn't keep the numbers of “{k.song}”: {err}")
+
+## The songs in the catalog folder `dir` (My Catalog), by file name without its extension, sorted.
+pub fn catalog_songs(dir str) List[str]
+    [path.stem(f) for f in catalog_files(dir)]
+
+fn catalog_files(dir str) List[str]
+    found := [
+        path.join(dir, f)
+        for f in (fs.list_dir(dir) else [])
+        if not f.starts_with(".") and safety.AUDIO_EXT.contains(".{path.ext(f).to_lower()}")
+    ]
+    found.sorted(by: |f| path.stem(f).to_lower())
+
+pub fn catalog_file(song str) str?
+    catalog_files(safety.catalog_dir()).find(|f| path.stem(f) == song)
+
+## The print of a song: the kept one, or read now from My Catalog (or `file`) and kept.
+pub fn of_song(song str, file str? = none) Kept ! Fail
+    old := load(song)
+    src := (if f := file then f else catalog_file(song)) else
+        if o := old
+            return o
+        return Fail(msg: "“{song}” isn't in My Catalog any more.")
+    size := if m := fs.metadata(src) then m.size else 0
+    if o := old
+        if o.size == size
+            return o
+    c := afile.read(src)?
+    p := measure(c) else return Fail(msg: "“{song}” is too short or too quiet to measure.")
+    k := Kept(song: song, print: p, size: size)
+    save(k)?
+    k
+
+## The sound a profile aims for.
+pub struct Aim
+    pub profile str
+    pub songs List[Kept]
+    ## Songs it names that couldn't be read, with why.
+    pub missing List[str]
+    pub print Print
+
+## The songs a profile's sound comes from: the ones picked for it, else the ones measured for it.
+pub fn songs_of(profile Json) List[str]
+    picked := profile.strs("soundFrom") else []
+    if not picked.is_empty()
+        return picked
+    mut out := List[str]()
+    for m in profile.arr("measured") else []
+        f := m.str("file") else continue
+        if not out.contains(f)
+            out.push(f)
+    out
+
+## The aim of the profile in `file` (a Profiles/*.json). `say` hears each song's name before it is read.
+pub fn aim_of(file str, say fn(str)) Aim ! Fail
+    text := fs.read_text(file) else return Fail(msg: "That sound profile isn't there any more.")
+    j := parse_json(text) else return Fail(msg: "That sound profile's file can't be read.")
+    name := j.str("name") else path.stem(file)
+    songs := songs_of(j)
+    if songs.is_empty()
+        return Fail(msg: "“{name}” doesn't say which songs its sound comes from. Pick them in Sound profiles, under “Sounds like these songs”.")
+    mut got := List[Kept]()
+    mut missing := List[str]()
+    for s in songs
+        say(s)
+        if k := of_song(s)
+            got.push(k)
+        else err
+            missing.push(err.msg)
+    p := mean_of([k.print for k in got]) else
+        return Fail(msg: "None of the songs “{name}” sounds like could be read. {missing.join(" ")}")
+    Aim(profile: name, songs: got, missing: missing, print: p)
