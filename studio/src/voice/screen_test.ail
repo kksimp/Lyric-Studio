@@ -1,6 +1,7 @@
 # Tests of the voice screen's flows: each drives `Screen` the way the window
 # and the app shell would, and checks the state and the effects it asks for.
 use song
+use theme
 
 fn good() ClipCheck
     ClipCheck(seconds: 3.0, peak: 0.5, clipped: 0, voice_db: -20.0, noise_db: -70.0)
@@ -291,3 +292,9 @@ fn ready_screen() Screen ! fs.IoError
     v.recorded(Purpose.Take, "001.wav", 2.0, good(), "")
     v.press("step:3")
     assert_eq(v.step, Step.TrySong)
+
+@test fn the_page_gets_narrower_with_the_window()
+    s := fresh()
+    f := draw(s, theme.new_ui(true), page_w: 600.0)
+    for h in f.c.hits
+        assert(h.x + h.w <= 600.0)

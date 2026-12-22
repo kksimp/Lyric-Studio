@@ -14,6 +14,7 @@ use std.app
 use std.kit
 use std.kit.controls
 use std.kit.panels
+use std.kit.sheet
 use score
 use theme
 
@@ -204,10 +205,17 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
     size := kit.ControlSize.Regular
     idle := f.busy == none
     line := if sc := s then made_line(sc) elif a := f.audio_only then a.line() else "This take's beat came from the music model. Make it a beat you can change note by note:"
-    c.clip(0.0, 0.0, self.view_w, 20.0)
-    ui.text(mut c, 0.0, 2.0, line, kit.CALLOUT, p.text, 600)
-    c.unclip()
-    by := 24.0
+    mut by := 24.0
+    if s == none
+        # nothing under it yet: all of it shows, however narrow the page
+        said := sheet.wrap(ui, mut c, line, self.view_w * 0.94, kit.CALLOUT)
+        for k, l in said.enumerate()
+            ui.text(mut c, 0.0, 2.0 + k.to_float() * ui.line(kit.CALLOUT), l, kit.CALLOUT, p.text, 600)
+        by = 10.0 + said.len().to_float() * ui.line(kit.CALLOUT)
+    else
+        c.clip(0.0, 0.0, self.view_w, 20.0)
+        ui.text(mut c, 0.0, 2.0, line, kit.CALLOUT, p.text, 600)
+        c.unclip()
     mut x := 0.0
     if s == none
         if f.audio_only != none
@@ -242,7 +250,10 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
         if zx > x + 10.0
             _ := controls.slider(mut c, ui, kit.ControlSize.Small, "sp:zoom", zx, by + 4.0, 150.0, self.pps, MIN_PPS, MAX_PPS)
     status := status_line(f, s)
-    if status != ""
+    if status != "" and s == none
+        for k, l in sheet.wrap(ui, mut c, status, self.view_w, kit.CAPTION).enumerate()
+            ui.text(mut c, 0.0, by + 28.0 + k.to_float() * ui.line(kit.CAPTION), l, kit.CAPTION, p.secondary, 400)
+    elif status != ""
         c.clip(x, by, (self.view_w - x).max(0.0), 22.0)
         ui.text(mut c, x + 4.0, ui.text_top(by, 22.0, kit.CAPTION), status, kit.CAPTION, p.secondary, 400)
         c.unclip()
