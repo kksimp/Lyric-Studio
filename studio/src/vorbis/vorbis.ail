@@ -83,31 +83,28 @@ fn Bits.entry(mut self, b Book) int
 
 ## The codeword of each entry from the lengths (0 = unused): each takes the
 ## lowest free leaf at its depth. The first bit of a codeword is the highest.
+## `free` has the one free subtree at each depth, as a codeword at the top of 32
+## bits (-1: none): taking a leaf of a higher one leaves a subtree free at each
+## depth passed on the way down (as stb_vorbis, public domain, does it).
 fn codewords(lens List[int]) List[int] ! audio.AudioError
-    mut free := [0 for _ in 0..34] # the next free code at each depth
+    mut free := [-1 for _ in 0..33]
+    free[0] = 0
     mut out := List[int]()
     out.reserve(lens.len())
     for n in lens
         if n == 0
             out.push(0)
             continue
-        code := free[n]
-        if code.shr(n) != 0
+        mut d := n
+        while d >= 0 and free[d] < 0
+            d -= 1
+        if d < 0
             return bad("a codebook with too many codes")
-        out.push(code)
-        mut j := n
-        while j > 0
-            if (free[j] & 1) == 1
-                free[j] = if j == 1 then free[1] + 1 else free[j - 1] * 2
-                break
-            free[j] += 1
-            j -= 1
-        mut under := code
-        for d in n + 1..33
-            if free[d].shr(1) != under
-                break
-            under = free[d]
-            free[d] = free[d - 1] * 2
+        code := free[d]
+        free[d] = -1
+        out.push(code.shr(32 - n))
+        for k in d + 1..n + 1
+            free[k] = code + 1.shl(32 - k)
     out
 
 fn reversed_bits(code int, n int) int
