@@ -128,17 +128,7 @@ pub fn Page.delete(mut self)
 ## A song was measured: its words go first in the list (replacing an older measure of it).
 pub fn Page.measure_done(mut self, file str, r Json)
     self.busy = false
-    m := Measured(
-        file: path.stem(file),
-        words: r.strs("words") else [],
-        bpm: r.int("bpm"),
-        key: r.str("key"),
-        delivery: r.str("delivery"),
-        effects: r.strs("effects"),
-    )
-    mut list := [m]
-    list.extend(self.draft.measured.filter(|x| x.file != m.file))
-    self.draft.measured = list
+    self.draft = with_measured(self.draft, measured_of(file, r))
     self.edited()
     mut notes := List[str]()
     if e := r.str("delivery_error")
@@ -146,10 +136,16 @@ pub fn Page.measure_done(mut self, file str, r Json)
     if e := r.str("tags_error")
         notes.push("Couldn't name the instruments: {e}")
     self.status = if notes.is_empty() then "Tap words to add them, then Save." else notes.join("\n")
+    self.refresh()
 
 pub fn Page.measure_failed(mut self, file str, why str)
     self.busy = false
     self.status = "Couldn't listen to “{path.base(file)}”: {why}"
+    self.refresh()
+
+## Draws the page again after a change that didn't come from an event of its own.
+pub fn Page.refresh(mut self)
+    self.cv = self.render()
 
 # ---- Drawing ---------------------------------------------------------------------
 
