@@ -1336,9 +1336,13 @@ fn bubbles(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float, h 
     c.clip(x, y, w, h)
     # newest at the bottom: lay out from the end upwards
     mut yy := y + h
-    mut i := sc.chat.messages.len() - 1
+    # the reply being written is the newest
+    mut shown := sc.chat.messages
+    if sc.chat.so_far != ""
+        shown.push(Message(from_user: false, text: sc.chat.so_far))
+    mut i := shown.len() - 1
     while i >= 0 and yy > y
-        m := sc.chat.messages[i]
+        m := shown[i]
         lines := m.text.split("\n")
         lh := ui.line(kit.CALLOUT)
         bh := lines.len().to_float() * lh + 14.0

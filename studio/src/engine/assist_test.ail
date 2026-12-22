@@ -1,0 +1,151 @@
+# The kept assistant against stand-ins: a studio whose `chat` asks the app, and
+# an ail-llm whose `serve` answers with its process id.
+
+use glue.common
+
+fn stand_ins(features str) Config ! fs.IoError
+    dir := test.temp_dir()
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{STUDIO}")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    llm := path.join(dir, "ail-llm/build/ail-llm")
+    fs.make_dir(path.dir(llm))?
+    fs.write_text(llm, "#!/bin/sh\nFEATURES='{features}'\n{SERVE}")?
+    fs.set_mode(llm, 493)?
+    fs.make_dir(common.llm_dir_in(dir))?
+    Config(folder: dir, home: dir, studio: bin)
+
+## `chat` answers "said INPUT / ANSWER", or "alone" when it has to run the model itself.
+STUDIO := r"""
+[ "$2" = chat ] || { echo '{"ok": true}'; exit 0; }
+if [ "$LYRIC_STUDIO_ASK" != 1 ]; then cat >/dev/null; echo '{"reply": "alone"}'; exit 0; fi
+read -r input
+echo '{"event": "ask", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 5, "sampler": "greedy0", "prefill": "P"}'
+read -r answer
+case "$answer" in
+  *answer*) echo "{\"reply\": $answer, \"input\": $input}" ;;
+  *) echo '{"reply": "alone"}' ;;
+esac
+"""
+
+SERVE := r"""
+if [ "$1" = features ]; then for f in $FEATURES; do echo "$f"; done; exit 0; fi
+[ "$1" = serve ] || exit 2
+while read -r line; do
+  id=$(echo "$line" | sed 's/.*"id": *\([0-9]*\).*/\1/')
+  case "$line" in *'"think":false'*'"prefill":"P"'*|*'"think": false'*'"prefill": "P"'*) ;; *) echo "{\"id\": $id, \"error\": \"$line\"}"; continue ;; esac
+  echo "{\"id\": $id, \"token\": \"pid \"}"
+  echo "{\"id\": $id, \"token\": \"$$\"}"
+  echo "{\"id\": $id, \"done\": true, \"text\": \"pid $$\"}"
+done
+"""
+
+ALL := "serve-think-prefill q35-serve-starts q35-greedy"
+
+fn wait_open(e Engine)
+    while not e.assist.open()
+        time.sleep_ms(5)
+
+fn asked(e Engine) str ! EngineError
+    r := e.quick_input(["chat"], "\{\"a\": 1}")?
+    if t := r.str("reply")
+        return t
+    assert_eq(r.text("input", ""), "\{\"a\": 1}")
+    a := r.get("reply") else Json.Null
+    a.text("answer", "")
+
+@test @needs(fs, proc) fn one_process_answers_until_the_memory_is_needed()
+    e := Engine.new(stand_ins(ALL)?)
+    mut g := TaskGroup()
+    g.add(spawn serve_assist(e.assist, 60000))
+    wait_open(e)
+    first := asked(e)?
+    assert(first.starts_with("pid "))
+    assert_eq(asked(e)?, first)
+    # a small command leaves it loaded
+    _ := e.quick(["check"])?
+    assert_eq(asked(e)?, first)
+    # a big one runs after it is gone, and asks meanwhile go the old way
+    pid := e.assist.pid.load()
+    e.assist.hold()
+    assert(not proc.alive(pid))
+    assert_eq(asked(e)?, "alone")
+    e.assist.release()
+    again := asked(e)?
+    assert(again.starts_with("pid ") and again != first)
+    # a render takes the memory too
+    p2 := e.assist.pid.load()
+    e.run_job(Mutex(Job.new("r", Draft)), ["render"], Watcher())
+    assert(not proc.alive(p2))
+    _ := asked(e)?
+    p3 := e.assist.pid.load()
+    e.assist.quit()
+    g.wait_all()?
+    assert(not proc.alive(p3))
+    assert_eq(asked(e)?, "alone")
+
+@test @needs(fs, proc) fn it_ends_when_nothing_is_asked()
+    e := Engine.new(stand_ins(ALL)?)
+    mut g := TaskGroup()
+    g.add(spawn serve_assist(e.assist, 200))
+    wait_open(e)
+    first := asked(e)?
+    start := time.mono_ns()
+    while e.assist.pid.load() != 0 and time.since_ms(start) < 20000
+        time.sleep_ms(20)
+    assert_eq(e.assist.pid.load(), 0)
+    again := asked(e)?
+    assert(again.starts_with("pid ") and again != first)
+    e.assist.quit()
+    g.wait_all()?
+
+@test @needs(fs, proc) fn an_older_ail_llm_or_a_dead_one_goes_the_old_way()
+    e := Engine.new(stand_ins("q35-greedy")?)
+    mut g := TaskGroup()
+    g.add(spawn serve_assist(e.assist, 60000))
+    wait_open(e)
+    assert_eq(asked(e)?, "alone")
+    e.assist.quit()
+    g.wait_all()?
+    # killed between answers: the next ask is answered the old way, the one after by a new process
+    d := Engine.new(stand_ins(ALL)?)
+    mut h := TaskGroup()
+    h.add(spawn serve_assist(d.assist, 60000))
+    wait_open(d)
+    _ := asked(d)?
+    proc.kill_pid(d.assist.pid.load())
+    time.sleep_ms(100)
+    assert_eq(asked(d)?, "alone")
+    assert(asked(d)?.starts_with("pid "))
+    d.assist.quit()
+    h.wait_all()?
+
+@test @needs(fs, proc) fn the_text_shows_while_it_is_written()
+    e := Engine.new(stand_ins(ALL)?)
+    mut g := TaskGroup()
+    g.add(spawn serve_assist(e.assist, 60000))
+    wait_open(e)
+    seen := Channel[str](16)
+    _ := e.quick_shown(["chat"], "\{}", |t| seen.send(t))?
+    assert_eq(seen.try_recv(), "Ppid ")
+    e.assist.quit()
+    g.wait_all()?
+
+@test fn requests_carry_the_one_shot_options()
+    a := Ask(dir: "/e", messages: Json.Arr([]), max_tokens: 300, sampler: "varied", prefill: "[")
+    j := parse_json(request(7, a))?
+    assert_eq(j.int("id"), 7)
+    assert_eq(j.int("max_tokens"), 300)
+    assert_eq(j.num("temperature"), 0.7)
+    assert_eq(j.int("top_k"), 20)
+    assert_eq(j.num("presence_penalty"), 1.2)
+    assert_eq(j.str("sample_order"), "mlx")
+    assert_eq(j.str("prefill"), "[")
+    assert(not j.flag("think", true))
+    greedy := parse_json(request(1, Ask(dir: "/e", messages: Json.Arr([]), max_tokens: 5, sampler: "greedy0")))?
+    assert_eq(greedy.num("temperature"), none)
+
+@test fn big_and_unknown_commands_get_the_memory()
+    assert(is_light(["chat"]) and is_light(["score", "render", "x"]) and is_light(["tracks", "rows"]))
+    for c in [["render"], ["words"], ["tracks", "split"], ["score", "keep"], ["lyricmap"], ["voice", "train"], ["new-thing"], []]
+        assert(not is_light(c))

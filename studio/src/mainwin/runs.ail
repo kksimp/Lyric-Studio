@@ -26,6 +26,7 @@ use profiles
 use taste
 use settings
 use shell
+use glue.chat
 
 ## A quick engine call: its answer is its last JSON line.
 pub struct Quick
@@ -72,7 +73,7 @@ pub fn serve_quick(engine_ engine.Engine, calls Channel[Quick], inbox app.Inbox)
                 continue
             took = true
         mut reply := ""
-        if j := e.quick_input(q.args, input)
+        if j := e.quick_shown(q.args, input, |text| show_text(q, text, inbox))
             reply = "{q.id}\nok\n{j.to_text()}"
         else err
             reply = "{q.id}\nfail\n{err.message}"
@@ -82,6 +83,11 @@ pub fn serve_quick(engine_ engine.Engine, calls Channel[Quick], inbox app.Inbox)
             fs.remove(q.temp) else
                 reply = reply
         inbox.post(app.external("quick", reply))
+
+## The chat's reply so far, for its bubble.
+fn show_text(q Quick, text str, inbox app.Inbox)
+    if q.args.first() == "chat"
+        inbox.post(app.external("quick-text", "{q.id}\n{chat.reply_so_far(text)}"))
 
 ## Renders, one after another (`run_job` waits at the gate for the AI).
 pub fn serve_jobs(engine_ engine.Engine, runs Channel[JobRun], inbox app.Inbox)
@@ -139,6 +145,19 @@ pub fn Main.fire_timers(mut self)
     if not due.is_empty()
         self.lyrics_effects()
 
+## The reply so far to a chat still being answered: "ID\nTEXT".
+pub fn Main.answering(mut self, text str)
+    cut := text.find("\n") else return
+    id := text.slice(0, cut).to_int() else return
+    so_far := text.slice(cut + 1, text.len())
+    if r := self.edit_runs.find(|x| x.quick == id)
+        if self.pane == Pane.Edit and r.song_path == self.song_path and self.ed.screen.chat.thinking
+            self.ed.screen.chat.so_far = so_far
+        return
+    run := self.lyric_runs.find(|r| r.id == id) else return
+    if self.pane == Pane.Lyrics and run.song_path == self.song_path
+        self.lyr.send(lyrics.Msg.SoFar(run.job, run.generation, so_far))
+
 ## A quick call's answer: "ID\nok\nJSON", "ID\nbusy\n" or "ID\nfail\nMESSAGE".
 pub fn Main.answered(mut self, text str)
     parts := text.split("\n")
@@ -154,7 +173,7 @@ pub fn Main.answered(mut self, text str)
                 lyrics.Outcome.Failed("The engine's answer couldn't be read.")
         "busy" => lyrics.Outcome.Busy
         _ => lyrics.Outcome.Failed(body)
-    if self.edit_answered(id, parts[1] == "ok", body)
+    if self.edit_answered(id, parts[1], body)
         return
     if self.sheet_answered(id, parts[1] == "ok", body)
         return

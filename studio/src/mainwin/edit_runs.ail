@@ -184,9 +184,10 @@ pub fn score_file(take str) str
 fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     self.next_id += 1
     heavy := match kind
-        Bake(_) | Resing(_) | Harmonize(_, _) => true
+        # the chat loads the language model: never beside a render
+        Bake(_) | Resing(_) | Harmonize(_, _) | Chat => true
         Beat(b) => b.heavy()
-        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
+        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | LockWord | PickLineTake => false
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy
     job := Mutex(j)
@@ -219,15 +220,15 @@ pub fn Main.edit_changed(mut self)
         self.edit_effects()
 
 ## A quick call that was the Edit step's (the chat); false when it wasn't.
-pub fn Main.edit_answered(mut self, id int, ok bool, body str) bool
+pub fn Main.edit_answered(mut self, id int, status str, body str) bool
     r := self.edit_runs.find(|x| x.quick == id) else return false
     self.edit_runs = self.edit_runs.filter(|x| x.quick != id)
     if self.pane == Pane.Edit and r.song_path == self.song_path
-        if ok
+        if status == "ok"
             j := parse_json(body) else Json.Null
             self.ed.screen.job_done(r.kind, j, "", "", "")
         else
-            self.ed.screen.job_done(r.kind, Json.Null, "", body, "crash")
+            self.ed.screen.job_done(r.kind, Json.Null, "", if status == "busy" then "busy" else body, "crash")
         self.edit_effects()
     true
 
