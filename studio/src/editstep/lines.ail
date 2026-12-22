@@ -23,6 +23,20 @@ pub struct LinesHost
     pub read_for str = ""
     ## Where the page sits in the window (the Edit view's "lines-page" rect).
     pub at kit.Rect
+    ## The sections last built and what from: building them reads every word and every track
+    ## row of the take, and most frames change none of it.
+    built List[lines.LineSection] = []
+    built_from BuiltFrom? = none
+
+## What `lines.sections` was built from. The track files are known by the take they were read
+## for: they are only read with it (`read_tracks`).
+struct BuiltFrom
+    lyrics str
+    timing timing.WordTiming
+    edits timing.WordEdits
+    grid tracks.BeatGrid?
+    layers List[lines.LayerSpan]
+    read_for str
 
 pub fn new_host(rows_setting str) LinesHost
     LinesHost(page: lines.new_page(rows_setting), at: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
@@ -99,6 +113,33 @@ pub fn LinesHost.input(self, sc edit.Screen) lines.PageInput?
         notes: sc.model.word_notes(),
     )
 
+fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
+    t := sc.model.word_timing else return none
+    e := sc.model.edits else return none
+    BuiltFrom(
+        lyrics: sc.song.lyrics,
+        timing: t,
+        edits: e,
+        grid: self.grid(sc),
+        layers: layer_spans(sc.model.stack),
+        read_for: self.read_for,
+    )
+
+## Builds the sections again when something they are built from changed.
+fn LinesHost.build(mut self, sc edit.Screen)
+    now := self.source(sc) else return
+    if self.built_from == now
+        return
+    inp := self.input(sc) else return
+    self.built = lines.sections(inp)
+    self.built_from = now
+
+## The page's sections now: the ones `build` made while they still hold.
+fn LinesHost.sections(self, sc edit.Screen, inp lines.PageInput) List[lines.LineSection]
+    if self.built_from != none and self.built_from == self.source(sc)
+        return self.built
+    lines.sections(inp)
+
 ## What the page draws this frame.
 pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
     inp := self.input(sc) else return none
@@ -126,7 +167,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
     entry := if l := line then (if lt := self.takes then lt.lines.get(l) else none) else none
     busy := sc.model.busy == "lock" or sc.model.busy == "lines"
     lines.Frame(
-        sections: lines.sections(inp),
+        sections: self.sections(sc, inp),
         grid: inp.grid,
         selected: sc.model.selected,
         current: sc.sung_word(),
@@ -150,7 +191,11 @@ pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     self.at = r
     self.page.view_w = r.w
     self.page.view_h = r.h
+    self.build(sc)
     f := self.frame(sc) else return
+    now := time.now_ms()
+    self.page.follow(ui, f, now)
+    _ := self.page.tick(now)
     d := self.page.draw(f, ui)
     c.clip(r.x, r.y, r.w, r.h)
     for op in d.c.ops

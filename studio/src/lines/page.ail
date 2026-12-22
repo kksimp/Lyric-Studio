@@ -153,11 +153,33 @@ pub struct Placed
     pub line int
     pub section int
 
-fn cards_of(sections List[LineSection]) List[LineCardModel]
-    mut out := List[LineCardModel]()
+## The card `playing_card` and `selected_line` name, over every section (no copies: this runs
+## on every frame).
+fn playing_in(sections List[LineSection], time float?) int?
+    t := time else return none
+    mut best := -1
+    mut best_start := -float.INF
+    mut first := -1
     for s in sections
-        out.extend(s.cards)
-    out
+        for c in s.cards
+            if not c.has_words()
+                continue
+            if first < 0
+                first = c.id
+            if c.line_start <= t + 0.05 and c.line_start >= best_start
+                best = c.id
+                best_start = c.line_start
+    if best >= 0
+        return best
+    if first >= 0 then first else none
+
+fn selected_in(sections List[LineSection], selected int?) int?
+    if selected == none
+        return none
+    for s in sections
+        if c := s.cards.find(|c| c.holds(selected))
+            return c.id
+    none
 
 pub fn LinePage.list_width(self) float
     pw := self.panel_width()
@@ -189,7 +211,7 @@ pub fn LinePage.card_state(self, f Frame, c LineCardModel, play_line int?) CardS
 ## Where every header and card sits, and the content's height.
 pub fn LinePage.layout(self, ui kit.Ui, f Frame)(List[Placed], float)
     w := self.list_width()
-    play := playing_card(cards_of(f.sections), f.time)
+    play := playing_in(f.sections, f.time)
     mut out := List[Placed]()
     mut y := 0.0
     mut first := true
@@ -225,7 +247,7 @@ pub fn LinePage.draw(self, f Frame, ui kit.Ui) Draw
     top := TOP_BAR_H
     w := self.list_width()
     placed, _ := self.layout(ui, f)
-    play := playing_card(cards_of(f.sections), f.time)
+    play := playing_in(f.sections, f.time)
     d.clip(0.0, top, w + 6.0, self.list_h())
     for pl in placed
         y := top + pl.y - self.scroll
@@ -398,9 +420,11 @@ fn LinePage.animate_to(mut self, target float, now_ms int, ms int, content float
 ## After the frame changed: follow the playing line while playing (unless you scrolled in the
 ## last 3 s), or bring the selected word's line into view while stopped.
 pub fn LinePage.follow(mut self, ui kit.Ui, f Frame, now_ms int)
-    cards := cards_of(f.sections)
-    play := playing_card(cards, f.time)
-    sel := selected_line(cards, f.selected)
+    play := playing_in(f.sections, f.time)
+    sel := selected_in(f.sections, f.selected)
+    # most frames follow nothing: the layout is only needed to scroll to a new line
+    if play == self.last_play_line and sel == self.last_sel_line
+        return
     placed, content := self.layout(ui, f)
     if play != self.last_play_line
         self.last_play_line = play
@@ -436,10 +460,16 @@ fn id_num(id str, prefix str) int?
     rest.to_int()
 
 fn LinePage.find_card(self, f Frame, line int) LineCardModel?
-    cards_of(f.sections).find(|c| c.id == line)
+    for s in f.sections
+        if c := s.cards.find(|c| c.id == line)
+            return c
+    none
 
 fn LinePage.card_of_word(self, f Frame, word int) LineCardModel?
-    cards_of(f.sections).find(|c| c.holds(word))
+    for s in f.sections
+        if c := s.cards.find(|c| c.holds(word))
+            return c
+    none
 
 ## Opens "Change this word" for the selected word, its text ready to type over.
 fn LinePage.open_reword(mut self, f Frame)
@@ -493,9 +523,11 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
     if n := id_num(id, "adlib:")
         return self.select(f, n)
     if layer := id.strip_prefix("fx:")
-        c := cards_of(f.sections).find(|c| c.effects.any(|e| e.id == layer)) else return []
-        e := c.effects.find(|e| e.id == layer) else return []
-        return [Request.Effect(e.layer)]
+        for s in f.sections
+            for c in s.cards
+                if e := c.effects.find(|e| e.id == layer)
+                    return [Request.Effect(e.layer)]
+        return []
     if n := id_num(id, "nudge_start:")
         return [Request.NudgeStart(n.to_float() * step)]
     if n := id_num(id, "nudge_len:")

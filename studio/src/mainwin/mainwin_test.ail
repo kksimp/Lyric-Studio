@@ -476,6 +476,7 @@ fn meta_key(k str) app.Event
     assert_eq(m.pane, Pane.Edit)
     # a take with its words found: the line page shows
     m.ed.screen = edit.demo("lines")
+    m.ed.refresh()
     _ := m.ops()
     hs := m.ed.render().hits.filter(|h| h.id.starts_with("layout"))
     assert(not hs.is_empty())
@@ -536,7 +537,8 @@ fn meta_key(k str) app.Event
         j.is_running = false
         j.error_text = "The vocal splitter (Demucs) failed"
         j.error_kind = "crash"
-    m.edit_changed()
+    # as the job task posts it: the window takes it in and draws once
+    m.update(app.external("engine-job", ""))
     assert(shows(m, "The vocal splitter (Demucs) failed"))
     assert(shows(m, "Find the words"))
 
