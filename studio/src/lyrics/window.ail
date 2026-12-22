@@ -203,10 +203,13 @@ fn Window.acts(mut self, acts List[kit.Act])
             elif ev.kind != KeyUp
                 self.field_event(ev, frame)
         Popup =>
-            if ev.id == EDITOR_ID
-                if self.editor.handle(ev)
+            # The answer names the canvas (std.app.18), so it goes to whichever menu is open.
+            if self.editor.popup() != none
+                mut e := ev
+                e.id = EDITOR_ID
+                if self.editor.handle(e)
                     self.send(Edited(self.editor.text()))
-            elif ev.id == CHAT_ID
+            elif self.chat_field.popup() != none
                 self.field_event(ev, frame)
             else
                 self.acts(self.ui.handle(ev, hits))
