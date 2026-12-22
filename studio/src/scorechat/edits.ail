@@ -20,7 +20,7 @@ pub struct Ctx
     pub recipe composer.Recipe? = none
     pub labels List[str] = []
 
-## A bar range, both ends included, and how to say it.
+## A bar range (from 0), both ends included, and how to say it (from 1).
 pub struct Bars
     pub from int
     pub to int
@@ -263,11 +263,14 @@ fn bars_given(s score.Score, b Json) List[Bars] ! Fail
     if n := b.as_int()
         lo = n
         hi = n
+    # counted from 1, as the Beat page's ruler counts them; from 0 in the code
+    lo -= 1
+    hi -= 1
     top := last_bar(s)
     if lo < 0 or hi < lo or lo > top
-        return fail("Bars run from 0 to {top}; give them as a start and an end, like 12-15.")
+        return fail("Bars run from 1 to {top + 1}; give them as a start and an end, like 12-15.")
     end := hi.min(top)
-    [Bars(from: lo, to: end, label: if lo == end then "bar {lo}" else "bars {lo}-{end}")]
+    [Bars(from: lo, to: end, label: if lo == end then "bar {lo + 1}" else "bars {lo + 1}-{end + 1}")]
 
 fn where_text(bars List[Bars]) str
     if bars.is_empty() then "the whole song" else [b.label for b in bars].join(", ")

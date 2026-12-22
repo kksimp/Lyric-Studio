@@ -4,6 +4,7 @@
 use std.app
 use std.kit
 use song
+use score
 use shell
 use lyrics
 use beat
@@ -302,6 +303,42 @@ fn meta_key(k str) app.Event
         j.error_kind = "missing"
     m.edit_changed()
     assert(m.edit_runs.is_empty())
+
+@needs(fs) @test fn a_take_made_while_you_were_away_opens_when_you_are_back()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen.keep_beat()
+    m.edit_effects()
+    assert_eq(m.edit_runs.len(), 1)
+    m.update(meta_key("2"))
+    new_take := path.join(path.dir(m.ed.screen.model.take?), "x (kept beat).wav")
+    r := m.edit_runs[0]
+    with r.job as mut j
+        j.is_running = false
+        j.result = Json.Obj([JsonMember(key: "take", value: Json.Str(new_take))])
+    m.edit_changed()
+    assert_eq(m.pane, Pane.Beat)
+    # what follows a run (its words, its notes) is done once the Edit step is back
+    m.update(meta_key("3"))
+    assert_eq(m.ed.screen.model.take?, new_take)
+    assert(m.edit_runs.is_empty())
+
+@needs(fs) @test fn leaving_the_edit_step_plays_the_edits_still_waiting()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    take := m.ed.screen.model.take?
+    file := score_file(take)
+    s := score.Score(mode: "written", duration: 4.0, grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0), tracks: [
+        score.note_track("drums", "Drums", "drums", score.sampler("synth:default"), []),
+        score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), []),
+    ])
+    m.ed.screen.score_loaded(take, file, s)
+    m.ed.screen.play_missed(["drums", "bass"])
+    m.edit_effects()
+    asked := m.queued_runs.len()
+    m.update(meta_key("2"))
+    assert_eq(m.queued_runs.len(), asked + 1)
+    assert_eq(m.queued_runs[asked].args, ["score", "render", file, "--only", "bass"])
 
 @needs(fs) @test fn the_edit_steps_question_waits_for_an_answer()
     mut m := demo_main("library")

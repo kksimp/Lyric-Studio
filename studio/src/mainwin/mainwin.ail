@@ -97,6 +97,8 @@ pub struct Main
     pub parked Map[str, editstep.EditApp] = {}
     ## The parked song whose result is being taken in; "" the rest of the time.
     away str = ""
+    ## Songs whose run made a new take while their Edit step was away: the take it was left on.
+    landed Map[str, str] = {}
     pub edit_jobs Channel[JobRun]
     pub ask Ask? = none
     pub peaks Map[str, List[float]] = {}
@@ -200,6 +202,9 @@ pub fn Main.sync_nav(mut self)
     if want == self.pane and p == self.song_path and take == self.take
         return
     self.sync_song()
+    if self.pane == Pane.Edit
+        self.ed.screen.leave()
+        self.edit_effects()
     if self.pane == Pane.Lyrics
         self.lyr.send(lyrics.Msg.Disappear)
     if self.pane == Pane.Edit

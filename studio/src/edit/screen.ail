@@ -139,6 +139,8 @@ pub struct Screen
     pub beat_rendering str? = none
     ## The score before a running `score rewrite` (its result is one undo step).
     pub rewrite_before score.Score? = none
+    ## How many rewrites the score had when the last one was asked for (`fresh_seed`).
+    pub rewrites_tried int = 0
 
 pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?) Screen
     mut sc := Screen(
@@ -152,6 +154,29 @@ pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?
     )
     sc.pick(take else (renders.first() else ""))
     sc
+
+## Its end has more to do on the screen that started it: a take to open, its words to find
+## again, its notes to bring along. (The others are on disk when they end.)
+pub fn JobKind.has_more(self) bool
+    match self
+        Resing(_) | SingWord(_, _, _) | Reword(_) | NewBeat(_) | Retime(_, _, _) | Save(_, _) | Bake(_) | Harmonize(_, _) => true
+        Beat(b) => match b
+            Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) | Carry(_, _) => true
+            Render(_, _) => false
+        FindWords | Relearn(_, _) | Mix(_) | BeatGrid | BassNote(_) | Chat(_) | LockWord(_, _) | PickLineTake(_, _) => false
+
+## The window goes to another screen: the edits still waiting are played in one run.
+pub fn Screen.leave(mut self)
+    self.play_rest()
+
+## Back on a screen whose run was still on: the song and the takes as they are now, the player
+## on the take again.
+pub fn Screen.back(mut self, s song.Song, renders List[str])
+    self.song = s
+    self.renders = renders
+    take := self.model.take else return
+    self.playing = take
+    self.emit(Effect.Play(path: take, from: self.time, play: false))
 
 pub fn Screen.take_effects(mut self) List[Effect]
     out := self.effects
@@ -190,6 +215,7 @@ fn Screen.stems_dir(self) str
 
 ## Pick a take in the header's picker.
 pub fn Screen.pick(mut self, take str)
+    self.play_rest()
     self.emit(Effect.Stop)
     self.chat.forget_take()
     self.line_stop = none
@@ -328,12 +354,26 @@ pub fn Screen.set_word_note(mut self, i int, semitones float)
     self.model.set_word_note(i, semitones, self.now_ms)
     self.saved()
 
+## Is the undo step `s` one that would change the beat while a run needs it as it is?
+fn Screen.held(mut self, s Snapshot?) bool
+    if not self.beat_locked()
+        return false
+    snap := s else return false
+    if snap.score == self.model.score
+        return false
+    self.model.note = LOCKED_TEXT
+    true
+
 pub fn Screen.undo(mut self)
+    if self.held(self.model.history.last())
+        return
     self.model.undo()
     self.saved()
     self.score_restored()
 
 pub fn Screen.redo(mut self)
+    if self.held(self.model.future.last())
+        return
     self.model.redo()
     self.saved()
     self.score_restored()
@@ -418,7 +458,7 @@ pub fn Screen.hear_mix(mut self)
 
 ## Save without AI (bake false) or Bake Fast/Best: a new take; the original stays.
 pub fn Screen.save(mut self, bake bool, quality str, files List[str], stems List[str])
-    if not self.can_bake()
+    if not self.can_bake() or not self.ready()
         return
     name := free_name(saved_name(self.take_name(), bake, quality), files, stems)
     if not bake
@@ -510,7 +550,7 @@ pub fn Screen.confirmed(mut self, then str)
 
 ## One tap: the AI sings just this line again (best of 3 tries, beat untouched).
 pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
-    if not self.idle()
+    if not self.ready()
         return
     self.sing_line(
         JobKind.Resing(line: line),
@@ -523,7 +563,7 @@ pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
 ## The panel's "Sing this word again": word `i` alone is swapped, the rest of its line kept.
 pub fn Screen.sing_word(mut self, i int, files List[str], stems List[str])
     t := self.model.word_timing else return
-    if not self.idle() or i < 0 or i >= t.words.len()
+    if i < 0 or i >= t.words.len() or not self.ready()
         return
     w := t.words[i]
     self.sing_line(
@@ -538,7 +578,7 @@ pub fn Screen.sing_word(mut self, i int, files List[str], stems List[str])
 ## The lyric sheet follows once a try sings it. Says why in the note when it can't be done.
 pub fn Screen.reword(mut self, i int, typed str, files List[str], stems List[str])
     t := self.model.word_timing else return
-    if not self.idle() or i < 0 or i >= t.words.len()
+    if i < 0 or i >= t.words.len() or not self.ready()
         return
     s := word_swap(t, self.song.lyrics, i, typed) else err
         if err.msg != ""
@@ -848,11 +888,7 @@ pub fn Screen.send_chat(mut self, text str)
     self.chat.messages.push(Message(from_user: true, text: t))
     if i := local_intent(t)
         match i
-            Undo =>
-                if self.chat.undo(mut self.model)
-                    self.saved()
-                    self.score_restored()
-                    self.auto_mix(none)
+            Undo => self.undo_chat()
             Explain => self.chat.explain()
         return
     self.chat.thinking = true
@@ -921,6 +957,9 @@ fn Screen.chat_step(mut self, a Json)
 
 ## "Do it": the proposal runs as one chat change.
 pub fn Screen.do_it(mut self)
+    if self.beat_locked() and self.chat.proposal.any(|s| s.is_score())
+        self.chat.say(LOCKED_TEXT)
+        return
     steps := self.chat.proposal
     self.chat.proposal = []
     follow := self.chat.perform(mut self.model, steps, self.now_ms)
@@ -937,6 +976,9 @@ pub fn Screen.cancel_proposal(mut self)
     self.chat.proposal = []
 
 pub fn Screen.undo_chat(mut self)
+    if self.beat_locked()
+        self.chat.say(LOCKED_TEXT)
+        return
     if self.chat.undo(mut self.model)
         self.saved()
         self.score_restored()

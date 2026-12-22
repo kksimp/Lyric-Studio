@@ -63,6 +63,12 @@ pub fn ChatModel.made_ids(self) Set[str]
                 _ := ids.add(f.id)
     ids
 
+## Is this one of the steps on the beat's score?
+pub fn Step.is_score(self) bool
+    match self.op
+        Score(_) => true
+        _ => false
+
 ## A take was loaded: a plan made for another take would point at the wrong words.
 pub fn ChatModel.forget_take(mut self)
     self.proposal = []
@@ -262,6 +268,8 @@ fn ChatModel.apply_score(mut self, mut m EditModel, steps List[Step], now_ms int
         if not done.changed.is_empty()
             made.push(lower_first(st.text))
             sc = done.score
+        else
+            failed.push("“{st.text}” changes nothing: it is that way already.")
     if sc != sb
         m.score = sc
         m.commit_score(sb, now_ms)

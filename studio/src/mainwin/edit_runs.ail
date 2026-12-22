@@ -18,6 +18,7 @@ use engine
 use layers
 use timing
 use score
+use score.render as scorerender
 use listen
 use shell
 use beat
@@ -150,14 +151,16 @@ fn Main.unpark_edit(mut self, renders List[str]) bool
     a := self.parked.get(self.song_path) else return false
     self.parked.remove(self.song_path)
     shown := a.screen.model.take
-    busy := self.edit_runs.any(|r| r.song_path == self.song_path)
-    if not busy and (shown != self.take or not renders.contains(shown else ""))
+    busy := self.edit_runs.any(|r| r.song_path == self.song_path and r.kind.has_more())
+    # a take its run made while it was away is what it opens on
+    made := self.landed.contains(self.song_path) and self.landed.get(self.song_path) == self.take
+    self.landed.remove(self.song_path)
+    if not busy and not made and (shown != self.take or not renders.contains(shown else ""))
         return false
     self.ed = a
     self.ed.ui.p = self.sh.ui.p
     self.ed.ui.widths = self.sh.ui.widths
-    self.ed.screen.song = self.entry_song()
-    self.ed.screen.renders = renders
+    self.ed.screen.back(self.entry_song(), renders)
     # Add as layer, on the beat step, writes the take's layers too
     if t := shown
         self.ed.screen.model.stack = layers.load(t)
@@ -188,8 +191,11 @@ fn Main.with_edit_of(mut self, song_path str, kind edit.JobKind, result Json, fi
     self.ed.screen.song = e.file
     if t := self.ed.screen.model.take
         self.ed.screen.model.stack = layers.load(t)
+    left_on := self.ed.screen.model.take
     self.ed.screen.job_done(kind, result, file, why, error_kind)
     self.edit_effects()
+    if self.ed.screen.model.take != left_on and self.landed.get(song_path) == none
+        self.landed[song_path] = left_on else ""
     s := self.ed.screen.song
     self.parked[song_path] = self.ed
     self.away = ""
@@ -302,6 +308,7 @@ fn Main.load_score(mut self, take str)
         self.ed.screen.model.note = "Couldn't read this take's notes: {err}"
         return
     self.ed.screen.score_loaded(take, file, s)
+    self.ed.screen.play_missed(scorerender.unplayed(file, s))
 
 pub fn score_file(take str) str
     path.join(path.dir(take), "{path.stem(take)}.score.json")
