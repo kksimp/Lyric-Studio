@@ -5,7 +5,7 @@ import json, os, shutil, stat, struct, subprocess, sys, wave
 
 import numpy as np
 
-WORK, STUDIO, BRIDGE = sys.argv[1:4]
+WORK, STUDIO = sys.argv[1:3]
 ENG = os.path.join(WORK, "engine")
 STUBS = os.path.join(WORK, "stubs")
 DATA = os.path.join(WORK, "data")
@@ -250,7 +250,7 @@ def make_data(root):
 # ---------------------------------------------------------------- running both sides
 
 def env_for(side):
-    e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG, LYRIC_STUDIO_BRIDGE=BRIDGE,
+    e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG,
              REQ_DUMP=os.path.join(DATA, side, "req"), AIL_LLM_LOG=os.path.join(WORK, "ail-llm.log"))
     e.pop("AIL_LLM", None)
     # the splitter goes through ail-llm on the AIL side (audiomodels): found on the PATH, weights a stand-in file
@@ -362,6 +362,14 @@ def main():
     log = open(os.path.join(WORK, "ail-llm.log")).read()
     check(d.get("event") == "done" and d.get("trained") and f"seedvc run {model} " in log,
           "ail-llm route: convert with the model seedvc train wrote")
+    # no ail-llm: a clear error of kind "missing", never the PyTorch workers standing in engine/.venv-vc
+    e = env_for("ail")
+    e.pop("AIL_LLM"); e["PATH"] = os.environ.get("PATH", ""); e["HOME"] = WORK
+    for args in (["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/no", "--name", "t"],
+                 ["voice", "train", "@/voice", "--steps", "30"]):
+        d, _ = run("ail", args, env=e)
+        check(d.get("event") == "error" and d.get("kind") == "missing" and "ail-llm" in d.get("message", ""),
+              f"without ail-llm, voice {args[1]} says so: {d}")
     print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
     sys.exit(1 if FAILS else 0)
 

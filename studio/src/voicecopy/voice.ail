@@ -9,7 +9,7 @@
 #   voice list <voices folder>
 #
 # The melody and timing come from the take, the voice from the recordings. The
-# models run through ail-llm or the engine's PyTorch workers (ail).
+# models run on ail-llm (models.ail).
 use std.fs
 use std.path
 use std.proc
@@ -175,11 +175,11 @@ pub struct Convert
     pub polish bool = true
 
 ## (checkpoint, config) of the voice's trained model, if there is one: ail-llm's
-## file when ail-llm runs the copier (its config is the shipped model's: ""),
-## else the PyTorch checkpoint and its config.
+## file (its config is the shipped model's: ""), else the checkpoint the old
+## engine taught and its config (converted once, `seedvc_weights`).
 pub fn trained_model(vdir str) (str, str)?
     ail := path.join(vdir, "model/ft_model.ail.safetensors")
-    if ail_llm() != none and fs.exists(ail)
+    if fs.exists(ail)
         return (ail, "")
     ck := path.join(vdir, "model/ft_model.pth")
     cf := path.join(vdir, "model/config.yml")
@@ -210,8 +210,8 @@ fn rms(x List[float]) float
     dsp.rms(x)
 
 pub fn convert(c Convert) List[py.Member] ! Fail
-    if not copier_installed()
-        return fail("The voice copier isn't installed (engine/.venv-vc, or ail-llm through AIL_LLM). See README.md.")
+    if ail_llm() == none
+        return fail(NEEDS_AIL_LLM)
     sr := SR
     reference_ := path.join(c.vdir, "ref.wav")
     if not fs.exists(reference_)
@@ -219,7 +219,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     base := strip_ext(c.take)
     src := if fs.exists("{base}.wav") then "{base}.wav" else c.take
     ev_progress("voice", 0.03, "Finding the vocal")
-    eng := words.Engine(folder: common.engine_dir(), bridge: "")
+    eng := words.Engine(folder: common.engine_dir())
     stems := eng.separate(src, path.join(path.dir(src), ".stems")) else err
         return fail("{err}")
     fs.make_dir(c.out_dir) else err
@@ -428,9 +428,10 @@ pub fn training_set(vdir str, out str) (int, float, int) ! Fail
         return fail("Record at least a minute of clear talking before training.")
     (pieces.len(), r1(total), if use_good then bad.len() else 0)
 
-## Teaches the singing model the voice (voice.train): <voice>/model/ft_model.pth,
-## or ft_model.ail.safetensors through ail-llm.
+## Teaches the singing model the voice (voice.train): <voice>/model/ft_model.ail.safetensors.
 pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
+    if ail_llm() == none
+        return fail(NEEDS_AIL_LLM)
     vdir := path.abs(vdir0)
     if not fs.exists(path.join(vdir, "ref.wav"))
         _ := prepare(vdir)?
@@ -470,7 +471,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     words.remove_tree(data)
     fs.remove(job) else err
         io.eprint("{err}")
-    ft := path.join(fresh, trained_file())
+    ft := path.join(fresh, TRAINED_FILE)
     if run.killed_for_memory
         words.remove_tree(fresh)
         return fail("Stopped: training went over the memory limit. Close other apps and try again.")
@@ -487,7 +488,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     py.set(mut info, "trained", trained)
     fs.write_text(info_p, py.dumps_indent(info, 2)) else err
         return fail("{err}")
-    mf := path.join(model, trained_file())
+    mf := path.join(model, TRAINED_FILE)
     size := if m := fs.metadata(mf) then m.size else 0
     [py.kv("file", py.str_(mf)), py.kv("trained", trained), py.kv("model_mb", py.int_((size.to_float() / 1048576.0).round().to_int())),
         py.kv("peak_gb", py.num(gb(run.peak)))]
@@ -536,7 +537,10 @@ fn done(members List[py.Member]) int
     0
 
 fn failed(msg str) int
-    common.emit([py.kv("event", py.str_("error")), py.kv("message", py.str_(msg))])
+    mut m := [py.kv("event", py.str_("error")), py.kv("message", py.str_(msg))]
+    if msg == NEEDS_AIL_LLM
+        m.push(py.kv("kind", py.str_("missing")))
+    common.emit(m)
     1
 
 ## `studio engine voice ARGS`: the exit status.

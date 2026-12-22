@@ -1,15 +1,13 @@
-# The voice copier's models and where they run. ail-llm (kksimp/Ail-LLM, the
-# program named by $AIL_LLM, as the Python engine's switch in PR 51 names it)
-# runs the singing model (`seedvc run`), the dereverb model (`dereverb`) and
-# the voice match (`seedvc sim`) when it is there; otherwise the engine's
-# PyTorch workers in engine/.venv-vc run them, as before.
+# The voice copier's models. ail-llm (kksimp/Ail-LLM) runs the singing model
+# (`seedvc run`), the dereverb model (`dereverb`) and the voice match (`seedvc
+# sim`). Without it a voice job fails and says so (NEEDS_AIL_LLM).
 #
 # A PyTorch checkpoint becomes the single safetensors file ail-llm reads with
 # `ail-llm seedvc weights` (no PyTorch; kksimp/Ail-LLM PR 501), once per
 # checkpoint. Teaching the model a voice is `ail-llm seedvc train` on the same
 # file plus the training's tone-color converter (OpenVoice V2) and speaker
 # table; it writes <voice>/model/ft_model.ail.safetensors, which `seedvc run`
-# reads as it is. Without ail-llm, vc_train.py (PyTorch) and ft_model.pth.
+# reads as it is. A voice the old engine taught (ft_model.pth) still works.
 use std.env
 use std.fs
 use std.path
@@ -23,9 +21,8 @@ use vocalpolish
 pub fn ail_llm() str?
     common.ail_llm()
 
-## The voice copier's Python (PyTorch, Seed-VC's scripts).
-pub fn vc_python() str
-    path.join(common.engine_dir(), ".venv-vc/bin/python")
+## What a voice job says when ail-llm isn't there.
+pub NEEDS_AIL_LLM := "The voice copier needs ail-llm, and it isn't on this Mac. Build kksimp/Ail-LLM (./run.sh build), or set AIL_LLM to the program."
 
 ## Seed-VC's checkout in the engine (its checkpoints/ and hf_cache live inside).
 pub fn seedvc_dir() str
@@ -34,10 +31,6 @@ pub fn seedvc_dir() str
 ## The dereverb model (anvuew's dereverb_room, fp16 ONNX).
 pub fn dereverb_model() str
     path.join(common.engine_dir(), "models/dereverb-room.fp16.onnx")
-
-## Is a way to run the singing model installed?
-pub fn copier_installed() bool
-    ail_llm() != none or fs.exists(vc_python())
 
 ## The first file matching `pattern`, if any.
 fn first_match(pattern str) str?
@@ -105,19 +98,13 @@ fn common_modified(p str) int
     m := fs.metadata(p) else return 0
     m.modified_ms
 
-## The singing model's worker for jobs.json: (program, arguments, extra
-## environment). ail-llm's `seedvc run` when it is there, else vc_run.py. Both
-## print {"event": "chunk", "done": k, "of": n} per chunk and write
-## OUT_DIR/*.wav per chunk.
+## The singing model's worker for jobs.json, `ail-llm seedvc run`: (program,
+## arguments, extra environment). It prints {"event": "chunk", "done": k, "of": n}
+## per chunk and writes OUT_DIR/*.wav per chunk.
 pub fn worker(jobs str, checkpoint str?) (str, List[str], Map[str, str]) ! Fail
-    mut vars := Map[str, str]()
-    if ail := ail_llm()
-        w := seedvc_weights(ail, checkpoint)?
-        return (ail, ["seedvc", "run", w, jobs], vars)
-    if not fs.exists(vc_python())
-        return Fail(msg: "The voice copier isn't installed (engine/.venv-vc, or ail-llm through AIL_LLM). See README.md.")
-    vars["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-    (vc_python(), [path.join(common.engine_dir(), "vc_run.py"), jobs], vars)
+    ail := ail_llm() else return Fail(msg: NEEDS_AIL_LLM)
+    w := seedvc_weights(ail, checkpoint)?
+    (ail, ["seedvc", "run", w, jobs], Map[str, str]())
 
 ## The training's extra files, as Seed-VC's train.py finds them: OpenVoice V2's
 ## tone-color converter and Seed-VC's table of speaker vectors.
@@ -163,21 +150,14 @@ pub fn training_weights(ail str) str ! Fail
     out
 
 ## The trained model's file the trainer writes into the job's `out`.
-pub fn trained_file() str
-    if ail_llm() != none then "ft_model.ail.safetensors" else "ft_model.pth"
+pub TRAINED_FILE := "ft_model.ail.safetensors"
 
-## The voice taught to the singing model: ail-llm's `seedvc train` when it is
-## there, else vc_train.py (PyTorch). Both print the reference's "epoch E, step
-## S, loss: L" lines and write <out>/trained_file(). (program, arguments, extra
-## environment).
+## The voice taught to the singing model by `ail-llm seedvc train`. It prints
+## the reference's "epoch E, step S, loss: L" lines and writes
+## <out>/TRAINED_FILE. (program, arguments, extra environment).
 pub fn trainer(job str) (str, List[str], Map[str, str]) ! Fail
-    if ail := ail_llm()
-        return (ail, ["seedvc", "train", training_weights(ail)?, job], Map[str, str]())
-    if not fs.exists(vc_python())
-        return Fail(msg: "The voice copier isn't installed (engine/.venv-vc). See README.md.")
-    mut vars := Map[str, str]()
-    vars["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-    (vc_python(), [path.join(common.engine_dir(), "vc_train.py"), job], vars)
+    ail := ail_llm() else return Fail(msg: NEEDS_AIL_LLM)
+    (ail, ["seedvc", "train", training_weights(ail)?, job], Map[str, str]())
 
 ## The room taken off a 44.1 kHz mono voice by the dereverb model through
 ## ail-llm; none when ail-llm or the model isn't there, or it fails (callers
@@ -201,22 +181,12 @@ pub fn neural_dereverb(x List[float], sr int, work str) List[float]?
     y
 
 ## How much each of several WAV files sounds like the reference's speaker
-## (CAMPPlus speaker vectors, cosine), through ail-llm's `seedvc sim` or the
-## engine's vc_sim.py. Fails when neither can run.
+## (CAMPPlus speaker vectors, cosine), through ail-llm's `seedvc sim`.
 pub fn speaker_sims(reference str, files List[str]) List[float] ! str
-    mut cmd := ""
-    mut args := List[str]()
-    if ail := ail_llm()
-        w := seedvc_weights(ail, none) else err
-            return err.msg
-        cmd = ail
-        args = ["seedvc", "sim", w, reference].concat(files)
-    elif fs.exists(vc_python())
-        cmd = vc_python()
-        args = [path.join(common.engine_dir(), "vc_sim.py"), reference].concat(files)
-    else
-        return "no voice match model"
-    r := proc.run(cmd, args, none, none) else err
+    ail := ail_llm() else return "no voice match model"
+    w := seedvc_weights(ail, none) else err
+        return err.msg
+    r := proc.run(ail, ["seedvc", "sim", w, reference].concat(files), none, none) else err
         return "{err}"
     if r.status != 0
         return "voice match failed: {r.err.trim()}"
@@ -234,7 +204,7 @@ pub fn speaker_sims(reference str, files List[str]) List[float] ! str
 ## reference, over the stretch where raw has sound (voice._similarity); none
 ## when no voice match model can run.
 pub fn similarity(reference str, work str, write fn(str, List[float]) ! Fail) vocalpolish.Similarity?
-    if ail_llm() == none and not fs.exists(vc_python())
+    if ail_llm() == none
         return none
     vocalpolish.Similarity(check: |raw, y| sim_check(reference, work, write, raw, y))
 
