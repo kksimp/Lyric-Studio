@@ -88,6 +88,34 @@ pub fn Shell.content(self) (float, float, float, float)
 
 # ---- Actions ---------------------------------------------------------------
 
+## Opens a `.lyric` file from anywhere (Finder, the Dock) and shows it, as the
+## Swift app's document open does; files outside the library stay where they are.
+pub fn Shell.open_file(mut self, file str)
+    if not file.to_lower().ends_with(".lyric")
+        return
+    if prev := self.lib.selection
+        self.flush_save()
+        self.lib.save(prev)
+    self.lib.open(in_library(file, self.lib.folder()))
+    self.select(self.lib.selection)
+    self.area = Area.Songs
+
+## `file` named through the library folder when it is in it under another spelling
+## (Finder gives the resolved path: /private/var for /var, a linked folder's target),
+## so a library song isn't listed twice as an outside one.
+fn in_library(file str, folder str) str
+    if path.clean(path.dir(file)) == path.clean(folder)
+        return file
+    there := real_dir(path.dir(file))
+    if there != "" and there == real_dir(folder)
+        return path.join(folder, path.base(file))
+    file
+
+## The folder with every link resolved (`pwd -P`), or "".
+fn real_dir(dir str) str
+    r := proc.run("/bin/sh", ["-c", "cd \"$1\" && pwd -P", "sh", dir], none, 2000) else return ""
+    if r.status == 0 then r.out.trim() else ""
+
 pub fn Shell.select(mut self, song_path str?)
     if prev := self.lib.selection
         if song_path != self.lib.selection
@@ -391,6 +419,9 @@ impl app.App for Shell
                     self.popup_picked(ev.id, ev.text)
             External =>
                 self.on_external(ev.id, ev.text)
+            Open =>
+                # std.app.46: a .lyric file Finder opened with the app
+                self.open_file(ev.text)
             Close =>
                 self.flush_save()
                 self.lib.save_all()
@@ -596,3 +627,34 @@ fn temp_shell() Shell
         disk.Item(group: disk.Group.Other, title: "Tools", detail: "", path: "/x/t", bytes: 0, removal: none),
     ]
     assert_eq(decode_items(encode_items(items)), items)
+
+@needs(fs, proc) @test fn finder_opens_a_song_from_outside_the_library()
+    mut s := temp_shell()
+    s.area = Area.Voice
+    out := fs.make_temp_dir("finder-open")?
+    f := path.join(out, "Elsewhere.lyric")
+    fs.write_text(f, "#title: Elsewhere\n\n[Verse]\nline\n")?
+    mut ev := app.event(app.EventKind.Open)
+    ev.text = f
+    s.update(ev)
+    assert_eq(s.lib.selection, path.abs(f))
+    assert(s.lib.is_external(path.abs(f)))
+    assert_eq(s.area, Area.Songs)
+    # anything but a song is left alone
+    mut other := app.event(app.EventKind.Open)
+    other.text = path.join(out, "cover.png")
+    s.update(other)
+    assert_eq(s.lib.selection, path.abs(f))
+
+@needs(fs, proc) @test fn a_library_song_opened_through_a_link_stays_in_the_library()
+    mut s := temp_shell()
+    p := s.lib.new_song()
+    s.lib.save(p)
+    link := path.join(fs.make_temp_dir("finder-link")?, "Songs")
+    proc.run("ln", ["-s", s.lib.folder(), link], none, 2000)?
+    mut ev := app.event(app.EventKind.Open)
+    ev.text = path.join(link, path.base(p))
+    s.update(ev)
+    assert_eq(s.lib.selection, p)
+    assert(not s.lib.is_external(p))
+    assert_eq(s.lib.songs.len(), 1)

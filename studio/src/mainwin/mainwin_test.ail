@@ -442,6 +442,17 @@ fn meta_key(k str) app.Event
     m.update(app.external("tick", ""))
     assert_eq(m.ed.screen.duration, 1.5)
 
+@needs(fs, proc) @test fn finder_open_switches_to_a_library_song()
+    mut m := demo_main("library")
+    first := m.sh.lib.selection else unreachable("selected")
+    other := [e.path for e in m.sh.lib.songs if e.path != first][0]
+    mut ev := app.event(app.EventKind.Open)
+    ev.text = other
+    m.update(ev)
+    assert_eq(m.sh.lib.selection, other)
+    assert_eq(m.song_path, other)
+    assert_eq(m.pane, Pane.Lyrics)
+
 @needs(fs) @test fn right_clicking_a_song_in_the_window_offers_its_menu()
     mut m := demo_main("library")
     _ := m.ops()

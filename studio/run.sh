@@ -62,14 +62,27 @@ case "${1:-}" in
         "$root/tools/audio-host/macos/run.sh" >&2
         mkdir -p build && "$ail" build src -o build/studio >&2
         app="build/Lyric Studio AIL.app"
+        host="$root/tools/app-host/macos/build/AIL App Host.app/Contents/MacOS"
         rm -rf "$app"
         mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
         cp macos/Info.plist "$app/Contents/Info.plist"
-        cp macos/launcher.sh "$app/Contents/MacOS/LyricStudioAIL"
+        # Launcher mode (AIL std.app.46): the app host is the bundle's executable and starts
+        # studio --window through the relay; studio finds the rest from AIL_APP_BUNDLE.
+        cp "$host/AILAppHost" "$app/Contents/MacOS/LyricStudioAIL"
+        cp "$host/ail-app-relay" "$app/Contents/MacOS/ail-app-relay"
         cp build/studio "$app/Contents/MacOS/studio"
-        cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"
         cp "$root/tools/audio-host/macos/build/ail-audio-host" "$app/Contents/Helpers/"
-        [ -f macos/icon.png ] && cp macos/icon.png "$app/Contents/Resources/icon.png"
+        # The plain app host, for the windows studio opens as other processes (Settings).
+        cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"
+        if [ -f macos/icon.png ]; then
+            # A 1024 px PNG becomes AppIcon.icns.
+            set_dir="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$set_dir"
+            for sz in 16 32 128 256 512; do
+                sips -z $sz $sz macos/icon.png --out "$set_dir/icon_${sz}x${sz}.png" >/dev/null
+                sips -z $((sz * 2)) $((sz * 2)) macos/icon.png --out "$set_dir/icon_${sz}x${sz}@2x.png" >/dev/null
+            done
+            iconutil -c icns "$set_dir" -o "$app/Contents/Resources/AppIcon.icns"
+        fi
         codesign --force --deep --sign - "$app" >/dev/null
         dest="$app"
         if [ "${2:-}" = "--install" ]; then
@@ -78,6 +91,9 @@ case "${1:-}" in
             cp -R "$app" "$HOME/Applications/"
             dest="$HOME/Applications/Lyric Studio AIL.app"
         fi
+        # Tell Launch Services now, so Finder's Open With and drops on the Dock icon know the
+        # .lyric type at once (the Swift app's build.sh does the same).
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister" -f "$dest" || true
         echo "Built: $dest" ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
