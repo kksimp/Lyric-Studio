@@ -1,0 +1,228 @@
+use std.audio
+use std.audio.loudness
+use std.audio.limiter
+
+fn tone_clip(rate int, secs float, amp float) audio.Clip
+    n := (secs * rate.to_float()).to_int()
+    mut s := List[float]()
+    for i in 0..n
+        t := i.to_float() / rate.to_float()
+        x := amp * (2.0 * float.PI * 110.0 * t).sin() * (0.6 + 0.4 * (2.0 * float.PI * 0.5 * t).sin()) + amp * 0.3 * (2.0 * float.PI * 1760.0 * t).sin()
+        s.push(x)
+        s.push(0.8 * x)
+    audio.Clip(rate: rate, channels: 2, samples: s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn swr_input() audio.Clip
+    s := [(8000.0 * (i.to_float() * 0.3).sin() + 3000.0 * (i.to_float() * 1.7).sin()).round() / 32768.0 for i in 0..300]
+    audio.Clip(rate: 44100, channels: 1, samples: s)
+
+## Samples ffmpeg 6.1 gave for `swr_input` (`-ar RATE`, s16 and f32 in and out): within a 16-bit step.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## tone.m4a and tone.aac: half a second of 440 Hz at 44.1 kHz from ffmpeg 6.1.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# What loudnorm did before it was made for whole songs: std.audio's gain,
+# limiter, true peak and loudness, one after another, each pass.
+fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
+    gain_of := |x float| (10.0).pow(x / 20.0)
+    mut gain := lufs - loudness.lufs(c)
+    mut out := audio.gain(c, gain_of(gain))
+    if loudness.true_peak_db(out) <= tp
+        return out
+    mut ceiling := tp - 0.1
+    mut last_gain := gain
+    mut last_now := 0.0 - float.INF
+    for _ in 0..16
+        out = limiter.limit_clip(audio.gain(c, gain_of(gain)), ceiling: gain_of(ceiling))
+        peak := loudness.true_peak_db(out)
+        now := loudness.lufs(out)
+        if peak > tp
+            ceiling -= peak - tp + 0.05
+            continue
+        if (now - lufs).abs() <= 0.05
+            return out
+        mut slope := 1.0
+        if last_now > -1000.0 and gain != last_gain and now != last_now
+            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
+        last_gain = gain
+        last_now = now
+        gain += (lufs - now) / slope
+    out
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## beat.*: the start of a made-up beat (chords, clicks and noise) from ffmpeg 6.1
+## (libvorbis, libopus, FLAC in Ogg, Apple Lossless, 24-bit AIFF), against samples ffmpeg reads
+## from them (libopus for the Opus file).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## A damaged or cut file is an error or what is left of it, never a crash.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

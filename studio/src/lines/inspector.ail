@@ -2,7 +2,7 @@
 # note, whether its timing is sure) and the takes of its line. Ported from the Swift app's
 # LineInspector.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
 #
-# Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "confirm",
+# Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "volume:-1" / "volume:1" (1 dB), "confirm",
 # "shift:-1" / "shift:1" (10 ms earlier or later), "reword", "reword_go", "reword_cancel", "sing_word", "word_effect", "pick:TAKE ID".
 use std.kit
 use std.kit.field
@@ -22,6 +22,8 @@ pub struct WordInfo
     pub changed bool
     ## One of the line's own words, so "Change this word" can swap it.
     pub own bool = true
+    ## How far it was turned up or down, dB (0 = as sung).
+    pub volume float = 0.0
 
 ## What the panel shows.
 pub struct InspectorState
@@ -123,11 +125,13 @@ fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y floa
     self.text(x, cy, "Note", CALLOUT, p.secondary, 400)
     n := if v := word.note then note_name(v) else "Spoken"
     self.text(x + w - tw(ui, n, CALLOUT, 600), cy, n, CALLOUT, p.text, 600)
-    cy += lh(ui, CALLOUT) + 10.0
-    if word.changed
+    cy += lh(ui, CALLOUT) + 8.0
+    self.step_row("volume", "Volume", volume_label(word.volume), x, cy, w)
+    cy += small_h() + 10.0
+    if word.changed or word.volume != 0.0
         for l in wrap(
             ui,
-            "You moved or stretched this word. Hear the mix to listen to it.",
+            "You changed this word. Hear the mix to listen to it.",
             CAPTION_SIZE,
             400,
             w,
@@ -171,6 +175,10 @@ fn Draw.reword_box(mut self, st InspectorState, f field.Field, x float, y float,
         self.text(x, cy, l, CAPTION_SIZE, p.secondary, 400)
         cy += lh(ui, CAPTION_SIZE)
     cy + 10.0
+
+## "+2 dB", or "0 dB" as sung.
+pub fn volume_label(db float) str
+    if db.abs() < 0.5 then "0 dB" else "{db:+.0} dB"
 
 ## "Starts   [-]  bar 12 · 2.75  [+]"
 fn Draw.step_row(mut self, id str, title str, value str, x float, y float, w float)
@@ -304,6 +312,8 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         "nudge_start:-1",
         "nudge_start:1",
         "nudge_len:1",
+        "volume:-1",
+        "volume:1",
         "confirm",
         "shift:-1",
         "shift:1",

@@ -1,0 +1,349 @@
+# The effect editor: add or tune a vocal or song effect layer on a time range (reverb, echo,
+# double, backup vocals, auto-tune, beat drop-out...). "Preview" mixes it with the other
+# visible layers and plays the range, no AI.
+# The editor's state and logic, ported from the Swift app's VocalFXEditorView.swift at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19); the window is drawn in view.ail.
+
+use layers
+
+## The effect window's state.
+pub struct Editor
+    pub fx layers.VocalFX
+    pub duration float
+    pub bpm float
+    ## Where the scrubber was when the window opened.
+    pub start_at float
+    ## Tuning an existing layer (else adding a new one).
+    pub editing bool = false
+    ## AI harmonies can be made here (the Edit view gives a way to run `harmonize`).
+    pub can_harmonize bool = false
+
+## Opens the editor on `layer`, or on a new reverb over the lyric line around `start_at`
+## (`line`), else the 8 seconds from `start_at`.
+pub fn open(
+    duration float,
+    bpm float,
+    start_at float,
+    line (float, float)?,
+    layer layers.VocalFX?,
+    can_harmonize bool,
+) Editor
+    if l := layer
+        return Editor(
+            fx: l,
+            duration: duration,
+            bpm: bpm,
+            start_at: start_at,
+            editing: true,
+            can_harmonize: can_harmonize,
+        )
+    mut fx := layers.new_fx(layers.FxKind.Reverb, 0.0, 10.0)
+    fx.bpm = bpm
+    if r := line
+        fx.start = r.0
+        fx.end = r.1
+    else
+        fx.start = start_at
+        fx.end = duration.min(start_at + 8.0)
+    Editor(fx: fx, duration: duration, bpm: bpm, start_at: start_at, can_harmonize: can_harmonize)
+
+pub fn Editor.title(self) str
+    if self.editing then "Tune effect" else "Add an effect"
+
+## The vocal effects the picker offers (AI backup only when harmonies can be made).
+pub fn Editor.vocal_kinds(self) List[layers.FxKind]
+    layers.VOCAL_KINDS.filter(|k| k != layers.FxKind.AiBackup or self.can_harmonize)
+
+ECHO_NOTES := ["16th", "8th-triplet", "8th", "dotted-8th", "quarter"]
+
+## Picks another effect, with sensible starting amounts for it.
+pub fn Editor.set_kind(mut self, k layers.FxKind)
+    self.fx.kind = k
+    match k
+        VocalGain | Volume => self.fx.amount = 3.0
+        BeatMute => self.fx.amount = -60.0
+        BeatPump => self.fx.amount = -8.0
+        Swell =>
+            self.fx.amount = -6.0
+            self.fx.size = 0.6
+        Stutter =>
+            if not ["32nd", "16th", "8th"].contains(self.fx.note)
+                self.fx.note = "16th"
+        Echo =>
+            if self.fx.amount > 0.0 or self.fx.amount < -24.0
+                self.fx.amount = -8.0
+            if not ECHO_NOTES.contains(self.fx.note)
+                self.fx.note = "8th"
+        Reverb | Double | Backup | AiBackup | Radio | Autotune | Pan | Tone | FilterSweep | TapeStop | FadeIn | FadeOut =>
+            if self.fx.amount > 0.0 or self.fx.amount < -24.0
+                self.fx.amount = -8.0
+
+## Moves the start; the end follows so the range is never upside down (0.5 s at least).
+pub fn Editor.set_start(mut self, v float)
+    self.fx.start = v
+    if self.fx.end < v + 0.5
+        self.fx.end = self.duration.max(1.0).min(v + 0.5)
+
+pub fn Editor.set_end(mut self, v float)
+    self.fx.end = v
+    if self.fx.start > v - 0.5
+        self.fx.start = (v - 0.5).max(0.0)
+
+## "This line": the lyric line's range.
+pub fn Editor.use_line(mut self, line (float, float))
+    self.fx.start = line.0
+    self.fx.end = line.1
+
+## "Next 4 bars" from the scrubber.
+pub fn Editor.next_four_bars(mut self)
+    self.fx.start = self.start_at
+    self.fx.end = self.duration.min(self.start_at + 16.0 * 60.0 / self.bpm.max(1.0))
+
+pub fn Editor.whole_song(mut self)
+    self.fx.start = 0.0
+    self.fx.end = self.duration
+
+## The effect is on word spots ("every “yeah” (4×)") rather than a time range.
+pub fn Editor.spots_label(self) str?
+    t := self.fx.target else return none
+    r := self.fx.ranges else return none
+    "{t} ({r.len()}×)"
+
+## "Use a time range instead".
+pub fn Editor.use_time_range(mut self)
+    self.fx.ranges = none
+    self.fx.target = none
+
+## "0:12.3" (minutes, then seconds to a tenth).
+pub fn time_text(s float) str
+    m := s.to_int() / 60
+    sec := s - (m * 60).to_float()
+    "{m}:{sec:04.1}"
+
+pub fn Editor.range_label(self) str
+    "{self.fx.end - self.fx.start:.1} s"
+
+# ---- Knob labels ------------------------------------------------------------------
+
+pub fn room_label(size float) str
+    if size < 0.33 then "small room" elif size < 0.7 then "hall" else "huge"
+
+pub fn repeats_label(feedback float) str
+    if feedback < 0.3 then "few" elif feedback < 0.6 then "some" else "lots"
+
+pub fn wash_label(wash float?) str
+    w := wash else 0.0
+    if w < 0.02 then "dry repeats" elif w < 0.6 then "reverb on repeats" else "big wash"
+
+pub fn retune_label(strength float?) str
+    s := strength else 0.8
+    if s < 0.4 then "natural" elif s < 0.85 then "tight" else "hard (T-Pain)"
+
+pub fn swell_label(size float) str
+    if size < 0.4 then "short rush" elif size < 0.75 then "swell" else "huge"
+
+pub fn side_label(position float?) str
+    p := position else -0.6
+    if p.abs() < 0.1
+        return "center"
+    side := if p < 0.0 then "left" else "right"
+    "{p.abs() * 100.0:.0}% {side}"
+
+pub fn db_label(v float) str
+    "{v:.0} dB"
+
+pub fn signed_db_label(v float) str
+    "{v:+.0} dB"
+
+pub fn beat_level_label(v float) str
+    if v <= -59.0 then "gone" else db_label(v)
+
+## The Echo "Repeat every" choices: (tag, title).
+pub ECHO_CHOICES := [
+    ("16th", "1/16 (fast)"),
+    ("8th-triplet", "1/8 triplet"),
+    ("8th", "1/8"),
+    ("dotted-8th", "Dotted 1/8"),
+    ("quarter", "1/4 (slow)"),
+    ("free", "Free (ms)"),
+]
+
+pub STUTTER_CHOICES := [("32nd", "1/32 (buzz)"), ("16th", "1/16"), ("8th", "1/8")]
+
+pub PAN_SWEEP_CHOICES := [("quarter", "Fast (1/4)"), ("half", "Slow (1/2)")]
+
+pub fn Editor.echo_choice(self) str
+    if self.fx.delay_ms == none then self.fx.note else "free"
+
+pub fn Editor.set_echo_choice(mut self, v str)
+    if v == "free"
+        self.fx.delay_ms = self.fx.delay_ms else 250.0
+    else
+        self.fx.delay_ms = none
+        self.fx.note = v
+
+fn note_beats(note str) float
+    match note
+        "16th" => 0.25
+        "8th-triplet" => 1.0 / 3.0
+        "8th" => 0.5
+        "dotted-8th" => 0.75
+        "quarter" => 1.0
+        _ => 0.5
+
+## "= 250 ms" beside the echo choice.
+pub fn Editor.echo_ms_label(self) str
+    ms := self.fx.delay_ms else (60000.0 / self.bpm.max(1.0) * note_beats(self.fx.note))
+    "= {ms:.0} ms"
+
+pub fn Editor.set_wash(mut self, v float)
+    self.fx.wash = if v > 0.02 then v else none
+
+## Turning the pan sweep on starts it slow when the note isn't a sweep speed.
+pub fn Editor.set_auto_pan(mut self, on bool)
+    self.fx.auto_pan = on
+    if on and not ["quarter", "half"].contains(self.fx.note)
+        self.fx.note = "half"
+
+## Filter build-up: opens up (true) or closes down.
+pub fn Editor.filter_opens(self) bool
+    (self.fx.from_hz else 300.0) < (self.fx.to_hz else 18000.0)
+
+pub fn Editor.set_filter_opens(mut self, up bool)
+    self.fx.from_hz = if up then 300.0 else 18000.0
+    self.fx.to_hz = if up then 18000.0 else 300.0
+
+## The amount knob under the effect's own controls: (title, low, high, label), or `none`.
+pub fn Editor.amount_knob(self)(str, float, float, str)?
+    a := self.fx.amount
+    match self.fx.kind
+        VocalGain => ("Change", -12.0, 12.0, signed_db_label(a))
+        BeatMute => ("Beat level", -60.0, 0.0, beat_level_label(a))
+        BeatPump => ("Duck", -18.0, -2.0, db_label(a))
+        Volume => ("Change", -12.0, 12.0, signed_db_label(a))
+        Radio | TapeStop | FadeIn | FadeOut | FilterSweep | Autotune | Stutter | Pan | Tone => none
+        Reverb | Echo | Double | Backup | AiBackup | Swell => ("Amount", -24.0, 0.0, db_label(a))
+
+# ---- AI harmonies, presets and saving ---------------------------------------------
+
+## The AI-harmonies button: "Generate harmonies (about 1 min)" and friends.
+pub fn Editor.generate_title(self) str
+    if self.fx.ranges
+        == none then "Generate harmonies (about 1 min)" else "Generate backing vocals (a few min)"
+
+## "Range changed: make them again" when there are harmonies for another range.
+pub fn Editor.stem_stale(self) bool
+    self.fx.stem_path != none and not self.fx.stem_is_current()
+
+## Harmonies for the current range are ready at `stem`.
+pub fn Editor.harmonies_made(mut self, stem str, start float, end float, spots List[List[float]]?)
+    self.fx.stem_path = stem
+    self.fx.stem_start = start
+    self.fx.stem_end = end
+    self.fx.stem_ranges = spots
+
+## Add/Update is allowed (AI backup needs its harmonies first).
+pub fn Editor.can_save(self) bool
+    self.fx.kind != layers.FxKind.AiBackup or self.fx.stem_is_current()
+
+pub fn Editor.save_title(self) str
+    if self.editing then "Update layer" else "Add as layer"
+
+pub fn Editor.save_help(self) str
+    if self.can_save() then "" else "Generate the harmonies first"
+
+## A preset's effects placed on this window's range or spots.
+pub fn Editor.apply_preset(self, p layers.Preset) List[layers.VocalFX]
+    p.apply(self.fx.start, self.fx.end, self.fx.ranges, self.fx.target, self.bpm)
+
+## "Save this effect as a preset…" (not for AI backup, whose stem belongs to one song).
+pub fn Editor.can_save_preset(self) bool
+    self.fx.kind != layers.FxKind.AiBackup
+
+pub fn Editor.as_preset(self, name str) layers.Preset
+    mut l := self.fx
+    l.ranges = none
+    l.target = none
+    l.stem_path = none
+    layers.Preset(id: layers.new_id(), name: name, layers: [l])
+
+## Where a preview starts playing: a second before the range.
+pub fn Editor.preview_from(self) float
+    (self.fx.start - 1.0).max(0.0)
+
+# ---- Tests ----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

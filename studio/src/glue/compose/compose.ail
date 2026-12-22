@@ -29,6 +29,7 @@ use words
 use synth
 use fxcmd
 use afile
+use safefile
 use score.render as scorerender
 
 
@@ -48,7 +49,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 fn read_any(p str) (dsp.Audio, int) ! Fail
@@ -61,37 +62,47 @@ fn read_any(p str) (dsp.Audio, int) ! Fail
 pub fn duration(p str) float
     afile.seconds(p)
 
-## A `sr` Hz stereo 16-bit copy of a file (the file itself when it already is one).
-fn to_sr(p str, sr int, work str) str ! Fail
-    if wav_rate(p) == sr
-        return p
-    out := path.join(work, "conv-{path.stem(p)}-{time.mono_ns()}.wav")
-    afile.convert_file(p, out, sr, 2)?
-    out
-
-fn wav_rate(p str) int
-    b := fs.read_bytes(p) else return 0
-    got := dsp.read_wav(b) else return 0
-    got.1
+## A file in stereo at `sr` Hz: a WAV at that rate as it is, anything else converted (as the
+## 16-bit copy the engine made of it reads).
+fn read_at(p str, sr int) dsp.Audio ! Fail
+    b := fs.read_bytes(p) else err
+        return Fail(msg: "{err}")
+    if afile.kind_of(b) == "wav" and afile.info_of(b).sample_rate == sr
+        x, _ := mixing.read_take(b) else return afile.stereo16(p, sr)?
+        return x
+    afile.stereo16(p, sr)?
 
 ## The rate every mix is built at.
 MIX_SR := 48000
 
 ## mix + gain * the layer file placed at offset_s (common._mix_add).
-fn mix_in(mix dsp.Audio, layer str, offset_s float, gain_db float, work str) dsp.Audio ! Fail
-    lay := read_take(to_sr(layer, MIX_SR, work)?)?.0
-    mixing.mix_add(mix, lay, offset_s, gain_db, MIX_SR)
+fn mix_in(mut mix dsp.Audio, layer str, offset_s float, gain_db float) ! Fail
+    mixing.add_layer(mut mix, read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
+
+# mix + the vocal effects' sound, which is at `sr`. Each stretch of it goes in on its own, as
+# one full-length 16-bit track of them all would: cut where both rates have a sample, with room
+# for the resampler and the limiter either side.
+fn mix_wet(mut mix dsp.Audio, wet List[dsp.Part], sr int, frames int)
+    if wet.is_empty()
+        return
+    g := sr.gcd(MIX_SR)
+    grid := sr / g * 32
+    room := (0.6 * sr.to_float()).to_int()
+    for p in dsp.joined(wet, 3 * sr)
+        lo := 0.max(p.at - room) / grid * grid
+        hi := frames.min(p.end() + room)
+        mut x := dsp.silence(2, hi - lo)
+        x.add_at(p.x, p.at - lo)
+        x.to16()
+        if sr != MIX_SR
+            x = afile.swr_audio(x, sr, MIX_SR)
+            x.to16()
+        at := lo / (sr / g) * (MIX_SR / g)
+        mixing.add_layer(mut mix, x, at.to_float() / MIX_SR.to_float(), 0.0, MIX_SR)
 
 fn move_file(src str, dst str) ! Fail
-    fs.rename(src, dst) else
-        return copy_then_remove(src, dst)
-
-fn copy_then_remove(src str, dst str) ! Fail
-    b := fs.read_bytes(src) else err
+    safefile.move_file(src, dst) else err
         return Fail(msg: "{err}")
-    fs.write_bytes(dst, b) else err
-        return Fail(msg: "{err}")
-    fs.remove(src) else return
 
 fn new_dir(parent str, prefix str) str ! Fail
     d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
@@ -161,11 +172,9 @@ pub fn make_sound(snd Json) dsp.Audio ! Fail
         return Fail(msg: err)
     got.0
 
-fn take_phase(take str, bpm float, work str) float ! Fail
-    p := path.join(work, "grid.wav")
-    afile.convert_file(take, p, 24000, 1)?
-    x, sr := read_any(p)?
-    synth.beat_phase(x.mono(), sr, bpm)
+fn take_phase(take str, bpm float) float ! Fail
+    x := afile.read_at(take, 24000, 1)?
+    synth.beat_phase([dsp.step16(v) / 32768.0 for v in x.samples], 24000, bpm)
 
 # ---- compose ----------------------------------------------------------------------------
 
@@ -190,7 +199,7 @@ fn bisect_right(xs List[float], x float) int
 ## Fills in what an effect needs from the song itself: the key for auto-tune, the tempo for
 ## tempo-synced ones, where each word spot ends (the next sung word), and where the beats
 ## fall for the beat pump (compose._fx_defaults).
-pub fn fx_defaults(mut spec Json, work str) ! Fail
+pub fn fx_defaults(mut spec Json) ! Fail
     take := spec.str("take") else ""
     base := strip_ext(take)
     plan := read_json_file("{base}.plan.json") else Json.Obj([])
@@ -238,7 +247,7 @@ pub fn fx_defaults(mut spec Json, work str) ! Fail
             no_phase := (fxs[i].get("phase") else Json.Null) == Json.Null
             if kind == "beat_pump" and no_phase and truthy(fxs[i].get("bpm"))
                 if phase < 0.0
-                    phase = take_phase(take, num_or(fxs[i], "bpm", 0.0), work)?
+                    phase = take_phase(take, num_or(fxs[i], "bpm", 0.0))?
                 fxs[i].set("phase", Json.Num(phase))
         if side == 0
             vfx = fxs
@@ -258,6 +267,14 @@ fn split_vocals(spec Json, take str) str ! Fail
         return Fail(msg: "{err}")
     stems["vocals"]
 
+# `x` cut, or silence added, to `n` samples.
+fn fitted(x List[float], n int) List[float]
+    if x.len() == n
+        return x
+    mut out := x[..n.min(x.len())]
+    out.extend(dsp.zeros(n - out.len()))
+    out
+
 ## The word timing at `p` again in `work`, for `take`, with `vocals` as its vocal track. (A new
 ## beat's timing file is its source take's, so it may still name that one.)
 fn timing_with_vocal(p str, take str, vocals str, work str) str ! Fail
@@ -271,11 +288,8 @@ fn timing_with_vocal(p str, take str, vocals str, work str) str ! Fail
 
 ## b - a, over a's length.
 fn minus(b dsp.Audio, a dsp.Audio) dsp.Audio
-    mut out := dsp.silence(2, b.frames())
-    n := b.frames().min(a.frames())
-    for c in 0..2
-        for i in 0..b.frames()
-            out.ch[c][i] = b.ch[c][i] - (if i < n then a.ch[c][i] else 0.0)
+    mut out := dsp.Audio(ch: b.ch[..2])
+    out.add_at(dsp.Audio(ch: a.ch[..2]).scale(-1.0), 0)
     out
 
 ## Where a new take's parts go (score.render's carry reads them there).
@@ -285,6 +299,14 @@ fn parts_dir(out_wav str) str ! Fail
         return Fail(msg: "{err}")
     d
 
+## The word edits on `timing`; with `vocals` set, that is the take's vocal track (see above).
+fn word_edits(timing str, take str, vocals str, asked List[words.WordEdit]) words.Edited ! Fail
+    if vocals == ""
+        return words.edit_in_memory(timing, asked, common.engine_dir())
+    work := new_dir(temp_root(), "compose-")?
+    defer render.remove_tree(work)
+    words.edit_in_memory(timing_with_vocal(timing, take, vocals, work)?, asked, common.engine_dir())
+
 ## Renders a take and its layers into out_wav; returns the changed regions (compose._compose).
 ## `parts` (the new take's path, "" = none): for a take with a score, also what changed, apart:
 ## the mix with its words moved, and what was added on top; or, when effects work on the
@@ -293,16 +315,13 @@ fn parts_dir(out_wav str) str ! Fail
 pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     mut spec := read_json_file(spec_path) else return Fail(msg: "can't read the layers file {spec_path}")
     take := spec.str("take") else return Fail(msg: "the layers file names no take")
-    work := new_dir(temp_root(), "compose-")?
-    defer render.remove_tree(work)
-    base := path.join(work, "base.wav")
-    afile.convert_file(take, base, 48000, 2)?
-    # the mix stays in memory from here (the engine wrote a 16-bit file after every layer)
-    mut mix := read_take(base)?.0
+    # everything stays in memory (the engine wrote a 16-bit file after every layer; the same
+    # rounding is kept where a file stood)
+    mut mix := dsp.Audio(ch: [])
     mut regions := List[Region]()
     # the vocal as it sounds in the mix (warped if words were edited)
     mut vocal_stem := ""
-    mut timing_path := spec.str("timing") else ""
+    timing_path := spec.str("timing") else ""
     if timing_path != "" and fs.exists(timing_path)
         if t := read_json_file(timing_path)
             if st := t.get("stems")
@@ -310,37 +329,32 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 if v != "" and fs.exists(v)
                     vocal_stem = v
 
+    # the vocal of an edited take, once there is one
+    mut vocal := dsp.Audio(ch: [])
+    mut vocal_sr := 0
     # a score take's vocal, as loud as its mix has it
     from_score := scorerender.score_beside(take)
     if f := from_score
         vocal_stem = scorerender.vocal_in_mix(f) else err
             return Fail(msg: err.msg)
-        if timing_path != "" and fs.exists(timing_path)
-            timing_path = timing_with_vocal(timing_path, take, vocal_stem, work)?
 
     # 1. word edits
     edits := list_of(spec, "words")
     if not edits.is_empty() and timing_path != ""
-        ed := path.join(work, "edits.json")
-        fs.write_text(ed, Json.Arr(edits).to_text()) else err
-            return Fail(msg: "{err}")
-        edited := path.join(work, "words.wav")
-        warped := path.join(work, "vocals_warped.wav")
-        evt := words.wordedit_event([timing_path, "--edits", ed, "--out", edited, "--vocal-out", warped, "--engine", common.engine_dir()])
-        res := Json.Obj(evt)
-        if (res.str("event") else "") != "done"
-            return Fail(msg: res.str("message") else "word edit failed")
-        base2 := path.join(work, "base2.wav")
-        afile.convert_file(edited, base2, 48000, 2)?
-        mix = read_take(base2)?.0
-        vocal_stem = warped
-        rs := list_of(res, "regions")
-        if rs.is_empty()
-            regions.push(Region(start: num_or(res, "start", 0.0), end: num_or(res, "end", 0.0), fx: false))
-        for r in rs
-            regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: r.at(1)?.as_num() else 0.0, fx: false))
+        asked := [words.WordEdit(i: e.int("i") else -1, start: num_or(e, "start", 0.0), end: num_or(e, "end", 0.0)) for e in edits]
+        e := word_edits(timing_path, take, if from_score != none then vocal_stem else "", asked)?
+        take2 := dsp.Audio(ch: e.take.ch)
+        mix = afile.swr_audio(if take2.channels() == 1 then take2.scale(0.5.sqrt()).stereo() else dsp.Audio(ch: take2.ch[..2]), e.sr, MIX_SR)
+        mix.to16()
+        vocal = dsp.Audio(ch: e.vocal.ch)
+        vocal_sr = e.sr
+        for w in e.windows
+            regions.push(Region(start: words.r3(w.start), end: words.r3(w.end), fx: false))
+    else
+        mix = afile.stereo16(take, MIX_SR)?
+    edited := vocal_sr != 0
 
-    fx_defaults(mut spec, work)?
+    fx_defaults(mut spec)?
     song_list := list_of(spec, "song_fx")
     keep := parts != "" and from_score != none and song_list.is_empty()
     worded := if keep then mix else dsp.silence(2, 0)
@@ -348,14 +362,12 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     # 2. vocal effects and AI harmony stems
     fx_list := list_of(spec, "vocal_fx")
     if not fx_list.is_empty()
-        if vocal_stem == "" and fx_list.any(|f| (f.str("kind") else "") != "stem")
+        if vocal_sr == 0 and vocal_stem == "" and fx_list.any(|f| (f.str("kind") else "") != "stem")
             vocal_stem = split_vocals(spec, take)?    # cached next to the take
-        mut v := dsp.silence(2, 1)
-        mut vsr := 48000
-        if vocal_stem != ""
+        if vocal_sr == 0 and vocal_stem != "" and fx_list.any(|f| (f.str("kind") else "") != "stem")
             got := read_any(vocal_stem)?
-            v = got.0
-            vsr = got.1
+            vocal = got.0
+            vocal_sr = got.1
         # AI harmonies: a ready-made vocal stem
         for k in 0..fx_list.len()
             fx := fx_list[k]
@@ -363,36 +375,32 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 continue
             p := fx.str("path") else ""
             if p == "" or not fs.exists(p)
-                continue
+                name := if p == "" then "" else " \"{path.base(p)}\""
+                return Fail(msg: "The AI harmony{name} is gone. Make it again, or remove it from the mix.")
             offset := num_or(fx, "offset", 0.0)
-            mix = mix_in(mix, p, offset, num_or(fx, "amount", -6.0), work)?
+            mix_in(mut mix, p, offset, num_or(fx, "amount", -6.0))?
             spots := list_of(fx, "ranges")
             if spots.is_empty()
                 regions.push(Region(start: offset, end: offset + duration(p) + 0.3, fx: true))
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + 0.3, fx: true))
-        mut wet := dsp.Audio(ch: [])
-        mut have_wet := false
+        mut wet := List[dsp.Part]()
         for fx in fx_list
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            w := vocalfx.wet_track(v, vsr, fx) else err
+            pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
                 return Fail(msg: err)
-            wet = if have_wet then wet.plus(w) else w
-            have_wet = true
+            wet.extend(pieces)
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()
                 e := num_or(fx, "end", 0.0)
                 regions.push(Region(start: num_or(fx, "start", 0.0),
-                    end: (if e != 0.0 then e else v.frames().to_float() / vsr.to_float()) + tail, fx: true))
+                    end: (if e != 0.0 then e else vocal.frames().to_float() / vocal_sr.to_float()) + tail, fx: true))
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + tail, fx: true))
-        if have_wet
-            wet_path := path.join(work, "vocal_fx.wav")
-            write_take(wet_path, wet, vsr)?
-            mix = mix_in(mix, wet_path, 0.0, 0.0, work)?    # resampled to the mix rate inside
+        mix_wet(mut mix, wet, vocal_sr, vocal.frames())
 
     # 3. sound layers
     for snd in list_of(spec, "sounds")
@@ -400,7 +408,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
         length := sound.frames().to_float() / synth.SR.to_float()
         rhythm := snd.str("rhythm") else "one"
         start := blend.layer_start(num_or(snd, "at", 0.0), length, synth.ends_at_point(snd.str("kind") else "") and rhythm == "one")
-        mix = mixing.mix_add(mix, sound, start, num_or(snd, "gain", 0.0), MIX_SR)
+        mixing.add_layer(mut mix, sound, start, num_or(snd, "gain", 0.0), MIX_SR)
         regions.push(Region(start: start, end: start + length, fx: false))
 
     if keep
@@ -415,17 +423,25 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
 
     # 4. song effects (beat drop-outs, filter build-ups, tape stops, fades) on the finished mix
     if not song_list.is_empty()
-        if vocal_stem == ""
+        if vocal_sr == 0 and vocal_stem == ""
             vocal_stem = split_vocals(spec, take)?
         msr := MIX_SR
-        voc0 := read_take(to_sr(vocal_stem, msr, work)?)?.0
-        n := mix.frames().min(voc0.frames())
-        mut voc := dsp.silence(2, mix.frames())
-        for c in 0..2
-            for i in 0..n
-                voc.ch[c][i] = voc0.ch[c][i]
-        mixed := songfx.apply(mix, voc, msr, song_list) else err
+        # the vocal at the mix's rate and length, for the effects that leave it alone
+        mut voc := dsp.Audio(ch: [])
+        if song_list.any(|f| songfx.needs_vocal(f))
+            if edited
+                voc = if vocal.channels() == 1 then vocal.scale(if vocal_sr == msr then 1.0 else 0.5.sqrt()).stereo() else dsp.Audio(ch: vocal.ch[..2])
+                if vocal_sr != msr
+                    voc = afile.swr_audio(voc, vocal_sr, msr)
+                    voc.to16()
+            else
+                voc = read_at(vocal_stem, msr)?
+            voc = dsp.Audio(ch: [fitted(c, mix.frames()) for c in voc.ch])
+        vocal = dsp.Audio(ch: [])
+        changes := songfx.parts_of(mix, voc, msr, song_list) else err
             return Fail(msg: err)
+        for p in changes
+            mix.add_at(p.x, p.at)
         total := mix.frames().to_float() / msr.to_float()
         for f in song_list
             spots := list_of(f, "ranges")
@@ -433,7 +449,6 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 regions.push(Region(start: num_or(f, "start", 0.0), end: num_or(f, "end", total), fx: true))
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: r.at(1)?.as_num() else 0.0, fx: true))
-        mix = mixed
     write_take(out_wav, mix, MIX_SR)?
     regions
 
@@ -487,8 +502,10 @@ pub fn bake_cmd(a BakeArgs) int
     fs.make_dir(a.out) else err
         return error_event("Couldn't make the output folder: {err}")
     bake_progress(0.01, "Building the mix")
+    common.sweep(a.out)
     work := new_dir(a.out, "bake-") else err
         return error_event(err.msg)
+    defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
     out_wav := path.join(a.out, "{a.name}.wav")
     all := compose(a.spec, cur, parts: out_wav) else err
@@ -529,9 +546,8 @@ pub fn bake_cmd(a BakeArgs) int
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
-        fs.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
+        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
             return error_event("{err}")
-    render.remove_tree(work)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.int_(1)),
         py.kv("overall", py.int_(1)), py.kv("message", py.str_("Done"))])
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
@@ -557,3 +573,20 @@ fn pairs(j Json?) List[(float, float)]
     assert_eq(bisect_right(xs, 9.0), 4)
     assert_eq(strip_ext("a/b.take.wav"), "a/b.take")
     assert_eq(strip_ext("a/b.mp3x"), "a/b.mp3x")
+
+@test @needs(fs) fn a_missing_harmony_is_an_error_not_a_mix_without_it() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    afile.write16(take, audio.Clip(rate: 48000, channels: 2, samples: [0.1 for _ in 0..9600]))?
+    mut fx := Json.Obj([])
+    fx.set("kind", Json.Str("stem"))
+    fx.set("path", Json.Str(path.join(dir, "Harmony 1.wav")))
+    mut spec := Json.Obj([])
+    spec.set("take", Json.Str(take))
+    spec.set("vocal_fx", Json.Arr([fx]))
+    sp := path.join(dir, "spec.json")
+    fs.write_text(sp, spec.to_text())?
+    _ := compose(sp, path.join(dir, "out.wav")) else err
+        assert_eq(err.msg, "The AI harmony \"Harmony 1.wav\" is gone. Make it again, or remove it from the mix.")
+        return
+    assert(false)

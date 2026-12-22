@@ -1,0 +1,560 @@
+# "Refit the beat here": after a line is re-sung or its words move, the bars whose words
+# changed are written again to the new words, and nothing else.
+#
+#   stale_bars   the stretches of bars whose words are no longer the ones the beat follows
+#   refit        those bars of a written beat, fitted to the new words
+#
+# The song is not read again: the sounds, styles and chords stay the ones picked when the
+# beat was written (LyricMap.read_from), with the same seeds, so only where things land
+# follows the voice. What the composer wrote before is worked out again from the score's
+# own record (seed, picks, rewrites, earlier refits); a note that isn't in it, or one of
+# its notes that is gone, is a hand edit, and hand edits stay.
+#
+# A refit is kept in the score (`composer.refits`: the bars, their words, gaps and stressed
+# steps), not in the lyric map file, so undo puts the notes and the record back together.
+
+use lyricmap
+use score
+use timing
+
+## One refit: bars `from_bar` to `to_bar` (both included) and what is sung in them.
+pub struct Refit
+    pub from_bar int
+    pub to_bar int
+    ## How many `score rewrite`s came before it (they are replayed in order).
+    pub after int = 0
+    pub words List[MapWord] = []
+    pub gaps List[Gap] = []
+    pub bars List[MapBar] = []
+
+## What a refit did.
+pub struct Refitted
+    pub score score.Score
+    ## The tracks whose notes changed.
+    pub changed List[str]
+    ## Hand edits in these bars that were kept (notes added, moved, changed or deleted).
+    pub kept int
+
+## A word that starts within this many seconds of where it was hasn't moved.
+pub WORD_TOL := 0.03
+## A pause whose ends are within this many seconds of where they were is the same pause.
+pub GAP_TOL := 0.05
+## The composer's notes must explain at least this share of the beat outside the bars, or
+## hand edits can't be told from its own notes.
+KNOWN_SHARE := 0.5
+
+# ---- The words now ------------------------------------------------------------------
+
+## The lyric map of `t` on the beat's own grid (words, gaps, stressed steps per bar).
+## `m` is the map the beat was written from: its added hit words count here too.
+pub fn words_now(t timing.WordTiming, s score.Score, m LyricMap) LyricMap ! Fail
+    built := lyricmap.build(lyricmap.Input(
+        take: t.take,
+        timing: t,
+        lyrics: "",
+        grid: s.grid,
+        duration: s.duration,
+        extra_hits: m.hit_words,
+    ))
+    map_from(built.to_json())?
+
+## `m` with the score's grid and its refits laid over it: the words each bar follows now.
+pub fn map_for(s score.Score, m LyricMap) LyricMap
+    laid(with_grid(m, from_score_grid(s.grid)), refits_of(s))
+
+fn with_grid(m LyricMap, g Grid) LyricMap
+    LyricMap(
+        grid: g,
+        words: m.words,
+        gaps: m.gaps,
+        bars: m.bars,
+        sections: m.sections,
+        flow: m.flow,
+        intro: m.intro,
+        brief_source: m.brief_source,
+        hit_words: m.hit_words,
+    )
+
+## Bars a-b in seconds. A word or note up to half a step early belongs to the bar it leads into.
+fn span_of(g Grid, a int, b int)(float, float)
+    early := 0.49 * g.step()
+    (g.bar_start(a) - early, g.bar_start(b + 1) - early)
+
+fn laid(m LyricMap, fits List[Refit]) LyricMap
+    if fits.is_empty()
+        return m
+    g := m.grid
+    mut words := [w for w in m.words]
+    mut gaps := [x for x in m.gaps]
+    mut bars := [b for b in m.bars]
+    for f in fits
+        lo, hi := span_of(g, f.from_bar, f.to_bar)
+        mut ws := [w for w in words if w.t < lo or w.t >= hi]
+        ws.extend(f.words)
+        words = ws.sorted(by: |w| (w.t * 1000000.0).round().to_int())
+        mut gs := [x for x in gaps if x.start < lo or x.start >= hi]
+        gs.extend(f.gaps)
+        gaps = gs.sorted(by: |x| (x.start * 1000000.0).round().to_int())
+        mut bs := List[MapBar]()
+        for b in bars
+            if b.bar < f.from_bar or b.bar > f.to_bar
+                bs.push(b)
+                continue
+            now := f.bars.find(|x| x.bar == b.bar)
+            # the section a bar is in, and where sections start, stay as they were
+            bs.push(MapBar(
+                bar: b.bar,
+                t: b.t,
+                section: b.section,
+                density: if x := now then x.density else 0,
+                stress_steps: if x := now then x.stress_steps else [],
+                starts_section: b.starts_section,
+            ))
+        bars = bs
+    LyricMap(
+        grid: g,
+        words: words,
+        gaps: gaps,
+        bars: bars,
+        sections: m.sections,
+        flow: m.flow,
+        intro: m.intro,
+        brief_source: m.brief_source,
+        hit_words: m.hit_words,
+        read_from: ReadFrom(words: m.words, gaps: m.gaps, bars: m.bars),
+    )
+
+fn piece(now LyricMap, g Grid, a int, b int, after int) Refit
+    lo, hi := span_of(g, a, b)
+    Refit(
+        from_bar: a,
+        to_bar: b,
+        after: after,
+        words: [w for w in now.words if w.t >= lo and w.t < hi],
+        gaps: [x for x in now.gaps if x.start >= lo and x.start < hi],
+        bars: [x for x in now.bars if x.bar >= a and x.bar <= b],
+    )
+
+# ---- Which bars the beat no longer fits -----------------------------------------------
+
+## Words of `a` with no word of `b` at the same place and with the same weight.
+fn unmatched(a List[MapWord], b List[MapWord]) List[MapWord]
+    mut used := Set[int]()
+    mut out := List[MapWord]()
+    for w in a
+        mut hit := -1
+        mut near := WORD_TOL + 1e-9
+        for k, x in b.enumerate()
+            d := (x.t - w.t).abs()
+            if d <= near and not used.contains(k) and x.stress == w.stress and x.hit == w.hit
+                hit = k
+                near = d
+        if hit >= 0
+            used.add(hit)
+        else
+            out.push(w)
+    out
+
+fn lone_gaps(a List[Gap], b List[Gap]) List[Gap]
+    [
+        x
+        for x in a if not b.any(|y| (y.start - x.start).abs() <= GAP_TOL and (y.end - x.end).abs() <= GAP_TOL)
+    ]
+
+## The stretches of bars whose words changed, from the words the beat follows (`was`,
+## `map_for`) to the words now, as (first, last) bars; stretches a bar apart are one.
+pub fn stale_bars(was LyricMap, now LyricMap) List[(int, int)]
+    g := was.grid
+    known := {b.bar for b in was.bars}
+    mut marks := Set[int]()
+    bar_of := |t float| ((t + 0.49 * g.step() - g.bar0) / g.bar).floor().to_int()
+    for w in unmatched(was.words, now.words)
+        marks.add(bar_of(w.t))
+    for w in unmatched(now.words, was.words)
+        marks.add(bar_of(w.t))
+    for x in lone_gaps(was.gaps, now.gaps)
+        marks.add(bar_of(x.start))
+        marks.add(bar_of(x.end))
+    for x in lone_gaps(now.gaps, was.gaps)
+        marks.add(bar_of(x.start))
+        marks.add(bar_of(x.end))
+    mut out := List[(int, int)]()
+    for b in marks.sorted()
+        if not known.contains(b)
+            continue
+        if last := out.last()
+            if b - last.1 <= 2
+                out[out.len() - 1] = (last.0, b)
+                continue
+        out.push((b, b))
+    out
+
+## Can this score be refitted: written by the composer, from the words.
+pub fn can_refit(s score.Score) bool
+    s.mode == "written" and s.lyric_aware
+
+# ---- What the composer wrote ------------------------------------------------------------
+
+## The tracks a palette part decides ("808" stands for every 808 track).
+pub fn part_tracks(part str) List[str]
+    match part
+        "808" | "808 sound" => ["bass"]
+        "drums" => ["drums"]
+        "music" | "brightness" => ["keys", "pad", "lead"]
+        _ => ["drums", "bass", "keys", "pad", "lead", "fx"]
+
+fn decides(part str, id str) bool
+    part_tracks(part).any(|x| id == x or id.starts_with("{x}-"))
+
+## `into` with the notes of the tracks `of` accepts, from t0 to t1, taken from `from`.
+fn spliced(
+    into Map[str, List[Note]],
+    from Map[str, List[Note]],
+    t0 float,
+    t1 float,
+    of fn(str) bool,
+) Map[str, List[Note]]
+    mut out := Map[str, List[Note]]()
+    mut ids := [id for id, _ in into]
+    for id, _ in from
+        if not ids.contains(id)
+            ids.push(id)
+    for id in ids
+        mine := into.get(id) else []
+        if not of(id)
+            out[id] = mine
+            continue
+        theirs := from.get(id) else []
+        mut ns := [n for n in mine if n.t < t0 or n.t >= t1]
+        ns.extend([n for n in theirs if n.t >= t0 and n.t < t1])
+        out[id] = ns
+    out
+
+## Every note the composer wrote for this score, before any hand edit: the beat, then its
+## rewrites and refits in the order they were made, then the chat's picks for some bars.
+fn composed(s score.Score, m0 LyricMap, r Recipe, fits List[Refit]) Map[str, List[Note]]
+    m := with_grid(m0, from_score_grid(s.grid))
+    g := m.grid
+    rewrites := overrides_of(s)
+    picked := forced_of(s)
+    key := parse_key(s.key else "") else Key(tonic: 2, minor: true)
+    plan := |os List[Override], force Map[str, str]| Plan(
+        seed: s.seed else 1,
+        aware: s.lyric_aware,
+        key: key,
+        overrides: os,
+        force: force,
+    )
+    mut done := List[Override]()
+    mut fitted := List[Refit]()
+    mut notes := compose(m, r, plan(done, picked)).tracks
+    for k in 0..rewrites.len() + 1
+        for f in fits
+            if f.after.min(rewrites.len()) != k
+                continue
+            fitted.push(f)
+            lo, hi := span_of(g, f.from_bar, f.to_bar)
+            now := compose(laid(m, fitted), r, plan(done, picked)).tracks
+            notes = spliced(notes, now, lo, hi, |_| true)
+        if k < rewrites.len()
+            o := rewrites[k]
+            done.push(o)
+            now := compose(laid(m, fitted), r, plan(done, picked)).tracks
+            notes = spliced(
+                notes,
+                now,
+                g.bar_start(o.from_bar),
+                g.bar_start(o.to_bar + 1),
+                |id| id == o.track,
+            )
+    # a pick for some bars only is recorded as "part@A-B"
+    for k, v in picked
+        at := k.rfind("@") else continue
+        part := k.slice(0, at)
+        range := parse_bars(k.slice(at + 1, k.len())) else continue
+        mut force := Map[str, str]()
+        for k2, v2 in picked
+            force[k2] = v2
+        force[part] = v
+        now := compose(laid(m, fitted), r, plan(done, force)).tracks
+        notes = spliced(
+            notes,
+            now,
+            g.bar_start(range.0),
+            g.bar_start(range.1 + 1),
+            |id| decides(part, id),
+        )
+    notes
+
+# ---- Hand edits -----------------------------------------------------------------------------
+
+fn close(a float, b float) bool
+    (a - b).abs() < 1e-6
+
+fn same_sound(a score.Note, b score.Note) bool
+    if a.name != none or b.name != none
+        return a.name == b.name
+    close(a.midi else -1.0, b.midi else -1.0)
+
+fn same_note(a score.Note, b score.Note) bool
+    close(a.t, b.t)
+        and close(a.d, b.d)
+        and close(a.v, b.v)
+        and same_sound(a, b)
+        and (a.slide else false) == (b.slide else false)
+
+## The notes of `a` that aren't in `b`, each note of `b` standing for one of `a`.
+fn beyond(a List[score.Note], b List[score.Note]) List[score.Note]
+    mut used := Set[int]()
+    mut out := List[score.Note]()
+    for n in a
+        mut hit := -1
+        for k, x in b.enumerate()
+            if not used.contains(k) and same_note(n, x)
+                hit = k
+                break
+        if hit >= 0
+            used.add(hit)
+        else
+            out.push(n)
+    out
+
+fn copy_note(n score.Note, d float) score.Note
+    score.Note(
+        t: n.t,
+        d: d,
+        midi: n.midi,
+        name: n.name,
+        v: n.v,
+        slide: n.slide,
+        rest: [x for x in n.rest],
+    )
+
+## Where the word that starts at `t` in `was` starts now: the nth word of the stretch then
+## and now. None when no word starts there, or the stretch has another number of words.
+fn moved_to(t float, was List[MapWord], now List[MapWord], tol float) float?
+    if was.len() != now.len()
+        return none
+    for k, w in was.enumerate()
+        if (w.t - t).abs() <= tol
+            return t + (now[k].t - w.t)
+    none
+
+## One track's notes in the bars: the composer's new ones, with the hand edits kept.
+## `had` what the track has, `wrote` what the composer had written, `fresh` what it writes now.
+fn merged(
+    had List[score.Note],
+    wrote List[score.Note],
+    fresh List[score.Note],
+    was_words List[MapWord],
+    now_words List[MapWord],
+    step float,
+    bass bool,
+)(List[score.Note], int)
+    hand := beyond(had, wrote)
+    gone := beyond(wrote, had)
+    # under half a step: a roll's hits are half a step apart
+    near := 0.45 * step
+    alike := |a score.Note, b score.Note| bass or same_sound(a, b)
+    mut left := [n for n in fresh]
+    # a note you deleted (or moved away) doesn't come back, also not on its word's new place
+    for w in gone
+        mut spots := [w.t]
+        if t2 := moved_to(w.t, was_words, now_words, 0.5 * step + 1e-6)
+            spots.insert(0, t2)
+        for t in spots
+            mut hit := -1
+            for k, n in left.enumerate()
+                if (n.t - t).abs() < near and alike(n, w)
+                    hit = k
+                    break
+            if hit >= 0
+                _ := left.remove_at(hit)
+                break
+    # and one of yours isn't doubled by a new one right beside it
+    left = [n for n in left if not hand.any(|h| (h.t - n.t).abs() < near and alike(n, h))]
+    mut out := [copy_note(h, h.d) for h in hand]
+    for n in left
+        mut d := n.d
+        if bass
+            # the 808 plays one note at a time: a new note stops where one of yours starts
+            for h in hand
+                if h.t > n.t and h.t < n.t + d
+                    d = ((h.t - n.t) * 10000.0).round() / 10000.0
+        out.push(copy_note(n, d))
+    (out, hand.len().max(gone.len()))
+
+# ---- Refit ----------------------------------------------------------------------------------
+
+## Bars `a` to `b` (both included) of the written beat `s`, fitted to the words `now`
+## (`words_now`). `m0` is the lyric map the beat was written from, `r` its recipe.
+pub fn refit(s score.Score, m0 LyricMap, r Recipe, now LyricMap, a int, b int) Refitted ! Fail
+    if s.mode != "written"
+        return Fail(msg: "Only a beat written from your lyrics can be refitted to them; this one was kept from the music model's.")
+    if not s.lyric_aware
+        return Fail(msg: "This beat was written without reading the lyrics, so there is nothing to refit to them.")
+    if a < 0 or b < a or not m0.bars.any(|x| x.bar >= a and x.bar <= b)
+        return Fail(msg: "This beat has no bars {a + 1} to {b + 1}.")
+    g := from_score_grid(s.grid)
+    lo, hi := span_of(g, a, b)
+    inside := |t float| t >= lo and t < hi
+    before := refits_of(s)
+    f := piece(now, g, a, b, overrides_of(s).len())
+    mut fits := [x for x in before if x.from_bar < a or x.to_bar > b]
+    fits.push(f)
+    wrote := composed(s, m0, r, before)
+    writes := composed(s, m0, r, before.concat([f]))
+    known(s, wrote, inside)?
+    was_words := [w for w in laid(with_grid(m0, g), before).words if inside(w.t)]
+    mut tracks := List[score.Track]()
+    mut changed := List[str]()
+    mut kept := 0
+    for t in s.tracks
+        old_notes := wrote.get(t.id)
+        new_notes := writes.get(t.id)
+        if t.is_audio() or (old_notes == none and new_notes == none)
+            tracks.push(t)
+            continue
+        as_score := |ns List[Note]?| [to_score_note(t.kind, n) for n in (ns else []) if inside(n.t)]
+        had := [n for n in t.notes if inside(n.t)]
+        fresh, hands := merged(
+            had,
+            as_score(old_notes),
+            as_score(new_notes),
+            was_words,
+            f.words,
+            g.step(),
+            t.kind == "bass",
+        )
+        kept += hands
+        if beyond(fresh, had).is_empty() and beyond(had, fresh).is_empty()
+            tracks.push(t)
+            continue
+        mut ns := [copy_note(n, n.d) for n in t.notes if not inside(n.t)]
+        ns.extend(fresh)
+        ns.sort(by: |n| n.t)
+        tracks.push(score.Track(
+            id: t.id,
+            name: t.name,
+            kind: t.kind,
+            gain_db: t.gain_db,
+            mute: t.mute,
+            instrument: t.instrument,
+            notes: ns,
+            file: t.file,
+            rest: [x for x in t.rest],
+        ))
+        changed.push(t.id)
+    # built new, never changed through a copy of `s` (kksimp/ail#2886)
+    out := score.Score(
+        version: s.version,
+        source_take: s.source_take,
+        mode: s.mode,
+        sample_rate: s.sample_rate,
+        duration: s.duration,
+        grid: s.grid,
+        key: s.key,
+        sections: [x for x in s.sections],
+        recipe: s.recipe,
+        seed: s.seed,
+        lyric_aware: s.lyric_aware,
+        tracks: tracks,
+        rest: with_refits(s, fits),
+    )
+    Refitted(score: out, changed: changed, kept: kept)
+
+## Fails when the composer's notes don't explain the beat outside the bars: then its own
+## notes would be taken for hand edits.
+fn known(s score.Score, wrote Map[str, List[Note]], inside fn(float) bool) ! Fail
+    mut all := 0
+    mut found := 0
+    for t in s.tracks
+        ns := wrote.get(t.id) else continue
+        theirs := [to_score_note(t.kind, n) for n in ns if not inside(n.t)]
+        mine := [n for n in t.notes if not inside(n.t)]
+        all += theirs.len()
+        found += theirs.len() - beyond(theirs, mine).len()
+    if all > 0 and found.to_float() < KNOWN_SHARE * all.to_float()
+        return Fail(msg: "This beat was written by another version of the composer, or changed nearly everywhere, so your own changes can't be told from its notes. Use “Rewrite these bars” on a track, or “Try another”.")
+
+# ---- The record in the score -------------------------------------------------------------------
+
+fn flag(k str, on bool) JsonMember
+    mem(k, Json.Bool(on))
+
+fn refit_json(f Refit) Json
+    Json.Obj([
+        mem("bars", Json.Arr([num(f.from_bar.to_float()), num(f.to_bar.to_float())])),
+        mem("after", num(f.after.to_float())),
+        mem("words", Json.Arr([
+            Json.Obj([
+                mem("t", num(w.t)),
+                mem("end", num(w.end)),
+                mem("word", Json.Str(w.word)),
+                flag("stress", w.stress),
+                flag("rhyme", w.rhyme),
+                flag("hit", w.hit),
+            ])
+            for w in f.words
+        ])),
+        mem("gaps", Json.Arr([
+            Json.Obj([mem("start", num(x.start)), mem("end", num(x.end))])
+            for x in f.gaps
+        ])),
+        mem("map", Json.Arr([
+            Json.Obj([
+                mem("bar", num(b.bar.to_float())),
+                mem("density", num(b.density.to_float())),
+                mem("stress_steps", Json.Arr([num(x.to_float()) for x in b.stress_steps])),
+            ])
+            for b in f.bars
+        ])),
+    ])
+
+## The refits a score records (composer.refits), in the order they were made.
+pub fn refits_of(s score.Score) List[Refit]
+    mut out := List[Refit]()
+    for j in composer_of(s).arr("refits") else []
+        range := j.arr("bars") else continue
+        if range.len() != 2
+            continue
+        mut words := List[MapWord]()
+        for w in j.arr("words") else []
+            t := w.num("t") else continue
+            words.push(MapWord(
+                t: t,
+                end: w.num("end") else t,
+                word: w.text("word", ""),
+                stress: w.flag("stress", false),
+                rhyme: w.flag("rhyme", false),
+                hit: w.flag("hit", false),
+            ))
+        mut bars := List[MapBar]()
+        for b in j.arr("map") else []
+            steps := b.arr("stress_steps") else []
+            bars.push(MapBar(
+                bar: b.int("bar") else 0,
+                t: 0.0,
+                section: "",
+                density: b.int("density") else 0,
+                stress_steps: [x.as_int() else 0 for x in steps],
+                starts_section: false,
+            ))
+        gaps := j.arr("gaps") else []
+        out.push(Refit(
+            from_bar: range[0].as_int() else 0,
+            to_bar: range[1].as_int() else 0,
+            after: j.int("after") else 0,
+            words: words,
+            gaps: [Gap(start: x.num("start") else 0.0, end: x.num("end") else 0.0) for x in gaps],
+            bars: bars,
+        ))
+    out
+
+fn with_refits(s score.Score, fits List[Refit]) List[JsonMember]
+    old := composer_of(s).as_obj() else []
+    mut members := [mem(m.key, m.value) for m in old if m.key != "refits"]
+    members.push(mem("refits", Json.Arr([refit_json(f) for f in fits])))
+    mut rest := [m for m in s.rest if m.key != "composer"]
+    rest.push(mem("composer", Json.Obj(members)))
+    rest

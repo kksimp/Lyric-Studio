@@ -16,6 +16,10 @@ pub struct Measured
     pub key str? = none
     pub delivery str? = none
     pub effects List[str]? = none
+    ## How its verses and its hooks are performed ("rap", "melodic sung"), and in a sentence.
+    pub verse str? = none
+    pub hook str? = none
+    pub about str? = none
 
 ## What `engine reference` answered about a song file.
 pub fn measured_of(file str, r Json) Measured
@@ -26,11 +30,33 @@ pub fn measured_of(file str, r Json) Measured
         key: r.str("key"),
         delivery: r.str("delivery"),
         effects: r.strs("effects"),
+        verse: r.str("verse"),
+        hook: r.str("hook"),
+        about: r.str("about"),
     )
 
 ## The songs the profile's mix aims for: the picked ones, else the measured ones.
 pub fn Profile.sound_songs(self) List[str]
     if self.sound_from.is_empty() then [m.file for m in self.measured] else self.sound_from
+
+## The part directions a measured song suggests that the profile doesn't have yet.
+pub fn Profile.new_directions(self, m Measured) List[(str, str)]
+    mut out := List[(str, str)]()
+    if v := m.verse
+        if not says(self.sections.get("verse") else "", v)
+            out.push(("verse", v))
+    if h := m.hook
+        if not says(self.sections.get("chorus") else "", h)
+            out.push(("chorus", h))
+    out
+
+## Whether a direction already asks for that performance ("aggressive rap" says "rap").
+fn says(have str, wanted str) bool
+    h := have.to_lower()
+    match wanted
+        "rap" => h.contains("rap") and not h.contains("melodic")
+        "melodic sung" => h.contains("sung") or h.contains("sing")
+        _ => wanted.split(" ").all(|w| h.contains(w))
 
 ## Picks or drops one of those songs.
 pub fn Profile.toggle_sound(mut self, song str)
@@ -242,7 +268,9 @@ fn measured_json(m Measured) Json
     o = o.with_opt("delivery", m.delivery)
     if e := m.effects
         o.set("effects", e.to_json())
-    o
+    o = o.with_opt("verse", m.verse)
+    o = o.with_opt("hook", m.hook)
+    o.with_opt("about", m.about)
 
 fn measured_from(j Json) Measured
     Measured(
@@ -252,6 +280,9 @@ fn measured_from(j Json) Measured
         key: j.str("key"),
         delivery: j.str("delivery"),
         effects: j.strs("effects"),
+        verse: j.str("verse"),
+        hook: j.str("hook"),
+        about: j.str("about"),
     )
 
 ## The profile file's JSON, keys sorted as the Swift app writes them.
@@ -457,6 +488,19 @@ pub fn render_style(s song.Song, store Store) str
 @test fn no_tempo_range_without_data()
     assert_eq(Profile(name: "Empty").tempo_range(), none)
     assert_eq(Profile(name: "Old", bpm: 117).tempo_range(), (109, 125))
+
+@test fn verses_and_hooks_are_kept_and_suggested()
+    r := Json.Obj([JsonMember(key: "verse", value: Json.Str("rap")), JsonMember(key: "hook", value: Json.Str("melodic sung")),
+        JsonMember(key: "about", value: Json.Str("Verses rapped, hooks sung."))])
+    m := measured_of("/x/A.mp3", r)
+    mut p := Profile(name: "Mix", measured: [m], sections: {"verse": "rap"})
+    again := profile_from_json(p.to_json()) else unreachable("profile")
+    assert_eq(again.measured[0], m)
+    assert_eq(p.new_directions(m), [("chorus", "melodic sung")])
+    # a fuller direction that already says it stays
+    p.sections["verse"] = "aggressive rap"
+    p.sections["chorus"] = "Sung high"
+    assert(p.new_directions(m).is_empty())
 
 @test fn the_sound_comes_from_picked_songs_else_measured_ones()
     mut p := Profile(name: "Mix", measured: [Measured(file: "A"), Measured(file: "B")])

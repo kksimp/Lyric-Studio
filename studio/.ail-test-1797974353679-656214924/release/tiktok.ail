@@ -1,0 +1,397 @@
+# TikTok hook videos from a finished take: the catchiest parts of the song
+# (choruses first, then the loudest other sections), each as a 9:16 video with
+# word-timed lyrics over a picture. Ported from the app's engine/tiktok.py
+# (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
+#
+# Video: 1080x1920, 30 fps, H.264 High + AAC 192k 44.1 kHz, -14 LUFS. Captions
+# sit in the middle (y 760-1250), clear of TikTok's top bar, right-hand buttons
+# and bottom caption area.
+#
+# Finding the hooks, cutting them on the beat, the clip audio and the caption
+# timing are AIL, and so are drawing the frames and encoding the video
+# (clip_render.ail: std.font, std.video.h264, std.audio.aac, std.media.mp4).
+# Reading, mastering and cutting the audio are AIL (afile, std.audio).
+
+use afile
+use listen
+use safety
+use synth
+
+pub W := 1080
+pub H := 1920
+pub FPS := 30
+
+## One stretch of the song between section changes.
+pub struct Block
+    pub name str
+    pub start float
+    pub end float
+    pub first_line int
+    pub last_line int
+    ## (end of a sung line, start of the next line) for each line in the block
+    pub breaks List[(float, float)] = []
+    pub loud float = 0.0
+    pub text str = ""
+    pub hook bool = false
+
+## A clip to make.
+pub struct Clip
+    pub name str
+    pub start float
+    pub end float
+    pub text str
+    pub loud float
+    pub fade_out float
+
+## The section name of each lyric line (in words.json line numbering).
+pub fn sections(lyric_text str?, n_lines int) List[str]
+    mut names := ["" for _ in 0..n_lines]
+    text := lyric_text else return names
+    mut cur := ""
+    mut li := 0
+    for raw in lyric_body(text)
+        t := raw.trim()
+        if t == ""
+            continue
+        if t.starts_with("[") and t.ends_with("]")
+            cur = t.slice(1, t.len() - 1).trim()
+            continue
+        if li < n_lines
+            names[li] = cur
+        li += 1
+    names
+
+## Each section occurrence: the start and end of its sung words, its text and
+## how loud it is (`mono` at `sr`).
+pub fn candidates(t Timing, lyric_text str?, mono List[float], sr int) List[Block]
+    words := t.words.filter(|w| not (w.adlib or w.extra or w.skipped))
+    names := sections(lyric_text, t.lines.len())
+    mut blocks := List[Block]()
+    for w in words
+        sec := if w.line < names.len() then names[w.line] else ""
+        key := if sec == "" then "Song" else sec
+        n := blocks.len()
+        if n > 0 and blocks[n - 1].name == key and w.line - blocks[n - 1].last_line <= 1
+            blocks[n - 1].end = blocks[n - 1].end.max(w.end)
+            blocks[n - 1].last_line = w.line
+        else
+            blocks.push(Block(name: key, start: w.start, end: w.end, first_line: w.line, last_line: w.line))
+    # where each sung line ends, and when the next one begins (clips end between lines)
+    mut by_line := Map[int, (float, float)]()
+    for w in words
+        se := by_line.get(w.line) else (w.start, w.end)
+        by_line[w.line] = (se.0.min(w.start), se.1.max(w.end))
+    order := by_line.keys().sorted(by: |li| by_line[li].0)
+    hook := regex.compile(r"(?i)chorus|hook|refrain|drop") else unreachable("pattern")
+    for mut b in blocks
+        mut br := List[(float, float)]()
+        for k, li in order.enumerate()
+            if li >= b.first_line and li <= b.last_line
+                nxt := if k + 1 < order.len() then by_line[order[k + 1]].0 else 1e9
+                br.push((by_line[li].1, nxt))
+        b.breaks = br
+        a := (b.start * sr.to_float()).to_int().min(mono.len())
+        z := (b.end * sr.to_float()).to_int().min(mono.len())
+        if z > a
+            mut s := 0.0
+            for i in a..z
+                s += mono[i] * mono[i]
+            b.loud = 20.0 * ((s / (z - a).to_float()).sqrt() + 1e-9).log10()
+        else
+            b.loud = -99.0
+        b.text = t.lines.slice(b.first_line.min(t.lines.len()), (b.last_line + 1).min(t.lines.len())).join(" / ")
+        b.hook = hook.is_match(b.name)
+    blocks
+
+## The take's beat grid: (beat seconds, beat phase), from its plan's tempo; none
+## if it has no tempo.
+pub fn grid(take str, audio str) (float, float)?
+    strip := regex.compile(r"\.(wav|mp3)$") else unreachable("pattern")
+    base := strip.replace(take, "")
+    j := parse_json(fs.read_text("{base}.plan.json") else return none) else return none
+    bpm := j.num("bpm") else 0.0
+    if bpm <= 0.0
+        return none
+    mono := afile.mono(audio, 24000, 0.0, 0.0) else return none
+    (60.0 / bpm, synth.beat_phase(mono, 24000, bpm))
+
+## The beat a section starts on: the first word's own beat if it's sung on it,
+## else the beat just before it (a pickup).
+pub fn section_start(word float, g (float, float)) float
+    beat, phase := g
+    k := listen.round_even((word - phase) / beat).to_float()
+    on := phase + k * beat
+    if (word - on).abs() <= 0.2 * beat then on else phase + ((word - phase) / beat).floor() * beat
+
+fn letters_key(s str) str
+    t := [c for c in s.to_lower().chars() if c >= 'a' and c <= 'z'].join("")
+    t.slice(0, t.len().min(120))
+
+## Hooks first (each different chorus text once, its loudest time), then the
+## loudest other parts. With the beat grid, a clip starts on the beat its
+## section starts on and ends one beat after a bar line, so it begins and ends
+## with the music instead of mid-bar.
+pub fn pick(blocks List[Block], count int, min_len float, max_len float, total float, g (float, float)?) List[Clip]
+    mut seen := Set[str]()
+    mut chosen := List[Block]()
+    for b in blocks.sorted(by: |b| (if b.hook then 0 else 1, -b.loud))
+        key := letters_key(b.text)
+        if seen.contains(key) or b.end - b.start < 4.0
+            continue
+        seen.add(key)
+        chosen.push(b)
+        if chosen.len() >= count
+            break
+    mut clips := List[Clip]()
+    for b in chosen
+        mut s := 0.0
+        mut e := 0.0
+        if gg := g
+            beat := gg.0
+            bar := 4.0 * beat
+            s = section_start(b.start, gg)
+            # end after a whole line: the last line that fits, then the bar line
+            # its last word lands on; ring out a beat, never into the next words
+            mut fits := b.breaks.filter(|br| br.0 - s <= max_len - beat)
+            if fits.is_empty()
+                fits = b.breaks.take(1)
+            if fits.len() > 0 and fits[fits.len() - 1].0 - s < min_len
+                more := b.breaks.filter(|br| br.0 - s >= min_len and br.0 - s <= max_len)
+                fits.extend(more.take(1))
+            last := if fits.len() > 0 then fits[fits.len() - 1] else (b.end, total)
+            e = s + bar * ((last.0 - beat - s) / bar).ceil()
+            e = e.max(last.0)
+            e = total.min(e + beat).min(e.max(last.1 - 0.05))
+            # a breath of pre-roll so the attack isn't clipped
+            s = (s - 0.03).max(0.0)
+        else
+            s = (b.start - 0.35).max(0.0)
+            e = total.min((b.end + 0.8).max(s + min_len).min(s + max_len))
+        clips.push(Clip(
+            name: if b.name == "" then "Hook" else b.name,
+            start: listen.round_to(s, 3),
+            end: listen.round_to(e, 3),
+            text: b.text,
+            loud: listen.round_to(b.loud, 1),
+            fade_out: if gg := g then listen.round_to(gg.0 * 1.5, 3) else 1.2,
+        ))
+    clips
+
+## Word timing is ~90% on the money; nudge each word's start onto the vocal's
+## own attack when a clear one is close (±50 ms, ±120 ms for words that were
+## only guessed), so the highlight lands with the syllable. `vocal` is mono at
+## 22050 Hz.
+pub fn refine_starts(words List[Word], vocal List[float]) List[Word]
+    hop := (0.005 * 22050.0).to_int()
+    n := vocal.len() / hop
+    mut ldb := List[float]()
+    for f in 0..n
+        mut s := 0.0
+        for i in (f * hop)..((f + 1) * hop)
+            s += vocal[i] * vocal[i]
+        ldb.push(20.0 * ((s / hop.to_float()).sqrt() + 1e-6).log10())
+    mut flux := [0.0, 0.0, 0.0]
+    for i in 3..n
+        flux.push((ldb[i] - ldb[i - 3]).max(0.0))
+    mut out := List[Word]()
+    for w in words
+        c := (w.start / 0.005).to_int()
+        r := if w.matched then 10 else 24
+        a := (c - r).max(0)
+        b := n.min(c + r + 1)
+        mut nw := w
+        if b - a > 2
+            mut k := a
+            for i in a..b
+                if flux[i] > flux[k]
+                    k = i
+            if flux[k] > 9.0
+                nw.start = listen.round_to((k.to_float() * 0.005).min(w.end - 0.03), 3)
+        out.push(nw)
+    out
+
+# ---------------------------------------------------------------- what the captions show
+
+## Light a word up a hair early: on the exact onset it reads as late.
+LEAD := 0.07
+
+## The words the captions follow, grouped by line, with ad-libs apart.
+pub struct Captions
+    pub main_lines Map[int, List[Word]]
+    pub adlibs List[Word]
+    ## lines starting after the clip's end never show (no next-part lyric at the fade)
+    pub until float = 1e9
+
+pub fn captions(words List[Word]) Captions
+    sorted := words.sorted(by: |w| w.start)
+    mut lines := Map[int, List[Word]]()
+    for w in sorted
+        if not w.adlib
+            lines.push(w.line, w)
+    Captions(main_lines: lines, adlibs: sorted.filter(|w| w.adlib))
+
+## The line on screen at `t`: shown a little before, held a little after; the
+## latest-starting one wins.
+pub fn line_at(c Captions, t float) int?
+    mut best := -1
+    mut best_start := 0.0
+    for li, ws in c.main_lines
+        a := ws[0].start
+        b := ws[ws.len() - 1].end
+        if a > c.until
+            continue
+        if a - 0.5 <= t and t <= b + 0.4
+            if best < 0 or a > best_start
+                best = li
+                best_start = a
+    if best < 0 then none else best
+
+## What the captions show at `t`: the line, the word being sung (-1 for none
+## yet) and the ad-lib group, if any (its line and words).
+pub struct CaptionState
+    pub line int?
+    pub current int
+    pub adlib (int, List[str])?
+
+pub fn caption_state(c Captions, t0 float) CaptionState
+    t := t0 + LEAD
+    li := line_at(c, t)
+    mut cur := -1
+    if l := li
+        for k, w in c.main_lines[l].enumerate()
+            if w.start <= t
+                cur = k
+    mut ad := -1
+    for i, w in c.adlibs.enumerate()
+        if w.start - 0.05 <= t and t <= w.end.max(w.start + 0.5) + 0.3 and w.start <= c.until
+            ad = i
+            break
+    # an ad-lib only shows with its own line (or just after it)
+    if ad >= 0
+        if l := li
+            if c.adlibs[ad].line != l and c.adlibs[ad].line != l - 1
+                ad = -1
+    if ad < 0
+        return CaptionState(line: li, current: cur, adlib: none)
+    line := c.adlibs[ad].line
+    s0 := c.adlibs[ad].start
+    grp := [w.word for w in c.adlibs if w.line == line and (w.start - s0).abs() < 3.0]
+    CaptionState(line: li, current: cur, adlib: (line, grp))
+
+# ---------------------------------------------------------------- making the videos
+
+## The clip's audio: it starts on a bar line (a 10 ms fade only to avoid a
+## click) and fades out over its last beat and a half.
+pub fn clip_audio(master str, start float, end float, out str, fade_out float) ! Fail
+    dur := end - start
+    st := (dur - fade_out).max(0.0)
+    c := afile.cut(afile.read(master)?, start, dur)
+    afile.write16(out, afile.convert(afile.fade_out_qsin(afile.fade_in(c, 0.01), st, fade_out), 44100, c.channels))?
+
+## Post captions.txt: a caption and tags to paste with each video.
+pub fn post_captions(clips List[Clip], artist str, title str) str
+    tag := if title == "" then "newmusic" else [c for c in title.to_lower().chars() if c.is_alpha() or c.is_digit() or c == '_'].join("")
+    by := if artist == "" then "" else "{artist} - "
+    mut out := ""
+    for k, c in clips.enumerate()
+        first := if c.text == "" then "" else c.text.split(" / ")[0].trim()
+        out = "{out}Hook {k + 1}: \"{first}\" 🔊 {by}{title}\n#newmusic #{tag} #rap #fyp\n\n"
+    out
+
+fn clip_json(c Clip) Json
+    mut j := Json.Obj([])
+    j.set("name", Json.Str(c.name))
+    j.set("start", Json.Num(c.start))
+    j.set("end", Json.Num(c.end))
+    j.set("text", Json.Str(c.text))
+    j.set("loud", Json.Num(c.loud))
+    j.set("fade_out", Json.Num(c.fade_out))
+    j
+
+## Draws one clip's frames over the background and encodes it (clip_render.ail).
+pub fn render(e Engine, c Clip, timing_file str, audio str, bg str, out str, artist str, title str, hook_text str) ! Fail
+    render_file(c, timing_file, audio, bg, out, artist, title, hook_text)?
+
+## The hook candidates of a take, as `tiktok.py --list` gives them.
+pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len float, starts List[float]) List[Clip] ! str
+    src := sources(take)
+    tf := src.timing else return "This take has no word timing yet: open it in Edit mix once to listen for the words."
+    t := read_timing(tf)?
+    audio := read_float(src.audio, 22050)?
+    mono := audio.mono()
+    total := mono.len().to_float() / 22050.0
+    if starts.len() > 0
+        return [Clip(name: "Clip {k + 1}", start: s, end: total.min(s + min_len), text: "", loud: 0.0, fade_out: 1.2) for k, s in starts.enumerate()]
+    blocks := candidates(t, lyric_text, mono, 22050)
+    pick(blocks, count, min_len, max_len, total, grid(take, src.audio))
+
+## What `make` made.
+pub struct Videos
+    pub folder str
+    pub videos List[str]
+    pub clips List[Clip]
+    pub background str
+
+## Makes the hook videos of a take in `out_dir`, with Post captions.txt.
+pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_text str?, clips List[Clip], bg str?, prompt str, artist str, title str, hook_text str, limit_gb float, progress fn(float, str)) Videos ! Fail
+    src := sources(take)
+    tf := src.timing else return Fail(msg: "This take has no word timing yet: open it in Edit mix once to listen for the words.")
+    fs.make_dir(out_dir) else err
+        return Fail(msg: "can't make {out_dir}: {err}")
+    mut picture := bg else ""
+    if picture == ""
+        picture = path.join(out_dir, "Background.jpg")
+        mut p := prompt
+        if p == ""
+            if text := lyric_text
+                p = art_prompt(song_style(text), lyric_body(text).join("\n"))
+        lead := if p == "" then "moody night city, neon, cinematic" else p
+        _ := art(e, names, "{lead}. Vertical phone wallpaper", picture, 1920, 576, 1024, none, limit_gb, progress)?
+    progress(0.3, "Matching streaming loudness")
+    work := path.join(fs.temp_dir(), "tiktok-{proc.pid()}-{time.mono_ns()}")
+    fs.make_dir(work) else err
+        return Fail(msg: "can't make {work}: {err}")
+    master := path.join(work, "master.wav")
+    # the mastering runs while the first video is drawn and coded:
+    # only the clips' audio needs it
+    mastering := spawn export(take, master, 16, -14.0, -1.0, none)
+    base := path.stem(src.audio)
+    mut made := List[str]()
+    mut first := List[ClipVideo]()
+    mut first_err := ""
+    if clips.len() > 0
+        progress(0.35, "Making video 1 of {clips.len()} ({clips[0].name})")
+        v := video_file(clips[0], tf, picture, artist, title, hook_text) else err
+            first_err = err.msg
+            empty_video()
+        first.push(v)
+    _ := mastering.wait() else err
+        return Fail(msg: "mastering the song failed: {err}")
+    if first_err != ""
+        return Fail(msg: first_err)
+    for k, c in clips.enumerate()
+        mut v := empty_video()
+        if k == 0
+            v = first[0]
+        else
+            progress(listen.round_to(0.35 + 0.6 * k.to_float() / clips.len().to_float(), 3), "Making video {k + 1} of {clips.len()} ({c.name})")
+            v = video_file(c, tf, picture, artist, title, hook_text)?
+        wav := path.join(work, "clip{k}.wav")
+        clip_audio(master, c.start, c.end, wav, c.fade_out)?
+        at := c.start.to_int()
+        out := path.join(out_dir, "{base} - Hook {k + 1} ({c.name} {at / 60}.{at % 60:02}).mp4")
+        finish_clip(v, wav, out)?
+        made.push(out)
+    fs.write_text(path.join(out_dir, "Post captions.txt"), post_captions(clips, artist, title)) else err
+        return Fail(msg: "can't write Post captions.txt: {err}")
+    listen.remove_tree(work)
+    Videos(folder: out_dir, videos: made, clips: clips, background: picture)
+
+## The style header of a .lyric file's text.
+fn song_style(text str) str
+    head := regex.compile(r"^#\s*(\w+)\s*:\s*(.*)$") else unreachable("pattern")
+    for ln in text.split("\n")
+        c := head.captures(ln) else break
+        if (c.groups[1] else "").to_lower() == "style"
+            return (c.groups[2] else "").trim()
+    ""

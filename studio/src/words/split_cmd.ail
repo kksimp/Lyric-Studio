@@ -11,6 +11,7 @@
 use listen
 use audiomodels
 use synth
+use safefile
 
 ## The rate the tracks are kept at (the splitter's).
 SPLIT_SR := 44100
@@ -80,7 +81,7 @@ fn write_wav16(p str, t Track, sr int) ! fs.IoError
         for c in 0..2
             v := (-1.0).max((1.0).min(t.ch[c.min(t.ch.len() - 1)][i])) * 32767.0
             out.push_i16_le(listen.round_even(v))
-    fs.write_bytes(p, bytes.from_list(out))?
+    safefile.write_bytes(p, bytes.from_list(out))?
 
 ## common._wav_read: a mono file doubled, past two channels dropped.
 fn stereo(t Track) Track

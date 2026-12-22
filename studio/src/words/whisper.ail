@@ -77,7 +77,7 @@ pub fn run_whisper(engine str, wav str, words bool, temperature float?) Json ! S
         return StepFailed(what: "Whisper", code: 2, tail: "the model (mlx-community/whisper-large-v3-turbo) isn't downloaded; set AIL_LLM_WHISPER to its folder")
     vocab := whisper_vocab(model) else
         return StepFailed(what: "Whisper", code: 2, tail: "its word list (data/multilingual.tiktoken, part of the app) isn't there; set AIL_LLM_WHISPER_VOCAB to it")
-    out := proc.run(exe, whisper_args(model, vocab, wav, words, temperature), none, none)?
+    out := common.run_child(exe, whisper_args(model, vocab, wav, words, temperature))?
     if out.status != 0
         return StepFailed(what: "Whisper", code: out.status, tail: last_lines(out.err, 3))
     parse_json(out.out)?

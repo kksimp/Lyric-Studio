@@ -1,0 +1,359 @@
+# The window's frame: the sidebar of songs, the toolbar, the song header with
+# its step indicator, and the empty screens. What it shows and how it reacts,
+# without drawing (draw.ail draws it). Ported from the Swift app's
+# ContentView.swift and DiskView.swift (claude/project-thread-iqdd3z at
+# 84610786, 2026-12-19).
+
+use song
+use library
+use disk
+
+# ---- Areas -----------------------------------------------------------------
+
+## The three areas of the window; each works on its own.
+pub enum Area
+    Songs
+    Voice
+    Profiles
+
+pub AREAS := [Area.Songs, Area.Voice, Area.Profiles]
+
+pub fn area_name(a Area) str
+    match a
+        Songs => "Songs"
+        Voice => "My voice"
+        Profiles => "Sound profiles"
+
+pub AREA_HELP := "Songs, your voice, and your sound: each works on its own"
+pub SEARCH_PROMPT := "Search titles and lyrics"
+
+## Picking a song while the sound profiles show goes back to the songs.
+pub fn area_after_select(a Area) Area
+    if a == Profiles then Songs else a
+
+# ---- Sidebar ---------------------------------------------------------------
+
+## Whether a song matches the search: its title or its text, any case.
+pub fn matches(e library.Entry, query str) bool
+    q := query.trim().to_lower()
+    if q == ""
+        return true
+    e.file.title.to_lower().contains(q) or song.text(e.file).to_lower().contains(q)
+
+## One sidebar section: its header and the paths of its songs, in order.
+pub struct Group
+    pub header str
+    pub status song.Status
+    pub songs List[str]
+
+## "In progress · 3" and "Released · 1". A section with no match is hidden
+## while searching, and shown (empty) otherwise.
+pub fn groups(lib library.Library, query str) List[Group]
+    mut out := List[Group]()
+    for pair in [("In progress", song.Status.InProgress), ("Released", song.Status.Released)]
+        title, status := pair
+        paths := [e.path for e in lib.with_status(status) if matches(e, query)]
+        if not paths.is_empty() or query == ""
+            out.push(Group(header: "{title} · {paths.len()}", status: status, songs: paths))
+    out
+
+fn plural(n int, word str) str
+    "{n} {word}{if n == 1 then "" else "s"}"
+
+## A sidebar row's second line: "80 lines · 7 sections · 2 takes".
+pub fn row_summary(s song.Song, takes int) str
+    lines := song.lyric_lines(s).len()
+    if lines == 0 and takes == 0
+        return "No lyrics yet"
+    mut parts := [if lines == 0 then "No lyrics yet" else plural(lines, "line")]
+    sections := song.sections(s).len()
+    if sections > 0
+        parts.push(plural(sections, "section"))
+    if takes > 0
+        parts.push(plural(takes, "take"))
+    parts.join(" · ")
+
+## A row's title: "Untitled" for a blank one.
+pub fn row_title(s song.Song) str
+    if s.title.trim() == "" then "Untitled" else s.title
+
+## A row's caption, with " · outside library" for a file opened from elsewhere.
+pub fn row_caption(lib library.Library, e library.Entry, takes int) str
+    extra := if lib.is_external(e.path) then " · outside library" else ""
+    "{row_summary(e.file, takes)}{extra}"
+
+## What covers the list when it has nothing to show.
+pub enum Overlay
+    Nothing
+    NoSongs
+    NoResults(query str)
+
+pub fn overlay(lib library.Library, query str) Overlay
+    if lib.songs.is_empty()
+        return NoSongs
+    if query != "" and not lib.songs.any(|e| matches(e, query))
+        return NoResults(query)
+    Nothing
+
+pub fn overlay_lines(o Overlay) (str, str)
+    match o
+        Nothing => ("", "")
+        NoSongs => ("No songs yet", "")
+        NoResults(q) => ("No Results for “{q}”", "Check the spelling or try a new search.")
+
+## A row's right-click menu, as (action id, caption); "-" is a divider.
+pub fn context_menu(lib library.Library, e library.Entry) List[(str, str)]
+    mut out := List[(str, str)]()
+    if e.file.status == song.Status.InProgress
+        out.push(("release", "Mark as Released"))
+    else
+        out.push(("unrelease", "Move Back to In Progress"))
+    out.push(("finder", "Show in Finder"))
+    out.push(("-", "-"))
+    if lib.is_external(e.path)
+        out.push(("trash", "Remove from List"))
+    else
+        out.push(("trash", "Move to Trash"))
+    out
+
+## Runs a context-menu action on a song.
+pub fn run_menu(mut lib library.Library, song_path str, action str)
+    match action
+        "release" => lib.set_status(song_path, song.Status.Released)
+        "unrelease" => lib.set_status(song_path, song.Status.InProgress)
+        "trash" => lib.move_to_trash(song_path)
+        _ => return
+
+# ---- Toolbar ---------------------------------------------------------------
+
+## A toolbar button: action id, label, SF Symbol name and tooltip.
+pub struct Tool
+    pub id str
+    pub label str
+    pub symbol str
+    pub help str
+
+pub fn toolbar(rendering bool) List[Tool]
+    [
+        Tool(id: "new", label: "New Song", symbol: "plus", help: "New song (⌘N)"),
+        Tool(
+            id: "queue",
+            label: if rendering then "Queue (rendering)" else "Queue",
+            symbol: if rendering then "list.bullet.rectangle.fill" else "list.bullet.rectangle",
+            help: "Render queue: renders lined up to run one after another (overnight is fine)",
+        ),
+        Tool(id: "voice", label: "My voice", symbol: "waveform.badge.mic",
+            help: "Voice copier: record yourself talking so takes can be sung in your voice"),
+        Tool(id: "disk", label: "Disk and models", symbol: "internaldrive",
+            help: "See what's taking space: AI models, each song's files, tools"),
+    ]
+
+# ---- Empty detail ----------------------------------------------------------
+
+## The big message with a New Song button when no song is open.
+pub struct Hero
+    pub title str
+    pub hint str
+    pub button str = "New Song"
+
+pub fn hero(lib library.Library) Hero
+    if lib.songs.is_empty()
+        return Hero(title: "Write your first song",
+            hint: "Start with the words. Lyric Studio turns them into a beat, then lets you polish it.")
+    Hero(title: "Pick a song", hint: "Choose one from the list, or start a fresh one.")
+
+# ---- Song header and steps ------------------------------------------------
+
+## A song opens on the lyric builder; Next moves to the beat step.
+pub enum Step
+    Lyrics
+    Beat
+    Edit
+
+pub STEPS := [Step.Lyrics, Step.Beat, Step.Edit]
+
+pub fn step_name(s Step) str
+    match s
+        Lyrics => "Lyrics"
+        Beat => "Beat"
+        Edit => "Edit"
+
+pub fn step_number(s Step) int
+    match s
+        Lyrics => 1
+        Beat => 2
+        Edit => 3
+
+## `--start-step beat` or `edit` opens songs on that step (for testing, as the
+## Swift app's `-startStep`).
+pub fn step_named(name str) Step
+    match name
+        "beat" => Beat
+        "edit" => Edit
+        _ => Lyrics
+
+## What the step indicator knows about a song.
+pub struct Progress
+    pub step Step
+    pub has_lyrics bool
+    pub takes int
+    pub newest_take str?
+
+## One segment of the step indicator.
+pub struct Segment
+    pub step Step
+    pub label str
+    pub number int
+    pub active bool
+    ## A finished step shows a check mark instead of its number (unless it is the open one).
+    pub done bool
+    pub enabled bool
+    pub help str
+
+pub fn segments(p Progress) List[Segment]
+    can_beat := p.has_lyrics or p.step != Lyrics
+    can_edit := p.newest_take != none or p.step == Edit
+    [
+        seg(p, Lyrics, p.has_lyrics, true, "Back to the lyrics (⌘1)"),
+        seg(p, Beat, p.takes > 0, can_beat, if can_beat then "Go to the beat step (⌘2)" else "Add some lyrics first"),
+        seg(p, Edit, false, can_edit, if can_edit then "Edit the newest take (⌘3)" else "Make a take on the beat step first"),
+    ]
+
+fn seg(p Progress, s Step, done bool, enabled bool, help str) Segment
+    Segment(step: s, label: step_name(s), number: step_number(s), active: p.step == s, done: done,
+        enabled: enabled, help: help)
+
+## The step a request moves to, and the take to edit: beat needs lyrics, edit needs a take.
+pub fn go_to(p Progress, target Step, edit_take str?) (Step, str?)
+    match target
+        Lyrics => (Lyrics, edit_take)
+        Beat => if p.has_lyrics then (Beat, edit_take) else (p.step, edit_take)
+        Edit =>
+            if p.step == Edit
+                return (Edit, edit_take)
+            if t := p.newest_take
+                return (Edit, t)
+            (p.step, edit_take)
+
+## "7 sections · 80 lines · 2 takes · last saved 5 minutes ago"
+pub fn subtitle(s song.Song, takes int, modified_ms int?, now_ms int) str
+    mut parts := [
+        plural(song.sections(s).len(), "section"),
+        plural(song.lyric_lines(s).len(), "line"),
+        plural(takes, "take"),
+    ]
+    if m := modified_ms
+        parts.push("last saved {relative(m, now_ms)}")
+    parts.join(" · ")
+
+## How long ago, in RelativeDateTimeFormatter's full style: "in 0 seconds",
+## "5 minutes ago", "1 hour ago", "2 days ago", "3 weeks ago".
+pub fn relative(ms int, now_ms int) str
+    secs := (now_ms - ms) / 1000
+    if secs <= 0
+        return "in 0 seconds"
+    units := [(31536000, "year"), (2592000, "month"), (604800, "week"), (86400, "day"), (3600, "hour"), (60, "minute")]
+    for u in units
+        size, name := u
+        if secs >= size
+            return "{plural(secs / size, name)} ago"
+    "{plural(secs, "second")} ago"
+
+## The song title box's hint and tooltip.
+pub TITLE_HINT := "Song title"
+pub TITLE_HELP := "Rename the song (the file keeps its name)"
+pub HISTORY_HELP := "Earlier versions of this song, with Restore"
+
+# ---- Disk and models -------------------------------------------------------
+
+pub fn disk_verb(item disk.Item) str
+    if item.removal == disk.Removal.Trash then "Move to Trash" else "Delete"
+
+## "41.2 GB used by Lyric Studio · 120 GB free on this Mac", or "Measuring…".
+pub fn disk_summary(items List[disk.Item], scanning bool, free int?) str
+    if scanning and items.is_empty()
+        return "Measuring…"
+    mut total := 0
+    for i in items
+        total += i.bytes
+    free_text := if f := free then " · {disk.format(f)} free on this Mac" else ""
+    "{disk.format(total)} used by Lyric Studio{free_text}"
+
+## The confirmation for deleting an item: its title line and message.
+pub fn disk_confirm(item disk.Item) (str, str)
+    ("{disk_verb(item)} “{item.title}”?", "{disk.format(item.bytes)}. {item.consequence}")
+
+pub DISK_EMPTY := "No models or song files were found. If the engine lives somewhere else, set its folder in Settings."
+
+## Folders the app may delete from: the engine, its own data folder, and the shared download cache.
+pub fn disk_roots(engine str, app_data str, home str) List[str]
+    [engine, app_data, "{home}/.cache/huggingface"]
+
+# ---- Tests -----------------------------------------------------------------
+
+fn lib_with(texts List[str]) library.Library
+    mut lib := library.empty(library.Prefs())
+    mut n := 0
+    for t in texts
+        n += 1
+        s := library.parse_file(t, "/songs/s{n}.lyric")
+        lib.songs.push(library.Entry(path: "/songs/s{n}.lyric", file: s, saved: song.text(s)))
+    lib
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

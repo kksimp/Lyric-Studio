@@ -1,0 +1,44 @@
+# The CMU pronouncing dictionary, read for one thing only: which syllable of a
+# long word carries the stress (`--dict FILE`, off by default). The file is not
+# shipped; point the command at a copy of `cmudict.dict` from
+# https://github.com/cmusphinx/cmudict. Its licence (the file LICENSE there,
+# checked 2026-12-19) is a BSD-style one: use and redistribution are allowed,
+# commercial use included, with the copyright notice kept with a copy.
+#
+# A line is `word PH ON EM ES`, lower case; vowels end in a stress digit
+# (1 primary, 2 secondary, 0 none). `word(2)` lines are other pronunciations:
+# the first one is kept. `#` starts a comment.
+
+## Cleaned word -> stress digit of each syllable.
+pub fn parse_dict(text str) Map[str, List[int]]
+    mut out := Map[str, List[int]]()
+    for line in text.lines()
+        body := if h := line.find("#") then line.slice(0, h) else line
+        parts := body.words()
+        if parts.len() < 2
+            continue
+        word := parts[0]
+        if word.contains("(")
+            continue
+        if out.contains(word)
+            continue
+        mut stress := List[int]()
+        for ph in parts[1..]
+            cs := ph.chars()
+            if d := cs[cs.len() - 1].to_digit(10)
+                stress.push(d)
+        if not stress.is_empty()
+            out[word] = stress
+    out
+
+## Only the words that are sung, so a 3.6 MB dictionary becomes a few hundred entries.
+pub fn load_dict(path_ str, wanted Set[str]) Map[str, List[int]] ! fs.IoError
+    text := fs.read_text(path_)?
+    mut out := Map[str, List[int]]()
+    for line in text.lines()
+        sp := line.find(" ") else continue
+        word := line.slice(0, sp)
+        if wanted.contains(word) and not out.contains(word)
+            for k, v in parse_dict(line)
+                out[k] = v
+    out

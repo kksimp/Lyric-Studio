@@ -23,6 +23,7 @@ use glue.common
 use safety
 use listen
 use afile
+use safefile
 
 # ---- arguments -------------------------------------------------------------------------
 
@@ -90,6 +91,7 @@ fn error_event(message str) int
 
 fn temp_dir(prefix str, near str) str ! Fail
     base := if near != "" then near else "."
+    common.sweep(base)
     d := path.join(base, "{prefix}{proc.pid()}-{time.now_ms()}")
     fs.make_dir(d) else err
         return Fail(msg: "{err}")
@@ -106,7 +108,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 ## Seconds of audio in a file, from its header.
@@ -284,7 +286,7 @@ pub fn blend_cmd(argv List[str]) int
     afile.mp3_file(out_wav, mp3, 192) else err
         return error_event(err.msg)
     if plan != "" and fs.exists(plan)
-        fs.copy(plan, path.join(out, "{name}.plan.json")) else err
+        safefile.copy(plan, path.join(out, "{name}.plan.json")) else err
             return error_event("{err}")
     done_progress("blend")
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),

@@ -77,7 +77,7 @@ pub fn seedvc_weights(ail str, checkpoint str?) str ! Fail
     for k in ["dit", "speaker", "vocoder", "pitch", "content"]
         args.push("--{k}")
         args.push(src[k])
-    r := proc.run(ail, args, none, none) else err
+    r := common.run_child(ail, args) else err
         return Fail(msg: "couldn't run ail-llm: {err}")
     if r.status != 0
         tail := r.err.trim().lines()
@@ -140,7 +140,7 @@ pub fn training_weights(ail str) str ! Fail
     for k in ["openvoice", "se-db"]
         args.push("--{k}")
         args.push(extra[k])
-    r := proc.run(ail, args, none, none) else err
+    r := common.run_child(ail, args) else err
         return Fail(msg: "couldn't run ail-llm: {err}")
     if r.status != 0
         tail := r.err.trim().lines()
@@ -170,7 +170,7 @@ pub fn neural_dereverb(x List[float], sr int, work str) List[float]?
     a := path.join(work, "dereverb-in.wav")
     b := path.join(work, "dereverb-out.wav")
     fs.write_bytes(a, dsp.wav_f32(dsp.Audio(ch: [x]), sr)) else return none
-    r := proc.run(ail, ["dereverb", model, a, b], none, none) else return none
+    r := common.run_child(ail, ["dereverb", model, a, b]) else return none
     if r.status != 0
         io.eprint("dereverb: {r.err.trim()}")
         return none
@@ -186,7 +186,7 @@ pub fn speaker_sims(reference str, files List[str]) List[float] ! str
     ail := ail_llm() else return "no voice match model"
     w := seedvc_weights(ail, none) else err
         return err.msg
-    r := proc.run(ail, ["seedvc", "sim", w, reference].concat(files), none, none) else err
+    r := common.run_child(ail, ["seedvc", "sim", w, reference].concat(files)) else err
         return "{err}"
     if r.status != 0
         return "voice match failed: {r.err.trim()}"

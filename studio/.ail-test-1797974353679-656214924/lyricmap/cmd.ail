@@ -1,0 +1,177 @@
+# `studio engine lyricmap TAKE --timing W --lyrics L --out M`: writes the take's
+# lyric map (score-first contract). JSON lines on stdout; the last is
+# `{"event": "done", ...}` or `{"event": "error", "message": ...}`.
+#
+#   --timing W     the take's words.json
+#   --lyrics L     the lyric sheet (.lyric file or plain text with [Section] tags)
+#   --out M        where the map goes (<Take>.lyricmap.json)
+#   --tracks D     the take's track folder with tracks.json and rows.json (default: words.json's
+#                  `tracks`, else .stems/<Take>/ beside the take)
+#   --no-model     don't ask the language model for moods, energy and hit words
+#   --dict FILE    the CMU pronouncing dictionary: place the stress of words of 0.25 s or more
+#                  on their stressed syllable (off by default)
+#   --home H       the app's home (Taste.json, for the taste profile); default $LYRIC_STUDIO_HOME
+#   --limit-gb G   the language model's memory limit (7)
+use pipeout
+use timing
+use tracks
+use taste
+
+fn ev(key str, value Json) JsonMember
+    JsonMember(key: key, value: value)
+
+fn emit(ms List[JsonMember])
+    pipeout.line(Json.Obj(ms).to_text())
+
+fn error_line(msg str) int
+    emit([ev("event", Json.Str("error")), ev("message", Json.Str(msg))])
+    1
+
+fn progress(overall float, message str)
+    emit([
+        ev("event", Json.Str("progress")),
+        ev("stage", Json.Str("lyricmap")),
+        ev("overall", Json.Num(overall)),
+        ev("message", Json.Str(message)),
+    ])
+
+fn opt(args List[str], name str) str?
+    for i in 0..args.len() - 1
+        if args[i] == name
+            return args[i + 1]
+    none
+
+fn usage() int
+    io.eprint("usage: engine lyricmap TAKE --timing W.words.json --lyrics L.lyric --out M.lyricmap.json [--tracks DIR] [--no-model] [--dict cmudict.dict] [--limit-gb G]")
+    2
+
+## The take's track folder: --tracks, else words.json's `tracks`, else .stems/<Take>/ beside the take.
+pub fn track_folder(take str, given str?, t timing.WordTiming) str
+    if g := given
+        return g
+    if tr := t.tracks
+        if fs.exists(tr)
+            return tr
+    path.join(path.join(path.dir(take), ".stems"), path.stem(take))
+
+## The model's notes: cached in the old map when it asked the same question, else asked now.
+## Also says which ("cached", "asked", "unavailable", "off").
+fn notes_for(
+    lyrics str,
+    m LyricMap,
+    taste_text str,
+    out str,
+    use_model bool,
+    limit_gb float,
+)(ModelNotes?, str)
+    if not use_model or lyrics.trim() == ""
+        return (none, "off")
+    key := key_of(prompt(lyrics, m, taste_text))
+    if n := cached_notes(out)
+        if n.key == key
+            if got := parse_answer(key, n.answer, lyrics)
+                return (got, "cached")
+    progress(0.3, "Asking the lyric assistant what the beat should sound like")
+    if n := ask(lyrics, m, taste_text, limit_gb)
+        return (n, "asked")
+    (none, "unavailable")
+
+## The saved taste profile in the app's home (Taste.json), as one line; "" when there is none.
+pub fn taste_line(home str) str
+    if home == ""
+        return ""
+    p := taste.open(home).profile()
+    mut parts := List[str]()
+    if not p.liked.is_empty()
+        parts.push("likes {p.liked.take(8).join(", ")}")
+    if not p.disliked.is_empty()
+        parts.push("skips {p.disliked.take(8).join(", ")}")
+    if b := p.bpm
+        parts.push("usual tempo {b} bpm")
+    parts.join("; ")
+
+fn cached_notes(out str) ModelNotes?
+    text := fs.read_text(out) else return none
+    j := parse_json(text) else return none
+    notes_from_json(j)
+
+pub fn lyricmap_cmd(args List[str]) int
+    if args.is_empty() or args[0].starts_with("--")
+        return usage()
+    take := args[0]
+    timing_path := opt(args, "--timing") else timing.url_for(take)
+    out := opt(args, "--out") else return usage()
+    progress(0.05, "Reading the word timing")
+    ttext := fs.read_text(timing_path) else err
+        return error_line("Couldn't read the word timing ({timing_path}): {err}")
+    tj := parse_json(ttext) else return error_line("The word timing file isn't valid JSON: {timing_path}")
+    t := timing.from_json(tj) else err
+        return error_line("The word timing file is missing something: {err}")
+    lyrics := if l := opt(args, "--lyrics")
+        fs.read_text(l) else err
+            return error_line("Couldn't read the lyric sheet ({l}): {err}")
+    else
+        ""
+    folder := track_folder(take, opt(args, "--tracks"), t)
+    itext := fs.read_text(path.join(folder, "tracks.json")) else
+        return error_line("This take hasn't been split into tracks yet, so its beat grid isn't known. Split it first (tracks split).")
+    info := tracks.info_from_json(parse_json(itext) else return error_line("tracks.json isn't valid JSON: {folder}"))
+    rows := if rt := fs.read_text(path.join(
+        folder,
+        "rows.json",
+    )) then (if rj := parse_json(rt) then tracks.rows_from_json(rj) else none) else none
+    g := derive(
+        info,
+        rows,
+    ) else return error_line("The take's tempo isn't known (tracks.json has no bpm).")
+    mut dict := none
+    if dpath := opt(args, "--dict")
+        progress(0.15, "Reading the pronouncing dictionary")
+        wanted := {clean(w.word) for w in t.words}
+        dict = load_dict(dpath, wanted) else err
+            return error_line("Couldn't read the pronouncing dictionary ({dpath}): {err}")
+    limit := (opt(args, "--limit-gb") else "7").to_float() else 7.0
+    progress(0.2, "Mapping the words onto the bars")
+    home := opt(args, "--home") else (env.get("LYRIC_STUDIO_HOME") else "")
+    first := build(Input(
+        take: take,
+        timing: t,
+        lyrics: lyrics,
+        grid: g,
+        duration: info.duration else 0.0,
+        dict: dict,
+    ))
+    notes, how := notes_for(
+        lyrics,
+        first,
+        taste_line(home),
+        out,
+        not args.contains("--no-model"),
+        limit,
+    )
+    progress(0.8, "Writing the lyric map")
+    mut m := build(Input(
+        take: take,
+        timing: t,
+        lyrics: lyrics,
+        grid: g,
+        duration: info.duration else 0.0,
+        extra_hits: if n := notes then n.hit_words else [],
+        dict: dict,
+    ))
+    if n := notes
+        m.apply_notes(n)
+    fs.write_atomic(out, m.to_text()) else err
+        return error_line("Couldn't write the lyric map ({out}): {err}")
+    emit([
+        ev("event", Json.Str("done")),
+        ev("lyricmap", Json.Str(out)),
+        ev("words", Json.Num(m.words.len().to_float())),
+        ev("bars", Json.Num(m.bars.len().to_float())),
+        ev("gaps", Json.Num(m.gaps.len().to_float())),
+        ev("sections", Json.Num(m.sections.len().to_float())),
+        ev("grid", m.grid.to_json()),
+        ev("model", Json.Str(how)),
+        ev("dict", Json.Bool(dict != none)),
+    ])
+    0
