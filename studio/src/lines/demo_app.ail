@@ -39,6 +39,12 @@ fn Demo.frame(self) Frame
                     mut e := self.inp.edits
                     if e.set_end(w, e.spans[w].end + d)
                         self.inp.edits = e
+            Pitch(w, semitones) =>
+                self.selected = w
+                self.inp.notes[w] = semitones
+            Note(d) =>
+                if w := self.selected
+                    self.inp.notes[w] = (self.inp.notes.get(w) else 0.0) + d
             PlayPause => self.playing = not self.playing
             _ => self.note = "{r}"
 
@@ -74,7 +80,7 @@ fn handle(mut d Demo, ev app.Event)
     elif ev.kind == Down
         d.apply(d.page.down(f, d.ui, ev.x, ev.y))
     elif ev.kind == Move
-        d.apply(d.page.drag_to(f, ev.x, ev.alt))
+        d.apply(d.page.drag_to(f, ev.x, ev.y, ev.alt))
     elif ev.kind == Up
         d.page.up()
     elif ev.kind == Scroll

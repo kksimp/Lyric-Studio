@@ -373,14 +373,24 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + 0.3, fx: true))
         mut wet := dsp.Audio(ch: [])
         mut have_wet := false
+        if fx_list.any(|f| (f.str("kind") else "") == "pitch")
+            # moved notes first: every effect after works on the vocal as it is now
+            got := vocalfx.move_notes(v, vsr, fx_list) else err
+                return Fail(msg: err)
+            v = got.0
+            wet = got.1
+            have_wet = true
+            vocal_stem = path.join(work, "vocals_notes.wav")
+            write_take(vocal_stem, v, vsr)?
         for fx in fx_list
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            w := vocalfx.wet_track(v, vsr, fx) else err
-                return Fail(msg: err)
-            wet = if have_wet then wet.plus(w) else w
-            have_wet = true
+            if kind != "pitch"
+                w := vocalfx.wet_track(v, vsr, fx) else err
+                    return Fail(msg: err)
+                wet = if have_wet then wet.plus(w) else w
+                have_wet = true
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()

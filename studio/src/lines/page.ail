@@ -15,6 +15,7 @@ use std.app
 use song
 use theme
 use timing
+use edit
 use tracks
 
 ## What the user asked the page for.
@@ -37,6 +38,10 @@ pub enum Request
     ## Panel: move the selected word's start or length by `d` seconds.
     NudgeStart(d float)
     NudgeLength(d float)
+    ## Panel: move the selected word's note by `d` semitones.
+    Note(d float)
+    ## Word's note goes `semitones` from the one it was sung on (its melody bar dragged).
+    Pitch(word int, semitones float)
     ## Panel: turn the selected word up or down by `d` dB.
     Volume(d float)
     ## Panel: lock the selected word's timing as it is.
@@ -88,6 +93,12 @@ struct Drag
     ## Seconds per point across the word's card.
     spp float
     moved bool = false
+    ## A melody bar: up and down is its note, from `base` semitones.
+    note bool = false
+    y0 float = 0.0
+
+## Points of dragging a melody bar that make one semitone.
+pub NOTE_DRAG := 5.0
 
 ## The page's own state: scrolling, following the playhead, drags, which line is open.
 pub struct LinePage
@@ -129,6 +140,8 @@ pub struct Frame
     pub playing bool
     pub bar TopBar
     pub panel InspectorState
+    ## Words whose note was moved, and by how many semitones.
+    pub notes Map[int, float] = {}
 
 # ---- Layout ----------------------------------------------------------------
 
@@ -487,6 +500,8 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
         return [Request.NudgeStart(n.to_float() * step)]
     if n := id_num(id, "nudge_len:")
         return [Request.NudgeLength(n.to_float() * step)]
+    if n := id_num(id, "note:")
+        return [Request.Note(n.to_float())]
     if n := id_num(id, "volume:")
         return [Request.Volume(n.to_float())]
     if n := id_num(id, "shift:")
@@ -525,6 +540,10 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     self.dragged = false
     d := self.draw(f, ui)
     id := d.hit_at(x, y) else return []
+    if n := id_num(id, "melody:")
+        _ := self.card_of_word(f, n) else return []
+        self.drag = Drag(word: n, stretch: false, x0: x, base: f.notes.get(n) else 0.0, spp: 0.0, note: true, y0: y)
+        return []
     stretch := id.starts_with("stretch:")
     word := id_num(id, if stretch then "stretch:" else "word:") else return []
     c := self.card_of_word(f, word) else return []
@@ -538,10 +557,18 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     )
     []
 
-## The mouse moved to `x` with the button down. `free` (Option held) places a word off the
+## The mouse moved to `x`, `y` with the button down. `free` (Option held) places a word off the
 ## sixteenth-note grid.
-pub fn LinePage.drag_to(mut self, f Frame, x float, free bool) List[Request]
+pub fn LinePage.drag_to(mut self, f Frame, x float, y float, free bool) List[Request]
     mut g := self.drag else return []
+    if g.note
+        up := g.y0 - y
+        if not g.moved and up.abs() < 3.0
+            return []
+        g.moved = true
+        self.drag = g
+        to := (g.base + (up / NOTE_DRAG).round()).max(-edit.WORD_NOTE_MAX).min(edit.WORD_NOTE_MAX)
+        return if to == (f.notes.get(g.word) else 0.0) then [] else [Request.Pitch(word: g.word, semitones: to)]
     dx := x - g.x0
     # a move starts after 3 points, a stretch after 1 (SwiftUI minimumDistance)
     if not g.moved and dx.abs() < (if g.stretch then 1.0 else 3.0)
@@ -562,7 +589,7 @@ pub fn LinePage.up(mut self)
 pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
     match a
         Press(id) =>
-            if n := id_num(id, "word:")
+            if n := (if id.starts_with("melody:") then id_num(id, "melody:") else id_num(id, "word:"))
                 if self.dragged
                     self.dragged = false
                     return []
