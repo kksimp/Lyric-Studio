@@ -1,0 +1,808 @@
+# A Vorbis I decoder in AIL, written from the Xiph.Org specification (public
+# domain): the packets of one stream, which `ogg` takes out of its pages, to
+# samples. Any channel count, both block sizes, floor type 1, residue types 0
+# to 2. Floor type 0 (encoders from before 2002) is refused by name.
+#
+# Packets are independent except for the overlap with the one before, so runs
+# of packets decode on every core.
+
+use std.audio
+use std.audio.fft
+
+fn bad(why str) audio.AudioError
+    audio.AudioError(why: "vorbis: {why}")
+
+# ---------------------------------------------------------------- bits
+
+## Bits of `data`, least significant first. `data` runs at least 16 bytes past
+## `end` (a bit position), so reading over the end gives zeros or the next
+## packet and `pos > end` says so.
+struct Bits
+    data bytes
+    pos int
+    end int
+
+## The next `n` bits (at most 32) as an int.
+fn Bits.take(mut self, n int) int
+    if self.pos + n > self.end
+        self.pos = self.end + 1
+        return 0
+    v := self.data.i64_le(self.pos >> 3).shr(self.pos & 7).bit_and(1.shl(n) - 1)
+    self.pos += n
+    v
+
+fn Bits.flag(mut self) bool
+    self.take(1) == 1
+
+fn Bits.over(self) bool
+    self.pos > self.end
+
+## The bits it takes to write `x`: 0 for 0, 3 for 7.
+fn ilog(x int) int
+    if x <= 0 then 0 else x.log2() + 1
+
+# ---------------------------------------------------------------- codebooks
+
+FAST := 10
+
+## A Huffman codebook with its vectors. `fast` has a slot for each value of the
+## next `FAST` bits: `entry * 64 + length`, -1 for no code, or -2 - node to go
+## on from in `nodes`, two slots a node: 0 none, a child node above, -1 - entry
+## below. `values` holds `dims` numbers an entry (empty: no vectors).
+struct Book
+    dims int
+    entries int
+    fast List[int]
+    nodes List[int]
+    values List[float]
+
+## The next entry of `b`, -1 when the packet ends or the bits are no code.
+fn Bits.entry(mut self, b Book) int
+    if self.pos >= self.end
+        self.pos = self.end + 1
+        return -1
+    v := self.data.i64_le(self.pos >> 3).shr(self.pos & 7)
+    e := b.fast[v & 1023]
+    if e >= 0
+        self.pos += e & 63
+        return if self.pos > self.end then -1 else e >> 6
+    if e == -1
+        self.pos = self.end + 1
+        return -1
+    mut node := -2 - e
+    for k in FAST..33
+        next := b.nodes[node * 2 + (v.shr(k) & 1)]
+        if next < 0
+            self.pos += k + 1
+            return if self.pos > self.end then -1 else -1 - next
+        if next == 0
+            break
+        node = next
+    self.pos = self.end + 1
+    -1
+
+## The codeword of each entry from the lengths (0 = unused): each takes the
+## lowest free leaf at its depth. The first bit of a codeword is the highest.
+fn codewords(lens List[int]) List[int] ! audio.AudioError
+    mut free := [0 for _ in 0..34] # the next free code at each depth
+    mut out := List[int]()
+    out.reserve(lens.len())
+    for n in lens
+        if n == 0
+            out.push(0)
+            continue
+        code := free[n]
+        if code.shr(n) != 0
+            return bad("a codebook with too many codes")
+        out.push(code)
+        mut j := n
+        while j > 0
+            if (free[j] & 1) == 1
+                free[j] = if j == 1 then free[1] + 1 else free[j - 1] * 2
+                break
+            free[j] += 1
+            j -= 1
+        mut under := code
+        for d in n + 1..33
+            if free[d].shr(1) != under
+                break
+            under = free[d]
+            free[d] = free[d - 1] * 2
+    out
+
+fn reversed_bits(code int, n int) int
+    mut r := 0
+    mut c := code
+    for _ in 0..n
+        r = r * 2 + (c & 1)
+        c = c >> 1
+    r
+
+fn book_of(dims int, lens List[int], values List[float]) Book ! audio.AudioError
+    codes := codewords(lens)?
+    mut fast := [-1 for _ in 0..1024]
+    mut nodes := [0, 0] # node 0 is never a child, so 0 can mean none
+    used := lens.count(|n| n > 0)
+    for i in 0..lens.len()
+        n := lens[i]
+        if n == 0
+            continue
+        if used == 1
+            # a lone entry is written in its length whichever way the bits go
+            fast = [i * 64 + n for _ in 0..1024]
+            break
+        r := reversed_bits(codes[i], n)
+        if n <= FAST
+            mut at := r
+            while at < 1024
+                fast[at] = i * 64 + n
+                at += 1.shl(n)
+            continue
+        low := r & 1023
+        if fast[low] == -1
+            fast[low] = -2 - nodes.len() / 2
+            nodes.push(0)
+            nodes.push(0)
+        mut node := -2 - fast[low]
+        for k in FAST..n
+            slot := node * 2 + (r.shr(k) & 1)
+            if k == n - 1
+                nodes[slot] = -1 - i
+            else
+                if nodes[slot] == 0
+                    nodes[slot] = nodes.len() / 2
+                    nodes.push(0)
+                    nodes.push(0)
+                node = nodes[slot]
+    Book(dims: dims, entries: lens.len(), fast: fast, nodes: nodes, values: values)
+
+## A codebook's packed 32-bit float: 21 bits of mantissa, 10 of exponent, sign.
+fn float32_unpack(x int) float
+    m := (x & 2097151).to_float() * (2.0).pow((x.shr(21) & 1023).to_float() - 788.0)
+    if (x & 2147483648) != 0 then 0.0 - m else m
+
+fn fits(r int, dims int, entries int) bool
+    r.to_float().pow(dims.to_float()) <= entries.to_float() + 0.5
+
+## The largest `r` with `r` to the power `dims` at most `entries`.
+fn lookup1_values(entries int, dims int) int
+    mut r := entries.to_float().pow(1.0 / dims.to_float()).floor().to_int().max(1)
+    while fits(r + 1, dims, entries)
+        r += 1
+    while r > 1 and not fits(r, dims, entries)
+        r -= 1
+    r
+
+fn read_book(mut b Bits) Book ! audio.AudioError
+    if b.take(24) != 5653314
+        return bad("a codebook without its mark")
+    dims := b.take(16)
+    entries := b.take(24)
+    if dims == 0 or entries == 0 or dims * entries > 16777216
+        return bad("a codebook of {entries} entries of {dims}")
+    mut lens := List[int]()
+    if b.flag()
+        # in order of length: how many entries have each
+        mut n := b.take(5) + 1
+        while lens.len() < entries
+            count := b.take(ilog(entries - lens.len()))
+            if b.over() or n > 32 or lens.len() + count > entries
+                return bad("a codebook with bad lengths")
+            for _ in 0..count
+                lens.push(n)
+            n += 1
+    else
+        sparse := b.flag()
+        for _ in 0..entries
+            lens.push(if sparse and not b.flag() then 0 else b.take(5) + 1)
+            if b.over()
+                return bad("the setup ends early")
+    kind := b.take(4)
+    mut values := List[float]()
+    if kind == 1 or kind == 2
+        low := float32_unpack(b.take(32))
+        step := float32_unpack(b.take(32))
+        bits := b.take(4) + 1
+        running := b.flag()
+        per := if kind == 1 then lookup1_values(entries, dims) else entries * dims
+        mut mult := List[float]()
+        for _ in 0..per
+            mult.push(b.take(bits).to_float())
+            if b.over()
+                return bad("the setup ends early")
+        values.reserve(entries * dims)
+        for e in 0..entries
+            mut last := 0.0
+            mut left := e
+            for d in 0..dims
+                m := if kind == 1 then mult[left % per] else mult[e * dims + d]
+                v := m * step + low + last
+                if running
+                    last = v
+                values.push(v)
+                left /= per
+    elif kind != 0
+        return bad("codebook lookup type {kind}")
+    book_of(dims, lens, values)?
+
+# ---------------------------------------------------------------- setup
+
+struct FloorClass
+    dims int
+    bits int ## subclass bits
+    master int
+    books List[int] ## -1: the values are 0
+
+struct Floor
+    parts List[int] ## the class of each partition
+    classes List[FloorClass]
+    mult int
+    xs List[int]
+    order List[int] ## the points of `xs` from left to right
+    low List[int] ## the neighbours each point is predicted from
+    high List[int]
+
+struct Residue
+    kind int
+    begin int
+    end int
+    size int
+    classes int
+    master int
+    books List[int] ## 8 passes a class; -1: none
+
+struct Mapping
+    steps List[(int, int)] ## (magnitude, angle) channels
+    mux List[int] ## the submap of each channel
+    floors List[int]
+    residues List[int]
+
+struct Mode
+    long bool
+    mapping int
+
+## What the three header packets say.
+pub struct Setup
+    pub rate int
+    pub channels int
+    ## the block sizes, short and long
+    pub short int
+    pub long int
+    books List[Book]
+    floors List[Floor]
+    residues List[Residue]
+    mappings List[Mapping]
+    modes List[Mode]
+
+fn read_floor(mut b Bits, books int) Floor ! audio.AudioError
+    kind := b.take(16)
+    if kind == 0
+        return bad("this file is from a very old encoder (floor type 0), which can't be read")
+    if kind != 1
+        return bad("floor type {kind}")
+    n := b.take(5)
+    parts := [b.take(4) for _ in 0..n]
+    mut classes := List[FloorClass]()
+    for _ in 0..(parts.max() else -1) + 1
+        dims := b.take(3) + 1
+        bits := b.take(2)
+        master := if bits > 0 then b.take(8) else 0
+        subs := [b.take(8) - 1 for _ in 0..1.shl(bits)]
+        if master >= books or subs.any(|s| s >= books)
+            return bad("a floor names a codebook that isn't there")
+        classes.push(FloorClass(dims: dims, bits: bits, master: master, books: subs))
+    mult := b.take(2) + 1
+    range_bits := b.take(4)
+    mut xs := [0, 1.shl(range_bits)]
+    for p in parts
+        for _ in 0..classes[p].dims
+            xs.push(b.take(range_bits))
+    if {x for x in xs}.len() != xs.len()
+        return bad("a floor with two points at one place")
+    order := [i for i in 0..xs.len()].sorted(by: |i| xs[i])
+    mut low := [0, 0]
+    mut high := [1, 1]
+    for i in 2..xs.len()
+        mut l := 0
+        mut h := 1
+        for j in 0..i
+            if xs[j] < xs[i] and xs[j] > xs[l]
+                l = j
+            if xs[j] > xs[i] and xs[j] < xs[h]
+                h = j
+        low.push(l)
+        high.push(h)
+    Floor(parts: parts, classes: classes, mult: mult, xs: xs, order: order, low: low, high: high)
+
+fn read_residue(mut b Bits, books List[Book]) Residue ! audio.AudioError
+    kind := b.take(16)
+    if kind > 2
+        return bad("residue type {kind}")
+    begin := b.take(24)
+    end := b.take(24)
+    size := b.take(24) + 1
+    classes := b.take(6) + 1
+    master := b.take(8)
+    mut has := List[int]()
+    for _ in 0..classes
+        low := b.take(3)
+        has.push(low + (if b.flag() then b.take(5) * 8 else 0))
+    mut out := List[int]()
+    for h in has
+        for p in 0..8
+            out.push(if (h.shr(p) & 1) == 1 then b.take(8) else -1)
+    if master >= books.len()
+        or out.any(|k| k >= books.len() or (k >= 0 and books[k].values.is_empty()))
+        return bad("a residue names a codebook that isn't there")
+    Residue(
+        kind: kind,
+        begin: begin,
+        end: end,
+        size: size,
+        classes: classes,
+        master: master,
+        books: out,
+    )
+
+fn read_mapping(mut b Bits, channels int, floors int, residues int) Mapping ! audio.AudioError
+    if b.take(16) != 0
+        return bad("an unknown mapping type")
+    submaps := if b.flag() then b.take(4) + 1 else 1
+    mut steps := List[(int, int)]()
+    if b.flag()
+        w := ilog(channels - 1)
+        for _ in 0..b.take(8) + 1
+            m := b.take(w)
+            a := b.take(w)
+            if m == a or m >= channels or a >= channels
+                return bad("a mapping pairs channels that aren't there")
+            steps.push((m, a))
+    if b.take(2) != 0
+        return bad("a mapping from a later version")
+    mux := [if submaps > 1 then b.take(4) else 0 for _ in 0..channels]
+    mut fs_ := List[int]()
+    mut rs := List[int]()
+    for _ in 0..submaps
+        b.take(8)
+        fs_.push(b.take(8))
+        rs.push(b.take(8))
+    if mux.any(|m| m >= submaps) or fs_.any(|f| f >= floors) or rs.any(|r| r >= residues)
+        return bad("a mapping names a part that isn't there")
+    Mapping(steps: steps, mux: mux, floors: fs_, residues: rs)
+
+fn header(data bytes, a int, e int, kind int) Bits ! audio.AudioError
+    if e - a < 7 or data[a].to_int() != kind or data[a + 1..a + 7].text() != "vorbis"
+        return bad("a header packet is missing")
+    Bits(data: data, pos: (a + 7) * 8, end: e * 8)
+
+## The rate and channels of the first header packet, `data[a..e]`.
+pub fn ident(data bytes, a int, e int)(int, int) ! audio.AudioError
+    mut b := header(data, a, e, 1)?
+    if b.take(32) != 0
+        return bad("an unknown version")
+    channels := b.take(8)
+    (b.take(32), channels)
+
+## The decoder set up from the first and third header packets, `data[a..e]` for
+## each (the second is the comments). `data` runs 16 bytes past the last packet.
+pub fn setup(data bytes, first (int, int), third (int, int)) Setup ! audio.AudioError
+    rate, channels := ident(data, first.0, first.1)?
+    mut h := header(data, first.0, first.1, 1)?
+    h.take(32)
+    h.take(8)
+    for _ in 0..4
+        h.take(32)
+    short := 1.shl(h.take(4))
+    long := 1.shl(h.take(4))
+    if h.over() or rate == 0 or channels == 0 or short < 64 or long > 8192 or short > long
+        return bad("a bad first header")
+    mut b := header(data, third.0, third.1, 5)?
+    mut books := List[Book]()
+    for _ in 0..b.take(8) + 1
+        books.push(read_book(mut b)?)
+    for _ in 0..b.take(6) + 1
+        b.take(16)
+    mut floors := List[Floor]()
+    for _ in 0..b.take(6) + 1
+        floors.push(read_floor(mut b, books.len())?)
+    mut residues := List[Residue]()
+    for _ in 0..b.take(6) + 1
+        residues.push(read_residue(mut b, books)?)
+    mut mappings := List[Mapping]()
+    for _ in 0..b.take(6) + 1
+        mappings.push(read_mapping(mut b, channels, floors.len(), residues.len())?)
+    mut modes := List[Mode]()
+    for _ in 0..b.take(6) + 1
+        is_long := b.flag()
+        b.take(32)
+        modes.push(Mode(long: is_long, mapping: b.take(8)))
+    if b.over() or modes.any(|m| m.mapping >= mappings.len())
+        return bad("the setup ends early")
+    Setup(
+        rate: rate,
+        channels: channels,
+        short: short,
+        long: long,
+        books: books,
+        floors: floors,
+        residues: residues,
+        mappings: mappings,
+        modes: modes,
+    )
+
+## The block size of the sound packet `data[a..e]`; 0 when it isn't one.
+pub fn Setup.block(self, data bytes, a int, e int) int
+    mut b := Bits(data: data, pos: a * 8, end: e * 8)
+    if b.take(1) != 0
+        return 0
+    m := b.take(ilog(self.modes.len() - 1))
+    if b.over() or m >= self.modes.len()
+        return 0
+    if self.modes[m].long then self.long else self.short
+
+# ---------------------------------------------------------------- floor
+
+## The gain of each floor level: 140 dB in 256 steps, the last one 1.
+LEVELS := [(10.0).pow((i.to_float() - 255.0) * 7.0 / 256.0) for i in 0..256]
+RANGES := [256, 128, 86, 64]
+
+## A channel's floor points from the packet: the level of each (-1: the point
+## isn't used), empty when the channel is silent.
+fn floor_points(mut b Bits, s Setup, f Floor) List[int]
+    if not b.flag()
+        return []
+    range := RANGES[f.mult - 1]
+    w := ilog(range - 1)
+    mut ys := [b.take(w), b.take(w)]
+    for p in f.parts
+        c := f.classes[p]
+        mut v := if c.bits > 0 then b.entry(s.books[c.master]) else 0
+        for _ in 0..c.dims
+            if b.over()
+                return []
+            k := c.books[v & (1.shl(c.bits) - 1)]
+            v = v >> c.bits
+            ys.push(if k >= 0 then b.entry(s.books[k]) else 0)
+    if b.over()
+        return []
+    # each point is a step from the line between its neighbours
+    mut used := [true for _ in ys]
+    for i in 2..ys.len()
+        l := f.low[i]
+        h := f.high[i]
+        dy := ys[h] - ys[l]
+        off := dy.abs() * (f.xs[i] - f.xs[l]) / (f.xs[h] - f.xs[l])
+        guess := if dy < 0 then ys[l] - off else ys[l] + off
+        v := ys[i]
+        up := range - guess
+        room := up.min(guess) * 2
+        if v == 0
+            used[i] = false
+            ys[i] = guess
+            continue
+        used[l] = true
+        used[h] = true
+        ys[i] = if v >= room
+            if up > guess then v else guess - v + up - 1
+        elif (v & 1) == 1
+            guess - (v + 1) / 2
+        else
+            guess + v / 2
+    [if used[i] then (ys[i] * f.mult).max(0).min(255) else -1 for i in 0..ys.len()]
+
+## Multiplies the `n` lines of `spec` from `at` by the floor's curve: straight
+## lines in level between its used points, stepped as the standard steps them.
+fn floor_curve(mut spec List[float], at int, n int, f Floor, ys List[int])
+    mut lx := 0
+    mut ly := ys[0]
+    for k in 1..f.order.len()
+        i := f.order[k]
+        if ys[i] < 0
+            continue
+        hx := f.xs[i]
+        hy := ys[i]
+        dx := hx - lx
+        base := (hy - ly) / dx
+        extra := (hy - ly).abs() - base.abs() * dx
+        dir := if hy < ly then base - 1 else base + 1
+        mut y := ly
+        mut err := 0
+        for x in lx..hx.min(n)
+            if x > lx
+                err += extra
+                if err >= dx
+                    err -= dx
+                    y += dir
+                else
+                    y += base
+            spec[at + x] = spec[at + x] * LEVELS[y]
+        lx = hx
+        ly = hy
+    g := LEVELS[ly]
+    for x in lx..n
+        spec[at + x] = spec[at + x] * g
+
+# ---------------------------------------------------------------- residue
+
+## Decodes the residue of `count` vectors of `n` lines, vector `j` at
+## `ats[j]` in `spec`; the ones with `skip` stay zero. The packet may end early.
+fn residue(
+    mut b Bits,
+    s Setup,
+    r Residue,
+    mut spec List[float],
+    ats List[int],
+    skip List[bool],
+    n int,
+)
+    begin := r.begin.min(n)
+    parts := (r.end.min(n) - begin).max(0) / r.size
+    master := s.books[r.master]
+    per := master.dims
+    count := ats.len()
+    mut class := [0 for _ in 0..count * (parts + per)]
+    for pass in 0..8
+        mut p := 0
+        while p < parts
+            if pass == 0
+                for j in 0..count
+                    if skip[j]
+                        continue
+                    mut v := b.entry(master)
+                    if v < 0
+                        return
+                    mut i := per - 1
+                    while i >= 0
+                        class[j * (parts + per) + p + i] = v % r.classes
+                        v /= r.classes
+                        i -= 1
+            for q in p..(p + per).min(parts)
+                for j in 0..count
+                    if skip[j]
+                        continue
+                    k := r.books[class[j * (parts + per) + q] * 8 + pass]
+                    if k < 0
+                        continue
+                    if not vectors(
+                        mut b,
+                        s.books[k],
+                        mut spec,
+                        ats[j] + begin + q * r.size,
+                        r.size,
+                        r.kind == 0,
+                    )
+                        return
+            p += per
+
+## Adds a partition's vectors, `size` lines at `at`; false when the packet ends.
+fn vectors(mut b Bits, book Book, mut spec List[float], at int, size int, spread bool) bool
+    d := book.dims
+    if spread
+        step := size / d
+        for i in 0..step
+            e := b.entry(book)
+            if e < 0
+                return false
+            for j in 0..d
+                spec[at + i + j * step] = spec[at + i + j * step] + book.values[e * d + j]
+        return true
+    mut i := 0
+    while i + d <= size
+        e := b.entry(book)
+        if e < 0
+            return false
+        for j in 0..d
+            spec[at + i + j] = spec[at + i + j] + book.values[e * d + j]
+        i += d
+    true
+
+# ---------------------------------------------------------------- transform
+
+## The inverse MDCT of `n / 2` lines to `n` samples, x[t] = sum X[k]
+## cos(2 pi / n (t + 1/2 + n / 4)(k + 1/2)), through an n/4-point FFT, and the
+## rising half of the window for this size.
+struct Transform
+    n int
+    f fft.Plan
+    tw_re List[float]
+    tw_im List[float]
+    rise List[float]
+
+fn twist(k int, n int) float
+    0.0 - float.TAU * (k.to_float() + 0.125) / n.to_float()
+
+fn transform(n int) Transform
+    half := n / 2
+    Transform(
+        n: n,
+        f: fft.plan(n / 4),
+        tw_re: [twist(k, n).cos() for k in 0..n / 4],
+        tw_im: [twist(k, n).sin() for k in 0..n / 4],
+        rise: [rise_at((i.to_float() + 0.5) / half.to_float()) for i in 0..half],
+    )
+
+fn rise_at(x float) float
+    s := (x * float.PI / 2.0).sin()
+    (s * s * float.PI / 2.0).sin()
+
+## The samples of the lines at `at` in `spec`.
+fn Transform.run(self, spec List[float], at int) List[float]
+    n2 := self.n / 2
+    n4 := self.n / 4
+    n8 := self.n / 8
+    mut z := fft.Spectrum(re: [0.0 for _ in 0..n4], im: [0.0 for _ in 0..n4])
+    for k in 0..n4
+        a := spec[at + 2 * k]
+        b := spec[at + n2 - 1 - 2 * k]
+        z.re[k] = a * self.tw_re[k] - b * self.tw_im[k]
+        z.im[k] = a * self.tw_im[k] + b * self.tw_re[k]
+    fft.forward(self.f, mut z)
+    for k in 0..n4
+        a := z.re[k]
+        b := z.im[k]
+        z.re[k] = a * self.tw_re[k] - b * self.tw_im[k]
+        z.im[k] = a * self.tw_im[k] + b * self.tw_re[k]
+    mut out := [0.0 for _ in 0..self.n]
+    for m in 0..n8
+        out[2 * m] = z.re[n8 + m]
+        out[2 * m + 1] = 0.0 - z.im[n8 - 1 - m]
+        out[n4 + 2 * m] = z.im[m]
+        out[n4 + 2 * m + 1] = 0.0 - z.re[n4 - 1 - m]
+        out[n2 + 2 * m] = z.im[n8 + m]
+        out[n2 + 2 * m + 1] = 0.0 - z.re[n8 - 1 - m]
+        out[3 * n4 + 2 * m] = 0.0 - z.re[m]
+        out[3 * n4 + 2 * m + 1] = z.im[n4 - 1 - m]
+    out
+
+# ---------------------------------------------------------------- packets
+
+struct Tools
+    short Transform
+    long Transform
+
+## The windowed samples of one packet, `n` for each channel in turn.
+struct Block
+    n int
+    pcm List[float]
+
+fn packet(s Setup, t Tools, data bytes, a int, e int) Block
+    mut b := Bits(data: data, pos: a * 8 + 1, end: e * 8)
+    mode := s.modes[b.take(ilog(s.modes.len() - 1))]
+    n := if mode.long then s.long else s.short
+    prev_long := mode.long and b.flag()
+    next_long := mode.long and b.flag()
+    half := n / 2
+    map := s.mappings[mode.mapping]
+    nch := s.channels
+    mut points := List[List[int]]()
+    for ch in 0..nch
+        points.push(floor_points(mut b, s, s.floors[map.floors[map.mux[ch]]]))
+    # a pair of channels is coded when either has a floor
+    mut silent := [p.is_empty() for p in points]
+    for m, g in map.steps
+        if not silent[m] or not silent[g]
+            silent[m] = false
+            silent[g] = false
+    mut spec := [0.0 for _ in 0..nch * half]
+    for sub in 0..map.floors.len()
+        chans := [ch for ch in 0..nch if map.mux[ch] == sub]
+        r := s.residues[map.residues[sub]]
+        if chans.is_empty() or chans.all(|ch| silent[ch])
+            continue
+        if r.kind < 2
+            residue(
+                mut b,
+                s,
+                r,
+                mut spec,
+                [ch * half for ch in chans],
+                [silent[ch] for ch in chans],
+                half,
+            )
+            continue
+        # type 2: the channels' lines interleaved as one vector
+        k := chans.len()
+        mut mixed := [0.0 for _ in 0..k * half]
+        residue(mut b, s, r, mut mixed, [0], [false], k * half)
+        for j in 0..k
+            at := chans[j] * half
+            for i in 0..half
+                spec[at + i] = mixed[i * k + j]
+    for m, g in map.steps.reversed()
+        for i in 0..half
+            x := spec[m * half + i]
+            y := spec[g * half + i]
+            if x > 0.0
+                if y > 0.0
+                    spec[g * half + i] = x - y
+                else
+                    spec[g * half + i] = x
+                    spec[m * half + i] = x + y
+            elif y > 0.0
+                spec[g * half + i] = x + y
+            else
+                spec[g * half + i] = x
+                spec[m * half + i] = x - y
+    tr := if mode.long then t.long else t.short
+    left := if prev_long then t.long else t.short
+    right := if next_long then t.long else t.short
+    mut pcm := List[float]()
+    pcm.reserve(nch * n)
+    for ch in 0..nch
+        if points[ch].is_empty()
+            for _ in 0..n
+                pcm.push(0.0)
+            continue
+        floor_curve(mut spec, ch * half, half, s.floors[map.floors[map.mux[ch]]], points[ch])
+        mut y := tr.run(spec, ch * half)
+        window(mut y, left.rise, right.rise)
+        pcm.extend(y)
+    Block(n: n, pcm: pcm)
+
+## Fades `y` in over its first half along `up` and out along `down` reversed,
+## each centred on its quarter.
+fn window(mut y List[float], up List[float], down List[float])
+    n := y.len()
+    a := n / 4 - up.len() / 2
+    for i in 0..a
+        y[i] = 0.0
+    for i in 0..up.len()
+        y[a + i] = y[a + i] * up[i]
+    c := n * 3 / 4 - down.len() / 2
+    for i in 0..down.len()
+        y[c + i] = y[c + i] * down[down.len() - 1 - i]
+    for i in c + down.len()..n
+        y[i] = 0.0
+
+## The interleaved samples packets `p0..p1` finish. The packet before `p0` is
+## decoded again for its overlap, so runs join exactly.
+fn render(s Setup, t Tools, data bytes, packets List[(int, int)], p0 int, p1 int) List[float]
+    nch := s.channels
+    place := places(nch)
+    mut prev := Block(n: 0, pcm: [])
+    mut out := List[float]()
+    for p in (p0 - 1).max(0)..p1
+        cur := packet(s, t, data, packets[p].0, packets[p].1)
+        if p >= p0 and prev.n > 0
+            count := prev.n / 4 + cur.n / 4
+            shift := cur.n / 4 - prev.n / 4
+            for i in 0..count
+                for c in 0..nch
+                    ch := place[c]
+                    mut v := 0.0
+                    if i < prev.n / 2
+                        v = prev.pcm[ch * prev.n + prev.n / 2 + i]
+                    if i + shift >= 0
+                        v += cur.pcm[ch * cur.n + i + shift]
+                    out.push(v)
+        prev = cur
+    out
+
+## The Vorbis channel at each place of WAV order (Vorbis has the centre second).
+fn places(channels int) List[int]
+    match channels
+        3 => [0, 2, 1]
+        5 => [0, 2, 1, 3, 4]
+        6 => [0, 2, 1, 5, 3, 4]
+        7 => [0, 2, 1, 6, 5, 3, 4]
+        8 => [0, 2, 1, 7, 5, 6, 3, 4]
+        _ => [i for i in 0..channels]
+
+## Packets a task decodes.
+RUN := 32
+
+## The interleaved samples of sound packets `data[a..e]`, in WAV channel order:
+## a packet of block size n after one of m finishes n / 4 + m / 4 of them, the
+## first none. Every packet must have a `block` size.
+pub fn decode(s Setup, data bytes, packets List[(int, int)]) List[float]
+    t := Tools(short: transform(s.short), long: transform(s.long))
+    n := packets.len()
+    parts := [
+        render(s, t, data, packets, r * RUN, (r * RUN + RUN).min(n)) par
+        for r in 0..(n + RUN - 1) / RUN
+    ]
+    mut out := List[float]()
+    out.reserve(parts.map(|p| p.len()).sum())
+    for p in parts
+        out.extend(p)
+    out

@@ -60,4 +60,5 @@ The Swift app and Python engine used these; the AIL app no longer runs them.
 | `defaults` | `studio/src/plist` reads the settings file directly |
 
 Still macOS programs until AIL has them (kksimp/ail#2843): `open`, `caffeinate`, `sysctl`.
-Reading MP3 and M4A files waits on AIL's decoders (kksimp/ail#2841).
+The Vorbis, Ogg and AIFF readers (`studio/src/vorbis`, `ogg`, `aiff`) are written from the public
+specifications, with no third-party code.
