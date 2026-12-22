@@ -10,7 +10,7 @@
 #   volume        turn the whole song (or just the beat) up or down over the range
 #
 # Each returns a *contribution*: what to add to the mix so that range sounds changed (outside
-# the range it's zero). The beat is mix - vocal, using the separated vocal stem. An effect is
+# the range it's zero), as the stretches of the song it touches. The beat is mix - vocal, using the separated vocal stem. An effect is
 # the app's JSON object: {"kind", "start", "end", ...params}, or "ranges": [[s, e], ...].
 use dsp
 
@@ -32,37 +32,26 @@ pub fn edges(n int, sr int, fade float) List[float]
             e[n - k + i] = up[k - 1 - i]
     e
 
-fn zero_like(mix dsp.Audio) dsp.Audio
-    dsp.silence(mix.channels(), mix.frames())
-
-# out[a..b] = part (already the range's length)
-fn place(mix dsp.Audio, a int, part dsp.Audio) dsp.Audio
-    mut out := zero_like(mix)
-    out.add_at(part, a)
-    out
-
 ## depth dB (default -60 = gone): how far the beat drops.
-pub fn beat_mute(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
+pub fn beat_mute(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < (0.05 * sr.to_float()).to_int()
-        return zero_like(mix)
+        return []
     # What stays is the vocal, high-passed at 90 Hz: the separated vocal carries some kick/bass
     # bleed that would otherwise keep a ghost of the beat in the drop-out.
     n := b - a
-    f := dsp.rfftfreq(n, sr.to_float())
-    hp := [1.0 / (1.0 + (90.0 / v.max(1.0)).pow(6.0)) for v in f]
     keep := dsp.db_to_gain(fx.num("depth") else -60.0)
     env := edges(n, sr, 0.03)
-    mut part := dsp.silence(mix.channels(), n)
+    mut out := List[List[float]]()
     for c in 0..mix.channels()
-        v := vocal.ch[c][a..b]
-        v_hp := dsp.irfft(dsp.rfft(v, n).scaled(hp), n)
+        v := dsp.filtered(vocal.ch[c][a..b], sr, |f| 1.0 / (1.0 + (90.0 / f.max(1.0)).pow(6.0)))
         m := mix.ch[c]
-        for i in 0..n
-            vh := v_hp[i]
-            target := vh + keep * (m[a + i] - vh)
-            part.ch[c][i] = (target - m[a + i]) * env[i]
-    place(mix, a, part)
+        mut y := dsp.zeros(n)
+        par for i in 0..n
+            target := v[i] + keep * (m[a + i] - v[i])
+            y[i] = (target - m[a + i]) * env[i]
+        out.push(y)
+    [dsp.Part(at: a, x: dsp.Audio(ch: out))]
 
 ## Time-varying low-pass: FFT filter per overlapping block (Hann, 50% overlap).
 fn lowpass_blocks(x dsp.Audio, sr int, cutoffs List[float], block int) dsp.Audio
@@ -92,51 +81,56 @@ fn lowpass_blocks(x dsp.Audio, sr int, cutoffs List[float], block int) dsp.Audio
         for k in 0..block.min(n - s0)
             norm[s0 + k] += win[k] * win[k]
     inv := [1.0 / v.max(0.001) for v in norm]
+    # each core makes a run of the output from the blocks that reach it, the one before included
+    run := 32
     mut chans := List[List[float]]()
-    for c in 0..x.channels()
-        src := x.ch[c]
+    for src in x.ch
         mut out := dsp.zeros(n)
-        mut seg := dsp.zeros(block)
-        for b in 0..starts.len()
-            s0 := starts[b]
-            m := block.min(n - s0)
-            for k in 0..m
-                seg[k] = src[s0 + k] * win[k]
-            for k in m..block
-                seg[k] = 0.0
-            sp := dsp.rfft_with(p, seg)
-            g0 := which[b]
-            mut re := sp.re
-            mut im := sp.im
-            for k in 0..nb
-                re[k] = re[k] * gains[g0 + k]
-                im[k] = im[k] * gains[g0 + k]
-            y := dsp.irfft_with(p, dsp.Spec(re: re, im: im))
-            for k in 0..m
-                out[s0 + k] += y[k]
-        for k in 0..n
-            out[k] = out[k] * inv[k]
+        par for r in 0..(starts.len() + run - 1) / run
+            from := r * run * hop
+            to := if (r + 1) * run >= starts.len() then n else from + run * hop
+            mut sum := dsp.zeros(to - from)
+            mut seg := dsp.zeros(block)
+            for b in 0.max(r * run - 1)..starts.len().min((r + 1) * run)
+                s0 := starts[b]
+                m := block.min(n - s0)
+                for k in 0..m
+                    seg[k] = src[s0 + k] * win[k]
+                for k in m..block
+                    seg[k] = 0.0
+                sp := dsp.rfft_with(p, seg)
+                g0 := which[b]
+                mut re := sp.re
+                mut im := sp.im
+                for k in 0..nb
+                    re[k] = re[k] * gains[g0 + k]
+                    im[k] = im[k] * gains[g0 + k]
+                y := dsp.irfft_with(p, dsp.Spec(re: re, im: im))
+                for k in 0.max(from - s0)..m.min(to - s0)
+                    sum[s0 + k - from] += y[k]
+            for k in 0..to - from
+                out[from + k] = sum[k] * inv[from + k]
         chans.push(out)
     dsp.Audio(ch: chans)
 
 ## from_hz -> to_hz across the range (default 300 -> 18000: muffled beat opening up).
-pub fn filter_sweep(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
+pub fn filter_sweep(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < (0.2 * sr.to_float()).to_int()
-        return zero_like(mix)
+        return []
     beat := mix.cut(a, b).minus(vocal.cut(a, b))
     f0 := fx.num("from_hz") else 300.0
     f1 := fx.num("to_hz") else 18000.0
     cut := dsp.geomspace(40.0.max(f0), 40.0.max(f1), 64)
     filt := lowpass_blocks(beat, sr, cut, 4096)
-    place(mix, a, filt.minus(beat).times(edges(b - a, sr, 0.05)))
+    [dsp.Part(at: a, x: filt.minus(beat).times(edges(b - a, sr, 0.05)))]
 
 ## The whole mix slows to a halt over the range (pitch falls with it), silence at the end.
-pub fn tape_stop(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
+pub fn tape_stop(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     n := b - a
     if n < (0.1 * sr.to_float()).to_int()
-        return zero_like(mix)
+        return []
     total := mix.frames()
     mut part := dsp.silence(mix.channels(), n)
     mut pos := a.to_float()
@@ -150,63 +144,65 @@ pub fn tape_stop(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
         for c in 0..mix.channels()
             m := mix.ch[c]
             part.ch[c][i] = (m[i0] * (1.0 - fr) + m[i0 + 1] * fr) * wind - m[a + i]
-    place(mix, a, part)
+    [dsp.Part(at: a, x: part)]
 
-pub fn fade(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json, fade_in bool) dsp.Audio
+pub fn fade(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json, fade_in bool) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < 2
-        return zero_like(mix)
+        return []
     n := mix.frames()
     lin := if fade_in then dsp.linspace(0.0, 1.0, b - a) else dsp.linspace(1.0, 0.0, b - a)
-    mut out := zero_like(mix)
-    for c in 0..mix.channels()
-        m := mix.ch[c]
-        for i in 0..(b - a)
-            out.ch[c][a + i] = (lin[i] * lin[i] - 1.0) * m[a + i]
-        if fade_in
-            for i in 0..a
-                out.ch[c][i] = -m[i]               # silence before a fade-in
-        else
-            for i in b..n
-                out.ch[c][i] = -m[i]               # silence after a fade-out
-    out
+    # silence before a fade-in and after a fade-out
+    from := if fade_in then 0 else a
+    to := if fade_in then b else n
+    mut out := List[List[float]]()
+    for m in mix.ch
+        mut y := dsp.zeros(to - from)
+        for i in from..to
+            y[i - from] = if i < a or i >= b then -m[i] else (lin[i - a] * lin[i - a] - 1.0) * m[i]
+        out.push(y)
+    [dsp.Part(at: from, x: dsp.Audio(ch: out))]
 
 ## depth dB (default -8): how far the beat ducks on each beat; needs bpm and phase (first beat, s).
-pub fn beat_pump(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
+pub fn beat_pump(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < (0.2 * sr.to_float()).to_int()
-        return zero_like(mix)
+        return []
     bpm := fx.num("bpm") else 0.0
     beat_s := 60.0 / (if bpm == 0.0 then 90.0 else bpm)
     phase := fx.num("phase") else 0.0
     rec := 0.65 * beat_s
     d := 1.0 - dsp.db_to_gain(fx.num("depth") else -8.0)
     env := edges(b - a, sr, 0.03)
-    mut part := dsp.silence(mix.channels(), b - a)
-    for i in 0..(b - a)
+    mut dip := dsp.zeros(b - a)
+    par for i in 0..(b - a)
         t := (a + i).to_float() / sr.to_float()
         q := t - phase
         since := q - (q / beat_s).floor() * beat_s          # time since the last beat (np.mod)
-        mut g := 1.0 - d * dsp.clip(1.0 - since / rec, 0.0, 1.0).pow(2.0)   # dip on the beat, curve back up
-        if since < 0.004
-            g = 1.0 - d * since / 0.004                       # 4 ms attack: no click
-        for c in 0..mix.channels()
-            beat := mix.ch[c][a + i] - vocal.ch[c][a + i]
-            part.ch[c][i] = beat * (g - 1.0) * env[i]
-    place(mix, a, part)
+        up := dsp.clip(1.0 - since / rec, 0.0, 1.0)         # dip on the beat, curve back up
+        dip[i] = (if since < 0.004 then 1.0 - d * since / 0.004 else 1.0 - d * (up * up)) - 1.0    # 4 ms attack: no click
+    mut out := List[List[float]]()
+    for c in 0..mix.channels()
+        m := mix.ch[c]
+        v := vocal.ch[c]
+        mut y := dsp.zeros(b - a)
+        par for i in 0..(b - a)
+            y[i] = (m[a + i] - v[a + i]) * dip[i] * env[i]
+        out.push(y)
+    [dsp.Part(at: a, x: dsp.Audio(ch: out))]
 
 ## gain_db over the range (30 ms ramps); part "beat" changes only the beat, "all" the whole mix.
-pub fn volume(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio
+pub fn volume(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < (0.05 * sr.to_float()).to_int()
-        return zero_like(mix)
+        return []
     g := dsp.db_to_gain(fx.num("gain_db") else 0.0) - 1.0
     beat_only := (fx.str("part") else "") == "beat"
     src := if beat_only then mix.cut(a, b).minus(vocal.cut(a, b)) else mix.cut(a, b)
-    place(mix, a, src.times(edges(b - a, sr, 0.03)).scale(g))
+    [dsp.Part(at: a, x: src.times(edges(b - a, sr, 0.03)).scale(g))]
 
 ## The effect `kind` names, or none for a kind this app doesn't know.
-pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio?
+pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]?
     kind := fx.str("kind") else ""
     match kind
         "beat_mute" => beat_mute(mix, vocal, sr, fx)
@@ -221,7 +217,15 @@ pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) dsp.Audio?
 ## mix, vocal: stereo at the same rate. Returns the changed mix. An unknown kind fails, as the
 ## Python's KeyError did.
 pub fn apply(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) dsp.Audio ! str
-    mut total := zero_like(mix)
+    mut out := mix
+    for p in parts_of(mix, vocal, sr, effects)?
+        out.add_at(p.x, p.at)
+    out
+
+## What the effects add to the mix. Every effect works on the mix as it came, and their sum is
+## added to it, so an effect's part goes in only once all are made.
+pub fn parts_of(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) List[dsp.Part] ! str
+    mut parts := List[dsp.Part]()
     for fx in effects
         # "ranges": the same effect on several short spots (e.g. every time a word is sung)
         ranges := fx.arr("ranges") else []
@@ -234,6 +238,23 @@ pub fn apply(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) dsp.Aud
             one.set("end", r.at(1) else Json.Num(0.0))
             ones.push(one)
         for one in ones
-            c := effect(mix, vocal, sr, one) else return "unknown song effect {fx.str("kind") else "?"}"
-            total = total.plus(c)
-    mix.plus(total)
+            parts.extend(effect(mix, vocal, sr, one) else return "unknown song effect {fx.str("kind") else "?"}")
+    dsp.joined(parts, 0)
+
+## Whether an effect needs the vocal apart from the beat.
+pub fn needs_vocal(fx Json) bool
+    kind := fx.str("kind") else ""
+    ["beat_mute", "filter_sweep", "beat_pump"].contains(kind) or (kind == "volume" and (fx.str("part") else "") == "beat")
+
+@test fn effects_add_up_on_the_mix_as_it_came()
+    sr := 1000
+    mix := dsp.Audio(ch: [dsp.ones(1000), dsp.ones(1000)])
+    vocal := dsp.silence(2, 1000)
+    spots := parse_json(r"""[{"kind": "volume", "gain_db": -6.0206, "ranges": [[0.1, 0.4], [0.7, 0.9]]}, {"kind": "fade_out", "start": 0.8, "end": 0.9}]""")?
+    out := apply(mix, vocal, sr, spots.as_arr() else [])?
+    assert_eq(out.ch[0][50], 1.0)
+    assert((out.ch[0][250] - 0.5).abs() < 0.0001)
+    assert_eq(out.ch[1][600], 1.0)
+    assert_eq(out.ch[1][950], 0.0)
+    assert(needs_vocal(parse_json(r"""{"kind": "volume", "part": "beat"}""")?))
+    assert(not needs_vocal(parse_json(r"""{"kind": "fade_in"}""")?))

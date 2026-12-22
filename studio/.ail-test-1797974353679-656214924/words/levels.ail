@@ -1,0 +1,75 @@
+use std.audio
+
+# Small numeric helpers that numpy gave the Python: percentiles, medians and
+# level curves. numpy's percentile is the default "linear" method.
+
+## The q-th percentile of xs (0..100), numpy's linear interpolation; 0.0 when empty.
+pub fn percentile(xs List[float], q float) float
+    if xs.is_empty()
+        return 0.0
+    s := xs.sorted()
+    pos := q / 100.0 * (s.len() - 1).to_float()
+    lo := pos.floor().to_int()
+    hi := (lo + 1).min(s.len() - 1)
+    frac := pos - lo.to_float()
+    s[lo] + (s[hi] - s[lo]) * frac
+
+## The middle value (the mean of the two middle ones for an even count), numpy.median.
+pub fn median(xs List[float]) float
+    percentile(xs, 50.0)
+
+## Level in dB of each `hop` samples (RMS, + 1e-9 under the root's result), the
+## last partial block dropped: align._vocal_env and second_listen's env.
+pub fn level_db(x List[float], hop int, add float) List[float]
+    k := x.len() / hop
+    mut out := List[float]()
+    out.reserve(k)
+    for i in 0..k
+        mut s := 0.0
+        for j in i * hop..(i + 1) * hop
+            s += x[j] * x[j]
+        out.push(20.0 * ((s / hop.to_float()).sqrt() + add).log10())
+    out
+
+## A signal and its sample rate.
+pub struct Mono
+    pub x List[float]
+    pub sr int
+
+## A WAV file's samples as mono (the channels averaged) and its rate.
+pub fn load_mono(path str) Mono ! audio.AudioError | fs.IoError
+    c := audio.decode_wav(fs.read_bytes(path)?)?
+    if c.channels == 1
+        return Mono(x: c.samples, sr: c.rate)
+    n := c.samples.len() / c.channels
+    mut out := List[float]()
+    out.reserve(n)
+    inv := 1.0 / c.channels.to_float()
+    for i in 0..n
+        mut s := 0.0
+        for k in 0..c.channels
+            s += c.samples[i * c.channels + k]
+        out.push(s * inv)
+    Mono(x: out, sr: c.rate)
+
+## Left minus right, halved (what sits off-centre); zeros for a mono file.
+pub fn load_side(path str) Mono ! audio.AudioError | fs.IoError
+    c := audio.decode_wav(fs.read_bytes(path)?)?
+    n := c.samples.len() / c.channels
+    if c.channels < 2
+        return Mono(x: [0.0 for _ in 0..n], sr: c.rate)
+    mut out := List[float]()
+    out.reserve(n)
+    for i in 0..n
+        out.push((c.samples[i * c.channels] - c.samples[i * c.channels + 1]) / 2.0)
+    Mono(x: out, sr: c.rate)
+
+fn percentile_matches_numpy() !
+    xs := [3.0, 1.0, 4.0, 1.0, 5.0]
+    assert_eq(percentile(xs, 50.0), 3.0)
+    assert((percentile(xs, 95.0) - 4.8).abs() < 1e-12)
+    assert_eq(median([1.0, 2.0, 3.0, 4.0]), 2.5)
+
+pub fn ail_run_percentile_matches_numpy()
+    percentile_matches_numpy() else err
+        assert_eq("{err}", "")
