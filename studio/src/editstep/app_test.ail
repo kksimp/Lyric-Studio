@@ -132,3 +132,39 @@ fn key_ev(name str) app.Event
     assert(a.host.page.rewording == none)
     assert(a.screen.take_effects().any(|e| edit_kind(e) == "engine resing"))
     assert_eq(a.screen.model.busy, "resing")
+
+fn scroll_at(mut a EditApp, x float, y float, dx float, dy float)
+    mut e := app.event(Scroll)
+    e.x = x
+    e.y = y
+    e.dx = dx
+    e.dy = dy
+    a.update(e)
+
+# std.app.8: a positive `dy` (fingers up, wheel down) moves the content up, toward the end.
+@needs(fs) @test fn scrolling_down_moves_the_line_page_toward_the_end_and_back()
+    mut a := lines_app()
+    a.h = 500.0
+    _ := a.render()
+    x := a.host.at.x + 40.0
+    y := a.host.at.y + 80.0
+    scroll_at(mut a, x, y, 0.0, 60.0)
+    assert_eq(a.host.page.scroll, 60.0)
+    scroll_at(mut a, x, y, 0.0, -20.0)
+    assert_eq(a.host.page.scroll, 40.0)
+
+@test fn scrolling_down_moves_the_timeline_and_the_lyric_sheet_toward_the_end()
+    mut a := new_app(edit.demo("timeline"), true)
+    a.w = 700.0
+    a.h = 640.0
+    tl := edit.timeline_rect(a.area())
+    scroll_at(mut a, tl.x + 20.0, tl.y + 20.0, 30.0, 0.0)
+    assert_eq(a.view.tl_x, 30.0)
+    # not past the end of the song
+    scroll_at(mut a, tl.x + 20.0, tl.y + 20.0, 1000000.0, 0.0)
+    d := a.screen.model.word_timing?.duration
+    assert_eq(a.view.tl_x, d * a.screen.model.pps - tl.w)
+    scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 10.0)
+    assert_eq(a.view.sheet_y, 10.0)
+    scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 1000000.0)
+    assert(a.view.sheet_y < 5000.0)
