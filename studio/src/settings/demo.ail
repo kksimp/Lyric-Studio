@@ -88,7 +88,10 @@ pub fn demo(name str, dark bool) View?
 @needs(fs) @test fn prefs_save_the_chosen_folders()
     dir := fs.make_temp_dir("lyric-settings") else unreachable("temp dir")
     f := path.join(dir, "prefs")
-    p := library.load_prefs(f)
+    mut p := library.load_prefs(f)
+    # A folder with no models: from_prefs would otherwise look at the default engine
+    # folder, and run proc.which for ail-llm where the music models are installed.
+    p.engine_folder = path.join(dir, "no-engine")
     mut w := Window(view: from_prefs(p, false), prefs: p)
     assert_eq(w.view.library, library.default_folder())
     w.carry_out(Action.LibraryFolder(path: "/x/Songs"))
