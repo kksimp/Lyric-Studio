@@ -116,3 +116,19 @@ fn key_ev(name str) app.Event
     a.update(key_ev("enter"))
     assert_eq(a.view.chat.text(), "")
     assert(a.screen.chat.thinking)
+
+@needs(fs) @test fn change_this_word_takes_typing_and_return_starts_the_line()
+    mut a := lines_app()
+    a.h = 1100.0
+    press_on(mut a, "word:4")
+    press_on(mut a, "reword")
+    assert(a.host.page.box.focused)
+    _ := a.screen.take_effects()
+    for k in ["n", "o", "t", "space"]
+        a.update(key_ev(k)) # the old word was selected, so typing replaces it
+    assert(a.host.page.box.text().starts_with("not"))
+    assert(not a.screen.take_effects().any(|e| edit_kind(e) == "resume")) # Space typed
+    a.update(key_ev("enter"))
+    assert(a.host.page.rewording == none)
+    assert(a.screen.take_effects().any(|e| edit_kind(e) == "engine resing"))
+    assert_eq(a.screen.model.busy, "resing")
