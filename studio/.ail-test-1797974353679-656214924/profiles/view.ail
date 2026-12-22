@@ -1,0 +1,866 @@
+# The Sound profiles tab (max 720 wide): the profile list, the open profile's editor, songs
+# measured for words, and what the taste index learned; plus the Beat step's "Sound profile"
+# picker. Ported from Profiles.swift (`ProfilesView`, `ProfilePicker`) at
+# claude/project-thread-iqdd3z 8461078 (2026-12-19). Saving and deleting happen here (Store);
+# measuring a song goes out as an `Action` (lane 12 runs `engine.py reference`).
+use std.app
+use song
+use taste
+use forms
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+
+PAD := 24.0
+MAX_W := 720.0
+
+## What the tab asks the app to do.
+pub enum Action
+    ## A profile was made, saved or deleted (the Beat step's picker lists them again).
+    ProfilesChanged
+    ## `engine.py reference FILE --deep`; the answer comes back in `measure_done` or `measure_failed`.
+    Measure(file str, args List[str])
+
+## The tab's state.
+pub struct Page
+    pub store Store
+    pub learned taste.Profile
+    pub profiles List[Profile] = []
+    pub selected str? = none
+    ## The open profile as edited (saved on Save).
+    pub draft Profile
+    pub saved bool = true
+    pub busy bool = false
+    pub status str? = none
+    pub new_name str = ""
+    ## What the tempo and key fields hold while typed (numbers and words are read from them).
+    pub low_text str = ""
+    pub high_text str = ""
+    pub keys_text str = ""
+    pub ui kit.Ui
+    pub focus str = ""
+    pub scroll float = 0.0
+    pub picker app.Picker? = none
+    pub w float = 760.0
+    pub h float = 720.0
+    cv kit.Canvas
+    content_h float = 0.0
+    out List[Action] = []
+
+## The tab on the profiles in `store`; opens the first one.
+pub fn page(store Store, learned taste.Profile, dark bool) Page
+    mut p := Page(
+        store: store,
+        learned: learned,
+        draft: Profile(name: ""),
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
+    )
+    p.reload()
+    p.cv = p.render()
+    p
+
+pub fn Page.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+fn Page.emit(mut self, a Action)
+    self.out.push(a)
+
+## Reads the profiles again; opens the first when none is open.
+pub fn Page.reload(mut self)
+    self.profiles = self.store.all()
+    if self.selected == none
+        if first := self.profiles.first()
+            self.open(first)
+
+pub fn Page.open(mut self, p Profile)
+    self.selected = p.name
+    self.draft = p
+    self.status = none
+    self.saved = true
+    self.low_text = if b := p.bpm_low then "{b}" else ""
+    self.high_text = if b := p.bpm_high then "{b}" else ""
+    self.keys_text = (p.keys else []).join(", ")
+
+## The draft changed (Swift: `.onChange(of: draft)`).
+fn Page.edited(mut self)
+    self.saved = false
+
+pub fn Page.add(mut self, ws List[str])
+    next := with_words(self.draft.style, ws)
+    if next != self.draft.style
+        self.draft.style = next
+        self.edited()
+
+pub fn Page.create(mut self)
+    n := self.new_name.trim()
+    if n == ""
+        return
+    if p := self.profiles.find(|q| q.name.to_lower() == n.to_lower())
+        self.open(p)
+        self.new_name = ""
+        return
+    p := Profile(name: n)
+    self.store.save(p) else err
+        self.status = "Couldn't save: {err}"
+    self.new_name = ""
+    self.profiles = self.store.all()
+    self.open(p)
+    self.emit(Action.ProfilesChanged)
+
+pub fn Page.save(mut self)
+    self.store.save(self.draft) else err
+        self.status = "Couldn't save: {err}"
+        return
+    self.saved = true
+    self.profiles = self.store.all()
+    self.emit(Action.ProfilesChanged)
+
+pub fn Page.delete(mut self)
+    self.store.delete(self.draft.name)
+    self.selected = none
+    self.reload()
+    self.emit(Action.ProfilesChanged)
+
+## A song was measured: its words go first in the list (replacing an older measure of it).
+pub fn Page.measure_done(mut self, file str, r Json)
+    self.busy = false
+    self.draft = with_measured(self.draft, measured_of(file, r))
+    self.edited()
+    mut notes := List[str]()
+    if e := r.str("delivery_error")
+        notes.push("Couldn't judge rapped vs sung: {e}")
+    if e := r.str("tags_error")
+        notes.push("Couldn't name the instruments: {e}")
+    self.status = if notes.is_empty() then "Tap words to add them, then Save." else notes.join("\n")
+    self.refresh()
+
+pub fn Page.measure_failed(mut self, file str, why str)
+    self.busy = false
+    self.status = "Couldn't listen to “{path.base(file)}”: {why}"
+    self.refresh()
+
+## Draws the page again after a change that didn't come from an event of its own.
+pub fn Page.refresh(mut self)
+    self.cv = self.render()
+
+# ---- Drawing ---------------------------------------------------------------------
+
+pub fn Page.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
+    w := (self.w - 2.0 * PAD).min(MAX_W)
+    self.scroll = self.scroll.min((self.content_h - self.h).max(0.0)).max(0.0)
+    hgt := self.draw(mut c, PAD, PAD - self.scroll, w)
+    self.content_h = hgt + 2.0 * PAD
+    c
+
+## The whole column at (x, y), `w` wide; gives its height.
+pub fn Page.draw(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    mut yy := y
+    ui.text(mut c, x, yy, "Sound profiles", kit.TITLE2, ui.p.text, 600)
+    yy += ui.line(kit.TITLE2) + 16.0
+    yy += forms.para(
+        mut c,
+        ui,
+        x,
+        yy,
+        "A profile is your sound in words, like “Kaleb's rap mix”. Pick one on any song's Beat step and its words go in front of that song's style. Measure songs you own to get word ideas: only the words are kept, never the song, and no artist names are ever used.",
+        kit.BODY,
+        ui.p.secondary,
+        400,
+        w,
+    )
+        + 16.0
+    yy += self.boxed(mut c, 0, x, yy, w, "Your profiles") + 16.0
+    if self.selected != none
+        yy += self.boxed(mut c, 1, x, yy, w, self.draft.name) + 16.0
+    yy += self.boxed(mut c, 2, x, yy, w, "What Lyric Studio learned from your takes")
+    yy - y
+
+## A GroupBox around box `i`; gives its height.
+fn Page.boxed(self, mut c kit.Canvas, i int, x float, y float, w float, title str) float
+    ui := self.ui
+    head := ui.line(kit.BODY) + 4.0
+    mut probe := kit.Canvas.new()
+    probe.miss = c.miss
+    ih := self.box(mut probe, i, 0.0, 0.0, w - 24.0)
+    c.miss = probe.miss
+    h := head + 16.0 + 8.0 + ih
+    inner := panels.group_box(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), title)
+    _ := self.box(mut c, i, inner.x + 4.0, inner.y + 4.0, inner.w - 8.0)
+    h
+
+fn Page.box(self, mut c kit.Canvas, i int, x float, y float, w float) float
+    match i
+        0 => self.list_box(mut c, x, y, w)
+        1 => self.editor(mut c, x, y, w)
+        _ => self.learned_box(mut c, x, y, w)
+
+fn Page.list_box(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    mut yy := y
+    if self.profiles.is_empty()
+        yy += forms.para(
+            mut c,
+            ui,
+            x,
+            yy,
+            "None yet. Name one below to start.",
+            kit.BODY,
+            ui.p.secondary,
+            400,
+            w,
+        ) + 8.0
+    else
+        names := [p.name for p in self.profiles]
+        on := [self.selected == p.name for p in self.profiles]
+        yy += forms.chip_row(
+            mut c,
+            ui,
+            kit.ControlSize.Regular,
+            "profile",
+            x,
+            yy,
+            w,
+            names,
+            on,
+        ) + 8.0
+    fw := (w - 90.0).min(320.0)
+    bw, bh := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Make it", controls.Look.Bordered)
+    _ := forms.field(
+        mut c,
+        ui,
+        "new-name",
+        x,
+        yy + (bh - forms.FIELD_H) / 2.0,
+        fw,
+        self.new_name,
+        "New profile name, e.g. Kaleb's rap mix",
+        self.focus == "new-name",
+    )
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "make",
+        x + fw + 8.0,
+        yy,
+        "Make it",
+        controls.Look.Bordered,
+        enabled: self.new_name.trim() != "",
+    )
+    yy + bh - y
+
+fn Page.caption(self, mut c kit.Canvas, x float, y float, t str, w float) float
+    forms.caption(mut c, self.ui, x, y, t, w)
+
+fn Page.editor(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    d := self.draft
+    f := self.focus
+    mut yy := y
+    yy += self.caption(mut c, x, yy, "Sound words (comma-separated)", w) + 10.0
+    _ := forms.text_box(mut c, ui, "style", x, yy, w, 76.0, d.style, "", f == "style")
+    yy += 76.0 + 10.0
+    yy += self.caption(
+        mut c,
+        x,
+        yy,
+        "Description the model hears (optional). A few sentences: genre, mood, drums and bass, instruments, vocals, mix. When this is filled in it is sent word for word instead of the sound words, and the planner no longer rewrites it. No tempo, key or artist names.",
+        w,
+    )
+        + 10.0
+    _ := forms.text_box(mut c, ui, "portrait", x, yy, w, 108.0, d.portrait, "", f == "portrait")
+    yy += 108.0 + 10.0
+    yy += self.caption(
+        mut c,
+        x,
+        yy,
+        "How each part is performed (one or two words each; a direction you write on a tag yourself wins)",
+        w,
+    )
+        + 10.0
+    mut lw := 0.0
+    for k in SECTION_KINDS
+        lw = lw.max(ui.text_w(mut c, title_case(k), kit.CAPTION, 400))
+    for k in SECTION_KINDS
+        ui.text(
+            mut c,
+            x,
+            ui.text_top(yy, forms.FIELD_H, kit.CAPTION),
+            title_case(k),
+            kit.CAPTION,
+            ui.p.text,
+            400,
+        )
+        _ := forms.field(
+            mut c,
+            ui,
+            "sec:{k}",
+            x + lw + 8.0,
+            yy,
+            260.0,
+            d.sections.get(k) else "",
+            SECTION_HINTS.get(k) else "",
+            f == "sec:{k}",
+        )
+        yy += forms.FIELD_H + 6.0
+    yy += 4.0
+    yy += self.caption(mut c, x, yy, "Never use these words", w) + 10.0
+    _ := forms.field(
+        mut c,
+        ui,
+        "avoid",
+        x,
+        yy,
+        w,
+        d.avoid,
+        "e.g. acoustic guitar, female vocals",
+        f == "avoid",
+    )
+    yy += forms.FIELD_H + 10.0
+    # tempo range and keys
+    r := d.tempo_range()
+    mut xx := x
+    ty := ui.text_top(yy, forms.FIELD_H, kit.CAPTION)
+    ui.text(mut c, xx, ty, "Tempo range", kit.CAPTION, ui.p.secondary, 400)
+    xx += ui.text_w(mut c, "Tempo range", kit.CAPTION, 400) + 8.0
+    _ := forms.field(
+        mut c,
+        ui,
+        "bpm-low",
+        xx,
+        yy,
+        60.0,
+        self.low_text,
+        if v := r then "{v.0}" else "low",
+        f == "bpm-low",
+    )
+    xx += 68.0
+    ui.text(mut c, xx, ui.text_top(yy, forms.FIELD_H, kit.BODY), "to", kit.BODY, ui.p.text, 400)
+    xx += ui.text_w(mut c, "to", kit.BODY, 400) + 8.0
+    _ := forms.field(
+        mut c,
+        ui,
+        "bpm-high",
+        xx,
+        yy,
+        60.0,
+        self.high_text,
+        if v := r then "{v.1}" else "high",
+        f == "bpm-high",
+    )
+    xx += 68.0
+    ui.text(mut c, xx, ty, "BPM", kit.CAPTION, ui.p.secondary, 400)
+    yy += forms.FIELD_H + 10.0
+    kw := ui.text_w(mut c, "Keys", kit.CAPTION, 400) + 8.0
+    ui.text(
+        mut c,
+        x,
+        ui.text_top(yy, forms.FIELD_H, kit.CAPTION),
+        "Keys",
+        kit.CAPTION,
+        ui.p.secondary,
+        400,
+    )
+    choices := d.key_choices().join(", ")
+    _ := forms.field(
+        mut c,
+        ui,
+        "keys",
+        x + kw,
+        yy,
+        w - kw,
+        self.keys_text,
+        if choices == "" then "e.g. A# minor, C minor" else choices,
+        f == "keys",
+    )
+    yy += forms.FIELD_H + 10.0
+    yy += self.caption(mut c, x, yy, tempo_note(d), w) + 10.0
+    _ := forms.field(mut c, ui, "notes", x, yy, w, d.notes, "Notes for yourself", f == "notes")
+    yy += forms.FIELD_H + 10.0
+    yy += self.caption(
+        mut c,
+        x,
+        yy,
+        "Effects I like (the chat uses these tastefully: hooks, transitions, standout words; never everything at once)",
+        w,
+    )
+        + 10.0
+    yy += forms.chip_row(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "fx",
+        x,
+        yy,
+        w,
+        ALL_EFFECTS,
+        [d.effects.contains(e) for e in ALL_EFFECTS],
+    ) + 10.0
+    # measuring
+    mr := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "measure",
+        x,
+        yy,
+        "Measure a song I own…",
+        controls.Look.Bordered,
+        icon: "waveform.badge.magnifyingglass",
+        enabled: not self.busy,
+    )
+    if self.busy
+        sx := mr.right() + 8.0
+        sd := controls.spinner_d(kit.ControlSize.Small)
+        _ := controls.spinner(mut c, ui, kit.ControlSize.Small, sx, yy + (mr.h - sd) / 2.0, 0)
+        ui.text(
+            mut c,
+            sx + sd + 6.0,
+            ui.text_top(yy, mr.h, kit.CAPTION),
+            "Listening… a few minutes",
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+    yy += mr.h + 10.0
+    if s := self.status
+        yy += self.caption(mut c, x, yy, s, w) + 10.0
+    for i in 0..d.measured.len()
+        yy += self.measured_row(mut c, i, x, yy, w) + 10.0
+    # save and delete
+    sr := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "save",
+        x,
+        yy,
+        "Save",
+        controls.Look.Bordered,
+        enabled: not self.saved,
+    )
+    if self.saved
+        ui.text(
+            mut c,
+            sr.right() + 8.0,
+            ui.text_top(yy, sr.h, kit.CAPTION),
+            "Saved",
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+    dw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Delete profile", controls.Look.Bordered)
+    dr := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "delete",
+        x + w - dw,
+        yy,
+        "",
+        controls.Look.Bordered,
+        w: dw,
+    )
+    ui.text(
+        mut c,
+        dr.x + (dw - ui.text_w(mut c, "Delete profile", kit.BODY, 400)) / 2.0,
+        ui.text_top(yy, dr.h, kit.BODY),
+        "Delete profile",
+        kit.BODY,
+        ui.p.red,
+        400,
+    )
+    yy + sr.h - y
+
+## One measured song: its summary, its new words as "+ word" chips, Add all, and its effects.
+fn Page.measured_row(self, mut c kit.Canvas, i int, x float, y float, w float) float
+    ui := self.ui
+    m := self.draft.measured[i]
+    fresh := fresh_words(self.draft, m)
+    mut probe := kit.Canvas.new()
+    probe.miss = c.miss
+    ih := self.measured_inner(mut probe, i, m, fresh, 0.0, 0.0, w - 16.0)
+    c.miss = probe.miss
+    c.round_a(x, y, w, ih + 16.0, 8.0, ui.accent, 0.08)
+    _ := self.measured_inner(mut c, i, m, fresh, x + 8.0, y + 8.0, w - 16.0)
+    ih + 16.0
+
+fn Page.measured_inner(
+    self,
+    mut c kit.Canvas,
+    i int,
+    m Measured,
+    fresh List[str],
+    x float,
+    y float,
+    w float,
+) float
+    ui := self.ui
+    mut yy := y
+    head := "From “{m.file}”"
+    ui.text(mut c, x, yy, head, kit.CALLOUT, ui.p.text, 500)
+    hw := ui.text_w(mut c, head, kit.CALLOUT, 500)
+    ui.text(mut c, x + hw + 8.0, yy + 1.0, measured_summary(m), kit.CAPTION, ui.p.secondary, 400)
+    xb := controls.icon_box(kit.BODY)
+    _ := controls.button(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "forget{i}",
+        x + w - xb,
+        yy,
+        "",
+        controls.Look.Borderless,
+        icon: "xmark",
+    )
+    yy += ui.line(kit.CALLOUT) + 6.0
+    if not fresh.is_empty()
+        yy += forms.chip_row(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "word{i}:",
+            x,
+            yy,
+            w,
+            ["+ {f}" for f in fresh],
+            [],
+        ) + 6.0
+    fx := (m.effects else []).filter(|e| ALL_EFFECTS.contains(e) and not self.draft.effects.contains(e))
+    mut xx := x
+    mut bh := 0.0
+    if not fresh.is_empty()
+        r := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "addall{i}",
+            xx,
+            yy,
+            "Add all",
+            controls.Look.Bordered,
+        )
+        xx = r.right() + 8.0
+        bh = r.h
+    if not fx.is_empty()
+        r := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "likefx{i}",
+            xx,
+            yy,
+            "Like its effects: {fx.join(", ")}",
+            controls.Look.Bordered,
+        )
+        bh = r.h
+    yy + bh - y
+
+fn Page.learned_box(self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := self.learned
+    mut yy := y
+    yy += self.caption(mut c, x, yy, "You keep going back to", w) + 8.0
+    yy += self.chips(
+        mut c,
+        x,
+        yy,
+        w,
+        p.liked,
+        "Nothing yet. Give takes a thumbs up on the Beat step.",
+    ) + 8.0
+    yy += self.caption(mut c, x, yy, "You skip", w) + 8.0
+    yy += self.chips(mut c, x, yy, w, p.disliked, "Nothing yet.") + 8.0
+    yy += forms.para(mut c, ui, x, yy, taste.tempo_line(p), kit.BODY, ui.p.text, 400, w) + 8.0
+    if self.selected != none and not p.liked.is_empty()
+        r := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "add-liked",
+            x,
+            yy,
+            "Add what I keep going back to",
+            controls.Look.Bordered,
+        )
+        yy += r.h + 8.0
+    yy += self.caption(mut c, x, yy, taste.takes_line(p), w)
+    yy - y
+
+fn Page.chips(self, mut c kit.Canvas, x float, y float, w float, ws List[str], empty str) float
+    if ws.is_empty()
+        return forms.para(mut c, self.ui, x, y, empty, kit.BODY, self.ui.p.secondary, 400, w)
+    forms.tag_row(mut c, self.ui, x, y, w, ws)
+
+# The song files the measuring step reads (the Swift picker allowed any audio).
+AUDIO_TYPES := ["mp3", "wav", "m4a", "aac", "aiff", "aif", "flac", "ogg"]
+
+# ---- Acting -----------------------------------------------------------------------
+
+fn Page.press(mut self, id str)
+    self.focus = ""
+    match id
+        "new-name" | "style" | "portrait" | "avoid" | "bpm-low" | "bpm-high" | "keys" | "notes" => self.focus = id
+        "make" => self.create()
+        "save" => self.save()
+        "delete" => self.delete()
+        "add-liked" => self.add(self.learned.liked)
+        "measure" =>
+            self.picker = app.Picker(
+                id: "measure",
+                prompt: "Pick a song you own. Only words about its sound are kept.",
+                folders: false,
+                start: "",
+                types: AUDIO_TYPES,
+            )
+        _ =>
+            if id.starts_with("sec:")
+                self.focus = id
+            elif n := tail_int(id, "profile")
+                if n < self.profiles.len()
+                    self.open(self.profiles[n])
+            elif n := tail_int(id, "fx")
+                e := ALL_EFFECTS[n]
+                if self.draft.effects.contains(e)
+                    self.draft.effects = self.draft.effects.filter(|x| x != e)
+                else
+                    self.draft.effects.push(e)
+                self.edited()
+            elif n := tail_int(id, "forget")
+                f := self.draft.measured[n].file
+                self.draft.measured = self.draft.measured.filter(|m| m.file != f)
+                self.edited()
+            elif n := tail_int(id, "addall")
+                self.add(fresh_words(self.draft, self.draft.measured[n]))
+            elif n := tail_int(id, "likefx")
+                m := self.draft.measured[n]
+                for e in m.effects else []
+                    if ALL_EFFECTS.contains(e) and not self.draft.effects.contains(e)
+                        self.draft.effects.push(e)
+                self.edited()
+            elif id.starts_with("word")
+                parts := id.chars()[4..].join("").split(":")
+                if parts.len() == 2
+                    i := parts[0].to_int() else return
+                    j := parts[1].to_int() else return
+                    fresh := fresh_words(self.draft, self.draft.measured[i])
+                    if j < fresh.len()
+                        self.add([fresh[j]])
+
+## "pre-chorus" -> "Pre-Chorus" (Swift's `capitalized`).
+fn title_case(s str) str
+    mut out := ""
+    mut up := true
+    for ch in s.chars()
+        out = "{out}{if up then ch.to_upper() else ch}"
+        up = not (ch.is_alpha() or ch.is_digit())
+    out
+
+## 3 from "fx3" when `id` is `prefix` and a number.
+fn tail_int(id str, prefix str) int?
+    if not id.starts_with(prefix)
+        return none
+    n := id.chars()[prefix.chars().len()..].join("").to_int() else return none
+    n
+
+## A song file was picked to measure.
+pub fn Page.picked(mut self, id str, file str)
+    self.picker = none
+    if id != "measure" or file == ""
+        return
+    self.busy = true
+    self.status = none
+    self.emit(Action.Measure(file: file, args: ["reference", file, "--deep"]))
+
+fn Page.focused_text(self) str
+    d := self.draft
+    match self.focus
+        "new-name" => self.new_name
+        "style" => d.style
+        "portrait" => d.portrait
+        "avoid" => d.avoid
+        "bpm-low" => self.low_text
+        "bpm-high" => self.high_text
+        "keys" => self.keys_text
+        "notes" => d.notes
+        _ =>
+            if self.focus.starts_with("sec:")
+                return d.sections.get(self.focus.chars()[4..].join("")) else ""
+            ""
+
+fn Page.set_focused_text(mut self, t str)
+    match self.focus
+        "new-name" =>
+            self.new_name = t
+            return
+        "style" => self.draft.style = t
+        "portrait" => self.draft.portrait = t
+        "avoid" => self.draft.avoid = t
+        "notes" => self.draft.notes = t
+        "bpm-low" =>
+            self.low_text = t
+            self.draft.bpm_low = t.trim().to_int()
+        "bpm-high" =>
+            self.high_text = t
+            self.draft.bpm_high = t.trim().to_int()
+        "keys" =>
+            self.keys_text = t
+            k := words(t)
+            self.draft.keys = if k.is_empty() then none else k
+        _ =>
+            if not self.focus.starts_with("sec:")
+                return
+            kind := self.focus.chars()[4..].join("")
+            if t == ""
+                _ := self.draft.sections.remove(kind)
+            else
+                self.draft.sections[kind] = t
+    self.edited()
+
+pub fn Page.key(mut self, k str, cmd bool)
+    if cmd and k == "s"
+        if not self.saved and self.selected != none
+            self.save()
+        return
+    if self.focus == ""
+        return
+    multi := self.focus == "style" or self.focus == "portrait"
+    match forms.type_key(self.focused_text(), k, cmd, multi)
+        Text(s) => self.set_focused_text(s)
+        Done =>
+            if self.focus == "new-name" and k == "enter"
+                self.create()
+            self.focus = ""
+        Ignored => return
+
+pub fn Page.paste(mut self, t str)
+    if self.focus != ""
+        multi := self.focus == "style" or self.focus == "portrait"
+        self.set_focused_text("{self.focused_text()}{if multi then t else t.replace("\n", " ")}")
+
+impl app.App for Page
+    fn update(mut self, ev app.Event)
+        match ev.kind
+            Start | Resize =>
+                if ev.dx > 0.0
+                    self.w = ev.dx
+                    self.h = ev.dy
+            Scroll => self.scroll = (self.scroll + ev.dy).max(0.0)
+            Key => self.key(ev.text, ev.meta or ev.ctrl)
+            Paste => self.paste(ev.text)
+            Picked => self.picked(ev.id, ev.text)
+            PickError => self.picker = none
+            _ => self.focus = self.focus
+        for a in self.ui.handle(ev, self.cv.hits)
+            match a
+                Press(id) => self.press(id)
+                Toggle(_, _) | Value(_, _, _) | Step(_, _) | Pick(_, _) => self.focus = self.focus
+        self.cv = self.render()
+
+    fn view(self) app.Node
+        app.canvas("profiles", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        "Sound profiles"
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.cv = self.render()
+
+    fn hover(self) bool
+        true
+
+    fn popup(self) app.Popup?
+        self.ui.popup
+
+    fn pick(self) app.Picker?
+        self.picker
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 780, h: 760)
+
+# ---- The Beat step's picker ---------------------------------------------------------
+
+## The picker's choices: None, the profiles, and the song's own pick when its file is gone.
+pub fn picker_items(names List[str], s song.Song) List[str]
+    mut items := ["None"]
+    items.extend(names)
+    if n := profile_name(s)
+        if not names.contains(n)
+            items.push("{n} (missing)")
+    items
+
+## The picked item's index in `picker_items`.
+pub fn picker_index(names List[str], s song.Song) int
+    n := profile_name(s) else return 0
+    if i := names.index_of(n)
+        return i + 1
+    names.len() + 1
+
+## Choice `i` of `picker_items` as a profile name (`none` for None).
+pub fn picker_choice(names List[str], s song.Song, i int) str?
+    if i <= 0
+        return none
+    if i <= names.len()
+        return names[i - 1]
+    profile_name(s)
+
+## "Sound profile [Rap mix ⌃]  heavy bass, dark…": the pop-up and the profile's description (or
+## words) on one line, cut to `w`. The pop-up's id is "profile-picker".
+pub fn draw_picker(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    x float,
+    y float,
+    w float,
+    names List[str],
+    s song.Song,
+    picked Profile?,
+) kit.Rect
+    r := controls.popup(
+        mut c,
+        ui,
+        kit.ControlSize.Regular,
+        "profile-picker",
+        x,
+        y,
+        picker_items(names, s),
+        picker_index(names, s),
+        label: "Sound profile",
+    )
+    if p := picked
+        t := if p.portrait == "" then p.style else p.portrait
+        if t != ""
+            tx := r.right() + 8.0
+            c.clip(tx, y, (x + w - tx).max(0.0), r.h)
+            ui.text(
+                mut c,
+                tx,
+                ui.text_top(y, r.h, kit.CAPTION),
+                t.replace("\n", " "),
+                kit.CAPTION,
+                ui.p.secondary,
+                400,
+            )
+            c.unclip()
+    r
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,372 @@
+# The Beat step's pure logic: keys, lengths, tempo steps, style chips, take
+# names, dates, plan summaries and waveform peaks. Ported from the Swift app's
+# BeatPieces.swift (`BeatLogic`), Engine.swift (`RenderMode`) and Profiles.swift
+# (`tempoRangeLabel`, `keyChoicesLabel`) at claude/project-thread-iqdd3z
+# 8461078 (2026-12-19). Tests: the Swift app's BeatUITests.
+use song
+
+# ---- Keys, lengths, tempo -------------------------------------------------
+
+NOTES := ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+## The 24 keys, written the way the .lyric file and the engine read them.
+pub KEYS := all_keys()
+
+fn all_keys() List[str]
+    mut out := List[str]()
+    for mode in ["major", "minor"]
+        for n in NOTES
+            out.push("{n} {mode}")
+    out
+
+## Preset song lengths in seconds (0 = Auto).
+pub LENGTHS := [0, 90, 120, 150, 180, 210, 240]
+pub CUSTOM_LENGTH := -1
+
+pub TEMPO_MIN := 50
+pub TEMPO_MAX := 200
+
+## The tempo as stored: 0 (Auto) or 50 to 200. Stepping just under the range
+## from Auto jumps to 50, and just under 50 from a tempo drops back to Auto.
+pub fn normalized_tempo(new int, old int) int
+    if new <= 0
+        return 0
+    if new < TEMPO_MIN
+        return if old == 0 then TEMPO_MIN else 0
+    new.min(TEMPO_MAX)
+
+## 90 is "1:30", 0 is "Auto".
+pub fn length_label(seconds int) str
+    if seconds <= 0 then "Auto" else song.clock(seconds.to_float())
+
+## The picker's selection: the preset itself, or CUSTOM_LENGTH.
+pub fn length_selection(seconds int) int
+    if LENGTHS.contains(seconds) then seconds else CUSTOM_LENGTH
+
+## What the custom length box keeps: its digits as seconds, at most 600; none
+## for nothing (Auto).
+pub fn custom_length(typed str) int?
+    mut digits := ""
+    for c in typed.chars()
+        if c.is_digit()
+            digits = "{digits}{c}"
+    n := digits.to_int() else return none
+    if n > 0 then n.min(600) else none
+
+## "107–125" when the song follows its profile's tempo range.
+pub fn tempo_range_label(s song.Song) str?
+    v := song.header_value(s, "bpm_range")?
+    v.replace("-", "–")
+
+## "A# minor, C minor or E minor" when the song follows its profile's keys.
+pub fn key_choices_label(s song.Song) str?
+    v := song.header_value(s, "key_choices")?
+    k := v.split("|")
+    if k.len() < 2
+        return k.first()
+    "{k[..k.len() - 1].join(", ")} or {k[k.len() - 1]}"
+
+# ---- Style chips ----------------------------------------------------------
+
+pub fn style_parts(style str) List[str]
+    [p.trim() for p in style.split(",") if p.trim() != ""]
+
+pub fn has_style(style str, phrase str) bool
+    want := phrase.to_lower()
+    style_parts(style).any(|p| p.to_lower() == want)
+
+## Adds the phrase (comma-joined, no duplicates), or removes it when it is
+## already there.
+pub fn toggle_style(style str, phrase str) str
+    mut parts := style_parts(style)
+    want := phrase.to_lower()
+    for i in 0..parts.len()
+        if parts[i].to_lower() == want
+            parts.remove_at(i)
+            return parts.join(", ")
+    parts.push(phrase)
+    parts.join(", ")
+
+pub struct ChipGroup
+    pub title str
+    pub items List[str]
+
+pub CHIP_GROUPS := [
+    ChipGroup(title: "Genre", items: [
+        "trap",
+        "drill",
+        "pop punk",
+        "rock",
+        "hip hop",
+        "R&B",
+        "country",
+        "EDM",
+        "lo-fi",
+    ]),
+    ChipGroup(title: "Mood", items: [
+        "dark",
+        "hype",
+        "sad",
+        "summer",
+        "chill",
+        "aggressive",
+        "dreamy",
+    ]),
+    ChipGroup(title: "Sound", items: [
+        "808s",
+        "distorted guitar",
+        "acoustic",
+        "piano",
+        "synth",
+        "live drums",
+        "strings",
+    ]),
+]
+
+# ---- Render modes ---------------------------------------------------------
+
+pub enum RenderMode
+    Draft
+    Final
+
+pub MODES := [RenderMode.Draft, RenderMode.Final]
+
+pub fn mode_title(m RenderMode) str
+    match m
+        Draft => "Draft"
+        Final => "Final"
+
+## The engine's name for the mode ("draft", "final").
+pub fn mode_raw(m RenderMode) str
+    mode_title(m).to_lower()
+
+pub fn mode_of(raw str) RenderMode
+    if raw == "final" then Final else Draft
+
+pub fn mode_detail(m RenderMode) str
+    match m
+        Draft => "Quick listen · about 3 min"
+        Final => "Best quality · about 10 min"
+
+## "Quick listen · about 3 min · 2.6 GB"
+pub fn mode_card_line(m RenderMode) str
+    match m
+        Draft => "{mode_detail(m)} · 2.6 GB"
+        Final => "{mode_detail(m)} · 4.6 GB"
+
+# ---- Takes ----------------------------------------------------------------
+
+pub enum TakeKind
+    TDraft
+    TFinal
+    Edited
+    Voice
+
+pub fn kind_name(k TakeKind) str
+    match k
+        TDraft => "Draft"
+        TFinal => "Final"
+        Edited => "Edited"
+        Voice => "Voice"
+
+EDIT_WORDS := ["(ai blend)", " at ", "layers", "baked", "edit", "mix", "re-sung"]
+
+## Draft, Final, Edited or Voice, from the take's file name
+## ("Final 2026-10-17 20.15.00 + ... (AI blend)").
+pub fn kind_of(name str) TakeKind
+    first := name.words().first() else ""
+    if first != "Draft" and first != "Final"
+        return Edited
+    plus := name.find(" + ") else return if first == "Draft" then TDraft else TFinal
+    tail := name.slice(plus + 3, name.len()).to_lower()
+    # blends and layer renders name what was added ("... at 1.16.0", "(AI blend)", "layers")
+    if EDIT_WORDS.any(|w| tail.contains(w))
+        return Edited
+    Voice
+
+STAMP := r"^(Draft|Final) \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}"
+
+## What follows the "Final 2026-10-17 20.15.00" stamp, e.g. "+ bass drop at
+## 1.16.0 (AI blend)"; the whole name for a take without a stamp.
+pub fn name_suffix(name str) str?
+    rx := regex.compile(STAMP) else unreachable("bad pattern")
+    m := rx.find(name) else return if name.starts_with("Draft")
+        or name.starts_with("Final") then none else name
+    s := name.slice(m.end, name.len()).trim()
+    if s == "" then none else s
+
+MONTHS := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+## Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil(days int)(int, int, int)
+    z := days + 719468
+    era := (if z >= 0 then z else z - 146096) / 146097
+    doe := z - era * 146097
+    yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp := (5 * doy + 2) / 153
+    d := doy - (153 * mp + 2) / 5 + 1
+    m := if mp < 10 then mp + 3 else mp - 9
+    y := yoe + era * 400 + (if m <= 2 then 1 else 0)
+    (y, m, d)
+
+fn floor_div(a int, b int) int
+    q := a / b
+    if (a % b != 0) and ((a < 0) != (b < 0)) then q - 1 else q
+
+## "1:41 PM"
+fn clock_time(local_ms int) str
+    mins := floor_div(local_ms, 60000)
+    day_min := mins - floor_div(mins, 1440) * 1440
+    h := day_min / 60
+    m := day_min % 60
+    h12 := if h % 12 == 0 then 12 else h % 12
+    "{h12}:{m:02} {if h < 12 then "AM" else "PM"}"
+
+## "Today, 1:41 PM", "Yesterday, 9:05 AM", "Oct 17, 8:15 PM", "Oct 17, 2025".
+## Times are ms since 1970 UTC; `offset_min` is the local zone's offset.
+pub fn friendly_date(at_ms int, now_ms int, offset_min int) str
+    off := offset_min * 60000
+    day := floor_div(at_ms + off, 86400000)
+    today := floor_div(now_ms + off, 86400000)
+    time := clock_time(at_ms + off)
+    if day == today
+        return "Today, {time}"
+    if day == today - 1
+        return "Yesterday, {time}"
+    y, m, d := civil(day)
+    ny, _, _ := civil(today)
+    if y == ny
+        return "{MONTHS[m - 1]} {d}, {time}"
+    "{MONTHS[m - 1]} {d}, {y}"
+
+## "92 BPM · F# minor" from a take's .plan.json.
+pub fn plan_summary(text str) str?
+    j := parse_json(text) else return none
+    mut parts := List[str]()
+    if b := j.num("bpm")
+        if b > 0.0
+            parts.push("{b.round().to_int()} BPM")
+    if k := j.str("keyscale")
+        if k.trim() != ""
+            parts.push(k.trim())
+    if parts.is_empty() then none else parts.join(" · ")
+
+## Peaks scaled 0 to 1 (loudest is 1), square-rooted so quiet parts show.
+pub fn normalized(raw List[float]) List[float]
+    m := raw.max() else 0.0
+    if not (m > 0.0)
+        return [0.0 for _ in 0..raw.len()]
+    [(x / m).sqrt() for x in raw]
+
+# ---- Tests (the Swift app's BeatUITests) -----------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## Adds style words that aren't in the style yet, comma-separated (the taste
+## row's "+ phrase" buttons; ReferenceTrack.swift's `addStyle`).
+pub fn add_style(mut s song.Song, words List[str])
+    mut have := Set[str]()
+    for p in s.style.split(",")
+        _ := have.add(p.trim().to_lower())
+    mut parts := List[str]()
+    if s.style.trim() != ""
+        parts.push(s.style.trim())
+    mut added := false
+    for w in words
+        if have.add(w.to_lower())
+            parts.push(w)
+            added = true
+    if added
+        s.style = parts.join(", ")
+
+fn add_style_skips_words_already_there() !
+    mut f := song.new_song()
+    add_style(mut f, ["trap"])
+    assert_eq(f.style, "trap")
+    add_style(mut f, ["Trap", "dark piano"])
+    assert_eq(f.style, "trap, dark piano")
+
+pub fn ail_run_add_style_skips_words_already_there()
+    add_style_skips_words_already_there() else err
+        assert_eq("{err}", "")

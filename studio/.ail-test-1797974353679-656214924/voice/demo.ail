@@ -1,0 +1,127 @@
+# Demo states of the voice screen, for screenshots (`studio voice demo:NAME`
+# with the host's AIL_APP_SHOT) to compare side by side with the Swift app's
+# screen in the same state, and for the view tests.
+
+use std.kit
+use theme
+
+pub DEMOS := ["setup", "bluetooth", "record", "recording", "voice", "song"]
+
+fn info() Json
+    parse_json("""\{"ref_seconds": 10.2, "talking_seconds": 512, "notes": ["Left out 3 takes that distorted."], "trained": \{"seconds": 540, "when": "2026-12-18 21:40"}}""") else Json.Obj([])
+
+## The screen in demo state `name` (one of DEMOS); unknown names give set-up.
+pub fn demo(name str) Screen
+    mut v := new_screen("/nonexistent/Voices", none, "", "", true)
+    v.today = "2026-12-19"
+    v.mic = Mic(name: "MacBook Pro Microphone", bluetooth: false)
+    v.mic_check = ClipCheck(seconds: 6.0, peak: 0.6, clipped: 0, voice_db: -18.0, noise_db: -72.0)
+    v.range = Range(low: 43.2, high: 62.7)
+    v.coverage = {
+        43: 3.0,
+        44: 6.0,
+        45: 22.0,
+        46: 30.0,
+        47: 41.0,
+        48: 52.0,
+        49: 44.0,
+        50: 38.0,
+        51: 25.0,
+        52: 21.0,
+        53: 18.0,
+        54: 12.0,
+        55: 9.0,
+        56: 6.0,
+        57: 4.0,
+        58: 2.0,
+        59: 1.0,
+    }
+    v.clips = ["/nonexistent/001.wav" for _ in 0..58]
+    v.total_seconds = 460.0
+    match name
+        "bluetooth" =>
+            v.mic = Mic(name: "AirPods Pro", bluetooth: true)
+            v.mic_check = none
+            v.range = none
+        "record" =>
+            v.step = Step.Record
+            v.prompt = 2 + 30 + 8 + 6
+            v.failed_clip = "/nonexistent/059.wav"
+            v.grade = Grade(
+                audio_ok: true,
+                problems: ["You held B3. Aim lower, near G2."],
+                tone: Tone.Red,
+            )
+        "recording" =>
+            v.step = Step.Record
+            v.prompt = 2 + 30 + 8
+            v.recording = true
+            v.level = 0.62
+            v.tracker.start()
+            v.tracker.note = 52.3
+        "voice" =>
+            v.step = Step.MakeVoice
+            v.ready = true
+            v.trained_model = true
+            v.info = info()
+        "song" =>
+            v.step = Step.TrySong
+            v.ready = true
+            v.trained_model = true
+            v.info = info()
+            v.all_takes = [SongTake(
+                label: "Took Her to the O: take 3",
+                path: "/nonexistent/take 3.mp3",
+            )]
+            v.picked_take = "/nonexistent/take 3.mp3"
+            v.preview = "/nonexistent/preview.wav"
+            v.compare_base = "/nonexistent/before.wav"
+            v.message = "Test ready (sung an octave down to fit your voice). Playing it now.\n3 of your breaths added."
+            v.job = Job(
+                kind: JobKind.CompareAfter,
+                overall: 0.42,
+                message: "Singing the after: 42%",
+            )
+        _ => return v
+    v
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

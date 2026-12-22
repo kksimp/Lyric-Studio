@@ -43,6 +43,8 @@ pub struct Take
     pub peaks List[float] = []
     ## 1 liked, -1 disliked, 0 neither (taste).
     pub rating int = 0
+    ## How close its mix is to the sound profile's songs; none when it wasn't measured.
+    pub heard Heard? = none
 
 ## The render running from this screen (lane 12's RenderJob, as shown).
 pub struct Job
@@ -898,6 +900,10 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
     if pl := t.plan
         text(mut c, ui, sx, l2, pl, kit.CAPTION, p.secondary, 400)
         sx += tw(ui, mut c, pl, kit.CAPTION, 400) + 6.0
+    if closest_take(self.takes, self.profile) == i
+        note := "closest to your sound"
+        text(mut c, ui, sx, l2, note, kit.CAPTION, ui.accent, 500)
+        sx += tw(ui, mut c, note, kit.CAPTION, 500) + 6.0
     if s := name_suffix(t.name)
         text_fit(mut c, ui, sx, l2, s, kit.CAPTION, p.tertiary, 400, (tx + tmax - sx).max(20.0))
     panels.card(mut cv, ui, kit.Rect(x: x, y: y, w: w, h: h), current)

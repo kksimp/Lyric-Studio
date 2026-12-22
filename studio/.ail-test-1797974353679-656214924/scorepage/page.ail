@@ -1,0 +1,672 @@
+# The Edit step's Beat page (score-first lane 6): the beat switch ("Keep this beat", "Write
+# a new beat", "Try another", "Why this beat") and, on a score take, one row per score track
+# with its notes, a mute box and a level slider, and hand edits: click to select (Shift
+# adds), drag to move (snapped to the grid's sixteenths; Option for free; up and down
+# changes the pitch on piano rolls), drag a held note's right edge to change its length,
+# drag over empty space to select a stretch, ⌘-click or "Draw notes" to add, Delete to
+# remove, ↑/↓ to transpose, ←/→ to nudge a step, the Loudness slider for the selection.
+#
+# Like lane 9's line page, the page doesn't own the take: it is drawn from a `Frame` and
+# says what the user asked for as `Request`s. An edit is one `Request.Change` when the drag
+# ends (the Edit step then records one undo step and re-renders only that track).
+
+use std.app
+use std.kit
+use std.kit.controls
+use std.kit.panels
+use score
+use theme
+
+pub enum Request
+    ## Turn the take's beat into a score take ("Keep this beat").
+    Keep
+    ## Compose a new beat from the take's lyrics ("Write a new beat").
+    Write
+    ## Another written beat from the same take with the next seed.
+    TryAnother
+    ## Re-compose `track` over bars "A-B".
+    Rewrite(track str, bars str)
+    ## A hand edit: write the score, re-render the track, one undo step.
+    Change(c Change)
+    ## Fit these stretches of bars (first and last bar, both included) to the words as they
+    ## are sung now ("Refit the beat here").
+    Refit(bars List[(int, int)])
+    ## Move the playhead.
+    Seek(t float)
+
+## What the Edit step gives the page each frame.
+pub struct Frame
+    ## The take's score; none when the take isn't a score take.
+    pub score score.Score? = none
+    pub take_name str = ""
+    ## The job's message while one runs (the switch's buttons wait for it).
+    pub busy str? = none
+    ## The take has its word timing (a new beat is written from the words).
+    pub has_words bool = false
+    ## The take has its tracks split (keeping a beat needs them).
+    pub has_tracks bool = false
+    ## The playhead.
+    pub time float? = none
+    pub duration float = 0.0
+    ## The stretches of bars (first, last) whose words changed since the beat there was
+    ## written: a line sung again, words moved or relearned.
+    pub stale List[(int, int)] = []
+
+pub HEAD_W := 176.0
+pub TOP_H := 64.0
+pub RULER_H := 20.0
+pub SEL_BAR_H := 34.0
+## The "the words changed here" strip under the header.
+pub STALE_H := 34.0
+ROW_GAP := 6.0
+pub MIN_PPS := 8.0
+pub MAX_PPS := 400.0
+
+enum DragKind
+    Move
+    Length
+    Box
+
+struct Drag
+    kind DragKind
+    track str
+    x0 float
+    y0 float
+    t0 float
+    base score.Score
+    moved bool = false
+
+## The page's own state.
+pub struct ScorePage
+    pub sel Sel? = none
+    pub why_open bool = false
+    pub draw_mode bool = false
+    ## Which of the changed stretches the strip is about.
+    pub stale_at int = 0
+    ## The left edge of the rows, seconds, and points per second.
+    pub x0 float = 0.0
+    pub pps float = 60.0
+    pub scroll_y float = 0.0
+    pub view_w float = 900.0
+    pub view_h float = 600.0
+    ## The score while a drag is shown (the frame's score when none).
+    preview score.Score? = none
+    drag Drag? = none
+    ## A note's loudness slider being dragged: the score before it.
+    loud_base score.Score? = none
+
+pub fn new_page() ScorePage
+    ScorePage()
+
+## The score drawn: the drag's preview, else the take's.
+pub fn ScorePage.shown(self, f Frame) score.Score?
+    if p := self.preview
+        return p
+    f.score
+
+fn ScorePage.lane_w(self) float
+    (self.view_w - HEAD_W).max(40.0)
+
+pub fn ScorePage.t_at(self, x float) float
+    self.x0 + (x - HEAD_W) / self.pps
+
+pub fn ScorePage.x_of(self, t float) float
+    HEAD_W + (t - self.x0) * self.pps
+
+fn ScorePage.why_h(self, s score.Score?) float
+    if not self.why_open
+        return 0.0
+    sc := s else return 0.0
+    mut n := 0
+    for g in why(sc)
+        n += 1 + g.lines.len()
+    if n == 0 then 0.0 else n.to_float() * 15.0 + 16.0
+
+fn ScorePage.stale_h(self, f Frame) float
+    if f.score == none or f.stale.is_empty() then 0.0 else STALE_H
+
+## Where the rows start (below the header, the changed-words strip, the why panel and the ruler).
+pub fn ScorePage.rows_top(self, f Frame) float
+    TOP_H + self.stale_h(f) + self.why_h(self.shown(f)) + RULER_H
+
+fn ScorePage.rows_bottom(self) float
+    self.view_h - (if self.sel != none then SEL_BAR_H else 0.0)
+
+## Each row and its top, from the top of the scrolled rows.
+pub fn placed(s score.Score)(List[Row], List[float], float)
+    rs := rows(s)
+    mut tops := List[float]()
+    mut y := 0.0
+    for r in rs
+        tops.push(y)
+        y += r.height.max(26.0) + ROW_GAP
+    (rs, tops, y)
+
+fn kind_color(p kit.Palette, kind str) int
+    match kind
+        "drums" => p.orange
+        "bass" => p.purple
+        "keys" => p.teal
+        "lead" => p.blue
+        "fx" => p.pink
+        _ => p.gray
+
+# ---- Drawing -----------------------------------------------------------------
+
+## The page at the canvas origin.
+pub fn ScorePage.draw(self, f Frame, ui kit.Ui) kit.Canvas
+    mut c := kit.Canvas.new()
+    p := ui.p
+    c.fill(0.0, 0.0, self.view_w, self.view_h, p.window)
+    s := self.shown(f)
+    self.header(mut c, f, s, ui)
+    mut y := TOP_H
+    if sc := s
+        if self.stale_h(f) > 0.0
+            self.stale_strip(mut c, f, ui, y)
+            y += STALE_H
+        wh := self.why_h(s)
+        if wh > 0.0
+            why_panel(mut c, ui, why(sc), 0.0, y, self.view_w, wh)
+            y += wh
+        self.ruler(mut c, sc, f, ui, y)
+        self.draw_rows(mut c, sc, f, ui, y + RULER_H)
+        if sel := self.sel
+            self.sel_bar(mut c, sc, sel, f, ui)
+    c
+
+fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
+    p := ui.p
+    size := kit.ControlSize.Regular
+    idle := f.busy == none
+    line := if sc := s then made_line(sc) else "This take's beat came from the music model. Make it a beat you can change note by note:"
+    c.clip(0.0, 0.0, self.view_w, 20.0)
+    ui.text(mut c, 0.0, 2.0, line, kit.CALLOUT, p.text, 600)
+    c.unclip()
+    by := 24.0
+    mut x := 0.0
+    if s == none
+        keep := controls.button(mut c, ui, size, "sp:keep", x, by, "Keep this beat", controls.Look.Prominent,
+            icon: "waveform", enabled: idle and f.has_tracks)
+        x = keep.right() + 8.0
+    else
+        if sc := s
+            if sc.mode == "written"
+                again := controls.button(mut c, ui, size, "sp:again", x, by, "Try another", controls.Look.Prominent,
+                    icon: "arrow.clockwise", enabled: idle)
+                x = again.right() + 8.0
+    write := controls.button(mut c, ui, size, "sp:write", x, by, "Write a new beat", controls.Look.Bordered,
+        icon: "music.note.list", enabled: idle and f.has_words and f.has_tracks)
+    x = write.right() + 8.0
+    if sc := s
+        if sc.mode == "written"
+            w := controls.toggle_button(mut c, ui, size, "sp:why", x, by, self.why_open, "Why this beat", icon: "questionmark.circle")
+            x = w.right() + 8.0
+        d := controls.toggle_button(mut c, ui, size, "sp:draw", x, by, self.draw_mode, "Draw notes", icon: "plus")
+        x = d.right() + 8.0
+        if sel := self.sel
+            if not sel.is_empty()
+                r := controls.button(mut c, ui, size, "sp:rewrite", x, by, "Rewrite these bars", controls.Look.Bordered,
+                    icon: "sparkles", enabled: idle)
+                x = r.right() + 8.0
+        zx := self.view_w - 150.0
+        if zx > x + 10.0
+            _ := controls.slider(mut c, ui, kit.ControlSize.Small, "sp:zoom", zx, by + 4.0, 150.0, self.pps, MIN_PPS, MAX_PPS)
+    status := status_line(f, s)
+    if status != ""
+        c.clip(x, by, (self.view_w - x).max(0.0), 22.0)
+        ui.text(mut c, x + 4.0, ui.text_top(by, 22.0, kit.CAPTION), status, kit.CAPTION, p.secondary, 400)
+        c.unclip()
+
+## The stretch the strip is about.
+fn ScorePage.stale_now(self, f Frame) (int, int)
+    f.stale[self.stale_at.min(f.stale.len() - 1).max(0)]
+
+## "bars 12 to 13", counted from 1 as the ruler does.
+pub fn bars_text(a int, b int) str
+    if a == b then "bar {a + 1}" else "bars {a + 1} to {b + 1}"
+
+fn ScorePage.stale_strip(self, mut c kit.Canvas, f Frame, ui kit.Ui, y float)
+    p := ui.p
+    size := kit.ControlSize.Small
+    h := STALE_H - 6.0
+    c.round(0.0, y, self.view_w, h, 6.0, kit.blend(p.orange, p.card, 0.16))
+    c.fill(0.0, y + 4.0, 3.0, h - 8.0, p.orange)
+    n := f.stale.len()
+    now := self.stale_now(f)
+    idle := f.busy == none
+    mut x := 12.0
+    text := "The words changed in {bars_text(now.0, now.1)}. The beat there still follows the old ones."
+    c.clip(x, y, (self.view_w - x).max(0.0), h)
+    ui.text(mut c, x, ui.text_top(y, h, kit.CALLOUT), text, kit.CALLOUT, p.text, 400)
+    c.unclip()
+    x += ui.text_w(mut c, text, kit.CALLOUT, 400) + 14.0
+    go := controls.button(mut c, ui, size, "sp:refit", x, y + 4.0, "Refit the beat here", controls.Look.Prominent,
+        icon: "sparkles", enabled: idle)
+    x = go.right() + 8.0
+    show := controls.button(mut c, ui, size, "sp:stale-show", x, y + 4.0, "Show it", controls.Look.Bordered)
+    x = show.right() + 8.0
+    if n > 1
+        next := controls.button(mut c, ui, size, "sp:stale-next", x, y + 4.0, "Next of {n}", controls.Look.Bordered)
+        x = next.right() + 8.0
+        _ := controls.button(mut c, ui, size, "sp:refit-all", x, y + 4.0, "Refit all {n}", controls.Look.Bordered, enabled: idle)
+
+## Scrolls the rows to the stretch the strip is about, a bar of room before it.
+fn ScorePage.show_stale(mut self, f Frame)
+    s := f.score else return
+    if f.stale.is_empty()
+        return
+    self.x0 = (s.grid.bar_start(self.stale_now(f).0) - s.grid.bar).max(0.0)
+
+fn status_line(f Frame, s score.Score?) str
+    if b := f.busy
+        return b
+    if s != none
+        return ""
+    if not f.has_tracks
+        return "Split the take into tracks first (open the Lines page), then keep or rewrite its beat."
+    if not f.has_words
+        return "Keep this beat works now; a new beat needs the words found first."
+    ""
+
+fn why_panel(mut c kit.Canvas, ui kit.Ui, groups List[WhyGroup], x float, y float, w float, h float)
+    p := ui.p
+    panels.card(mut c, ui, kit.Rect(x: x, y: y + 2.0, w: w, h: h - 6.0), false)
+    mut ty := y + 8.0
+    c.clip(x, y, w, h)
+    for g in groups
+        ui.text(mut c, x + 12.0, ty, g.title.to_upper(), 10.0, theme.section_color(p, g.title.to_lower()), 700)
+        ty += 15.0
+        for l in g.lines
+            ui.text(mut c, x + 24.0, ty, l, kit.CAPTION, p.text, 400)
+            ty += 15.0
+    c.unclip()
+
+## Bar numbers every bar (or every few when zoomed out), section names, the playhead.
+fn ScorePage.ruler(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui, y float)
+    p := ui.p
+    c.fill(HEAD_W, y, self.lane_w(), RULER_H, p.card)
+    c.hit("sp:ruler", HEAD_W, y, self.lane_w(), RULER_H)
+    g := s.grid
+    if g.bar <= 0.0
+        return
+    every := (40.0 / (g.bar * self.pps)).ceil().to_int().max(1)
+    t_end := self.t_at(self.view_w)
+    mut b := g.bar_at(self.x0).max(0)
+    c.clip(HEAD_W, y, self.lane_w(), self.view_h - y)
+    while g.bar_start(b) <= t_end
+        x := self.x_of(g.bar_start(b))
+        if b % every == 0
+            c.fill(x, y + 10.0, 1.0, 10.0, p.tertiary)
+            ui.text(mut c, x + 3.0, y + 2.0, "{b + 1}", 10.0, p.secondary, 400)
+        b += 1
+    for r in f.stale
+        x := self.x_of(g.bar_start(r.0)).max(HEAD_W)
+        e := self.x_of(g.bar_start(r.1 + 1)).min(self.view_w)
+        if e > x
+            c.fill(x, y + RULER_H - 3.0, e - x, 3.0, p.orange)
+    for sec in s.sections
+        x := self.x_of(g.bar_start(sec.bar))
+        if x >= HEAD_W - 1.0 and x < self.view_w
+            col := theme.section_color(p, sec.name)
+            c.fill(x, y, 2.0, RULER_H, col)
+            ui.text(mut c, x + 4.0, y + 9.0, sec.name.to_upper(), 9.0, col, 700)
+    c.unclip()
+
+fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui, top float)
+    p := ui.p
+    rs, tops, _ := placed(s)
+    bottom := self.rows_bottom()
+    c.clip(0.0, top, self.view_w, (bottom - top).max(0.0))
+    g := s.grid
+    for k, r in rs.enumerate()
+        y := top + tops[k] - self.scroll_y
+        h := r.height.max(26.0)
+        if y + h < top or y > bottom
+            continue
+        self.row_head(mut c, r, ui, y, h, top, bottom)
+        lane_x := HEAD_W
+        c.round(lane_x, y, self.lane_w(), h, 4.0, p.card)
+        # the bars whose words changed
+        if not r.is_audio()
+            for q in f.stale
+                sx := self.x_of(g.bar_start(q.0)).max(lane_x)
+                se := self.x_of(g.bar_start(q.1 + 1)).min(self.view_w)
+                if se > sx
+                    c.fill(sx, y, se - sx, h, kit.blend(p.orange, p.card, 0.1))
+        # beat lines
+        if g.bar > 0.0
+            beat := g.bar / g.beats_per_bar.max(1).to_float()
+            if beat * self.pps >= 6.0
+                mut bt := g.bar0 + ((self.x0 - g.bar0) / beat).floor() * beat
+                while bt <= self.t_at(self.view_w)
+                    bx := self.x_of(bt)
+                    if bx >= lane_x
+                        k2 := ((bt - g.bar0) / beat).round().to_int()
+                        strong := k2 % g.beats_per_bar.max(1) == 0
+                        c.fill(bx, y, 1.0, h, if strong then p.separator else kit.blend(p.separator, p.card, 0.5))
+                    bt += beat
+        # lane lines on hit rows
+        for i in 1..r.lanes.len()
+            c.fill(lane_x, y + i.to_float() * LANE_H, self.lane_w(), 1.0, kit.blend(p.separator, p.card, 0.4))
+        c.hit_in("sp:lane:{r.track}", lane_x, y, self.lane_w(), h, HEAD_W, top, self.lane_w(), bottom - top)
+        if r.is_audio()
+            name := if r.file == "" then "audio" else r.file
+            ui.text(mut c, lane_x + 8.0, ui.text_top(y, h, kit.CAPTION), "Audio: {name}", kit.CAPTION, p.secondary, 400)
+            continue
+        t := s.track(r.track) else continue
+        col := kind_color(p, r.kind)
+        alpha := if r.mute then 0.3 else 1.0
+        sel := if x := self.sel then (if x.track == r.track then x.notes else []) else []
+        t_lo := self.x0
+        t_hi := self.t_at(self.view_w)
+        for i, n in t.notes.enumerate()
+            if n.end() < t_lo - 0.05 or n.t > t_hi
+                continue
+            ny, nh := r.note_y(n)
+            nx := self.x_of(n.t)
+            held := n.d > 0.0 and not (r.kind == "drums")
+            nw := if held then (n.d * self.pps).max(3.0) else 5.0
+            on := sel.contains(i)
+            fill := if on then ui.accent else col
+            # a note that starts left of the view isn't drawn over the track's name and level
+            vx := nx.max(HEAD_W)
+            vw := nx + nw - vx
+            if vw <= 0.0
+                continue
+            c.round_a(vx, y + ny, vw, nh, 2.0, fill, alpha * (0.35 + 0.65 * n.v.max(0.0).min(1.0)))
+            if on
+                c.outline(vx, y + ny, vw, nh, 2.0, ui.accent)
+            c.hit_in("sp:note:{r.track}:{i}", nx, y + ny, nw.max(6.0), nh, HEAD_W, top, self.lane_w(), bottom - top)
+            if held and nw >= 10.0
+                c.hit_in("sp:edge:{r.track}:{i}", nx + nw - 4.0, y + ny, 5.0, nh, HEAD_W, top, self.lane_w(), bottom - top)
+    # the playhead
+    if t := f.time
+        px := self.x_of(t)
+        if px >= HEAD_W and px <= self.view_w
+            c.fill(px, top - RULER_H, 1.5, bottom - top + RULER_H, p.orange)
+    c.unclip()
+
+fn ScorePage.row_head(self, mut c kit.Canvas, r Row, ui kit.Ui, y float, h float, top float, bottom float)
+    p := ui.p
+    c.fill(4.0, y + 3.0, 3.0, h - 6.0, kind_color(p, r.kind))
+    ui.text(mut c, 12.0, y + 2.0, r.name, kit.CALLOUT, if r.mute then p.secondary else p.text, 600)
+    detail := if r.is_audio() then "audio" else "{r.instrument} · {r.notes} notes"
+    ui.text(mut c, 12.0, y + 17.0, detail, 10.0, p.secondary, 400)
+    _ := controls.checkbox(mut c, ui, kit.ControlSize.Mini, "sp:mute:{r.track}", HEAD_W - 54.0, y + 3.0, r.mute, "Mute")
+    if h >= 44.0
+        _ := controls.slider(mut c, ui, kit.ControlSize.Mini, "sp:gain:{r.track}", 12.0, y + 32.0, HEAD_W - 70.0,
+            r.gain_db, MIN_DB, MAX_DB, step: 0.5)
+        ui.text(mut c, HEAD_W - 54.0, y + 33.0, db_text(r.gain_db), 10.0, p.secondary, 400)
+    else
+        ui.text(mut c, HEAD_W - 54.0, y + 17.0, db_text(r.gain_db), 10.0, p.secondary, 400)
+
+## The selection's bar: what is selected, its loudness, Delete.
+fn ScorePage.sel_bar(self, mut c kit.Canvas, s score.Score, sel Sel, f Frame, ui kit.Ui)
+    p := ui.p
+    y := self.view_h - SEL_BAR_H
+    c.fill(0.0, y, self.view_w, SEL_BAR_H, p.card)
+    c.fill(0.0, y, self.view_w, 1.0, p.separator)
+    t := s.track(sel.track) else return
+    n := sel.notes.len()
+    mut text := if n == 0 then "{t.name}: drag over notes or click one" elif n == 1 then "1 note on {t.name}" else "{n} notes on {t.name}"
+    if n == 1
+        if k := sel.notes.first()
+            if k < t.notes.len()
+                note := t.notes[k]
+                mut what := note.name else "hit"
+                if m := note.midi
+                    what = note_name(m)
+                text = "{text}: {what} at bar {s.grid.bar_at(note.t) + 1}"
+    ui.text(mut c, 12.0, ui.text_top(y, SEL_BAR_H, kit.CALLOUT), text, kit.CALLOUT, p.text, 400)
+    if n == 0
+        return
+    mut total := 0.0
+    mut count := 0
+    for k in sel.notes
+        if k < t.notes.len()
+            total += t.notes[k].v
+            count += 1
+    v := if count == 0 then 0.0 else total / count.to_float()
+    lx := (self.view_w * 0.45).max(260.0)
+    ui.text(mut c, lx, ui.text_top(y, SEL_BAR_H, kit.CAPTION), "Loudness", kit.CAPTION, p.secondary, 400)
+    _ := controls.slider(mut c, ui, kit.ControlSize.Small, "sp:loud", lx + 58.0, y + 9.0, 140.0, v, 0.0, 1.0)
+    _ := controls.button(mut c, ui, kit.ControlSize.Small, "sp:delete", lx + 214.0, y + 7.0, "Delete", controls.Look.Bordered,
+        icon: "trash")
+
+# ---- Events ------------------------------------------------------------------
+
+fn parse_note(id str, prefix str)(str, int)?
+    rest := id.strip_prefix(prefix)?
+    k := rest.rfind(":")?
+    n := rest.slice(k + 1, rest.len()).to_int()?
+    (rest.slice(0, k), n)
+
+## The row under a point (canvas coordinates) and the point's height in it.
+fn ScorePage.row_at(self, f Frame, s score.Score, y float)(Row, float)?
+    rs, tops, _ := placed(s)
+    top := self.rows_top(f)
+    for k, r in rs.enumerate()
+        ry := top + tops[k] - self.scroll_y
+        if y >= ry and y < ry + r.height.max(26.0)
+            return (r, y - ry)
+    none
+
+## The mouse went down at `x`, `y`. `add` (⌘ held) adds a note on empty space; `extend`
+## (Shift held) adds to the selection.
+pub fn ScorePage.down(mut self, f Frame, ui kit.Ui, x float, y float, add bool, extend bool) List[Request]
+    s := f.score else return []
+    c := self.draw(f, ui)
+    h := c.hit_at(x, y) else return []
+    if pe := parse_note(h.id, "sp:edge:")
+        track := pe.0
+        i := pe.1
+        self.sel = Sel(track: track, notes: [i])
+        self.drag = Drag(kind: DragKind.Length, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        return []
+    if pn := parse_note(h.id, "sp:note:")
+        track := pn.0
+        i := pn.1
+        mut notes := if x2 := self.sel then (if x2.track == track and extend then x2.notes else []) else []
+        if not notes.contains(i)
+            notes.push(i)
+            notes.sort(by: |k| k)
+        elif extend
+            notes = notes.filter(|k| k != i)
+        self.sel = Sel(track: track, notes: notes)
+        self.drag = Drag(kind: DragKind.Move, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        return []
+    if track := h.id.strip_prefix("sp:lane:")
+        if add or self.draw_mode
+            rd := self.row_at(f, s, y) else return []
+            r := rd.0
+            dy := rd.1
+            name := r.lane_at(dy)
+            midi := if name == none then r.pitch_at(dy) else none
+            ch := add_note(s, track, self.t_at(x), name, midi, true) else return []
+            self.sel = ch.sel
+            return [Request.Change(ch)]
+        self.sel = Sel(track: track)
+        self.drag = Drag(kind: DragKind.Box, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        return []
+    if h.id == "sp:ruler"
+        return [Request.Seek(self.t_at(x).max(0.0))]
+    []
+
+## The mouse moved with the button down. `free` (Option held) leaves the grid.
+pub fn ScorePage.drag_to(mut self, f Frame, x float, y float, free bool) List[Request]
+    mut d := self.drag else return []
+    if not d.moved and (x - d.x0).abs() < 3.0 and (y - d.y0).abs() < 3.0
+        return []
+    d.moved = true
+    self.drag = d
+    sel := self.sel else return []
+    dt := (x - d.x0) / self.pps
+    match d.kind
+        Move =>
+            mut semis := 0.0
+            if s := f.score
+                if r := rows(s).find(|r| r.track == d.track)
+                    if r.is_roll()
+                        semis = ((d.y0 - y) / r.semi_h()).round()
+            if ch := move_notes(d.base, sel, dt, semis, not free)
+                self.preview = ch.score
+                self.sel = ch.sel
+        Length =>
+            if ch := set_length(d.base, sel, self.t_at(x), not free)
+                self.preview = ch.score
+        Box =>
+            self.sel = notes_between(d.base, d.track, d.t0, self.t_at(x))
+    []
+
+## The button went up: a move or a length change becomes one edit.
+pub fn ScorePage.up(mut self, f Frame) List[Request]
+    d := self.drag else return []
+    self.drag = none
+    prev := self.preview
+    self.preview = none
+    if not d.moved
+        return []
+    p := prev else return []
+    if f.score == none
+        return []
+    sel := self.sel else return []
+    # the edit again from the score it started on, so the change is exact
+    before := d.base
+    if p == before
+        return []
+    what := match d.kind
+        Move => "Moved {sel.notes.len()} note{if sel.notes.len() == 1 then "" else "s"}."
+        Length => "Changed the length."
+        Box => ""
+    [Request.Change(Change(score: p, track: d.track, sel: sel, what: what))]
+
+## A kit action on one of the page's hits.
+pub fn ScorePage.act(mut self, f Frame, a kit.Act) List[Request]
+    s := f.score
+    match a
+        Press(id) =>
+            match id
+                "sp:keep" => [Request.Keep]
+                "sp:write" => [Request.Write]
+                "sp:again" => [Request.TryAnother]
+                "sp:delete" => self.delete(f)
+                "sp:refit" => if f.stale.is_empty() then [] else [Request.Refit([self.stale_now(f)])]
+                "sp:refit-all" => if f.stale.is_empty() then [] else [Request.Refit(f.stale)]
+                "sp:stale-show" =>
+                    self.show_stale(f)
+                    []
+                "sp:stale-next" =>
+                    self.stale_at = (self.stale_at + 1) % f.stale.len().max(1)
+                    self.show_stale(f)
+                    []
+                "sp:rewrite" =>
+                    sc := s else return []
+                    sel := self.sel else return []
+                    bars := bars_of(sc, sel) else return []
+                    [Request.Rewrite(track: sel.track, bars: bars)]
+                _ => []
+        Toggle(id, on) =>
+            if id == "sp:why"
+                self.why_open = on
+                return []
+            if id == "sp:draw"
+                self.draw_mode = on
+                return []
+            sc := s else return []
+            track := id.strip_prefix("sp:mute:") else return []
+            ch := set_mute(sc, track, on) else return []
+            [Request.Change(ch)]
+        Value(id, v, done) =>
+            if id == "sp:zoom"
+                self.zoom(v)
+                return []
+            sc := s else return []
+            if id == "sp:loud"
+                sel := self.sel else return []
+                base := self.loud_base else sc
+                if self.loud_base == none
+                    self.loud_base = sc
+                ch := set_loudness(base, sel, v) else return []
+                if not done
+                    self.preview = ch.score
+                    return []
+                self.preview = none
+                self.loud_base = none
+                return [Request.Change(ch)]
+            track := id.strip_prefix("sp:gain:") else return []
+            if not done
+                return []
+            ch := set_gain(sc, track, v) else return []
+            [Request.Change(ch)]
+        Step | Pick => []
+
+## Zoom around the middle of the view.
+pub fn ScorePage.zoom(mut self, pps float)
+    mid := self.t_at(HEAD_W + self.lane_w() / 2.0)
+    self.pps = pps.max(MIN_PPS).min(MAX_PPS)
+    self.x0 = (mid - self.lane_w() / 2.0 / self.pps).max(0.0)
+
+fn ScorePage.delete(mut self, f Frame) List[Request]
+    s := f.score else return []
+    sel := self.sel else return []
+    ch := delete_notes(s, sel) else return []
+    self.sel = ch.sel
+    [Request.Change(ch)]
+
+## A key while the page shows: Delete, arrows, Escape. True when the page used it.
+pub fn ScorePage.key(mut self, f Frame, key str, shift bool)(bool, List[Request])
+    s := f.score else return (false, [])
+    sel := self.sel else return (false, [])
+    match key
+        "escape" =>
+            self.sel = none
+            (true, [])
+        "backspace" => (true, self.delete(f))
+        "delete" => (true, self.delete(f))
+        "up" => self.transpose(s, sel, if shift then 12.0 else 1.0)
+        "down" => self.transpose(s, sel, if shift then -12.0 else -1.0)
+        "left" => self.nudge(s, sel, -step_len(s.grid))
+        "right" => self.nudge(s, sel, step_len(s.grid))
+        _ => (false, [])
+
+fn ScorePage.transpose(mut self, s score.Score, sel Sel, by float)(bool, List[Request])
+    ch := move_notes(s, sel, 0.0, by, false) else return (true, [])
+    self.sel = ch.sel
+    (true, [Request.Change(ch)])
+
+fn ScorePage.nudge(mut self, s score.Score, sel Sel, by float)(bool, List[Request])
+    ch := move_notes(s, sel, by, 0.0, false) else return (true, [])
+    self.sel = ch.sel
+    (true, [Request.Change(ch)])
+
+## The wheel: sideways (or with Shift) scrolls time, otherwise the rows; positive amounts
+## move toward the end (std.app.8).
+pub fn ScorePage.scrolled(mut self, f Frame, dx float, dy float)
+    s := f.score else return
+    _, _, content := placed(s)
+    room := (self.rows_bottom() - self.rows_top(f)).max(0.0)
+    if dx.abs() > dy.abs() or content <= room
+        d := if dx.abs() > dy.abs() then dx else dy
+        self.x0 = (self.x0 + d / self.pps).max(0.0).min(f.duration.max(1.0))
+    else
+        self.scroll_y = (self.scroll_y + dy).max(0.0).min((content - room).max(0.0))
+
+## While playing, keep the playhead in view (jump a page when it leaves).
+pub fn ScorePage.follow(mut self, f Frame, playing bool)
+    t := f.time else return
+    if not playing or self.drag != none
+        return
+    span := self.lane_w() / self.pps
+    if t < self.x0 or t > self.x0 + span * 0.95
+        self.x0 = (t - span * 0.1).max(0.0)
+
+## A new take was opened: forget the selection and edits in progress.
+pub fn ScorePage.reset(mut self)
+    self.sel = none
+    self.preview = none
+    self.drag = none
+    self.loud_base = none
+    self.x0 = 0.0
+    self.scroll_y = 0.0
+    self.stale_at = 0

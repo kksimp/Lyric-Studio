@@ -1,0 +1,248 @@
+# Tests of the Beat step screen without a window (std.app.11): the actions its
+# clicks give and what it draws. New in the port, 2026-12-19.
+use std.app
+use song
+
+fn demo() Beat
+    mut s := song.new_song()
+    s.title = "Rising"
+    s.lyrics = "[Verse 1]\nla la\n\n[Chorus]\noh"
+    mut b := open(s, "/songs/Rising.lyric")
+    b.now = 1792000000000
+    b.h = 2000.0 # tall enough that nothing is scrolled out of reach
+    b.cv = b.render()
+    b
+
+## The centre of the first hit with this id.
+fn at(b Beat, id str)(float, float)
+    for h in b.cv.hits
+        if h.id == id
+            return (h.x + h.w / 2.0, h.y + h.h / 2.0)
+    unreachable("no hit {id}")
+
+fn pick(id str, item str) app.Event
+    mut ev := app.event(Popup)
+    ev.id = id
+    ev.text = item
+    ev
+
+fn has_hit(b Beat, id str) bool
+    b.cv.hits.any(|h| h.id == id)
+
+## A click as the host sends it: press, release, click.
+fn tap(mut b Beat, id str)
+    x, y := at(b, id)
+    for k in [app.EventKind.Down, app.EventKind.Up, app.EventKind.Click]
+        mut ev := app.event(k)
+        ev.id = "beat"
+        ev.text = "left"
+        ev.x = x
+        ev.y = y
+        ev.clicks = 1
+        b.update(ev)
+
+fn texts(b Beat) List[str]
+    mut out := List[str]()
+    for op in b.cv.ops
+        match op
+            StrStyled(_, _, t, _, _, _, _, _, _, _, _) => out.push(t)
+            Str | StrSpaced | Fill | Stroke | Pic | Bitmap | Shade | Round | Poly | Line | Font | Clip | Unclip | ClipRound | StrFeatures | Cursor | Tip | Caret => out.push("")
+    out.filter(|t| t != "")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn scroll(dy float) app.Event
+    mut ev := app.event(Scroll)
+    ev.id = "beat"
+    ev.dy = dy
+    ev
+
+
+
+
+
+
+
+
+

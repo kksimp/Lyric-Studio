@@ -1,0 +1,395 @@
+# Draws the window frame on the widget kit (`src/ui/`): title-bar toolbar, the
+# sidebar (search, area picker, song sections and rows), the song header with
+# its step indicator, the empty screens and the "Disk and models" sheet.
+# Ported from the Swift app's ContentView.swift and DiskView.swift
+# (claude/project-thread-iqdd3z at 84610786, 2026-12-19); sizes and placement
+# measured on the Swift app's screenshots (points, the window drawn edge to
+# edge under the title bar).
+
+use std.app
+use std.fs
+use std.textwrap
+use std.image.jpeg
+use std.image.ops
+use song
+use library
+use disk
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+
+# ---- Metrics ---------------------------------------------------------------
+
+## Title bar and toolbar strip.
+pub TOP_H := 52.0
+## The sidebar's ideal width (SwiftUI: min 220, ideal 260).
+pub SIDEBAR_W := 260.0
+pub SIDEBAR_MIN := 220.0
+SEARCH_Y := 86.0
+SEARCH_H := 24.0
+PICKER_Y := 56.0
+LIST_Y := 124.0
+SECTION_H := 18.0
+ROW_H := 44.0
+SECTION_GAP := 15.0
+THUMB := 36.0
+HEADER_H := 123.0
+TOOL_X := 140.0
+TOOL_STEP := 39.0
+TOOL_ICON := 15.0
+
+## `t` cut to fit `w` points with "…" (SwiftUI's lineLimit(1)), from the
+## host's measured width of the whole text.
+pub fn fit(ui kit.Ui, mut c kit.Canvas, t str, size float, weight int, w float) str
+    full := ui.text_w(mut c, t, size, weight)
+    if full <= w
+        return t
+    dots := ui.text_w(mut c, "…", size, weight)
+    n := (t.chars().len().to_float() * (w - dots) / full).floor().to_int().max(0)
+    "{t.slice(0, n).trim_end()}…"
+
+fn centered(ui kit.Ui, mut c kit.Canvas, cx float, y float, t str, size float, fg int, weight int)
+    ui.text(mut c, cx - ui.text_w(mut c, t, size, weight) / 2.0, y, t, size, fg, weight)
+
+# ---- Cover tiles -----------------------------------------------------------
+
+## A song's cover as a small bitmap: 96 points square (rows show it at 36),
+## cut square from the middle, so a 3000x3000 cover costs 36 KB in the host,
+## not 36 MB.
+pub struct Thumb
+    pub id str
+    pub side int
+    pub data str
+
+COVER_SIDE := 96
+
+pub fn cover_thumb(file str, mtime int) Thumb?
+    data := fs.read_bytes(file) else return none
+    full := jpeg.decode_scaled(data, scale_for(data)) else return none
+    side := full.width.min(full.height)
+    sq := imageops.crop(full, (full.width - side) / 2, (full.height - side) / 2, side, side) else return none
+    small := imageops.resize(sq, COVER_SIDE, COVER_SIDE, imageops.Filter.Lanczos3) else return none
+    Thumb(id: "cover:{file}:{mtime}", side: COVER_SIDE, data: small.pixels.base64())
+
+# Decode big covers at 1/8 or 1/4: still well above 96 pixels.
+fn scale_for(data bytes) int
+    if data.len() > 400000 then 8 elif data.len() > 100000 then 4 else 1
+
+## A cover tile: the picture, or the kit's gradient with a music note.
+## `sent` holds the bitmaps the host already has.
+pub fn draw_tile(mut c kit.Canvas, x float, y float, side float, title str, cover Thumb?, mut sent Set[str])
+    t := cover else
+        theme.cover(mut c, x, y, side, title)
+        return
+    c.clip_round(x, y, side, side, side * 0.22)
+    data := if sent.contains(t.id) then "" else t.data
+    sent.add(t.id)
+    c.ops.push(app.Op.Bitmap(x: x, y: y, w: side, h: side, id: t.id, pw: t.side, ph: t.side, data: data))
+    c.unclip()
+
+# ---- Toolbar ---------------------------------------------------------------
+
+## The toolbar's icons: they sit in the sidebar's part of the title bar; the
+## ones that don't fit go in a » menu at the window's right edge.
+pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w float, w float) List[Tool]
+    mut x := TOOL_X
+    mut overflow := List[Tool]()
+    fg := kit.blend(ui.p.text, ui.p.window, 0.62)
+    for t in tools
+        if x + TOOL_ICON > sidebar_w - 6.0
+            overflow.push(t)
+            continue
+        if ui.is_hover("tool:{t.id}", "button", 0.0)
+            c.round_a(x - 6.0, 15.0, TOOL_ICON + 12.0, 24.0, 6.0, ui.p.text, 0.08)
+        if not icons.draw_icon(mut c, t.symbol, x, 27.0 - TOOL_ICON / 2.0, TOOL_ICON, fg)
+            icons.draw_icon(mut c, t.symbol.replace(".fill", ""), x, 27.0 - TOOL_ICON / 2.0, TOOL_ICON, fg)
+        c.hits.push(kit.Hit(id: "tool:{t.id}", x: x - 6.0, y: 15.0, w: TOOL_ICON + 12.0, h: 24.0, part: "button"))
+        x += TOOL_STEP
+    if not overflow.is_empty()
+        icons.draw_icon(mut c, "chevron.right", w - 30.0, 21.0, 10.0, fg)
+        icons.draw_icon(mut c, "chevron.right", w - 25.0, 21.0, 10.0, fg)
+        c.hits.push(kit.Hit(id: "tool:more", x: w - 36.0, y: 15.0, w: 28.0, h: 24.0, part: "button"))
+    overflow
+
+# ---- Sidebar ---------------------------------------------------------------
+
+## What the sidebar needs to draw itself.
+pub struct SidebarState
+    pub area Area
+    pub query str
+    pub search_focus bool
+    pub scroll float
+    pub width float
+    pub height float
+
+## The sidebar: search field, area picker, the two song sections and the
+## overlay; hits are `search`, `search:clear`, `area` (segments) and `song:PATH`.
+pub fn draw_sidebar(mut c kit.Canvas, ui kit.Ui, mut lib library.Library, s SidebarState, covers Map[str, Thumb], mut sent Set[str])
+    p := ui.p
+    w := s.width
+    c.fill(0.0, 0.0, w, s.height, p.sidebar)
+    c.fill(w, 0.0, 1.0, s.height, if p.dark then 0x000000 else p.separator)
+
+    # Search field (SwiftUI .searchable, sidebar placement)
+    c.round_a(10.0, SEARCH_Y, w - 20.0, SEARCH_H, 6.0, p.text, if p.dark then 0.06 else 0.07)
+    if s.search_focus
+        c.outline_a(8.0, SEARCH_Y - 2.0, w - 16.0, SEARCH_H + 4.0, 8.0, ui.accent, 0.6, 3.0)
+    glass := kit.blend(p.text, p.sidebar, 0.5)
+    c.hits.push(kit.Hit(id: "search", x: 10.0, y: SEARCH_Y, w: w - 20.0, h: SEARCH_H, part: "button"))
+    icons.draw_icon(mut c, "magnifyingglass", 16.0, SEARCH_Y + 5.0, 14.0, glass)
+    ty := ui.text_top(SEARCH_Y, SEARCH_H, kit.BODY)
+    if s.query == ""
+        ui.text(mut c, 36.0, ty, SEARCH_PROMPT, kit.BODY, glass, 400)
+    else
+        ui.text(mut c, 36.0, ty, fit(ui, mut c, s.query, kit.BODY, 400, w - 72.0), kit.BODY, p.text, 400)
+        c.round(w - 31.0, SEARCH_Y + 5.0, 14.0, 14.0, 7.0, glass)
+        icons.draw_icon(mut c, "xmark", w - 28.0, SEARCH_Y + 8.0, 8.0, p.sidebar)
+        c.hits.push(kit.Hit(id: "search:clear", x: w - 34.0, y: SEARCH_Y, w: 22.0, h: SEARCH_H, part: "button"))
+
+    # Area picker (segmented, labels hidden)
+    controls.segmented(mut c, ui, kit.ControlSize.Small, "area", 10.0, PICKER_Y, [area_name(a) for a in AREAS],
+        AREAS.index_of(s.area) else 0, w: w - 20.0)
+
+    # Sections and rows, clipped below the search field
+    top := SEARCH_Y + SEARCH_H + 4.0
+    c.clip(0.0, top, w, s.height - top)
+    mut y := LIST_Y - s.scroll
+    for g in groups(lib, s.query)
+        ui.text(mut c, 14.0, y, g.header, 11.0, kit.blend(p.text, p.sidebar, 0.45), 600)
+        y += SECTION_H
+        for sp in g.songs
+            e := lib.song_at(sp) else continue
+            if y + ROW_H > top and y < s.height
+                inf := lib.info(sp)
+                draw_row(mut c, ui, lib, e, inf, y, w, lib.selection == sp, covers.get(sp), mut sent)
+            y += ROW_H
+        y += SECTION_GAP
+    c.unclip()
+
+    # Overlay
+    head, sub := overlay_lines(overlay(lib, s.query))
+    if head != ""
+        mid := (top + s.height) / 2.0
+        if sub == ""
+            centered(ui, mut c, w / 2.0, mid - 8.0, head, kit.CALLOUT, p.secondary, 400)
+        else
+            icons.draw_icon(mut c, "magnifyingglass", w / 2.0 - 16.0, mid - 46.0, 32.0, p.secondary)
+            centered(ui, mut c, w / 2.0, mid, fit(ui, mut c, head, kit.TITLE3, 700, w - 24.0), kit.TITLE3, p.text, 700)
+            centered(ui, mut c, w / 2.0, mid + 24.0, fit(ui, mut c, sub, kit.CALLOUT, 400, w - 24.0), kit.CALLOUT,
+                p.secondary, 400)
+
+## How tall the song list is, for scrolling.
+pub fn list_height(lib library.Library, query str) float
+    mut hgt := 0.0
+    for g in groups(lib, query)
+        hgt += SECTION_H + g.songs.len().to_float() * ROW_H + SECTION_GAP
+    hgt
+
+fn draw_row(mut c kit.Canvas, ui kit.Ui, lib library.Library, e library.Entry, inf library.Info, y float, w float, selected bool, cover Thumb?, mut sent Set[str])
+    p := ui.p
+    if selected
+        c.round_a(10.0, y, w - 20.0, ROW_H, 6.0, p.text, if p.dark then 0.1 else 0.12)
+    draw_tile(mut c, 16.0, y + 4.0, THUMB, e.file.title, cover, mut sent)
+    tx := 62.0
+    room := w - tx - 14.0
+    ui.text(mut c, tx, y + 7.0, fit(ui, mut c, row_title(e.file), kit.BODY, 400, room), kit.BODY, p.text, 400)
+    cap := fit(ui, mut c, row_caption(lib, e, inf.takes), kit.CAPTION, 400, room)
+    ui.text(mut c, tx, y + 25.0, cap, kit.CAPTION, kit.blend(p.text, p.sidebar, 0.45), 400)
+    c.hits.push(kit.Hit(id: "song:{e.path}", x: 10.0, y: y, w: w - 20.0, h: ROW_H, part: "row"))
+
+# ---- Song header -----------------------------------------------------------
+
+## The open song's title, subtitle, History button and step indicator, across
+## the detail column from `x`. Hits: `title`, `history`, `step:N`.
+pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entry, inf library.Info, step Step, now_ms int)
+    p := ui.p
+    controls.divider(mut c, ui, x, HEADER_H, w - x)
+    left := x + 21.0
+    title_room := w - left - 360.0
+    ui.text(mut c, left, 64.0, fit(ui, mut c, e.file.title, kit.TITLE, 600, title_room), kit.TITLE, p.text, 600)
+    c.hits.push(kit.Hit(id: "title", x: left, y: 62.0, w: title_room, h: 30.0, part: "field"))
+    sub := subtitle(e.file, inf.takes, inf.modified_ms, now_ms)
+    ui.text(mut c, left, 96.0, fit(ui, mut c, sub, kit.CALLOUT, 400, w - left - 21.0), kit.CALLOUT, p.secondary, 400)
+
+    prog := Progress(step: step, has_lyrics: not song.lyric_lines(e.file).is_empty(), takes: inf.takes,
+        newest_take: inf.newest_take)
+    segs := segments(prog)
+    mut widths := List[float]()
+    mut total := 6.0
+    for sg in segs
+        lw := ui.text_w(mut c, sg.label, kit.CALLOUT, if sg.active then 600 else 400)
+        sw := lw + 24.0 + 13.0
+        widths.push(sw)
+        total += sw + 2.0
+    right := w - 21.0
+    cy := 74.0
+    c.round_a(right - total, cy, total, 27.0, 13.5, p.text, if p.dark then 0.05 else 0.06)
+    mut sx := right - total + 3.0
+    for i, sg in segs.enumerate()
+        sw := widths[i]
+        if sg.active
+            c.round(sx, cy + 3.0, sw, 21.0, 10.5, ui.accent)
+        fg := if sg.active then kit.blend(0x000000, ui.accent, 0.85) elif sg.done then p.text else p.secondary
+        ink := if sg.enabled or sg.active then fg else kit.blend(fg, p.window, 0.45)
+        ty := ui.text_top(cy, 27.0, kit.CALLOUT)
+        if sg.done and not sg.active
+            icons.draw_icon(mut c, "checkmark", sx + 11.0, cy + 9.0, 9.0, ink)
+        else
+            ui.text(mut c, sx + 12.0, ty + 1.0, "{sg.number}", kit.CAPTION, ink, 700)
+        ui.text(mut c, sx + 25.0, ty, sg.label, kit.CALLOUT, ink, if sg.active then 600 else 400)
+        if sg.enabled
+            c.hits.push(kit.Hit(id: "step:{step_number(sg.step)}", x: sx, y: cy, w: sw, h: 27.0, part: "button"))
+        sx += sw + 2.0
+
+    hw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "History", controls.Look.Borderless, icon: "clock.arrow.circlepath")
+    controls.button(mut c, ui, kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
+        controls.Look.Borderless, icon: "clock.arrow.circlepath", h: 21.0)
+
+# ---- Empty detail ----------------------------------------------------------
+
+## "Write your first song" or "Pick a song", centred in the detail column.
+## Hit: `new`.
+pub fn draw_hero(mut c kit.Canvas, ui kit.Ui, x float, w float, h float, hero Hero)
+    r := kit.Rect(x: x, y: TOP_H, w: w - x, h: h - TOP_H)
+    a, b := theme.placeholder_gradient(hero.title)
+    panels.empty_hero(mut c, ui, r, hero.title, hero.hint, a, b, button_title: hero.button, button_id: "new")
+
+# ---- Disk and models sheet -------------------------------------------------
+
+pub struct DiskState
+    pub items List[disk.Item]
+    pub scanning bool
+    pub free int?
+    pub scroll float
+    pub pending disk.Item?
+    pub failure str?
+    pub phase int = 0
+
+pub DISK_W := 600.0
+pub DISK_H := 560.0
+DISK_ROW_H := 44.0
+
+## The sheet, centred over a dimmed window. Hits: `disk:rescan`, `disk:done`,
+## `disk:remove:PATH`, `disk:show:PATH`, and the confirmation's
+## `disk:confirm` and `disk:cancel`.
+pub fn draw_disk(mut c kit.Canvas, ui kit.Ui, w float, h float, s DiskState)
+    p := ui.p
+    c.ops.push(app.Op.Shade(x: 0.0, y: 0.0, w: w, h: h, color: 0x000000, alpha: 0.25))
+    c.hit("disk:modal", 0.0, 0.0, w, h)
+    x := ((w - DISK_W) / 2.0).max(0.0)
+    y := ((h - DISK_H) / 2.0).max(TOP_H)
+    sheet := if p.dark then kit.blend(p.text, p.window, 0.07) else p.window
+    panels.shadow(mut c, x, y, DISK_W, DISK_H, 12.0, 20.0, 8.0, 0.35)
+    c.round(x, y, DISK_W, DISK_H, 12.0, sheet)
+    c.outline_a(x, y, DISK_W, DISK_H, 12.0, p.text, 0.15, 1.0)
+    pad := 18.0
+    ui.text(mut c, x + pad, y + pad, "Disk and models", kit.HEADLINE, p.text, 600)
+    if s.scanning
+        controls.spinner(mut c, ui, kit.ControlSize.Small, x + DISK_W - pad - 16.0, y + pad, s.phase)
+    ui.text(mut c, x + pad, y + pad + 24.0, disk_summary(s.items, s.scanning, s.free), kit.CAPTION, p.secondary, 400)
+
+    lx := x + pad
+    lw := DISK_W - 2.0 * pad
+    ly := y + pad + 44.0
+    lh := DISK_H - pad * 2.0 - 44.0 - 40.0
+    if p.dark
+        c.round_a(lx, ly, lw, lh, 6.0, p.text, 0.04)
+    else
+        c.round(lx, ly, lw, lh, 6.0, 0xffffff)
+    if s.items.is_empty() and not s.scanning
+        icons.draw_icon(mut c, "internaldrive", lx + lw / 2.0 - 18.0, ly + lh / 2.0 - 80.0, 36.0, p.secondary)
+        centered(ui, mut c, lx + lw / 2.0, ly + lh / 2.0 - 30.0, "Nothing found", kit.TITLE3, p.text, 700)
+        for i, line in textwrap.wrap(DISK_EMPTY, 60).enumerate()
+            centered(ui, mut c, lx + lw / 2.0, ly + lh / 2.0 + i.to_float() * 16.0, line, kit.CALLOUT, p.secondary, 400)
+    c.clip(lx, ly, lw, lh)
+    mut ry := ly + 8.0 - s.scroll
+    for g in disk.GROUPS
+        rows := [i for i in s.items if i.group == g]
+        if rows.is_empty()
+            continue
+        ui.text(mut c, lx + 12.0, ry, disk.group_title(g), 11.0, p.secondary, 600)
+        ry += 20.0
+        for it in rows
+            draw_disk_row(mut c, ui, lx, lw, ry, it)
+            ry += disk_row_h(lw, it)
+        ry += 8.0
+    c.unclip()
+
+    by := y + DISK_H - pad - 22.0
+    size := kit.ControlSize.Regular
+    controls.button(mut c, ui, size, "disk:rescan", x + pad, by, "Rescan", controls.Look.Bordered, enabled: not s.scanning)
+    dw, _ := controls.button_size(ui, mut c, size, "Done", controls.Look.Prominent)
+    controls.button(mut c, ui, size, "disk:done", x + DISK_W - pad - dw, by, "Done", controls.Look.Prominent)
+
+    if it := s.pending
+        title, msg := disk_confirm(it)
+        draw_alert(mut c, ui, w, h, title, msg, disk_verb(it), "disk:confirm", "disk:cancel", true)
+    if f := s.failure
+        draw_alert(mut c, ui, w, h, "Couldn't delete that", f, "OK", "disk:ok", "", false)
+
+## How far the disk list scrolls.
+pub fn disk_list_height(items List[disk.Item]) float
+    mut hgt := 16.0
+    for g in disk.GROUPS
+        rows := [i for i in items if i.group == g]
+        if not rows.is_empty()
+            hgt += 28.0
+        for it in rows
+            hgt += disk_row_h(DISK_W - 36.0, it)
+    hgt
+
+fn detail_lines(lw float, it disk.Item) List[str]
+    room := lw - 140.0
+    textwrap.wrap(it.detail, (room / (kit.CAPTION * 0.47)).to_int().max(10)).take(2)
+
+fn disk_row_h(lw float, it disk.Item) float
+    DISK_ROW_H + 12.0 * (detail_lines(lw, it).len() - 1).max(0).to_float()
+
+fn draw_disk_row(mut c kit.Canvas, ui kit.Ui, lx float, lw float, y float, it disk.Item)
+    p := ui.p
+    size := disk.format(it.bytes)
+    room := lw - 140.0
+    ui.text(mut c, lx + 12.0, y + 2.0, fit(ui, mut c, it.title, kit.BODY, 400, room), kit.BODY, p.text, 400)
+    for i, line in detail_lines(lw, it).enumerate()
+        ui.text(mut c, lx + 12.0, y + 20.0 + i.to_float() * 12.0, line, kit.CAPTION, p.secondary, 400)
+    sw := ui.text_w(mut c, size, kit.BODY, 400)
+    ui.text(mut c, lx + lw - 52.0 - sw, y + 2.0, size, kit.BODY, p.secondary, 400)
+    bx := lx + lw - 40.0
+    sm := kit.ControlSize.Small
+    if it.removal != none
+        controls.button(mut c, ui, sm, "disk:remove:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "trash", w: 28.0)
+    else
+        controls.button(mut c, ui, sm, "disk:show:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "magnifyingglass", w: 28.0)
+
+## A centred alert with a message and one or two buttons.
+pub fn draw_alert(mut c kit.Canvas, ui kit.Ui, w float, h float, title str, msg str, ok str, ok_id str, cancel_id str, destructive bool)
+    p := ui.p
+    aw := 260.0
+    lines := textwrap.wrap(msg, 40)
+    ah := 110.0 + lines.len().to_float() * 15.0
+    x := (w - aw) / 2.0
+    y := (h - ah) / 2.0
+    c.ops.push(app.Op.Shade(x: 0.0, y: 0.0, w: w, h: h, color: 0x000000, alpha: 0.15))
+    c.hit("alert:modal", 0.0, 0.0, w, h)
+    bg := if p.dark then kit.blend(p.text, p.window, 0.12) else 0xf6f6f6
+    panels.shadow(mut c, x, y, aw, ah, 12.0, 16.0, 6.0, 0.35)
+    c.round(x, y, aw, ah, 12.0, bg)
+    centered(ui, mut c, x + aw / 2.0, y + 20.0, fit(ui, mut c, title, kit.HEADLINE, 600, aw - 24.0), kit.HEADLINE,
+        p.text, 600)
+    for i, line in lines.enumerate()
+        centered(ui, mut c, x + aw / 2.0, y + 44.0 + i.to_float() * 15.0, line, kit.CAPTION + 1.0, p.text, 400)
+    by := y + ah - 42.0
+    size := kit.ControlSize.Large
+    if cancel_id == ""
+        controls.button(mut c, ui, size, ok_id, x + 16.0, by, ok, controls.Look.Prominent, w: aw - 32.0)
+        return
+    half := (aw - 40.0) / 2.0
+    controls.button(mut c, ui, size, cancel_id, x + 16.0, by, "Cancel", controls.Look.Bordered, w: half)
+    look := if destructive then controls.Look.Filled(color: p.red) else controls.Look.Prominent
+    controls.button(mut c, ui, size, ok_id, x + 24.0 + half, by, ok, look, w: half)
+
+## SwiftUI's alert "Something went wrong", with OK.
+pub fn draw_error(mut c kit.Canvas, ui kit.Ui, w float, h float, msg str)
+    draw_alert(mut c, ui, w, h, "Something went wrong", msg, "OK", "error:ok", "", false)

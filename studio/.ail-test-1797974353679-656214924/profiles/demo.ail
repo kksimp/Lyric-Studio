@@ -1,0 +1,96 @@
+# Demo states of the Sound profiles tab, for screenshots and tests (no files, no engine).
+# New in the port, 2026-12-19.
+use taste
+use std.kit
+use theme
+
+pub DEMOS := ["empty", "open", "measured", "bottom"]
+
+## "empty" with no profiles, "open" on a filled-in profile, "measured" with a song measured,
+## "bottom" scrolled to the learned taste.
+pub fn demo(name str, dark bool) Page?
+    if not DEMOS.contains(name)
+        return none
+    learned := if name == "empty" then taste.Profile() else taste.Profile(
+        liked: ["heavy bass", "dark synths", "punchy drums", "melodic hook"],
+        disliked: ["acoustic guitar"],
+        bpm: 92,
+        takes: 37,
+    )
+    mut p := Page(
+        store: Store(folder: "/demo/Profiles"),
+        learned: learned,
+        draft: Profile(name: ""),
+        ui: theme.new_ui(dark),
+        cv: kit.Canvas.new(),
+    )
+    if name != "empty"
+        mut rap := Profile(
+            name: "Kaleb's rap mix",
+            style: "heavy bass, dark synths, trap hi-hats, punchy 808s",
+            avoid: "acoustic guitar",
+            bpm_low: 88,
+            bpm_high: 96,
+            keys: ["A# minor", "C minor"],
+            effects: ["autotune", "double", "beat_pump"],
+            portrait: "",
+        )
+        rap.sections["verse"] = "aggressive rap"
+        rap.sections["chorus"] = "melodic sung"
+        if name != "open"
+            rap.measured = [Measured(
+                file: "Night Ride (demo)",
+                words: ["distorted guitar", "heavy bass", "gritty", "half-time drums", "92 BPM"],
+                bpm: 92,
+                key: "A# minor",
+                delivery: "rapped",
+                effects: ["stutter", "autotune"],
+            )]
+        p.profiles = [rap, Profile(name: "Late night R&B"), Profile(name: "Rock hooks")]
+        p.open(rap)
+        if name != "open"
+            p.status = "Tap words to add them, then Save."
+            p.saved = false
+    p.cv = p.render()
+    if name == "bottom"
+        p.scroll = 100000.0
+        p.cv = p.render()
+    p
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn tempo_and_key_fields_read_numbers_and_words() !
+    mut p := demo("open", false) else unreachable("no demo")
+    p.press("bpm-low")
+    p.key("backspace", false)
+    p.key("backspace", false)
+    p.key("7", false)
+    p.key("0", false)
+    assert_eq(p.draft.bpm_low, 70)
+    p.press("keys")
+    p.paste(", E minor")
+    assert_eq(p.draft.keys, ["A# minor", "C minor", "E minor"])
+    assert(not p.saved)
+    p.press("sec:bridge")
+    p.key("x", false)
+    assert_eq(p.draft.sections.get("bridge"), "x")
+
+pub fn ail_run_tempo_and_key_fields_read_numbers_and_words()
+    tempo_and_key_fields_read_numbers_and_words() else err
+        assert_eq("{err}", "")

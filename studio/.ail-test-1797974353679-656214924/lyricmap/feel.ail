@@ -1,0 +1,95 @@
+# Each section's mood and energy measured from the words alone, so every section
+# has both even without the language model (which replaces them when it
+# answers; `mood_from` / `energy_from` say which). Deterministic.
+#
+#   pace          words per bar
+#   stress_share  stressed words / words
+#   gap_share     time in gaps over 0.30 s / the section's time
+#   energy        0.15 + 0.55 * min(pace / 16, 1) + 0.30 * stress_share - 0.25 * gap_share, in 0-1
+#   mood          from the energy: sparse and open, laid back, steady, driving, intense
+#                 (", hard hits" when a hit word is sung in it)
+#
+# The song: median words per bar and share of dense bars over the bars with
+# words, energy as the bar-weighted mean of the sections', mood from it.
+use score
+
+## A bar with this many words or more is dense (the prototype thins hats and keys there).
+pub DENSE_BAR := 11
+
+## Pace that counts as full speed: 16 words a bar, one on every step.
+pub FULL_PACE := 16.0
+
+pub fn energy_of(pace float, stress_share float, gap_share float) float
+    e := 0.15 + 0.55 * (pace / FULL_PACE).min(1.0) + 0.30 * stress_share - 0.25 * gap_share
+    round_to(e.max(0.0).min(1.0), 2)
+
+pub fn mood_of(energy float) str
+    if energy < 0.3
+        "sparse and open"
+    elif energy < 0.45
+        "laid back"
+    elif energy < 0.6
+        "steady"
+    elif energy < 0.75
+        "driving"
+    else
+        "intense"
+
+fn overlap(a float, b float, c float, d float) float
+    (b.min(d) - a.max(c)).max(0.0)
+
+## Fills every section's measured numbers, mood and energy, then the song summary.
+pub fn measure(mut m LyricMap)
+    g := m.grid
+    for mut s in m.sections
+        t0 := g.bar_start(s.bar)
+        t1 := g.bar_start(s.bar + s.bars)
+        mut words := 0
+        mut stressed := 0
+        mut hits := 0
+        for w in m.words
+            b, _ := split_step(g, global_step(g, w.t))
+            if b >= s.bar and b < s.bar + s.bars
+                words += 1
+                if w.stress
+                    stressed += 1
+                if w.hit
+                    hits += 1
+        mut gap := 0.0
+        for x in m.gaps
+            gap += overlap(x.start, x.end, t0, t1)
+        s.pace = if s.bars > 0 then words.to_float() / s.bars.to_float() else 0.0
+        s.stress_share = if words > 0 then stressed.to_float() / words.to_float() else 0.0
+        s.gap_share = if t1 > t0 then (gap / (t1 - t0)).min(1.0) else 0.0
+        e := energy_of(s.pace, s.stress_share, s.gap_share)
+        s.energy = e
+        s.energy_from = "measured"
+        s.mood = if hits > 0 then "{mood_of(e)}, hard hits" else mood_of(e)
+        s.mood_from = "measured"
+    summarize(mut m)
+
+## The song summary from the bars and the sections as they are now.
+pub fn summarize(mut m LyricMap)
+    dens := [b.density for b in m.bars if b.density > 0].sorted()
+    med := if dens.is_empty()
+        0.0
+    elif dens.len() % 2 == 1
+        dens[dens.len() / 2].to_float()
+    else
+        (dens[dens.len() / 2 - 1] + dens[dens.len() / 2]).to_float() / 2.0
+    dense := if dens.is_empty() then 0.0 else dens.count(|d| d >= DENSE_BAR).to_float()
+        / dens.len().to_float()
+    mut total := 0.0
+    mut weight := 0
+    for s in m.sections
+        total += (s.energy else 0.0) * s.bars.to_float()
+        weight += s.bars
+    e := if weight > 0 then round_to(total / weight.to_float(), 2) else 0.0
+    keep := m.song.flow
+    m.song = Summary(
+        flow: keep,
+        words_per_bar_median: med,
+        dense_bar_share: round_to(dense, 3),
+        mood: mood_of(e),
+        energy: e,
+    )

@@ -1,0 +1,154 @@
+# Sound layers and AI blends: where a sound goes, which window around it the AI re-renders,
+# what ace-synth is asked, and how the result is spliced back sample-exact.
+# Ported from engine/blend.py at app commit 84610786 (claude/project-thread-iqdd3z).
+#
+# This module is the logic; the `layer` and `blend` commands are in src/fxcmd, and `sound`
+# and `beatgrid` in src/release.
+
+## How much the AI may change the window: cover_noise_strength (1.0 = no change).
+pub fn strength_noise(strength str) float?
+    match strength
+        "light" => 0.7
+        "medium" => 0.4
+        "strong" => 0.0
+        _ => none
+
+## Seconds of context on each side of the sound.
+pub BLEND_PAD := 6.0
+pub CROSSFADE := 0.75
+
+## The ace-synth model and sampler settings for a blend.
+pub struct Quality
+    pub synth str
+    pub steps int
+    pub guidance float
+    pub shift float
+
+## fast = 2B turbo (8 steps, ~45 s per spot); best = 2B SFT, the Final-render model (50 steps,
+## ~55 s per spot at medium strength; measured on the Von take). CFG off for best: CFG 7
+## pulled the vocal down ~3 dB.
+pub fn quality(name str) Quality?
+    match name
+        "fast" => Quality(synth: "acestep-v15-turbo-Q8_0.gguf", steps: 8, guidance: 1.0, shift: 3.0)
+        "best" => Quality(synth: "acestep-v15-sft-Q8_0.gguf", steps: 50, guidance: 1.0, shift: 1.0)
+        _ => none
+
+## Where a layered sound starts: at --at, or ending at --at for sounds that build up to a point.
+pub fn layer_start(at float, sound_len float, ends_at_point bool) float
+    if ends_at_point then 0.0.max(at - sound_len) else at
+
+## Where the preview clip around a layered sound starts.
+pub fn preview_start(sound_start float) float
+    0.0.max(sound_start - 4.0)
+
+## The window to re-render, in samples at `sr` (48 kHz in the engine).
+pub struct Window
+    pub w0 int
+    pub w1 int
+
+pub fn Window.secs(self, sr int) (float, float)
+    (w0.to_float() / sr.to_float(), w1.to_float() / sr.to_float())
+
+## [start - pad, end + pad] clamped to the song, or a message when it is too close to an edge
+## to blend. Too close to an edge to crossfade there, the window runs to the edge (else the
+## splice would drop the song's head or tail and shift everything after it).
+pub fn window(start float, end float, total_n int, sr int) Window ! str
+    srf := sr.to_float()
+    total := total_n.to_float() / srf
+    w0 := 0.0.max(start - BLEND_PAD)
+    w1 := total.min(end + BLEND_PAD)
+    if w1 - w0 < 4.0
+        return "The change is too close to the edge of the song to blend."
+    mut W0 := (w0 * srf).round().to_int()
+    mut W1 := (w1 * srf).round().to_int()
+    cf := (CROSSFADE * srf).round().to_int()
+    if W0 <= cf
+        W0 = 0
+    if W1 >= total_n - cf
+        W1 = total_n
+    Window(w0: W0, w1: W1)
+
+fn round3(x float) float
+    (x * 1000.0).round() / 1000.0
+
+fn obj() Json
+    parse_json("\{}") else Json.Null
+
+## The ace-synth request for re-rendering `seconds` of audio around a change (task cover-nofsq:
+## stays close to the source). style and describe are already cleaned of artist names.
+pub fn request(q Quality, strength str, seconds float, style str, describe str, plan Json, seed int) Json ! str
+    noise := strength_noise(strength) else return "unknown blend strength {strength}"
+    base := if style != "" then style else plan.text("caption", "")
+    parts := [p for p in [base, describe] if p != ""]
+    mut req := obj()
+    req.set("synth_model", Json.Str(q.synth))
+    req.set("task_type", Json.Str("cover-nofsq"))
+    # ace-synth refuses an empty caption
+    req.set("caption", Json.Str(if parts.is_empty() then "same song, same style and mix" else parts.join(", ")))
+    req.set("lyrics", Json.Str(""))
+    req.set("duration", Json.Num(round3(seconds)))
+    req.set("audio_cover_strength", Json.Num(1.0))
+    req.set("cover_noise_strength", Json.Num(noise))
+    req.set("inference_steps", Json.Num(q.steps.to_float()))
+    req.set("guidance_scale", Json.Num(q.guidance))
+    req.set("shift", Json.Num(q.shift))
+    req.set("seed", Json.Num(seed.to_float()))
+    req.set("output_format", Json.Str("wav16"))
+    copy_plan_keys(mut req, plan)
+    req
+
+## Copies the plan's bpm, key, time signature and language into a request (when set).
+pub fn copy_plan_keys(mut req Json, plan Json)
+    for k in ["bpm", "keyscale", "timesignature", "vocal_language"]
+        if v := plan.get(k)
+            if truthy(v)
+                req.set(k, v)
+
+# Python truthiness of a JSON value
+fn truthy(v Json) bool
+    match v
+        Json.Null => false
+        Json.Bool(b) => b
+        Json.Num(n) => n != 0.0
+        Json.Str(s) => s != ""
+        Json.Arr(xs) => not xs.is_empty()
+        Json.Obj(_) => v.to_text() != "\{}"
+
+## Frames the blended window crossfades over at each end (afile.splice).
+pub fn crossfade(sr int) int
+    (CROSSFADE * sr.to_float()).round().to_int()
+
+## Progress for an ace-synth log line during a blend: (fraction, message), or none.
+pub fn progress_for(line str) (float, str)?
+    if line.contains("[Store] Load DiT")
+        return (0.3, "Blending with the AI")
+    if line.contains("[VAE] Tiled decode:")
+        return (0.6, "Turning it into audio")
+    none
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

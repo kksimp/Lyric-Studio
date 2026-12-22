@@ -1,0 +1,275 @@
+# The music engine's audio models, run by ail-llm (kksimp/Ail-LLM, the same AIL
+# pin as studio) as a program, so no Python is involved:
+#
+#   separate(take, out_dir)    the four-stem splitter (htdemucs; `ail-llm demucs`),
+#                              in place of demucs-mlx (align.separate); on the Mac's
+#                              GPU, on the CPU if that fails (LYRIC_STUDIO_SPLIT=cpu
+#                              or gpu overrides)
+#   clap_tags(song)            instrument, sound and feel words (LAION CLAP;
+#                              `ail-llm clap`), in place of clap_tags.py
+#   neural_dereverb(x, sr)     the vocal polish's dereverb model (BS-RoFormer ONNX;
+#                              `ail-llm dereverb`), in place of vocalpolish.neural_dereverb
+#
+# Ported from engine/align.py, clap_tags.py and vocalpolish.py
+# (claude/project-thread-iqdd3z, 8461078, 2026-12-19). ail-llm checks each model
+# against its PyTorch or onnxruntime reference (docs/USAGE.md there).
+#
+# Where things are:
+#   ail-llm        $AIL_LLM, else `ail-llm` on the PATH, else Ail-LLM/build/ail-llm
+#                  beside the music folder or in ~/Documents/Projects
+#   htdemucs       $AIL_LLM_DEMUCS, else demucs-mlx's own file
+#                  ($DEMUCS_MLX_CACHE_DIR or ~/.cache/demucs-mlx/htdemucs.safetensors),
+#                  else <engine>/models/demucs/955717e8.safetensors (the Demucs
+#                  package's file from huggingface.co/adefossez/HTDemucs, read
+#                  as is), else that file in the Hugging Face cache; when none is
+#                  there, the first split downloads the Hugging Face file once into
+#                  <engine>/models/demucs (84 MB, size and SHA-256 checked)
+#   CLAP           $AIL_LLM_CLAP, else the Hugging Face snapshot of
+#                  laion/larger_clap_general under <engine>/models/hf, holding
+#                  model.safetensors (made once from pytorch_model.bin by
+#                  `ail-llm pt2st`, kksimp/Ail-LLM PR 507, on first use)
+#   dereverb       <engine>/models/dereverb-room.fp16.onnx
+
+use std.audio
+use std.audio.wav
+use std.net
+use glue.common
+use afile
+
+## A model step that could not run, in words the app can show.
+pub error struct ModelFailed "{msg}"
+    pub msg str
+
+# ---------------------------------------------------------------- where things are
+
+fn exists(p str) bool
+    p != "" and fs.exists(p)
+
+fn env_file(name str) str?
+    p := env.get(name) else return none
+    t := path.expand_home(p.trim())
+    if exists(t) then t else none
+
+## The ail-llm program, or none when it isn't built (`common.ail_llm`).
+pub fn ail_llm() str?
+    common.ail_llm()
+
+## The splitter's weights (htdemucs), or none.
+pub fn demucs_weights() str?
+    if p := env_file("AIL_LLM_DEMUCS")
+        return p
+    cache := (env.get("DEMUCS_MLX_CACHE_DIR") else "").trim()
+    dir := if cache != "" then path.expand_home(cache) else path.expand_home("~/.cache/demucs-mlx")
+    for p in [path.join(dir, "htdemucs.safetensors"), path.join(common.engine_dir(), "models/demucs/955717e8.safetensors"),
+            path.join(common.engine_dir(), "models/demucs/htdemucs.safetensors")]
+        if exists(p)
+            return p
+    # the Demucs package's own file on Hugging Face (adefossez/HTDemucs, half precision), in the HF cache
+    for root in [path.join(common.engine_dir(), "models/hf/hub"), path.expand_home("~/.cache/huggingface/hub")]
+        snaps := path.join(root, "models--adefossez--HTDemucs/snapshots")
+        for name in fs.list_dir(snaps) else []
+            p := path.join(path.join(snaps, name), "955717e8.safetensors")
+            if exists(p)
+                return p
+    none
+
+## The Demucs package's own htdemucs file on Hugging Face: half precision, read by ail-llm as is.
+DEMUCS_URL := "https://huggingface.co/adefossez/HTDemucs/resolve/main/955717e8.safetensors"
+DEMUCS_SIZE := 84025440
+DEMUCS_SHA256 := "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd"
+
+## Downloads the splitter's weights once into <engine>/models/demucs (checked against their size and SHA-256,
+## written aside and renamed in); the file's path.
+pub fn demucs_fetch() str ! ModelFailed
+    dir := path.join(common.engine_dir(), "models/demucs")
+    dst := path.join(dir, "955717e8.safetensors")
+    help := "Download {DEMUCS_URL} into {dir}, or set AIL_LLM_DEMUCS to the file."
+    r := net.get_bytes(DEMUCS_URL) else err
+        return ModelFailed(msg: "The track splitter's weights couldn't be downloaded ({err.message}). {help}")
+    if r.status != 200 or r.data.len() != DEMUCS_SIZE or hash.sha256(r.data) != DEMUCS_SHA256
+        return ModelFailed(msg: "The track splitter's weights didn't download whole (status {r.status}, {r.data.len()} bytes). {help}")
+    fs.make_dir(dir) else err
+        return ModelFailed(msg: "Can't make {dir}: {err}")
+    tmp := "{dst}.part"
+    fs.write_bytes(tmp, r.data) else err
+        return ModelFailed(msg: "Can't write {tmp}: {err}")
+    fs.rename(tmp, dst) else err
+        return ModelFailed(msg: "Can't write {dst}: {err}")
+    dst
+
+## The CLAP model folder (config.json, tokenizer.json, model.safetensors), or none.
+pub fn clap_dir() str?
+    if p := env_file("AIL_LLM_CLAP")
+        return p
+    snaps := path.join(common.engine_dir(), "models/hf/hub/models--laion--larger_clap_general/snapshots")
+    for name in fs.list_dir(snaps) else []
+        d := path.join(snaps, name)
+        if exists(path.join(d, "model.safetensors"))
+            return d
+    none
+
+## The CLAP snapshot that still only has PyTorch's file (model.safetensors not made yet).
+pub fn clap_unconverted() str?
+    snaps := path.join(common.engine_dir(), "models/hf/hub/models--laion--larger_clap_general/snapshots")
+    for name in fs.list_dir(snaps) else []
+        d := path.join(snaps, name)
+        if exists(path.join(d, "pytorch_model.bin"))
+            return d
+    none
+
+## The dereverb model (ONNX), or none.
+pub fn dereverb_model() str?
+    if p := env_file("AIL_LLM_DEREVERB")
+        return p
+    p := path.join(common.engine_dir(), "models/dereverb-room.fp16.onnx")
+    if exists(p) then p else none
+
+# ---------------------------------------------------------------- running ail-llm
+
+fn tail(s str, n int) str
+    lines := [l for l in s.split("\n") if l.trim() != ""]
+    lines[(lines.len() - n).max(0)..].join(" | ")
+
+fn run(what str, args List[str]) str ! ModelFailed
+    exe := ail_llm() else return ModelFailed(msg: "{what} needs ail-llm. Build it (kksimp/Ail-LLM: ./run.sh build) or set AIL_LLM to it, then try again.")
+    r := proc.run(exe, args) else err
+        return ModelFailed(msg: "{what} couldn't start ail-llm ({err}).")
+    if r.status != 0
+        return ModelFailed(msg: "{what} failed (exit {r.status}): {tail(r.err, 3)}")
+    r.out
+
+## A fresh folder inside `parent` (made), for one job's files.
+pub fn work_dir(parent str, prefix str) str ! ModelFailed
+    d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
+    fs.make_dir(d) else err
+        return ModelFailed(msg: "couldn't make {d}: {err}")
+    d
+
+## The system's temporary folder.
+pub fn temp_root() str
+    fs.temp_dir()
+
+## Removes a folder and everything in it (best effort).
+pub fn remove_tree(p str)
+    meta := fs.metadata(p) else return
+    if meta.is_dir
+        for name in fs.list_dir(p) else []
+            remove_tree(path.join(p, name))
+    fs.remove(p) else return
+
+# ---------------------------------------------------------------- the splitter
+
+## The four stems of a WAV file into `dir` (drums, bass, other, vocals .wav,
+## 16-bit, 44.1 kHz), with the engine's settings: one shift, seed 0, overlap 0.25.
+pub fn demucs(wav_in str, dir str) ! ModelFailed
+    w := demucs_weights() else demucs_fetch()?
+    args := ["demucs", w, wav_in, "-o", dir]
+    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.on_mac())
+        _ := run("The track splitter", args.concat(["--gpu"])) else err
+            io.eprint("{err.msg}; splitting again on the CPU")
+            run("The track splitter", args)?
+        return
+    run("The track splitter", args)?
+
+## Whether the splitter is asked for the GPU: on the Mac, unless LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when it is
+## `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
+fn split_on_gpu(choice str, mac bool) bool
+    match choice.trim()
+        "cpu" => false
+        "gpu" => true
+        _ => mac
+
+
+
+
+
+## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
+## again when the take is newer); written aside and swapped in whole, so a
+## reader never sees half-written stems. align.separate.
+pub fn separate(take str, out_dir str) Map[str, str] ! ModelFailed
+    stem_dir := path.join(out_dir, path.stem(take))
+    vocals := path.join(stem_dir, "vocals.wav")
+    take_ms := (fs.metadata(take) else return ModelFailed(msg: "A file it needed isn't there: {take}")).modified_ms
+    # a score take's tracks are played from its score and its vocal is the one it was mixed
+    # from: splitting its mix again would only replace them with worse ones
+    from_score := fs.exists(path.join(path.dir(take), "{path.stem(take)}.score.json"))
+    stale := not fs.exists(vocals) or (not from_score and modified(vocals) < take_ms)
+    if stale
+        fs.make_dir(out_dir) else err
+            return ModelFailed(msg: "couldn't make {out_dir}: {err}")
+        work := work_dir(out_dir, ".sep-")?
+        defer remove_tree(work)
+        made := path.join(work, path.stem(take))
+        input := if is_wav(take) then take else to_wav(take, path.join(work, "in.wav"), 44100, 2)?
+        demucs(input, made)?
+        if fs.exists(stem_dir)
+            remove_tree(stem_dir)
+        fs.rename(made, stem_dir) else err
+            return ModelFailed(msg: "couldn't move the tracks into {stem_dir}: {err}")
+    mut m := Map[str, str]()
+    for s in ["vocals", "drums", "bass", "other"]
+        m[s] = path.join(stem_dir, "{s}.wav")
+    m
+
+## A file's modification time in ms, 0 when it can't be read.
+fn modified(p str) int
+    m := fs.metadata(p) else return 0
+    m.modified_ms
+
+fn is_wav(p str) bool
+    p.to_lower().ends_with(".wav")
+
+## A copy of any audio file as a WAV at `sr` Hz with `channels` channels
+## (afile: as ffmpeg's `-ar -ac`, stereo to mono as the mean), 16-bit or float.
+pub fn to_wav(src str, dst str, sr int, channels int, float32 bool = false) str ! ModelFailed
+    c := afile.read_at(src, sr, channels) else err
+        return ModelFailed(msg: "Couldn't read that audio file: {err}")
+    if float32
+        fs.write_bytes(dst, wav.encode(c, wav.Kind.Float32)) else err
+            return ModelFailed(msg: "couldn't write {dst}: {err}")
+    else
+        afile.write16(dst, c) else err
+            return ModelFailed(msg: "couldn't write {dst}: {err}")
+    dst
+
+# ---------------------------------------------------------------- sound tags
+
+## Instrument, sound and feel words for a song file (clap_tags.py): the parsed
+## `{"tags": [...], "effects": [...], "scores": {...}}` line.
+pub fn clap_tags(song str) Json ! ModelFailed
+    dir := clap_dir() else
+        d := clap_unconverted() else return ModelFailed(msg: "The sound tagger's model (laion/larger_clap_general) isn't downloaded. Set AIL_LLM_CLAP to its folder.")
+        # once: PyTorch's file to the safetensors file ail-llm reads in place (`ail-llm pt2st`, no Python)
+        run("The sound tagger's one-time setup", ["pt2st", path.join(d, "pytorch_model.bin"), path.join(d, "model.safetensors")])?
+        d
+    work := work_dir(temp_root(), "clap-")?
+    defer remove_tree(work)
+    # the model's rate, the channels averaged (librosa.load(sr=48000, mono=True))
+    clip := to_wav(song, path.join(work, "song.wav"), 48000, 1, float32: true)?
+    out := run("The sound tagger", ["clap", dir, clip])?
+    lines := [l for l in out.split("\n") if l.trim().starts_with("\{")]
+    last := lines.last() else return ModelFailed(msg: "The sound tagger said nothing useful.")
+    parse_json(last) else return ModelFailed(msg: "The sound tagger said nothing useful.")
+
+# ---------------------------------------------------------------- dereverb
+
+## The dereverb model over a 44.1 kHz mono voice (8.7 s pieces every 4.35 s,
+## 0.87 s fades, ends reflected). none when the model or ail-llm isn't there
+## or the rate is not 44.1 kHz, as vocalpolish.neural_dereverb returns None;
+## callers then use vocalpolish.dereverb.
+pub fn neural_dereverb(x List[float], sr int) List[float]?
+    if sr != 44100 or x.is_empty()
+        return none
+    model := dereverb_model() else return none
+    if ail_llm() == none
+        return none
+    work := work_dir(temp_root(), "dereverb-") else return none
+    defer remove_tree(work)
+    inp := path.join(work, "in.wav")
+    outp := path.join(work, "out.wav")
+    fs.write_bytes(inp, wav.encode(audio.Clip(rate: sr, channels: 1, samples: x), wav.Kind.Float32)) else return none
+    _ := run("The dereverb model", ["dereverb", model, inp, outp]) else return none
+    b := fs.read_bytes(outp) else return none
+    c := audio.decode_wav(b) else return none
+    y := if c.channels == 1 then c.samples else audio.to_mono(c).samples
+    if y.len() >= x.len() then y[..x.len()] else y

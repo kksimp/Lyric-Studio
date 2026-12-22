@@ -129,23 +129,40 @@ pub fn echo(x dsp.Audio, sr int, p Json) dsp.Audio
     d := 1.max((step * sr.to_float()).to_int())
     taps := 6
     mono := x.mono()
-    L := mono.len() + d * taps
-    mut out := dsp.silence(2, L)
+    # room for a wash's tail to fade out instead of being cut
+    L := mono.len() + d * taps + (if wash > 0.0 then (3.5 * sr.to_float()).to_int() else 0)
+    mut left := dsp.zeros(L)
+    mut right := dsp.zeros(L)
     for k in 1..(taps + 1)
         g := feedback.pow((k - 1).to_float())
-        side := (k - 1) % 2                       # ping-pong
-        for i in 0..mono.len()
-            out.ch[side][k * d + i] += g * mono[i]
-            out.ch[1 - side][k * d + i] += 0.35 * g * mono[i]
+        # ping-pong: the odd repeats are loud on the left, the even ones on the right
+        gl := if k % 2 == 1 then g else 0.35 * g
+        gr := if k % 2 == 1 then 0.35 * g else g
+        at := k * d
+        par for i in 0..mono.len()
+            left[at + i] = left[at + i] + gl * mono[i]
+            right[at + i] = right[at + i] + gr * mono[i]
+    mut out := dsp.Audio(ch: [left, right])
     if wash > 0.0
         # "reverb on the echo" (delay into reverb): the repeats bloom into a reverb tail while
-        # the dry word stays clean; leave room so the tail fades out instead of being cut
-        tail := (3.5 * sr.to_float()).to_int()
-        out = dsp.Audio(ch: [c.concat(dsp.zeros(tail)) for c in out.ch])
-        rv := reverb(out, sr, size: 0.4 + 0.5 * wash).cut(0, out.frames())
-        level := out.rms() / (rv.rms() + 0.000000001)
-        out = out.scale(1.0 - 0.5 * wash).plus(rv.scale(wash * level))
+        # the dry word stays clean
+        rv := reverb(out, sr, size: 0.4 + 0.5 * wash)
+        level := rms_to(out, L) / (rms_to(rv, L) + 0.000000001)
+        for c in 0..2
+            blend_in(mut out.ch[c], 1.0 - 0.5 * wash, rv.ch[c], wash * level)
     out
+
+# RMS over the first `n` frames.
+fn rms_to(x dsp.Audio, n int) float
+    mut s := 0.0
+    for c in x.ch
+        for i in 0..n
+            s += c[i] * c[i]
+    (s / (n * x.channels()).to_float()).sqrt()
+
+fn blend_in(mut y List[float], a float, x List[float], b float)
+    par for i in 0..y.len()
+        y[i] = y[i] * a + x[i] * b
 
 pub fn double(x dsp.Audio, sr int) dsp.Audio
     l := delay(pitch_shift(x, 0.10, sr).mono(), (0.017 * sr.to_float()).to_int())
@@ -158,16 +175,13 @@ pub fn backup(x dsp.Audio, sr int, interval str) dsp.Audio
     h2 := delay(pitch_shift(x, s + 0.12, sr).mono(), (0.021 * sr.to_float()).to_int())   # a second, slightly detuned voice
     dsp.Audio(ch: [[0.85 * h[i] + 0.25 * h2[i] for i in 0..h.len()], [0.25 * h[i] + 0.85 * h2[i] for i in 0..h.len()]])
 
-# each channel through the FFT with a real gain per bin
-fn filtered(x dsp.Audio, sr int, gain fn(float) float) dsp.Audio
-    n := x.frames()
-    g := [gain(f) for f in dsp.rfftfreq(n, sr.to_float())]
-    dsp.Audio(ch: [dsp.irfft(dsp.rfft(c, n).scaled(g), n) for c in x.ch])
+fn each(x dsp.Audio, sr int, gain fn(float) float) dsp.Audio
+    dsp.Audio(ch: [dsp.filtered(c, sr, gain) for c in x.ch])
 
 ## Telephone / radio voice: thin band (400 Hz - 3 kHz) with a little grit.
 pub fn radio(x dsp.Audio, sr int) dsp.Audio
-    y := filtered(x, sr, |f| (1.0 / (1.0 + (400.0 / f.max(1.0)).pow(4.0))) * (1.0 / (1.0 + (f / 3000.0).pow(4.0))))
-    dsp.Audio(ch: [[(v * 3.0).tanh() / 3.0 * 1.6 for v in c] for c in y.ch])
+    y := each(x, sr, |f| (1.0 / (1.0 + (400.0 / f.max(1.0)).pow(4.0))) * (1.0 / (1.0 + (f / 3000.0).pow(4.0))))
+    dsp.Audio(ch: [[(v * 3.0).tanh() / 3.0 * 1.6 par for v in c] for c in y.ch])
 
 pub fn vocal_gain(x dsp.Audio, gain_db float) dsp.Audio
     x.scale(dsp.db_to_gain(gain_db))
@@ -223,7 +237,7 @@ pub fn pan(x dsp.Audio, sr int, p Json) dsp.Audio
 
 ## Bass and treble shelves (dB): + below ~200 Hz / above ~4 kHz.
 pub fn tone(x dsp.Audio, sr int, bass float, treble float) dsp.Audio
-    filtered(x, sr, |f| dsp.db_to_gain(bass * (1.0 / (1.0 + (f / 200.0).pow(2.0))) + treble * (1.0 / (1.0 + (4000.0 / f.max(1.0)).pow(2.0)))))
+    each(x, sr, |f| dsp.db_to_gain(bass * (1.0 / (1.0 + (f / 200.0).pow(2.0))) + treble * (1.0 / (1.0 + (4000.0 / f.max(1.0)).pow(2.0)))))
 
 ## Effects that replace the vocal in the range instead of adding a wet layer on top of it.
 pub fn replaces(kind str) bool
@@ -279,14 +293,18 @@ pub fn sung_end(mono List[float], sr int, start float, end float, limit float = 
 
 ## vocals: the stem (any channels). Returns a full-length stereo wet track to add to the mix.
 pub fn wet_track(vocals dsp.Audio, sr int, fx Json) dsp.Audio ! str
-    n := vocals.frames()
-    srf := sr.to_float()
-    kind := fx.str("kind") else ""
+    mut out := dsp.silence(2, vocals.frames())
+    for p in wet_parts(vocals, sr, fx)?
+        out.add_at(p.x, p.at)
+    out
+
+## The wet track as only its stretches of sound: a reverb on one word is seconds, not a song.
+pub fn wet_parts(vocals dsp.Audio, sr int, fx Json) List[dsp.Part] ! str
     if spots0 := fx.arr("ranges")
         if not spots0.is_empty()
             mono := vocals.mono()
             spots := spots0.sorted(by: |r| r.at(0)?.as_num() else 0.0)
-            mut total := dsp.silence(2, n)
+            mut parts := List[dsp.Part]()
             for k in 0..spots.len()
                 r := spots[k]
                 s := r.at(0)?.as_num() else 0.0
@@ -298,17 +316,22 @@ pub fn wet_track(vocals dsp.Audio, sr int, fx Json) dsp.Audio ! str
                 if given != 0.0
                     nxt = if nxt != 0.0 then nxt.min(given) else given
                 e := sung_end(mono, sr, s, e0, limit: nxt)
-                mut one := fx
-                one.set("start", Json.Num(s))
-                one.set("end", Json.Num(e))
-                one.set("ranges", Json.Arr([]))
-                total = total.plus(wet_track(vocals, sr, one)?)
-            return total
-    s0 := 0.max(((fx.num("start") else 0.0) * srf).to_int())
-    end := fx.num("end") else 0.0
-    s1 := if end != 0.0 then n.min((end * srf).to_int()) else n
+                if p := wet_part(vocals, sr, fx, s, e)?
+                    parts.push(p)
+            return dsp.joined(parts, 0)
+    if p := wet_part(vocals, sr, fx, fx.num("start") else 0.0, fx.num("end") else 0.0)?
+        return [p]
+    List[dsp.Part]()
+
+# The effect on one range, `start` to `stop` seconds (0 = the end); none when it is too short.
+fn wet_part(vocals dsp.Audio, sr int, fx Json, start float, stop float) dsp.Part? ! str
+    n := vocals.frames()
+    srf := sr.to_float()
+    kind := fx.str("kind") else ""
+    s0 := 0.max((start * srf).to_int())
+    s1 := if stop != 0.0 then n.min((stop * srf).to_int()) else n
     if s1 - s0 < (0.05 * srf).to_int()
-        return dsp.silence(2, n)
+        return none
     mut seg := vocals.cut(s0, s1).stereo()
     if kind == "pitch"
         # one word is short to find a pitch in: it is moved with a little of what is around it
@@ -317,19 +340,23 @@ pub fn wet_track(vocals dsp.Audio, sr int, fx Json) dsp.Audio ! str
         around := vocals.cut(a, n.min(s1 + pad)).stereo()
         done := run_effect(kind, around, sr, fx) else return "unknown vocal effect {kind}"
         changed := done.minus(around).cut(s0 - a, s0 - a + seg.frames()).times(fade_env(seg.frames(), sr, 0.02))
-        mut out := dsp.silence(2, n)
-        out.add_at(changed, s0)
-        return out
+        return dsp.Part(at: s0, x: changed)
     if replaces(kind)
         # contribution = processed - dry, faded in/out at the edges; the amount is in the effect
         done := run_effect(kind, seg, sr, fx) else return "unknown vocal effect {kind}"
-        changed := done.minus(seg).times(fade_env(seg.frames(), sr, 0.04))
-        mut out := dsp.silence(2, n)
-        out.add_at(changed.cut(0, seg.frames()), s0)
-        return out
+        env := fade_env(seg.frames(), sr, 0.04)
+        mut out := List[List[float]]()
+        for c in 0..2
+            wet := done.ch[c]
+            dry := seg.ch[c]
+            mut y := dsp.zeros(dry.len())
+            par for i in 0..wet.len().min(dry.len())
+                y[i] = (wet[i] - dry[i]) * env[i]
+            out.push(y)
+        return dsp.Part(at: s0, x: dsp.Audio(ch: out))
     seg = seg.times(fade_env(seg.frames(), sr, 0.08))
     mut wet := run_effect(kind, seg, sr, fx) else return "unknown vocal effect {kind}"
-    mut out := dsp.silence(2, n + sr * 4)
+    mut at := s0
     if leads_in(kind)
         # the swell's reversed tail comes first and its last len(seg) samples sit on the range:
         # keep the lead-up and only a short fade past the range start
@@ -342,43 +369,40 @@ pub fn wet_track(vocals dsp.Audio, sr int, fx Json) dsp.Audio ! str
         for i in 0..k
             env[wet.frames() - k + i] = down[i]
         wet = wet.times(env)
-        mut a := s0 - lead
-        if a < 0
-            wet = wet.cut(-a, wet.frames())
-            a = 0
-        out.add_at(wet, a)
-    else
-        out.add_at(wet, s0)
-    out = out.cut(0, n)
+        at = s0 - lead
+        if at < 0
+            wet = wet.cut(-at, wet.frames())
+            at = 0
+    wet = wet.cut(0, n - at)
     dry_rms := seg.rms() + 0.000000001
     # level: match the dry vocal's loudness in the range, then apply amount (dB). Measure the
     # wet over its own audible part, not just [s0, s1]: an echo on a 0.2 s word starts after
     # the word ends, and measuring inside the word made it look silent and boosted it ~20 dB.
-    from := if leads_in(kind) then 0 else s0
-    wet_rms := loud_rms(out, from) + 0.000000001
+    wet_rms := loud_rms(wet) + 0.000000001
     amount := fx.num("amount") else (if leads_in(kind) then -6.0 else -8.0)
-    out.scale(dry_rms / wet_rms * dsp.db_to_gain(amount))
+    dsp.Part(at: at, x: wet.scale(dry_rms / wet_rms * dsp.db_to_gain(amount)))
 
-## The vocal with its moved notes, and what that adds to the mix. The other effects work on
-## this vocal: each one adds its change to the mix, so an effect made from the old note would
-## sound beside the new one.
-pub fn move_notes(vocals dsp.Audio, sr int, fx List[Json]) (dsp.Audio, dsp.Audio) ! str
-    mut v := vocals.stereo()
-    mut added := dsp.silence(2, vocals.frames())
+## Moves the vocal's notes in `vocals` itself (made stereo), and returns what that adds to the
+## mix. The other effects then work on this vocal: each one adds its change to the mix, so an
+## effect made from the old note would sound beside the new one.
+pub fn move_notes(mut vocals dsp.Audio, sr int, fx List[Json]) List[dsp.Part] ! str
+    if vocals.channels() == 1
+        vocals = vocals.stereo()
+    mut added := List[dsp.Part]()
     for f in fx
         if (f.str("kind") else "") != "pitch"
             continue
-        w := wet_track(v, sr, f)?
-        v = v.plus(w)
-        added = added.plus(w)
-    (v, added)
+        for p in wet_parts(vocals, sr, f)?
+            vocals.add_at(p.x, p.at)
+            added.push(p)
+    added
 
-# RMS over the frames from `from` on where any channel is above -80 dB (1e-4)
-fn loud_rms(x dsp.Audio, from int) float
+# RMS over the frames where any channel is above -80 dB (1e-4)
+fn loud_rms(x dsp.Audio) float
     chans := x.channels()
     mut s := 0.0
     mut cnt := 0
-    for i in from..x.frames()
+    for i in 0..x.frames()
         mut loud := false
         for c in 0..chans
             if x.ch[c][i].abs() > 0.0001
@@ -396,8 +420,8 @@ fn loud_rms(x dsp.Audio, from int) float
     v := dsp.Audio(ch: [x, x])
     note := parse_json("\{\"kind\": \"pitch\", \"start\": 0.8, \"end\": 1.2, \"semitones\": 3, \"ranges\": [[0.8, 1.2, 1.2]]}") else Json.Null
     gain := parse_json("\{\"kind\": \"vocal_gain\", \"start\": 0.8, \"end\": 1.2, \"gain_db\": -60}") else Json.Null
-    got := move_notes(v, sr, [gain, note]) else unreachable("moves")
-    moved, added := got
+    mut moved := v
+    added := move_notes(mut moved, sr, [gain, note]) else unreachable("moves")
     f0 := track_f0(moved.ch[0], sr)
     want := 200.0 * (2.0).pow(3.0 / 12.0)
     assert((f0[97] - want).abs() < 4.0) # frame k looks at the 64 ms from k * 10 ms
@@ -405,6 +429,9 @@ fn loud_rms(x dsp.Audio, from int) float
     for i in [0, sr / 2, sr * 3 / 2]
         assert_eq(moved.ch[0][i], x[i])
     # turned right down after the move, nothing is left of either note
-    turned := wet_track(moved, sr, gain) else unreachable("turns")
-    left := v.plus(added).plus(turned).cut(sr * 9 / 10, sr * 11 / 10)
+    turned := wet_parts(moved, sr, gain) else unreachable("turns")
+    mut mix := v
+    for p in added.concat(turned)
+        mix.add_at(p.x, p.at)
+    left := mix.cut(sr * 9 / 10, sr * 11 / 10)
     assert(left.rms() < 0.002)

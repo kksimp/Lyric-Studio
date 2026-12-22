@@ -1,0 +1,351 @@
+# The lyric builder's flows, event by event, with the engine's answers made up.
+
+use song
+
+fn ok(text str) Outcome
+    j := parse_json(text) else unreachable("bad test JSON {text}")
+    Outcome.Ok(j, text)
+
+fn with_lyrics(text str) Screen
+    mut s := screen(song.new_song())
+    s.file.lyrics = text
+    s
+
+LYRICS := "one\ntwo\nthree\nfour\nfive\nsix"
+
+SUGGEST := """
+    \{"source": "ai", "suggestions": [
+    \{"start": 0, "end": 1, "section": "Verse 1", "reason": "opens", "first_line": "one", "last_line": "two"},
+    \{"start": 2, "end": 3, "section": "Chorus", "reason": "", "first_line": "three", "last_line": "four"}]}
+    """
+
+## Runs a scheduled suggestion pass through both engine answers.
+fn suggest(mut s Screen, fast str, ai Outcome)
+    g := s.builder.generation
+    fx := s.update(Due(SuggestFast, g))
+    assert_eq(fx.len(), 1)
+    fx2 := s.update(Done(SuggestFast, g, ok(fast)))
+    if fx2.len() == 1
+        _ := s.update(Done(SuggestAi, g, ai))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ---- Flow & rhyme ----------------------------------------------------------
+
+NOTES := """
+    \{"notes": [\{"line": 1, "kind": "rhyme", "message": "Doesn't rhyme with its neighbours.", "word": null},
+    \{"line": 3, "kind": "long", "message": "Runs long.", "word": "four"}]}
+    """
+
+fn flow() Screen
+    mut s := with_lyrics(LYRICS)
+    fx := s.update(ShowTab(Flow))
+    assert_eq(fx, [Wait(job: PolishCheck, generation: s.polish.generation, ms: 0)])
+    fx2 := s.update(Due(PolishCheck, s.polish.generation))
+    match fx2[0]
+        Run(_, _, r) =>
+            assert_eq(r.args, ["polish", SONG])
+            assert(r.song_text.ends_with("\n{LYRICS}\n"))
+        Wait | Next => unreachable("expected a run")
+    assert(s.polish.checking)
+    _ := s.update(Done(PolishCheck, s.polish.generation, ok(NOTES)))
+    s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ---- Chat --------------------------------------------------------------------
+
+ACTIONS := """
+    \{"reply": "", "actions": [
+    \{"type": "replace_line", "line": 2, "text": "TWO"},
+    \{"type": "insert_after", "line": 4, "lines": ["four and a half"]},
+    \{"type": "delete_line", "line": 6},
+    \{"type": "add_section", "before_line": 1, "section": "Intro"},
+    \{"type": "replace_line", "line": 99, "text": "nowhere"}]}
+    """
+
+fn chatted(answer str) Screen
+    mut s := with_lyrics(LYRICS)
+    _ := s.update(ChatInput("  tighten it  "))
+    fx := s.update(ChatSend)
+    assert_eq(s.chat.input, "")
+    assert(s.chat.thinking)
+    match fx[0]
+        Run(job, g, r) =>
+            assert_eq(job, ChatAsk)
+            assert(r.heavy)
+            j := parse_json(r.input) else unreachable("payload")
+            assert_eq(j.text("message", ""), "tighten it")
+            assert_eq(j.text("mode", ""), "lyrics")
+            assert_eq((j.get("context") else Json.Null).text("lyrics", ""), LYRICS)
+            _ := s.update(Done(ChatAsk, g, ok(answer)))
+        Wait | Next => unreachable("expected a run")
+    s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

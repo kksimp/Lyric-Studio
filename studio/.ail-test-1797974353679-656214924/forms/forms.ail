@@ -1,0 +1,249 @@
+# Form pieces the export, profile and sound windows share: wrapped captions, rounded text
+# fields and boxes (SwiftUI's TextField roundedBorder and TextEditor), a row of toggle chips,
+# and typing into the focused field. Drawn with widget kit A (`ui`). New in the port,
+# 2026-12-19; the fields stand in until the kit has a text field of its own.
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.icons
+use std.kit.chips
+
+## Text wrapped to `w` points at the system font's measured widths.
+pub fn wrap(ui kit.Ui, mut c kit.Canvas, text str, size float, weight int, w float) List[str]
+    mut out := List[str]()
+    for para in text.split("\n")
+        mut line := ""
+        for word in para.split(" ")
+            next := if line == "" then word else "{line} {word}"
+            if line != "" and ui.text_w(mut c, next, size, weight) > w
+                out.push(line)
+                line = word
+            else
+                line = next
+        out.push(line)
+    out
+
+## A wrapped paragraph; gives its height.
+pub fn para(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    x float,
+    y float,
+    text str,
+    size float,
+    fg int,
+    weight int,
+    w float,
+) float
+    lines := wrap(ui, mut c, text, size, weight, w)
+    lh := ui.line(size)
+    for i in 0..lines.len()
+        ui.text(mut c, x, y + i.to_float() * lh, lines[i], size, fg, weight)
+    lh * lines.len().to_float()
+
+## `.font(.caption).foregroundStyle(.secondary)`, wrapped.
+pub fn caption(mut c kit.Canvas, ui kit.Ui, x float, y float, text str, w float) float
+    para(mut c, ui, x, y, text, kit.CAPTION, ui.p.secondary, 400, w)
+
+## Body text in the text color; gives its width.
+pub fn label(mut c kit.Canvas, ui kit.Ui, x float, y float, text str) float
+    ui.text(mut c, x, y, text, kit.BODY, ui.p.text, 400)
+    ui.text_w(mut c, text, kit.BODY, 400)
+
+## The text field's height (NSTextField, regular size).
+pub FIELD_H := 22.0
+
+fn field_bg(p kit.Palette) int
+    if p.dark then 0x1e1e1e else 0xffffff
+
+## A one-line field (`TextField(...).textFieldStyle(.roundedBorder)`): its value or the hint,
+## a caret and the focus ring when focused. Clicking it focuses `id`.
+pub fn field(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    id str,
+    x float,
+    y float,
+    w float,
+    value str,
+    hint str,
+    focused bool,
+) kit.Rect
+    h := FIELD_H
+    c.round(x, y, w, h, 5.0, field_bg(ui.p))
+    if focused
+        c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 7.0, ui.accent, 0.55, 3.0)
+    c.outline_a(x, y, w, h, 5.0, ui.p.text, 0.16, 1.0)
+    fs := kit.BODY
+    ty := ui.text_top(y, h, fs)
+    c.clip(x + 4.0, y, w - 8.0, h)
+    if value == ""
+        ui.text(mut c, x + 6.0, ty, hint, fs, ui.p.tertiary, 400)
+    else
+        tw := ui.text_w(mut c, value, fs, 400)
+        # keep the end in sight while typing, as NSTextField scrolls
+        tx := if focused and tw > w - 14.0 then x + w - 8.0 - tw else x + 6.0
+        ui.text(mut c, tx, ty, value, fs, ui.p.text, 400)
+    if focused
+        cx := (x + 6.0 + ui.text_w(mut c, value, fs, 400)).min(x + w - 8.0)
+        c.fill(cx + 1.0, ty + 1.0, 1.0, ui.line(fs) - 2.0, ui.p.text)
+    c.unclip()
+    c.hits.push(kit.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
+    kit.Rect(x: x, y: y, w: w, h: h)
+
+## A multi-line box (`TextEditor` in a rounded panel, padding 6): wrapped value or hint.
+pub fn text_box(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    id str,
+    x float,
+    y float,
+    w float,
+    h float,
+    value str,
+    hint str,
+    focused bool,
+) kit.Rect
+    c.round(x, y, w, h, 6.0, field_bg(ui.p))
+    if focused
+        c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 8.0, ui.accent, 0.55, 3.0)
+    else
+        c.outline_a(x, y, w, h, 6.0, ui.p.text, 0.1, 1.0)
+    fs := kit.BODY
+    c.clip(x, y, w, h)
+    tx := x + 6.0 + 5.0
+    ty := y + 6.0
+    tw := w - 22.0
+    if value == ""
+        if hint != ""
+            para(mut c, ui, tx, ty, hint, fs, ui.p.tertiary, 400, tw)
+    else
+        lines := wrap(ui, mut c, value, fs, 400, tw)
+        lh := ui.line(fs)
+        top := (lh * lines.len().to_float() - (h - 12.0)).max(0.0)
+        for i in 0..lines.len()
+            ui.text(mut c, tx, ty - top + i.to_float() * lh, lines[i], fs, ui.p.text, 400)
+        if focused
+            last := lines.last() else ""
+            cy := ty - top + (lines.len() - 1).to_float() * lh
+            c.fill(tx + ui.text_w(mut c, last, fs, 400) + 1.0, cy + 1.0, 1.0, lh - 2.0, ui.p.text)
+    if focused and value == ""
+        c.fill(tx + 1.0, ty + 1.0, 1.0, ui.line(fs) - 2.0, ui.p.text)
+    c.unclip()
+    c.hits.push(kit.Hit(id: id, x: x, y: y, w: w, h: h, part: "field"))
+    kit.Rect(x: x, y: y, w: w, h: h)
+
+## A row of small bordered buttons that wraps (`FlowLayout(spacing: 6)`); the ones `on` are
+## tinted. Hit ids are `{prefix}{i}`. Gives the height.
+pub fn chip_row(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    size kit.ControlSize,
+    prefix str,
+    x float,
+    y float,
+    w float,
+    items List[str],
+    on List[bool],
+) float
+    if items.is_empty()
+        return 0.0
+    mut sizes := List[(float, float)]()
+    for it in items
+        sizes.push(controls.button_size(ui, mut c, size, it, controls.Look.Bordered))
+    pos, _, h := chips.flow(sizes, w, 6.0)
+    for i in 0..items.len()
+        px, py := pos[i]
+        lit := i < on.len() and on[i]
+        look := if lit then controls.Look.Prominent else controls.Look.Bordered
+        _ := controls.button(mut c, ui, size, "{prefix}{i}", x + px, y + py, items[i], look)
+    h
+
+## Capsules of text, not clickable (the learned-taste chips: `.quaternary` in a Capsule).
+pub fn tag_row(mut c kit.Canvas, ui kit.Ui, x float, y float, w float, items List[str]) float
+    if items.is_empty()
+        return 0.0
+    fs := kit.BODY
+    mut sizes := List[(float, float)]()
+    for it in items
+        sizes.push((ui.text_w(mut c, it, fs, 400) + 16.0, ui.line(fs) + 6.0))
+    pos, _, h := chips.flow(sizes, w, 6.0)
+    ink := if ui.p.dark then 0xffffff else 0x000000
+    for i in 0..items.len()
+        px, py := pos[i]
+        bw, bh := sizes[i]
+        c.round_a(x + px, y + py, bw, bh, bh / 2.0, ink, if ui.p.dark then 0.1 else 0.06)
+        ui.text(mut c, x + px + 8.0, y + py + 3.0, items[i], fs, ui.p.text, 400)
+    h
+
+## A one-line status with an icon (`Label(note, systemImage:)`), green or red.
+pub fn status(mut c kit.Canvas, ui kit.Ui, x float, y float, text str, failed bool, w float) float
+    color := if failed then ui.p.red else ui.p.green
+    icon := if failed then "exclamationmark.triangle" else "checkmark.circle"
+    ib := controls.icon_box(kit.CALLOUT)
+    _ := icons.draw_icon(mut c, icon, x, y + 1.0, ib, color)
+    para(mut c, ui, x + ib + 5.0, y, text, kit.CALLOUT, color, 400, w - ib - 5.0)
+
+## SF Symbols the kit lacks: "circle" (an empty ring) and "xmark.circle.fill"; others go to
+## the kit's icons.
+pub fn symbol(mut c kit.Canvas, name str, x float, y float, s float, color int)
+    match name
+        "circle" => c.outline_a(
+            x + 1.0,
+            y + 1.0,
+            s - 2.0,
+            s - 2.0,
+            (s - 2.0) / 2.0,
+            color,
+            1.0,
+            1.2,
+        )
+        "xmark.circle.fill" =>
+            c.round(x, y, s, s, s / 2.0, color)
+            k := s * 0.28
+            cx := x + s / 2.0
+            cy := y + s / 2.0
+            c.line([cx - k, cy - k, cx + k, cy + k], 0xffffff, 1.4)
+            c.line([cx - k, cy + k, cx + k, cy - k], 0xffffff, 1.4)
+        _ =>
+            _ := icons.draw_icon(mut c, name, x, y, s, color)
+
+# ---- Typing ------------------------------------------------------------------------
+
+## What a key does to the focused field's text.
+pub enum Typed
+    ## The text is now this.
+    Text(s str)
+    ## Leave the field (Return in a one-line field, Tab, Escape).
+    Done
+    ## Not a typing key.
+    Ignored
+
+## A key (`app` key names: "backspace", "enter", "tab", "escape", or one character) in a
+## field holding `s`; `multi` fields take Return as a new line.
+pub fn type_key(s str, key str, cmd bool, multi bool) Typed
+    match key
+        "backspace" =>
+            cs := s.chars()
+            if cs.is_empty() then Typed.Text(s) else Typed.Text(cs[..cs.len() - 1].join(""))
+        "enter" | "return" => if multi then Typed.Text("{s}\n") else Typed.Done
+        "tab" | "escape" => Typed.Done
+        "space" => Typed.Text("{s} ")
+        _ =>
+            if cmd or key.chars().len() != 1
+                return Typed.Ignored
+            Typed.Text("{s}{key}")
+
+
+
+
+
+
+
+
+
+
+
+
+
+

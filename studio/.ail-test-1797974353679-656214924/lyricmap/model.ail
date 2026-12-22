@@ -1,0 +1,134 @@
+# The one optional question to the app's language model (the local lyric
+# assistant, `glue.common.ask_llm`): each section's mood and energy, and the
+# words a hit should land on. The map is complete without it; the answer is
+# cached in the map file under `model`, keyed by a hash of the question, so a
+# rebuild of the same lyric sheet doesn't ask again.
+use glue.common
+use song
+
+## FNV-1a style hash (64 bits, the offset theme.ail uses), as hex: the cache key of a question.
+pub fn key_of(text str) str
+    mut h := 1469598103934665603.to_u64()
+    for b in text.to_bytes()
+        h = (h ^ b.to_u64()).wrapping_mul(1099511628211.to_u64())
+    h.to_hex()
+
+## The sections of the sheet, in order, each label once with its first lines.
+fn section_lines(lyrics str)(List[str], List[List[str]])
+    labels := line_sections(lyrics)
+    lines := if lyrics.trim() == "" then List[str]() else song.lyric_lines(song.parse(lyrics))
+    mut labs := List[str]()
+    mut firsts := List[List[str]]()
+    for k in 0..labels.len().min(lines.len())
+        lab := if labels[k] == "" then "Verse" else labels[k]
+        if i := labs.index_of(lab)
+            if firsts[i].len() < 4
+                firsts[i].push(lines[k])
+        else
+            labs.push(lab)
+            firsts.push([lines[k]])
+    (labs, firsts)
+
+## What the words measured in a section, for the question.
+fn measured_line(m LyricMap, label str) str
+    for s in m.sections
+        if s.label == label
+            f := s.flow else Flow()
+            return "measured: {round_to(s.pace, 1)} words a bar, {f.syllables_per_beat} syllables a beat, flow {f.label}, energy {s.energy else 0.5}"
+    ""
+
+fn opts(pick str) str
+    options(pick).join(" | ")
+
+## The question: every section with up to four of its lines and what was measured, the taste
+## profile when there is one, and the palette to choose from.
+pub fn prompt(lyrics str, m LyricMap, taste str) str
+    labs, firsts := section_lines(lyrics)
+    parts := [
+        "[{labs[i]}] ({measured_line(m, labs[i])})\n{firsts[i].join("\n")}"
+        for i in 0..labs.len()
+    ]
+    sf := m.song.flow else Flow()
+    taste_line := if taste == "" then "" else "\nThe artist's taste: {taste}\n"
+    """
+        A hard 808 rap song's lyric sheet, section by section (first lines only), with what was measured from the vocal:
+
+        {parts.join("\n\n")}
+
+        Whole song: {m.song.words_per_bar_median} words a bar, flow {sf.label}, {sf.syllables_per_beat} syllables a beat.
+        {taste_line}
+        Choose the beat to fit these lyrics. Answer in JSON only, no other text. Every choice must be one of the listed words.
+        \{"sections": [\{"label": "<section label exactly as above>", "mood": "<2 to 4 words>", "energy": <0.0 to 1.0>,
+           "808": "{opts("808")}", "808 sound": "{opts("808 sound")}", "drums": "{opts("drums")}",
+           "music": "{opts("music")}", "brightness": "{opts("brightness")}", "why": "<one short reason>"}],
+         "intro": "{opts("intro")}",
+         "song": \{"mood": "<2 to 4 words for the whole song>", "energy": <0.0 to 1.0>},
+         "hit_words": ["<sound words in these lyrics a drum hit should land on, like boom or bang; at most 8>"]}
+        """
+
+## The model's notes from its answer, or none when it isn't JSON of that shape.
+pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
+    a := answer.find("\{") else return none
+    b := answer.rfind("}") else return none
+    if b <= a
+        return none
+    j := parse_json(answer.slice(a, b + 1)) else return none
+    labels, _ := section_lines(lyrics)
+    mut moods := Map[str, (str?, float?)]()
+    for s in j.arr("sections") else []
+        lab := s.str("label") else continue
+        if not labels.contains(lab)
+            continue
+        mood := if t := s.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
+        energy := if e := s.num("energy") then e.max(0.0).min(1.0) else none
+        moods[lab] = (mood, energy)
+    # only words that are really in the lyrics
+    mut sung := Set[str]()
+    for w in lyrics.to_lower().words()
+        c := clean(w)
+        _ := sung.add(c)
+        for part in c.split("-")
+            _ := sung.add(part)
+    mut hits := List[str]()
+    for w in j.strs("hit_words") else []
+        c := clean(w)
+        if c != "" and sung.contains(c) and not hits.contains(c) and hits.len() < 8
+            hits.push(c)
+    sg := j.get("song") else Json.Null
+    song_mood := if t := sg.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
+    song_energy := if e := sg.num("energy") then e.max(0.0).min(1.0) else none
+    mut picks := Map[str, Map[str, str]]()
+    mut whys := Map[str, str]()
+    for x in j.arr("sections") else []
+        lab := x.str("label") else continue
+        if not labels.contains(lab)
+            continue
+        mut got := Map[str, str]()
+        for name in PICKS
+            if v := x.str(name)
+                if ok := checked(name, v)
+                    got[name] = ok
+        picks[lab] = got
+        if why := x.str("why")
+            if why.trim() != ""
+                whys[lab] = why.trim().slice(0, why.trim().len().min(120))
+    intro := if i := j.str("intro") then checked("intro", i) else none
+    ModelNotes(
+        key: key,
+        moods: moods,
+        picks: picks,
+        whys: whys,
+        intro: intro,
+        answer: answer,
+        hit_words: hits,
+        song_mood: song_mood,
+        song_energy: song_energy,
+    )
+
+## Asks the model (once), or none when it isn't installed or answered nothing usable.
+## The model runs alone in its own memory-guarded process (text only) and exits before anything
+## else loads.
+pub fn ask(lyrics str, m LyricMap, taste str, limit_gb float) ModelNotes?
+    q := prompt(lyrics, m, taste)
+    answer := common.ask_llm(q, limit_gb: limit_gb, max_tokens: 1400) else return none
+    parse_answer(key_of(q), answer, lyrics)
