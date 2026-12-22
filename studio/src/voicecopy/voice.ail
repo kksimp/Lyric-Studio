@@ -294,10 +294,8 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     for k in 0..pieces.len()
         od := keep[k] else continue
         a, b := pieces[k]
-        f := fs.glob(path.join(od, "*.wav")).sorted()
-        if f.is_empty()
-            continue
-        mut y := pad_to(read_mono(f[0], sr, work)?, b - a)
+        f := piece_file(od)?
+        mut y := pad_to(read_mono(f, sr, work)?, b - a)
         g := (rms(v[a..b]) + 1e-9) / (rms(y) + 1e-9)
         y = [s * g for s in y]
         linspace_fade(mut y, fade)
@@ -369,6 +367,17 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     [py.kv("wav", py.str_(wav)), py.kv("mp3", py.str_(mp3)), py.kv("shift", py.int_(shift)), py.kv("trained", py.bool_(trained_flag)),
         py.kv("watchdog", py.strs(notes)), py.kv("breaths", py.int_(n_breaths)), py.kv("peak_gb", py.num(peak_gb)),
         py.kv("chunks", py.int_(n))]
+
+## The WAV the voice model wrote for a piece, in the piece's folder `od`.
+fn piece_file(od str) str ! Fail
+    fs.glob(path.join(od, "*.wav")).sorted().first() else return fail("The voice model left out a part of the vocal (a piece is missing), so nothing was saved. Try again.")
+
+@test @needs(fs) fn a_piece_the_voice_model_skipped_stops_the_job() !
+    od := test.temp_dir()
+    _ := piece_file(od) else err
+        assert(err.msg.contains("missing"))
+        return
+    assert(false, "a missing piece went by unnoticed")
 
 fn at(x dsp.Audio, ch int, i int) float
     if i < x.frames() then x.ch[ch][i] else 0.0
