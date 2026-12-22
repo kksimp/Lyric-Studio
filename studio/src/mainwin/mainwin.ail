@@ -397,7 +397,7 @@ fn Main.feed(mut self, ev app.Event)
         Nothing => return
         Lyrics => self.lyr.update(ev)
         Beat => self.bt.update(ev)
-        Edit => self.ed.update(ev)
+        Edit => self.ed.take(ev)
         Voice => self.vc.update(ev)
         Profiles => self.pr.update(ev)
 
@@ -657,6 +657,9 @@ fn Main.pane_popup(self) app.Popup?
 impl app.App for Main
     fn update(mut self, ev app.Event)
         self.handle(ev)
+        # drawn once, after everything the event changed
+        if self.pane == Pane.Edit
+            self.ed.refresh()
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.ops())
