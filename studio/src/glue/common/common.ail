@@ -32,7 +32,11 @@ pub fn models_dir() str
     path.join(engine_dir(), "models/gguf")
 
 pub fn llm_dir() str
-    path.join(engine_dir(), "models/llm/Qwen3.5-4B-MLX-4bit")
+    llm_dir_in(engine_dir())
+
+## The assistant's model in the engine folder `eng`.
+pub fn llm_dir_in(eng str) str
+    path.join(eng, "models/llm/Qwen3.5-4B-MLX-4bit")
 
 ## The music model's programs (`ace-lm`, the planner, and `ace-synth`, the
 ## renderer) are ail-llm's ports of acestep.cpp's, with the same command lines,
@@ -56,16 +60,24 @@ pub fn synth_gpu(exe str) bool
 ## Whether a model may use the GPU: on a Mac, when `exe` lists the mode's name in
 ## `ail-llm features`. LYRIC_STUDIO_GPU=0 keeps every model asked for here on the CPU.
 pub fn mac_gpu(exe str, feature str) bool
-    on_mac() and (env.get("LYRIC_STUDIO_GPU") else "") != "0" and has_feature(exe, feature)
+    gpu_allowed() and has_feature(exe, feature)
+
+## Whether the app may ask for the GPU at all: on a Mac, unless LYRIC_STUDIO_GPU is 0.
+pub fn gpu_allowed() bool
+    on_mac() and (env.get("LYRIC_STUDIO_GPU") else "").trim() != "0"
 
 ## Whether `exe`, an ail-llm, lists `name` in `ail-llm features`. False for a
 ## build from before that command, which prints its usage and exits with 2.
 pub fn has_feature(exe str, name str) bool
-    r := proc.run(exe, ["features"], none, none) else return false
-    r.status == 0 and feature_in(r.out, name)
+    features(exe).contains(name)
 
-fn feature_in(text str, name str) bool
-    [l.trim() for l in text.lines()].contains(name)
+## Every name `exe features` lists.
+pub fn features(exe str) List[str]
+    r := proc.run(exe, ["features"], none, none) else return []
+    if r.status == 0 then feature_names(r.out) else []
+
+fn feature_names(text str) List[str]
+    [l.trim() for l in text.lines()]
 
 ## Why the music engine can't run (ail-llm isn't built), or none.
 pub fn ace_missing() str?
@@ -329,18 +341,82 @@ pub fn sampler_args(sampler str) List[str]
             "--presence-penalty", "0", "--sample-order", "mlx"]
         _ => []
 
+## Positions of the assistant's GPU cache (32 KB each; ail-llm's own default is 4,096).
+LLM_CTX := 8192
+
+## Whether the assistant may run on the GPU for `sampler`: on a Mac, unless
+## LYRIC_STUDIO_LLM_GPU=0. Greedy asks also need an ail-llm that lists `q35-greedy`:
+## earlier builds answer them with "!!!!" on the GPU.
+fn llm_gpu(exe str, sampler str) bool
+    on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
+        and (not sampler_args(sampler).is_empty() or has_feature(exe, "q35-greedy"))
+
 ## The ail-llm command line for one answer: the model's own chat template over
 ## `messages_file` with thinking off (mlx-lm's `enable_thinking=False`), then
-## `prefill`. On a Mac the whole token runs on the GPU (`--gpu-token q35`,
-## greedy tokens the same as mlx-lm's); LYRIC_STUDIO_LLM_GPU=0 keeps it on the CPU.
-pub fn llm_args(model str, messages_file str, max_tokens int, sampler str, prefill str, mac bool) List[str]
+## `prefill`. With `gpu` (`llm_gpu`) the whole token runs on the GPU (`--gpu-token q35`,
+## greedy tokens the same as mlx-lm's), with room for LLM_CTX positions: ail-llm moves
+## a prompt and answer that don't fit to its much slower CPU path, and the edit chat's
+## prompt alone is over 3,300 tokens.
+pub fn llm_args(model str, messages_file str, max_tokens int, sampler str, prefill str, gpu bool) List[str]
     mut a := [model, "--chat", "--messages", messages_file, "--no-think", "-n", "{max_tokens}"]
     if prefill != ""
         a.extend(["--prefill", prefill])
     a.extend(sampler_args(sampler))
-    if mac and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
-        a.extend(["--gpu-token", "q35"])
+    if gpu
+        a.extend(gpu_args())
     a
+
+pub fn gpu_args() List[str]
+    ["--gpu-token", "q35", "--gpu-ctx", "{LLM_CTX}"]
+
+## `sampler_args` as members of an `ail-llm serve` request ({} is greedy).
+pub fn sampling_json(sampler str) Json
+    a := sampler_args(sampler)
+    mut j := Json.Obj([])
+    mut i := 0
+    while i + 1 < a.len()
+        name := a[i].slice(2, a[i].len()).replace("-", "_")
+        key := if name == "temp" then "temperature" else name
+        j.set(key, if v := a[i + 1].to_float() then Json.Num(v) else Json.Str(a[i + 1]))
+        i += 2
+    j
+
+# ---- Asking the app for the model's text ------------------------------------------
+
+## The app keeps the assistant loaded between answers (engine/assist.ail) and
+## sets ASK_ENV for the commands that use it. They print one "ask" line, and the
+## app answers with one line on standard input. The command's own input, when it
+## has one, then comes first, as one line holding a JSON string.
+pub ASK_ENV := "LYRIC_STUDIO_ASK"
+
+fn app_answers() bool
+    (env.get(ASK_ENV) else "") == "1"
+
+## All of standard input: what an engine command was given to read.
+pub fn read_stdin() str
+    if not app_answers()
+        return io.read_all()
+    line := io.read_line() else return ""
+    j := parse_json(line) else return line
+    j.as_str() else line
+
+pub fn ask_line(msgs List[Message], max_tokens int, sampler str, prefill str) str
+    py.dumps(py.obj([py.kv("event", py.str_("ask")), py.kv("messages", messages_json(msgs)), py.kv("max_tokens", py.int_(max_tokens)),
+        py.kv("sampler", py.str_(sampler)), py.kv("prefill", py.str_(prefill))]))
+
+## The app's answer to an ask: the text after the prefill, or none when the
+## command has to run the model itself.
+pub fn answer_line(text str?) str
+    mut j := Json.Obj([])
+    if t := text
+        j.set("answer", Json.Str(t))
+    j.to_text()
+
+fn ask_app(msgs List[Message], max_tokens int, sampler str, prefill str) str?
+    pipeout.line(ask_line(msgs, max_tokens, sampler, prefill))
+    line := io.read_line() else return none
+    j := parse_json(line) else return none
+    j.str("answer")
 
 ## One answer from the local Qwen3.5 4B (~3 GB) on ail-llm, in a memory-guarded
 ## child. `sampler`: "greedy" (mlx_lm's default), "greedy0" (temperature 0),
@@ -353,12 +429,15 @@ pub fn generate(msgs List[Message], limit_gb float, max_tokens int, sampler str,
     if not m.is_dir
         return none
     exe := ail_llm() else return none
+    if app_answers()
+        if text := ask_app(msgs, max_tokens, sampler, prefill)
+            return strip_newlines("{prefill}{text}")
     tmp := path.join(fs.temp_dir(), "lyric-llm-{proc.pid()}-{time.mono_ns()}.json")
     fs.write_text(tmp, py.dumps(messages_json(msgs))) else return none
     defer drop(tmp)
     out := Channel[str](1024)
     errs := Channel[str](1024)
-    t := spawn run_guarded_split(exe, llm_args(llm_dir(), tmp, max_tokens, sampler, prefill, on_mac()), Map[str, str](),
+    t := spawn run_guarded_split(exe, llm_args(llm_dir(), tmp, max_tokens, sampler, prefill, llm_gpu(exe, sampler)), Map[str, str](),
         (limit_gb * 1073741824.0).to_int(), out, errs)
     e := spawn drain(errs)
     mut lines := List[str]()
@@ -408,6 +487,114 @@ pub fn run_guarded_split(cmd str, args List[str], vars Map[str, str], limit int,
         io.eprint("memory guard: {err}")
     Run(status: status, killed_for_memory: killed.load(), peak: peak.load())
 
+## Runs `cmd args` to its end, as `proc.run` does, and stops it when the app
+## cancels the engine (SIGTERM), then exits with 130.
+pub fn run_child(cmd str, args List[str]) proc.Output ! proc.ProcError
+    run_child_until(cmd, args, os.signals(["TERM"]), |code| io.exit(code))?
+
+# `run_child` with the channel a cancel comes through and what ends the program (tests pass their own).
+fn run_child_until(cmd str, args List[str], stop Channel[str], quit fn(int)) proc.Output ! proc.ProcError
+    defer stop.close()
+    c := proc.start_with(cmd, args, proc.options())?
+    c.stdin.close()
+    pid := c.pid
+    cancelled := Atomic(false)
+    w := spawn stop_child(pid, stop, cancelled)
+    mut out := List[str]()
+    mut errs := List[str]()
+    while i := task.select([c.out, c.err])
+        if i == 0
+            if line := c.out.recv()
+                out.push(line)
+        elif line := c.err.recv()
+            errs.push(line)
+    status := proc.wait(move c) else 1
+    w.cancel()
+    _ := w.wait() else false
+    if cancelled.load()
+        quit(130)
+    proc.Output(status: status, out: out.join("\n"), err: errs.join("\n"))
+
+# Waits for a cancel, then asks the child to stop and ends it 5 s later if it still runs.
+fn stop_child(pid int, stop Channel[str], cancelled Atomic[bool]) bool
+    while not task.cancelled()
+        if _ := stop.try_recv()
+            cancelled.store(true)
+            signal_term(pid)
+            for _ in 0..50
+                if task.cancelled()
+                    return true
+                time.sleep_ms(100)
+            signal_kill(pid)
+            return true
+        time.sleep_ms(50)
+    false
+
+@test @needs(proc) @needs(fs) fn a_cancel_stops_the_model_too() !
+    dir := test.temp_dir()
+    pid_file := path.join(dir, "pid")
+    stop := Channel[str](1)
+    codes := Channel[int](1)
+    t := spawn run_child_until("sh", ["-c", "echo $$ > \"$0\"; exec sleep 4", pid_file], stop, |c| codes.send(c))
+    mut pid := 0
+    for _ in 0..200
+        if s := fs.read_text(pid_file)
+            pid = s.trim().to_int() else 0
+        else
+            pid = 0
+        if pid > 0
+            break
+        time.sleep_ms(10)
+    t0 := time.mono_ns()
+    stop.send("TERM")
+    r := t.wait()?
+    assert(r.status != 0)
+    assert(time.since_ms(t0) < 3000)
+    assert(not proc.alive(pid))
+    assert_eq(codes.try_recv(), 130)
+
+@test @needs(proc) fn a_model_that_ends_by_itself_gives_what_it_said() !
+    r := run_child_until("sh", ["-c", "echo one; echo two; echo oops >&2; exit 3"], Channel[str](1), |_c| print("quit"))?
+    assert_eq((r.status, r.out.trim(), r.err.trim()), (3, "one\ntwo", "oops"))
+
+## Removes the work folders that cancelled or crashed jobs left in `dir`
+## (`resing-PID-TIME` and the like: a stopped program can't tidy up after
+## itself). A folder whose program still runs is left alone, and a failed
+## render's for a day, because the app shows the log in it.
+pub fn sweep(dir str)
+    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render)-(\d+)-\d+$") else return
+    for name in fs.list_dir(dir) else []
+        m := work.captures(name) else continue
+        pid := (m.groups[2] else "").to_int() else continue
+        p := path.join(dir, name)
+        meta := fs.metadata(p) else continue
+        fresh := time.now_ms() - meta.modified_ms < 86400000
+        if not meta.is_dir or proc.alive(pid) or ((m.groups[1] else "") == "render" and fresh)
+            continue
+        remove_tree(p)
+
+# A folder and everything in it (best effort); a link in it is removed, not followed.
+fn remove_tree(p str)
+    link := if _ := fs.read_link(p) then true else false
+    meta := fs.metadata(p) else fs.Metadata(size: 0, modified_ms: 0, is_dir: false)
+    if meta.is_dir and not link
+        for name in fs.list_dir(p) else []
+            remove_tree(path.join(p, name))
+    fs.remove(p) else return
+
+@test @needs(fs) @needs(proc) fn leftover_work_folders_are_swept() !
+    dir := test.temp_dir()
+    dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
+    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "voice-memo-{dead}", "Take 1"]
+        fs.make_dir(path.join(dir, name))?
+        fs.write_text(path.join(dir, "{name}/x.wav"), "x")?
+    fs.write_text(path.join(dir, "blend-{dead}-1"), "a file")?
+    sweep(dir)
+    assert_eq((fs.list_dir(dir)?).sorted(), ["Take 1", "bake-{proc.pid()}-1", "blend-{dead}-1", "render-{dead}-1", "voice-memo-{dead}"].sorted())
+    fs.set_modified(path.join(dir, "render-{dead}-1"), 1000)?
+    sweep(dir)
+    assert(not fs.exists(path.join(dir, "render-{dead}-1")))
+
 fn strip_newlines(s str) str
     mut cs := s.chars()
     while cs.len() > 0 and cs[cs.len() - 1] == '\n'
@@ -454,16 +641,16 @@ pub fn stamp() str
     assert_eq(a[7..9], ["--prefill", "Here:"])
     assert(a.contains("--presence-penalty") and a.contains("mlx") and not a.contains("--gpu-token"))
     assert_eq(llm_args("/m", "/f", 10, "greedy", "", false), ["/m", "--chat", "--messages", "/f", "--no-think", "-n", "10"])
-    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35"])
+    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35", "--gpu-ctx", "8192"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "MTL0"])
     assert_eq(ace_args("ace-lm", ["--device", "MTL0"], true), ["ace-lm", "--device", "MTL0"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], false), ["ace-synth", "--request", "r.json"])
 
 @test fn an_older_ail_llm_renders_on_the_cpu()
-    assert(feature_in("ace-synth-gpu\nesrgan-gpu\n", "ace-synth-gpu"))
+    assert(feature_names("ace-synth-gpu\nesrgan-gpu\n").contains("ace-synth-gpu"))
     # a longer name isn't the name, and older builds print nothing
-    assert(not feature_in("ace-synth-gpu-x\n", "ace-synth-gpu"))
-    assert(not feature_in("", "ace-synth-gpu"))
+    assert(not feature_names("ace-synth-gpu-x\n").contains("ace-synth-gpu"))
+    assert(not feature_names("").contains("ace-synth-gpu"))
 
 @needs(proc) @test fn a_missing_ail_llm_has_no_features()
     assert(not has_feature("/no/such/ail-llm", "ace-synth-gpu"))

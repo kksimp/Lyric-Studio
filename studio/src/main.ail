@@ -113,7 +113,7 @@ fn main() !
         "lines-demo" => lines.run_demo(args[1..])?
         "edit-demo" => editstep.run_demo(args[1..])?
         "sheet-demo" => sheets.run_demo(args[1..])?
-        "settings" => settings.run_window(shell.prefs_file(env.get("HOME") else "."), args.contains("dark"))?
+        "settings" => settings.run_window(shell.prefs_file(env.get("HOME") else "."), args.contains("dark"), args.contains("notify"))?
         "guard" => io.exit(guard.cli(args[1..]))
         "release" => io.exit(release.release_cli(args[1..]))
         "safety" => io.exit(release.safety_cli(args[1..]))
@@ -209,6 +209,7 @@ fn window(demo str, step str, area str)
     g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
     # the screens' engine calls and renders
     a.worker = true
+    g.add(spawn engine.serve_assist(a.eng.assist, engine.IDLE_MS))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
     g.add(spawn mainwin.serve_jobs(a.eng, a.job_runs, inbox))
@@ -232,4 +233,5 @@ fn window(demo str, step str, area str)
         a.eng.cancel(a.render)
     a.vc.eng.cancel(a.vc.job)
     a.vc.eng.stop_all()
+    a.eng.assist.quit()
     g.wait_all() else return

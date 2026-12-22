@@ -1,0 +1,356 @@
+# The History sheet: earlier versions of the open song, each with a Restore
+# button, and a confirmation before one is restored. Ported from the Swift
+# app's HistoryView.swift (claude/project-thread-iqdd3z at 84610786,
+# 2026-12-19). The copies come from library.Backups; restoring, Show in Finder
+# and closing go out as `Action`s for the window to carry out (the window
+# saves the song before it opens the sheet, so the newest edits are listed).
+use std.app
+use std.time
+use std.time.date
+use std.kit
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+use std.kit.list
+use std.kit.sheet as ksheet
+use library
+use theme
+
+## The sheet's size and padding (`.frame(width: 460, height: 400)`, `.padding(18)`).
+pub W := 460.0
+pub H := 400.0
+PAD := 18.0
+GAP := 12.0
+ROW_H := 44.0
+
+pub INTRO := "The app keeps a copy of this song as you work. Restoring one keeps today's version in this list too, so you can change your mind."
+pub EMPTY_TITLE := "No earlier versions yet"
+pub EMPTY_HINT := "A copy appears here after you change the song and it saves."
+
+## What the sheet asks the window to do.
+pub enum Action
+    ## Put the song back to this copy (library.Library.restore), then close the sheet.
+    Restore(backup library.Backup)
+    ## Show this folder in Finder.
+    Reveal(folder str)
+    Close
+
+pub struct View
+    pub backups library.Backups
+    pub versions List[library.Backup] = []
+    ## The copy waiting on "Restore this version?".
+    pub pending library.Backup? = none
+    pub ui kit.Ui
+    pub rows list.ListState
+    ## Now and the time zone the dates are shown in.
+    pub now_ms int = 0
+    pub zone str = "UTC"
+    pub w float = 460.0
+    pub h float = 400.0
+    pub cv kit.Canvas
+    out List[Action] = []
+
+## The sheet for one song's copies, listed now.
+pub fn open(backups library.Backups, dark bool) View
+    mut v := View(
+        backups: backups,
+        ui: theme.new_ui(dark),
+        rows: list.list_state(list.ListStyle.Inset),
+        now_ms: time.now_ms(),
+        zone: local_zone(),
+        cv: kit.Canvas.new(),
+    )
+    v.reload()
+    v
+
+fn local_zone() str
+    z := tz.system()
+    _ := date.at(0, z) else return "UTC"
+    z
+
+## Lists the copies again (Swift: `reload`).
+pub fn View.reload(mut self)
+    self.versions = self.backups.list()
+    self.cv = self.render()
+
+pub fn View.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+# ---- Dates -----------------------------------------------------------------
+
+fn at(ms int, zone str) date.DateTime
+    date.at(ms, zone) else date.utc(ms)
+
+## "9:12 PM" (`date.formatted(date: .omitted, time: .shortened)`).
+pub fn short_time(ms int, zone str) str
+    at(ms, zone).format("%-I:%M %p")
+
+## "Yesterday, 9:12 PM", "Today, 3:05 PM", or "Oct 3, 9:12 PM" for older
+## copies (HistoryView.relativeDate).
+pub fn relative_date(ms int, now_ms int, zone str) str
+    t := at(ms, zone)
+    n := at(now_ms, zone)
+    time_text := short_time(ms, zone)
+    if t.date == n.date
+        return "Today, {time_text}"
+    if t.date == n.date.add_days(-1)
+        return "Yesterday, {time_text}"
+    "{t.format("%b %-d")}, {time_text}"
+
+## "Saturday, December 19, 2026 at 9:12:05 PM" (`.complete`, `.standard`): a row's tooltip.
+pub fn full_date(ms int, zone str) str
+    at(ms, zone).format("%A, %B %-d, %Y at %-I:%M:%S %p")
+
+## "Dec 19, 2026 at 9:12 PM" (`.abbreviated`, `.shortened`): the restore question's.
+pub fn abbreviated_date(ms int, zone str) str
+    at(ms, zone).format("%b %-d, %Y at %-I:%M %p")
+
+## "1 line", "12 lines".
+pub fn line_count(n int) str
+    if n == 1 then "1 line" else "{n} lines"
+
+## The row's second line: the first lyric line in curly quotes, or "No lyrics".
+pub fn first_line(b library.Backup) str
+    if b.first_line == "" then "No lyrics" else "“{b.first_line}”"
+
+## The restore question for a copy.
+pub fn confirm(b library.Backup, zone str) ksheet.Alert
+    ksheet.Alert(
+        title: "Restore this version?",
+        message: "The song goes back to how it was on {abbreviated_date(b.ms, zone)}. What you have now stays in this list.",
+        buttons: [
+            ksheet.alert_button("restore", "Restore", ksheet.Role.Default),
+            ksheet.alert_button("cancel", "Cancel", ksheet.Role.Cancel),
+        ],
+    )
+
+# ---- Drawing ---------------------------------------------------------------
+
+fn version_rows(vs List[library.Backup]) List[list.Row]
+    [list.row("v{i}", ROW_H) for i in 0..vs.len()]
+
+## The sheet as one canvas.
+pub fn View.render(mut self) kit.Canvas
+    mut c := kit.Canvas.new()
+    self.draw(mut c, 0.0, 0.0, self.w, self.h, 0.0)
+    c
+
+## Draws the sheet into (x, y, w, h); hits: `restore:vN`, `finder`, `done`,
+## `alert:restore`, `alert:cancel`.
+pub fn View.draw(mut self, mut c kit.Canvas, x float, y float, w float, h float, now float)
+    u := self.ui
+    p := u.p
+    c.fill(x, y, w, h, p.window)
+    ix := x + PAD
+    iw := w - 2.0 * PAD
+    mut cy := y + PAD
+    t := panels.section_title(mut c, u, ix, cy, "Version history", "")
+    cy += t.h + GAP
+    for l in ksheet.wrap(u, mut c, INTRO, iw, kit.CAPTION)
+        u.text(mut c, ix, cy, l, kit.CAPTION, p.secondary, 400)
+        cy += u.line(kit.CAPTION)
+    cy += GAP
+    bh := controls.bezel_h(kit.ControlSize.Regular)
+    by := y + h - PAD - bh
+    lh := by - GAP - cy
+    if self.versions.is_empty()
+        self.unavailable(mut c, kit.Rect(x: ix, y: cy, w: iw, h: lh))
+    else
+        self.draw_list(mut c, ix, cy, iw, lh, now)
+    controls.button(
+        mut c,
+        u,
+        kit.ControlSize.Regular,
+        "finder",
+        ix,
+        by,
+        "Show in Finder",
+        controls.Look.Bordered,
+        enabled: not self.versions.is_empty(),
+    )
+    dw, _ := controls.button_size(u, mut c, kit.ControlSize.Regular, "Done", controls.Look.Prominent)
+    controls.button(mut c, u, kit.ControlSize.Regular, "done", ix + iw - dw, by, "Done", controls.Look.Prominent)
+    if b := self.pending
+        a := confirm(b, self.zone)
+        aw := ksheet.ALERT_W
+        ah := a.height(u, mut c)
+        ax := (x + (w - aw) / 2.0).round()
+        c.round_a(x, y, w, h, 0.0, 0x000000, if p.dark then 0.25 else 0.1)
+        c.hit("sheet:block", x, y, w, h)
+        ksheet.sheet_shadow(mut c, ax, y, aw, ah, ksheet.SHEET_RADIUS, p.dark)
+        c.round(ax, y, aw, ah, ksheet.SHEET_RADIUS, p.window)
+        a.draw(u, mut c, ax, y)
+
+## ContentUnavailableView: the symbol, the title and the description, centred.
+fn View.unavailable(self, mut c kit.Canvas, r kit.Rect)
+    u := self.ui
+    p := u.p
+    icon := 44.0
+    tl := u.line(kit.TITLE2)
+    hint := ksheet.wrap(u, mut c, EMPTY_HINT, r.w - 40.0, kit.BODY)
+    hl := u.line(kit.BODY)
+    total := icon + 10.0 + tl + 6.0 + hint.len().to_float() * hl
+    mut cy := r.y + ((r.h - total) / 2.0).round()
+    cx := r.x + r.w / 2.0
+    icons.draw_icon(mut c, "clock.arrow.circlepath", cx - icon / 2.0, cy, icon, p.secondary)
+    cy += icon + 10.0
+    tw := u.text_w(mut c, EMPTY_TITLE, kit.TITLE2, 700)
+    u.text(mut c, cx - tw / 2.0, cy, EMPTY_TITLE, kit.TITLE2, p.text, 700)
+    cy += tl + 6.0
+    for l in hint
+        lw := u.text_w(mut c, l, kit.BODY, 400)
+        u.text(mut c, cx - lw / 2.0, cy, l, kit.BODY, p.secondary, 400)
+        cy += hl
+
+fn View.draw_list(mut self, mut c kit.Canvas, x float, y float, w float, h float, now float)
+    u := self.ui
+    p := u.p
+    fr := self.rows.layout(version_rows(self.versions), x, y, w, h, now)
+    self.rows.draw_back(mut c, fr, p)
+    for r in fr.rows
+        v := self.versions[r.index]
+        rx, rw := list.content_x(r)
+        sel := r.selected
+        fg := if sel then list.selected_text(p, self.rows.focused) else p.text
+        sub := if sel then list.selected_text(p, self.rows.focused) else p.secondary
+        # The Restore button and the badge, from the right.
+        rb_w, rb_h := controls.button_size(u, mut c, kit.ControlSize.Regular, "Restore…", controls.Look.Bordered)
+        rb_x := rx + rw - rb_w
+        controls.button(
+            mut c,
+            u,
+            kit.ControlSize.Regular,
+            "restore:{r.id}",
+            rb_x,
+            r.y + ((r.h - rb_h) / 2.0).round(),
+            "Restore…",
+            controls.Look.Bordered,
+        )
+        label := line_count(v.line_count)
+        color := if v.line_count == 0 then p.secondary else u.accent
+        bw, bh := panels.badge_size(u, mut c, label, "")
+        bx := rb_x - 10.0 - bw
+        panels.badge(mut c, u, bx, r.y + ((r.h - bh) / 2.0).round(), label, if sel then fg else color)
+        # The date and the first line.
+        tw := bx - 10.0 - rx
+        top := r.y + ((r.h - u.line(kit.CALLOUT) - 3.0 - u.line(kit.CAPTION)) / 2.0).round()
+        u.text(mut c, rx, top, relative_date(v.ms, self.now_ms, self.zone), kit.CALLOUT, fg, 600)
+        u.text(
+            mut c,
+            rx,
+            top + u.line(kit.CALLOUT) + 3.0,
+            fit(u, mut c, first_line(v), tw, kit.CAPTION),
+            kit.CAPTION,
+            sub,
+            400,
+        )
+        c.tip(rx, r.y, tw, r.h, full_date(v.ms, self.zone))
+    self.rows.draw_front(mut c, fr, p, now)
+
+## `text` cut with "…" at the end to fit `width` (`.lineLimit(1)`), from the
+## host's measured width of the whole text.
+pub fn fit(u kit.Ui, mut c kit.Canvas, text str, width float, size float) str
+    full := u.text_w(mut c, text, size, 400)
+    if full <= width
+        return text
+    dots := u.text_w(mut c, "…", size, 400)
+    n := (text.chars().len().to_float() * (width - dots) / full).floor().to_int().max(0)
+    "{text.slice(0, n).trim_end()}…"
+
+# ---- Events ----------------------------------------------------------------
+
+## A button or row: `restore:vN` asks first, the alert's Restore restores.
+pub fn View.press(mut self, id str)
+    if self.pending != none
+        if id == "alert:restore"
+            if b := self.pending
+                self.out.push(Action.Restore(backup: b))
+                self.out.push(Action.Close)
+            self.pending = none
+        elif id == "alert:cancel"
+            self.pending = none
+        return
+    if n := id.strip_prefix("restore:v")
+        i := n.to_int() else return
+        if i < self.versions.len()
+            self.pending = self.versions[i]
+    elif id == "finder"
+        self.out.push(Action.Reveal(folder: self.backups.folder))
+    elif id == "done"
+        self.out.push(Action.Close)
+    elif self.rows.click(id)
+        return
+
+## Return presses Done (or the alert's Restore); Escape cancels.
+pub fn View.key(mut self, k str, now float)
+    if p := self.pending
+        if b := confirm(p, self.zone).key(k)
+            self.press("alert:{b}")
+        return
+    match k
+        "return" | "enter" => self.press("done")
+        "escape" => self.out.push(Action.Close)
+        _ => _ := self.rows.key(version_rows(self.versions), k, now)
+
+## A window event; the window passes it on while the sheet is open.
+@allow("expr.match.3") pub fn View.handle(mut self, ev app.Event)
+    now := time.now_ms().to_float()
+    match ev.kind
+        Start | Resize =>
+            if ev.dx > 0.0
+                self.w = ev.dx
+                self.h = ev.dy
+        Key => self.key(ev.text, now)
+        Scroll =>
+            if self.pending == none
+                self.rows.scroll.wheel(ev.dy, now)
+        _ => self.ui = self.ui
+    for a in self.ui.handle(ev, self.cv.hits)
+        match a
+            Press(id) => self.press(id)
+            _ => continue
+    self.cv = self.render()
+
+# ---- Its own window (demos; `studio sheet-demo history NAME`) ------------------
+
+impl app.App for View
+    fn update(mut self, ev app.Event)
+        self.handle(ev)
+        for a in self.actions()
+            match a
+                Restore(b) => self.log("restore {b.path}")
+                Reveal(f) => self.log("reveal {f}")
+                Close => self.log("close")
+
+    fn view(self) app.Node
+        app.canvas("history", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        "Version history"
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.cv = self.render()
+
+    fn hover(self) bool
+        true
+
+    fn popup(self) app.Popup?
+        none
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: W.to_int(), h: H.to_int())
+
+fn View.log(self, what str)
+    io.eprint("history: {what}")
+
+
+
+
+
+

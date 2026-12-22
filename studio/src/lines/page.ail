@@ -9,11 +9,13 @@
 # clock. Only the cards that are on screen are drawn (SwiftUI's LazyVStack).
 use std.kit
 use std.kit.controls
+use std.kit.field
 use std.kit.panels
 use std.app
 use song
 use theme
 use timing
+use edit
 use tracks
 
 ## What the user asked the page for.
@@ -36,11 +38,19 @@ pub enum Request
     ## Panel: move the selected word's start or length by `d` seconds.
     NudgeStart(d float)
     NudgeLength(d float)
+    ## Panel: move the selected word's note by `d` semitones.
+    Note(d float)
+    ## Word's note goes `semitones` from the one it was sung on (its melody bar dragged).
+    Pitch(word int, semitones float)
+    ## Panel: turn the selected word up or down by `d` dB.
+    Volume(d float)
     ## Panel: lock the selected word's timing as it is.
     Confirm
     ## Panel: move the selected word's highlight by `d` seconds and lock it.
     Shift(d float)
     SingWord
+    ## Sing word's line again with `text` in the word's place.
+    Reword(word int, text str)
     WordEffect
     PickTake(line int, take str)
     ## Top bar.
@@ -83,6 +93,12 @@ struct Drag
     ## Seconds per point across the word's card.
     spp float
     moved bool = false
+    ## A melody bar: up and down is its note, from `base` semitones.
+    note bool = false
+    y0 float = 0.0
+
+## Points of dragging a melody bar that make one semitone.
+pub NOTE_DRAG := 5.0
 
 ## The page's own state: scrolling, following the playhead, drags, which line is open.
 pub struct LinePage
@@ -106,9 +122,12 @@ pub struct LinePage
     drag Drag? = none
     ## The last press ended a word drag, so the kit's press of that word is not a click.
     dragged bool = false
+    ## The word "Change this word" is open for, and its text box.
+    pub rewording int? = none
+    pub box field.Field
 
 pub fn new_page(setting str) LinePage
-    LinePage(rows: parse_rows(if setting == "" then DEFAULT_ROWS else setting))
+    LinePage(rows: parse_rows(if setting == "" then DEFAULT_ROWS else setting), box: field.new_field("reword-box", "", 1))
 
 ## What the page draws this frame (from the Edit step).
 pub struct Frame
@@ -121,6 +140,8 @@ pub struct Frame
     pub playing bool
     pub bar TopBar
     pub panel InspectorState
+    ## Words whose note was moved, and by how many semitones.
+    pub notes Map[int, float] = {}
 
 # ---- Layout ----------------------------------------------------------------
 
@@ -132,11 +153,33 @@ pub struct Placed
     pub line int
     pub section int
 
-fn cards_of(sections List[LineSection]) List[LineCardModel]
-    mut out := List[LineCardModel]()
+## The card `playing_card` and `selected_line` name, over every section (no copies: this runs
+## on every frame).
+fn playing_in(sections List[LineSection], time float?) int?
+    t := time else return none
+    mut best := -1
+    mut best_start := -float.INF
+    mut first := -1
     for s in sections
-        out.extend(s.cards)
-    out
+        for c in s.cards
+            if not c.has_words()
+                continue
+            if first < 0
+                first = c.id
+            if c.line_start <= t + 0.05 and c.line_start >= best_start
+                best = c.id
+                best_start = c.line_start
+    if best >= 0
+        return best
+    if first >= 0 then first else none
+
+fn selected_in(sections List[LineSection], selected int?) int?
+    if selected == none
+        return none
+    for s in sections
+        if c := s.cards.find(|c| c.holds(selected))
+            return c.id
+    none
 
 pub fn LinePage.list_width(self) float
     pw := self.panel_width()
@@ -168,7 +211,7 @@ pub fn LinePage.card_state(self, f Frame, c LineCardModel, play_line int?) CardS
 ## Where every header and card sits, and the content's height.
 pub fn LinePage.layout(self, ui kit.Ui, f Frame)(List[Placed], float)
     w := self.list_width()
-    play := playing_card(cards_of(f.sections), f.time)
+    play := playing_in(f.sections, f.time)
     mut out := List[Placed]()
     mut y := 0.0
     mut first := true
@@ -204,7 +247,7 @@ pub fn LinePage.draw(self, f Frame, ui kit.Ui) Draw
     top := TOP_BAR_H
     w := self.list_width()
     placed, _ := self.layout(ui, f)
-    play := playing_card(cards_of(f.sections), f.time)
+    play := playing_in(f.sections, f.time)
     d.clip(0.0, top, w + 6.0, self.list_h())
     for pl in placed
         y := top + pl.y - self.scroll
@@ -377,9 +420,11 @@ fn LinePage.animate_to(mut self, target float, now_ms int, ms int, content float
 ## After the frame changed: follow the playing line while playing (unless you scrolled in the
 ## last 3 s), or bring the selected word's line into view while stopped.
 pub fn LinePage.follow(mut self, ui kit.Ui, f Frame, now_ms int)
-    cards := cards_of(f.sections)
-    play := playing_card(cards, f.time)
-    sel := selected_line(cards, f.selected)
+    play := playing_in(f.sections, f.time)
+    sel := selected_in(f.sections, f.selected)
+    # most frames follow nothing: the layout is only needed to scroll to a new line
+    if play == self.last_play_line and sel == self.last_sel_line
+        return
     placed, content := self.layout(ui, f)
     if play != self.last_play_line
         self.last_play_line = play
@@ -415,10 +460,42 @@ fn id_num(id str, prefix str) int?
     rest.to_int()
 
 fn LinePage.find_card(self, f Frame, line int) LineCardModel?
-    cards_of(f.sections).find(|c| c.id == line)
+    for s in f.sections
+        if c := s.cards.find(|c| c.id == line)
+            return c
+    none
 
 fn LinePage.card_of_word(self, f Frame, word int) LineCardModel?
-    cards_of(f.sections).find(|c| c.holds(word))
+    for s in f.sections
+        if c := s.cards.find(|c| c.holds(word))
+            return c
+    none
+
+## Opens "Change this word" for the selected word, its text ready to type over.
+fn LinePage.open_reword(mut self, f Frame)
+    w := f.panel.word else return
+    self.rewording = w.index
+    self.box = field.new_field("reword-box", w.text, 1)
+    self.box.set_focused(true)
+    self.box.doc.select_all()
+
+pub fn LinePage.close_reword(mut self)
+    self.rewording = none
+    self.box.set_focused(false)
+
+## The box while it is open for the selected word.
+pub fn LinePage.open_box(self, selected int?) field.Field?
+    w := self.rewording else return none
+    if selected == w then self.box else none
+
+## "Sing it", or Return in the box.
+pub fn LinePage.send_reword(mut self) List[Request]
+    w := self.rewording else return []
+    text := self.box.text().trim()
+    if text == ""
+        return []
+    self.close_reword()
+    [Request.Reword(word: w, text: text)]
 
 ## Turns a finished click on hit `id` into requests (word clicks come from `up`).
 fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
@@ -446,19 +523,32 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
     if n := id_num(id, "adlib:")
         return self.select(f, n)
     if layer := id.strip_prefix("fx:")
-        c := cards_of(f.sections).find(|c| c.effects.any(|e| e.id == layer)) else return []
-        e := c.effects.find(|e| e.id == layer) else return []
-        return [Request.Effect(e.layer)]
+        for s in f.sections
+            for c in s.cards
+                if e := c.effects.find(|e| e.id == layer)
+                    return [Request.Effect(e.layer)]
+        return []
     if n := id_num(id, "nudge_start:")
         return [Request.NudgeStart(n.to_float() * step)]
     if n := id_num(id, "nudge_len:")
         return [Request.NudgeLength(n.to_float() * step)]
+    if n := id_num(id, "note:")
+        return [Request.Note(n.to_float())]
+    if n := id_num(id, "volume:")
+        return [Request.Volume(n.to_float())]
     if n := id_num(id, "shift:")
         return [Request.Shift(n.to_float() * 0.01)]
     if take := id.strip_prefix("pick:")
         line := self.inspected_line else return []
         return [Request.PickTake(line: line, take: take)]
+    if id == "reword"
+        self.open_reword(f)
+        return []
+    if id == "reword_cancel"
+        self.close_reword()
+        return []
     match id
+        "reword_go" => self.send_reword()
         "confirm" => [Request.Confirm]
         "sing_word" => [Request.SingWord]
         "word_effect" => [Request.WordEffect]
@@ -470,6 +560,8 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
 
 ## Click a word: select it and open its line.
 pub fn LinePage.select(mut self, f Frame, word int) List[Request]
+    if self.rewording != word
+        self.close_reword()
     if c := self.card_of_word(f, word)
         self.open_line = c.id
         self.inspected_line = c.id
@@ -480,6 +572,10 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     self.dragged = false
     d := self.draw(f, ui)
     id := d.hit_at(x, y) else return []
+    if n := id_num(id, "melody:")
+        _ := self.card_of_word(f, n) else return []
+        self.drag = Drag(word: n, stretch: false, x0: x, base: f.notes.get(n) else 0.0, spp: 0.0, note: true, y0: y)
+        return []
     stretch := id.starts_with("stretch:")
     word := id_num(id, if stretch then "stretch:" else "word:") else return []
     c := self.card_of_word(f, word) else return []
@@ -493,10 +589,18 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     )
     []
 
-## The mouse moved to `x` with the button down. `free` (Option held) places a word off the
+## The mouse moved to `x`, `y` with the button down. `free` (Option held) places a word off the
 ## sixteenth-note grid.
-pub fn LinePage.drag_to(mut self, f Frame, x float, free bool) List[Request]
+pub fn LinePage.drag_to(mut self, f Frame, x float, y float, free bool) List[Request]
     mut g := self.drag else return []
+    if g.note
+        up := g.y0 - y
+        if not g.moved and up.abs() < 3.0
+            return []
+        g.moved = true
+        self.drag = g
+        to := (g.base + (up / NOTE_DRAG).round()).max(-edit.WORD_NOTE_MAX).min(edit.WORD_NOTE_MAX)
+        return if to == (f.notes.get(g.word) else 0.0) then [] else [Request.Pitch(word: g.word, semitones: to)]
     dx := x - g.x0
     # a move starts after 3 points, a stretch after 1 (SwiftUI minimumDistance)
     if not g.moved and dx.abs() < (if g.stretch then 1.0 else 3.0)
@@ -517,7 +621,7 @@ pub fn LinePage.up(mut self)
 pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
     match a
         Press(id) =>
-            if n := id_num(id, "word:")
+            if n := (if id.starts_with("melody:") then id_num(id, "melody:") else id_num(id, "word:"))
                 if self.dragged
                     self.dragged = false
                     return []
@@ -528,14 +632,14 @@ pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
         Pick(id, index) => if id == "tracks_menu" then self.tracks_picked(index) else []
         Toggle | Value | Step => []
 
-## The scroll wheel moved by `dy` over `x`, `y`.
+## The scroll wheel moved by `dy` over `x`, `y`; positive moves toward the end (std.app.8).
 pub fn LinePage.scrolled(mut self, ui kit.Ui, f Frame, x float, dy float, now_ms int)
     if self.panel_width() > 0.0 and x >= self.view_w - self.panel_width()
-        self.panel_scroll = (self.panel_scroll - dy).max(0.0)
+        self.panel_scroll = (self.panel_scroll + dy).max(0.0)
         return
     _, content := self.layout(ui, f)
     self.anim_start = -1
-    self.scroll = (self.scroll - dy).max(0.0).min(self.max_scroll(content))
+    self.scroll = (self.scroll + dy).max(0.0).min(self.max_scroll(content))
     self.last_user_scroll = now_ms
 
 ## The Tracks menu's answer: item `index` switched (Words always stays on).

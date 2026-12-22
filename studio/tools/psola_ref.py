@@ -1,4 +1,4 @@
-"""NumPy reference for studio/src/vocalfx/psola.ail (PSOLA retune, formants kept), step for step,
+"""NumPy reference for AIL's std.audio.pitch.retune (PSOLA, formants kept), step for step,
 so fx_parity.py can check the AIL auto-tune sample by sample. engine.py ran Rubber Band here;
 Rubber Band stays in fx_parity.py as an A/B report only (it is a different algorithm).
 """
@@ -20,14 +20,11 @@ def _period_at(f0, hop, sr, i):
 
 
 def _box_same(x, k):
-    # dsp.box_same: out[i] = mean of x[i + off - k + 1 ..= i + off], off = (k - 1) // 2
-    if k <= 1:
-        return x
+    # out[i] = sum of x[i - k // 2 .. i - k // 2 + k] / k, cut at the ends
     n = len(x)
     pre = np.concatenate([[0.0], np.cumsum(x)])
-    off = (k - 1) // 2
-    i = np.arange(n)
-    return (pre[np.minimum(i + off + 1, n)] - pre[np.maximum(i + off - k + 1, 0)]) * (1.0 / k)
+    a = np.arange(n) - k // 2
+    return (pre[np.minimum(a + k, n)] - pre[np.maximum(a, 0)]) / k
 
 
 def marks(mono, sr, f0, frame_ms):
@@ -36,13 +33,14 @@ def marks(mono, sr, f0, frame_ms):
     unv = max(1, sr // 200)
     k = max(1, sr // 1000)
     s = _box_same(_box_same(np.asarray(mono, np.float64), k), k)
-    out = []
+    out = [(0, False)]
     p = 0
     in_voice = False
     while p < n:
         T = _period_at(f0, hop, sr, p)
         if T == 0:
-            out.append((p, False))
+            if p > 0:
+                out.append((p, False))
             p += unv
             in_voice = False
             continue
@@ -52,7 +50,7 @@ def marks(mono, sr, f0, frame_ms):
         for i in range(max(lo, 0), hi):
             if s[i] > s[best]:
                 best = i
-        prev = out[-1][0] if out else -1
+        prev = out[-1][0]
         if best <= prev:
             best = prev + 1
         if best >= n:
@@ -63,8 +61,6 @@ def marks(mono, sr, f0, frame_ms):
         if _period_at(f0, hop, sr, best) == 0:
             in_voice = False
             p = best + unv
-    if not out or out[0][0] > 0:
-        out.insert(0, (0, False))
     return out
 
 

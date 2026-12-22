@@ -1,0 +1,932 @@
+# The edit chat's score steps (score-first lane 7): what the chat may do to a
+# score take, as data, and the exact code that does it. The local model only
+# picks one of these actions and fills in its arguments; `resolve` checks them
+# against the score and the contract's ranges (a plain refusal, saying what is
+# possible, when they don't fit) and `apply` changes the score. The same score
+# and action always give the same result.
+#
+# A step names the tracks it changed, so the app re-renders only those
+# (`score render S --only ID`); "" in that list means a track was removed and
+# the whole score is played again.
+
+use score
+use composer
+
+## What the score steps need besides the score: the lyric map and recipe a
+## written beat came from (none on kept beats, or when the files are gone),
+## and the lyric map's section labels ("Verse 2"), one per score section.
+pub struct Ctx
+    pub map composer.LyricMap? = none
+    pub recipe composer.Recipe? = none
+    pub labels List[str] = []
+
+## A bar range, both ends included, and how to say it.
+pub struct Bars
+    pub from int
+    pub to int
+    pub label str
+
+## One score step.
+pub enum Edit
+    ## A track's level, dB (absolute).
+    Level(track str, db float)
+    Mute(track str, mute bool)
+    ## An instrument setting: a number or a name (preset, patch, kit).
+    Setting(track str, key str, value Json)
+    ## A palette pick (`--pick` semantics); `bars` empty = the whole song.
+    Pick(part str, option str, bars List[Bars])
+    ## Write a track again over bars with another seed (`score rewrite`).
+    Rewrite(track str, bars List[Bars], seed int?)
+    ## Remove every hit called `name` in the bars.
+    RemoveHits(track str, name str, bars List[Bars])
+    ## Add a hit called `name` by rule: stressed (on each stressed word),
+    ## hit-words, beats, downbeats, backbeat, offbeats.
+    AddHits(track str, name str, rule str, bars List[Bars])
+    ## Twice as many `name` hits (one between each pair a beat or less apart).
+    DoubleHits(track str, name str, bars List[Bars])
+    ## Half as many: every second `name` hit goes.
+    HalveHits(track str, name str, bars List[Bars])
+    ## Pitched notes up or down.
+    Transpose(track str, semitones float, bars List[Bars])
+    ## Notes moved later (+) or earlier (-) by grid steps (16ths).
+    Shift(track str, steps int, bars List[Bars])
+    ## A track from the recipe added (as the composer would write it) or removed.
+    AddTrack(id str)
+    RemoveTrack(id str)
+
+## What a step did: the new score, the tracks it changed ("" = one was removed).
+pub struct Applied
+    pub score score.Score
+    pub changed List[str]
+
+# ---- The contract's instrument settings ------------------------------------------
+
+## A numeric setting and its range (contract: "Instrument settings").
+pub struct Knob
+    pub ins str
+    pub key str
+    pub lo float
+    pub hi float
+    pub about str
+
+pub KNOBS := [
+    Knob(ins: "808", key: "drive", lo: 0.0, hi: 1.0, about: "clean sub to hard distorted"),
+    Knob(ins: "808", key: "decay", lo: 0.0, hi: 8.0, about: "seconds to fall to about a third; 0 holds"),
+    Knob(ins: "808", key: "punch", lo: 0.0, hi: 1.0, about: "pitch knock and click at the attack"),
+    Knob(ins: "808", key: "glide", lo: 0.02, hi: 0.3, about: "slide time, seconds"),
+    Knob(ins: "808", key: "legato", lo: 0.0, hi: 1.0, about: "1 = touching notes glide without a new attack"),
+    Knob(ins: "808", key: "tone", lo: 150.0, hi: 6000.0, about: "low-pass after the drive, Hz"),
+    Knob(ins: "808", key: "h2", lo: 0.0, hi: 1.0, about: "2nd harmonic (warmth)"),
+    Knob(ins: "808", key: "h3", lo: 0.0, hi: 1.0, about: "3rd harmonic (hollow)"),
+    Knob(ins: "808", key: "h4", lo: 0.0, hi: 1.0, about: "4th harmonic (warmth)"),
+    Knob(ins: "synth", key: "tone", lo: 0.25, hi: 4.0, about: "brightness, 1 = the patch's own"),
+    Knob(ins: "synth", key: "attack", lo: 0.001, hi: 4.0, about: "seconds"),
+    Knob(ins: "synth", key: "decay", lo: 0.02, hi: 20.0, about: "seconds to fall toward sustain"),
+    Knob(ins: "synth", key: "sustain", lo: 0.0, hi: 1.0, about: "held level"),
+    Knob(ins: "synth", key: "release", lo: 0.01, hi: 8.0, about: "fade after the note, seconds"),
+    Knob(ins: "synth", key: "width", lo: 0.0, hi: 1.0, about: "mono to full stereo"),
+    Knob(ins: "sampler", key: "level", lo: 0.0, hi: 1.0, about: "headroom trim"),
+    Knob(ins: "fx", key: "pitch", lo: 20.0, hi: 2000.0, about: "Hz"),
+    Knob(ins: "fx", key: "drive", lo: 0.0, hi: 1.0, about: "distortion"),
+]
+
+## The named settings: a named point that the instrument's other sound settings make way for.
+pub NAMED := [("808", "preset", ["punchy", "long", "warm"]), ("synth", "patch", ["pluck", "pad", "bell"])]
+
+## Track levels the chat may set, dB.
+pub LEVEL_LO := -30.0
+pub LEVEL_HI := 12.0
+
+pub HIT_RULES := ["stressed", "hit-words", "beats", "downbeats", "backbeat", "offbeats"]
+
+fn knob(ins str, key str) Knob?
+    for k in KNOBS
+        if k.ins == ins and k.key == key
+            return k
+    none
+
+fn named_of(ins str)(str, List[str])?
+    for n in NAMED
+        if n.0 == ins
+            return (n.1, n.2)
+    none
+
+## What can be changed on an instrument, in words: "drive 0-1, decay 0-8, …, preset punchy/long/warm".
+pub fn settings_text(ins str) str
+    mut out := [
+        "{k.key} {num_text(k.lo)}-{num_text(k.hi)}" for k in KNOBS if k.ins == ins
+    ]
+    if n := named_of(ins)
+        out.push("{n.0} {n.1.join("/")}")
+    if ins == "sampler"
+        out.push("kit (a kit folder or synth:default)")
+    out.join(", ")
+
+## 0.5 -> "0.5", 8.0 -> "8".
+pub fn num_text(x float) str
+    if x == x.floor() and x.abs() < 1000000.0
+        return "{x.to_int()}"
+    r := (x * 1000.0).round() / 1000.0
+    "{r}"
+
+# ---- Reading the model's action ---------------------------------------------------
+
+fn fail(msg str) Fail
+    Fail(msg: msg)
+
+fn track_list(s score.Score) str
+    [t.id for t in s.tracks].join(", ")
+
+fn need_track(s score.Score, a Json) score.Track ! Fail
+    id := a.text("track", "")
+    if id == ""
+        return fail("Which track? This beat has: {track_list(s)}.")
+    if t := s.track(id)
+        return t
+    # the model may use the track's name ("808") rather than its id ("bass")
+    q := id.to_lower().trim()
+    for t in s.tracks
+        if t.name.to_lower() == q or t.kind == q
+            return t
+    return fail("This beat has no “{id}” track. It has: {track_list(s)}.")
+
+fn need_notes(t score.Track) score.Track ! Fail
+    if t.is_audio()
+        return fail("“{t.name}” is a recording, not notes, so I can only change its level or mute it.")
+    t
+
+## "verse 2" -> ("verse", 2); "Chorus" -> ("chorus", none).
+fn split_name(text str)(str, int?)
+    s := text.to_lower().trim()
+    words := s.split(" ").filter(|w| w != "")
+    if words.len() >= 2
+        if n := words[words.len() - 1].to_int()
+            return (words.slice(0, words.len() - 1).join(" "), n)
+    (s, none)
+
+SECTION_ALIASES := [("hook", "chorus"), ("refrain", "chorus"), ("pre-chorus", "verse"), ("prechorus", "verse"),
+    ("interlude", "bridge"), ("break", "bridge"), ("end", "outro"), ("ending", "outro")]
+
+fn role(name str) str
+    n := name.to_lower().trim()
+    for a in SECTION_ALIASES
+        if a.0 == n
+            return a.1
+    n
+
+## The score's sections with their occurrence numbers and labels.
+pub struct Part
+    pub index int
+    pub name str
+    pub occurrence int
+    pub label str
+    pub bars Bars
+
+pub fn parts(s score.Score, ctx Ctx) List[Part]
+    mut out := List[Part]()
+    mut seen := Map[str, int]()
+    for i, sec in s.sections.enumerate()
+        n := (seen.get(sec.name) else 0) + 1
+        seen[sec.name] = n
+        label := if i < ctx.labels.len() and ctx.labels[i] != "" then ctx.labels[i] else "{sec.name} {n}"
+        out.push(Part(
+            index: i,
+            name: sec.name,
+            occurrence: n,
+            label: label,
+            bars: Bars(from: sec.bar, to: sec.bar + sec.bars - 1, label: label),
+        ))
+    out
+
+fn last_bar(s score.Score) int
+    mut b := 0
+    for sec in s.sections
+        b = b.max(sec.bar + sec.bars - 1)
+    b.max(s.grid.bar_at(s.duration))
+
+fn section_names(s score.Score, ctx Ctx) str
+    [p.label for p in parts(s, ctx)].join(", ")
+
+## Where the action asks for, as bar ranges. Empty = the whole song.
+## "section": "Verse 2" | "verse" (every verse) with optional "occurrence";
+## "bars": [12, 15] or "12-15"; "whole_song": true or nothing.
+pub fn where_bars(s score.Score, ctx Ctx, a Json) List[Bars] ! Fail
+    if b := a.get("bars")
+        return bars_given(s, b)?
+    name := a.text("section", "")
+    if name == "" or a.flag("whole_song", false)
+        return List[Bars]()
+    base, num := split_name(name)
+    last := a.text("occurrence", "") == "last"
+    mut occ := a.int("occurrence")
+    if n := num
+        occ = n
+    ps := parts(s, ctx)
+    # a label written the way the sheet writes it ("Verse 2") wins
+    if occ == none and not last
+        for p in ps
+            if p.label.to_lower() == name.to_lower().trim()
+                return [p.bars]
+    matching := ps.filter(|p| role(p.name) == role(base) or p.label.to_lower().starts_with(base))
+    if matching.is_empty()
+        return fail("This song has no “{name}”. Its sections are: {section_names(s, ctx)}.")
+    if last
+        lp := matching.last() else return List[Bars]()
+        return [lp.bars]
+    if o := occ
+        for p in matching
+            if p.occurrence == o
+                return [p.bars]
+        return fail("There are {matching.len()} {base} sections, not {o}.")
+    [p.bars for p in matching]
+
+## "bars": [12, 15], [12], "12-15" or 12.
+fn bars_given(s score.Score, b Json) List[Bars] ! Fail
+    mut lo := -1
+    mut hi := -1
+    if xs := b.as_arr()
+        if xs.len() == 2
+            lo = xs[0].as_int() else -1
+            hi = xs[1].as_int() else -1
+        if xs.len() == 1
+            lo = xs[0].as_int() else -1
+            hi = lo
+    if t := b.as_str()
+        if r := composer.parse_bars(t)
+            lo = r.0
+            hi = r.1
+    if n := b.as_int()
+        lo = n
+        hi = n
+    top := last_bar(s)
+    if lo < 0 or hi < lo or lo > top
+        return fail("Bars run from 0 to {top}; give them as a start and an end, like 12-15.")
+    end := hi.min(top)
+    [Bars(from: lo, to: end, label: if lo == end then "bar {lo}" else "bars {lo}-{end}")]
+
+fn where_text(bars List[Bars]) str
+    if bars.is_empty() then "the whole song" else [b.label for b in bars].join(", ")
+
+## The options of a palette part, for refusals.
+fn options_of(r composer.Recipe, part str) List[str]
+    [o.name for o in r.options(part)]
+
+PARTS := ["808", "808 sound", "drums", "music", "brightness", "intro"]
+
+## The 808 tracks an action means: all of them for "808"/"bass", or the ones that
+## play in its section or bars; none when the action names another track.
+pub fn the_808s(s score.Score, ctx Ctx, a Json) List[str] ! Fail
+    id := a.text("track", "").to_lower().trim()
+    if id == ""
+        return List[str]()
+    if t := s.track(id)
+        if t.id != "bass"
+            return List[str]()
+    elif not ["808", "808s", "the 808", "bass", "bass line", "sub"].contains(id)
+        return List[str]()
+    all := [t for t in s.tracks if is_808(t)]
+    bars := where_bars(s, ctx, a)?
+    if bars.is_empty()
+        return [t.id for t in all]
+    there := [t.id for t in all if t.notes.any(|n| in_bars(s.grid, bars, n.t))]
+    if there.is_empty() then [t.id for t in all] else there
+
+## The action with "track" set to `id` (a new object).
+fn on_track(a Json, id str) Json
+    old := a.as_obj() else []
+    mut ms := [JsonMember(key: m.key, value: m.value) for m in old if m.key != "track"]
+    ms.push(JsonMember(key: "track", value: Json.Str(id)))
+    Json.Obj(ms)
+
+## Like `resolve`, but "the 808" on a score with several 808 tracks (a section's own
+## sound plays on "bass-NAME") means each of them: one step per track.
+pub fn resolve_all(s score.Score, ctx Ctx, a Json) List[Edit] ! Fail
+    kind := a.text("type", "")
+    ids := if ["score_level", "score_mute", "score_sound", "score_rewrite", "score_notes", "score_track"].contains(kind) then the_808s(s, ctx, a)? else List[str]()
+    if ids.len() <= 1
+        one := if ids.len() == 1 then on_track(a, ids[0]) else a
+        return [resolve(s, ctx, one)?]
+    mut out := List[Edit]()
+    for id in ids
+        out.push(resolve(s, ctx, on_track(a, id))?)
+    out
+
+## Turns one model action into a step, or a plain refusal that says what is possible.
+pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
+    kind := a.text("type", "")
+    match kind
+        "score_level" =>
+            t := need_track(s, a)?
+            abs := a.num("gain_db")
+            rel := a.num("change_db")
+            if abs == none and rel == none
+                return fail("Say how loud: a level in dB, or how much up or down.")
+            mut db := abs else t.gain_db + (rel else 0.0)
+            db = (db * 10.0).round() / 10.0
+            if db < LEVEL_LO or db > LEVEL_HI
+                return fail("A track's level goes from {num_text(LEVEL_LO)} to +{num_text(LEVEL_HI)} dB; “{t.name}” is at {t.gain_db:+.1} dB now.")
+            Edit.Level(track: t.id, db: db)
+        "score_mute" =>
+            t := need_track(s, a)?
+            Edit.Mute(track: t.id, mute: a.flag("mute", true))
+        "score_sound" =>
+            t := need_notes(need_track(s, a)?)?
+            ins := t.instrument else return fail("“{t.name}” has no instrument.")
+            key := a.text("setting", "").to_lower().trim()
+            if key == ""
+                return fail("Which setting? “{t.name}” ({ins.type}) has: {settings_text(ins.type)}.")
+            if n := named_of(ins.type)
+                if key == n.0
+                    v := a.text("value", "").to_lower().trim()
+                    if not n.1.contains(v)
+                        return fail("The {ins.type}'s {key} can be {n.1.join(", ")}.")
+                    return Edit.Setting(track: t.id, key: key, value: Json.Str(v))
+            if key == "kit" and ins.type == "sampler"
+                v := a.text("value", "")
+                if v == ""
+                    return fail("Which kit? A kit folder, or synth:default.")
+                return Edit.Setting(track: t.id, key: key, value: Json.Str(v))
+            k := knob(ins.type, key) else
+                return fail("The {ins.type} on “{t.name}” has no “{key}” setting. It has: {settings_text(ins.type)}.")
+            now := ins.num(key, k.lo)
+            given := a.num("value")
+            change := a.num("change")
+            if given == none and change == none
+                return fail("Say what to set {key} to ({num_text(k.lo)} to {num_text(k.hi)}).")
+            mut v := given else now + (change else 0.0)
+            if v < k.lo or v > k.hi
+                return fail("{key} on the {ins.type} goes from {num_text(k.lo)} to {num_text(k.hi)} ({k.about}); it's {num_text(now)} now.")
+            if key == "legato"
+                v = if v >= 0.5 then 1.0 else 0.0
+            Edit.Setting(track: t.id, key: key, value: Json.Num((v * 10000.0).round() / 10000.0))
+        "score_pick" =>
+            r := ctx.recipe else return fail(not_written(s))
+            if s.mode != "written"
+                return fail(not_written(s))
+            part := a.text("part", "").to_lower().trim()
+            if not PARTS.contains(part) or r.options(part).is_empty()
+                return fail("I can swap these picks: {PARTS.join(", ")}.")
+            opt := a.text("option", "").to_lower().trim()
+            if not options_of(r, part).contains(opt)
+                return fail("{part} can be: {options_of(r, part).join(", ")}.")
+            bars := where_bars(s, ctx, a)?
+            if (part == "808 sound" or part == "intro") and not bars.is_empty()
+                return fail("The {part} is one pick for the whole song.")
+            if ctx.map == none
+                return fail("The lyric map beside this beat is missing, so I can't write it again.")
+            Edit.Pick(part: part, option: opt, bars: bars)
+        "score_rewrite" =>
+            if s.mode != "written" or ctx.recipe == none or ctx.map == none
+                return fail(not_written(s))
+            t := need_notes(need_track(s, a)?)?
+            bars := where_bars(s, ctx, a)?
+            Edit.Rewrite(track: t.id, bars: bars, seed: a.int("seed"))
+        "score_hits" =>
+            t := need_notes(need_track(s, a)?)?
+            if t.kind != "drums" and t.kind != "fx"
+                return fail("Hits are on the drums and effects tracks; “{t.name}” plays notes. I can move or transpose those.")
+            names := if t.kind == "drums" then score.DRUM_NAMES else score.FX_NAMES
+            hit := hit_name(a.text("hit", ""))
+            if not names.contains(hit)
+                return fail("“{t.name}” hits can be: {names.join(", ")}.")
+            bars := where_bars(s, ctx, a)?
+            op := a.text("op", "").to_lower()
+            match op
+                "remove" => Edit.RemoveHits(track: t.id, name: hit, bars: bars)
+                "double" => Edit.DoubleHits(track: t.id, name: hit, bars: bars)
+                "halve" => Edit.HalveHits(track: t.id, name: hit, bars: bars)
+                "add" =>
+                    rule := a.text("rule", "").to_lower()
+                    if not HIT_RULES.contains(rule)
+                        return fail("I can add hits by these rules: {HIT_RULES.join(", ")}.")
+                    if (rule == "stressed" or rule == "hit-words") and ctx.map == none
+                        return fail("This beat has no lyric map beside it, so I don't know where the stressed words are.")
+                    Edit.AddHits(track: t.id, name: hit, rule: rule, bars: bars)
+                _ => return fail("For hits I can: remove, add (by rule), double or halve.")
+        "score_notes" =>
+            t := need_notes(need_track(s, a)?)?
+            bars := where_bars(s, ctx, a)?
+            if st := a.num("semitones")
+                if t.kind == "drums" or t.kind == "fx"
+                    return fail("“{t.name}” plays hits, not pitches, so it can't be transposed.")
+                if st == 0.0 or st.abs() > 24.0
+                    return fail("Transpose by up to 24 semitones up or down.")
+                return Edit.Transpose(track: t.id, semitones: st, bars: bars)
+            if n := a.int("steps")
+                if n == 0 or n.abs() > 32
+                    return fail("Move notes by up to 32 steps (16ths) later or earlier.")
+                return Edit.Shift(track: t.id, steps: n, bars: bars)
+            return fail("Say how far: “semitones” up or down, or “steps” (16ths) later or earlier.")
+        "score_track" =>
+            id := a.text("track", "").to_lower().trim()
+            op := a.text("op", "").to_lower()
+            if op == "remove"
+                t := need_track(s, a)?
+                if t.id == "vocals"
+                    return fail("The vocal stays: it's your voice. I can turn it down instead.")
+                return Edit.RemoveTrack(id: t.id)
+            if op != "add"
+                return fail("I can add or remove a track.")
+            r := ctx.recipe else return fail(not_written(s))
+            if ctx.map == none
+                return fail("The lyric map beside this beat is missing, so I can't write a new track.")
+            spare := [x.id for x in r.tracks if s.track(x.id) == none]
+            spec := r.tracks.find(|x| x.id == id or x.name.to_lower() == id) else
+                return fail(if spare.is_empty() then "This beat already has every track the recipe {r.name} writes." else "The recipe {r.name} can add: {spare.join(", ")}.")
+            if s.track(spec.id) != none
+                return fail("This beat already has “{spec.name}”.")
+            Edit.AddTrack(id: spec.id)
+        _ => return fail("I can't do “{kind}” to the beat.")
+
+fn not_written(s score.Score) str
+    if s.mode == "kept"
+        return "This beat was kept from the take, not written from a recipe, so there are no picks to swap or tracks to write again. I can change levels, sounds and notes."
+    "This beat's recipe or lyric map is missing, so I can't write parts of it again."
+
+## "hihat", "hi-hat", "hats" -> "hat"; "open hat" -> "openhat".
+pub fn hit_name(raw str) str
+    mut s := raw.to_lower().trim().replace("-", "").replace(" ", "").replace("_", "")
+    if s.ends_with("s") and s != "bass"
+        s = s.slice(0, s.len() - 1)
+    match s
+        "hihat" | "hh" | "closedhat" => "hat"
+        "openhihat" | "ohat" => "openhat"
+        "kickdrum" | "808kick" => "kick"
+        "clapp" => "clap"
+        "cymbal" => "crash"
+        "drop" | "808drop" => "bassdrop"
+        "sweep" | "uplifter" => "riser"
+        _ => s
+
+# ---- Saying a step ------------------------------------------------------------------
+
+fn track_name(s score.Score, id str) str
+    if t := s.track(id)
+        return t.name
+    id
+
+fn plural_hit(name str) str
+    if name == "bassdrop" then "bass drops" elif name == "openhat" then "open hats" else "{name}s"
+
+## The step as the chat lists it before "Do it".
+pub fn describe(s score.Score, e Edit) str
+    match e
+        Level(id, db) =>
+            t := s.track(id)
+            was := if tt := t then " (from {tt.gain_db:+.1} dB)" else ""
+            "Set {track_name(s, id)} to {db:+.1} dB{was}"
+        Mute(id, m) => "{if m then "Mute" else "Unmute"} {track_name(s, id)}"
+        Setting(id, key, v) =>
+            shown := if x := v.as_str() then x else num_text(v.as_num() else 0.0)
+            more := if key == "preset" or key == "patch" then " (its other sound settings make way for it)" else ""
+            "Set {track_name(s, id)}'s {key} to {shown}{more}"
+        Pick(part, opt, bars) => "Swap the {part} pick to “{opt}” in {where_text(bars)}"
+        Rewrite(id, bars, seed) =>
+            using := if n := seed then " with seed {n}" else " with a new seed"
+            "Write {track_name(s, id)} again in {where_text(bars)}{using}"
+        RemoveHits(id, name, bars) => "Remove the {plural_hit(name)} from {track_name(s, id)} in {where_text(bars)}"
+        AddHits(_, name, rule, bars) =>
+            how := match rule
+                "stressed" => "on every stressed word"
+                "hit-words" => "on every hit word (boom, bang, …)"
+                "beats" => "on every beat"
+                "downbeats" => "on every bar's first beat"
+                "backbeat" => "on beats 2 and 4"
+                _ => "on the offbeats"
+            "Add a {name} {how} in {where_text(bars)}"
+        DoubleHits(_, name, bars) => "Double the {plural_hit(name)} in {where_text(bars)}"
+        HalveHits(_, name, bars) => "Halve the {plural_hit(name)} in {where_text(bars)}"
+        Transpose(id, st, bars) =>
+            dir := if st > 0.0 then "up" else "down"
+            "Move {track_name(s, id)} {dir} {num_text(st.abs())} semitone{if st.abs() == 1.0 then "" else "s"} in {where_text(bars)}"
+        Shift(id, n, bars) =>
+            dir := if n > 0 then "later" else "earlier"
+            "Move {track_name(s, id)}'s notes {n.abs()} step{if n.abs() == 1 then "" else "s"} (16ths) {dir} in {where_text(bars)}"
+        AddTrack(id) => "Add the recipe's “{id}” track"
+        RemoveTrack(id) => "Remove the “{track_name(s, id)}” track"
+
+# ---- Applying ---------------------------------------------------------------------
+
+## The tracks whose content differs between two scores; "" when one was removed.
+pub fn changed_tracks(a score.Score, b score.Score) List[str]
+    mut out := List[str]()
+    for t in b.tracks
+        if o := a.track(t.id)
+            if o.to_json().to_text() != t.to_json().to_text()
+                out.push(t.id)
+        else
+            out.push(t.id)
+    for t in a.tracks
+        if b.track(t.id) == none
+            if not out.contains("")
+                out.push("")
+    out
+
+fn in_bars(g score.Grid, bars List[Bars], t float) bool
+    if bars.is_empty()
+        return true
+    for b in bars
+        if t >= g.bar_start(b.from) - 0.0005 and t < g.bar_start(b.to + 1) - 0.0005
+            return true
+    false
+
+fn step_len(g score.Grid) float
+    g.bar / g.steps_per_bar.to_float()
+
+fn r4(x float) float
+    (x * 10000.0).round() / 10000.0
+
+## The time snapped to the nearest step of the grid.
+fn snap(g score.Grid, t float) float
+    st := step_len(g)
+    if st <= 0.0
+        return t
+    r4(g.bar0 + ((t - g.bar0) / st).round() * st)
+
+## `s` with `t` in place of the track with its id (or added): a new track list, never
+## an element set through a copy (kksimp/ail#2886).
+fn put(s score.Score, t score.Track) score.Score
+    mut tracks := List[score.Track]()
+    mut placed := false
+    for x in s.tracks
+        if x.id == t.id
+            tracks.push(t)
+            placed = true
+        else
+            tracks.push(x)
+    if not placed
+        tracks.push(t)
+    mut out := s
+    out.tracks = tracks
+    out
+
+## The instrument with `key` set to `v`: a new settings list.
+fn with_setting(ins score.Instrument, key str, v Json) score.Instrument
+    mut settings := [JsonMember(key: m.key, value: m.value) for m in ins.settings if m.key != key]
+    settings.push(JsonMember(key: key, value: v))
+    score.Instrument(type: ins.type, settings: settings)
+
+fn need(s score.Score, id str) score.Track ! Fail
+    s.track(id) else return fail("This beat has no “{id}” track any more.")
+
+## The median loudness of the track's `name` hits (0.8 when there are none).
+fn usual_v(t score.Track, name str) float
+    mut vs := [n.v for n in t.notes if n.name == name]
+    if vs.is_empty()
+        return 0.8
+    vs = vs.sorted()
+    vs[vs.len() / 2]
+
+## Carries out one step on the score.
+pub fn apply(s score.Score, ctx Ctx, e Edit) Applied ! Fail
+    out := match e
+        Level(id, db) =>
+            mut t := need(s, id)?
+            t.gain_db = db
+            put(s, t)
+        Mute(id, m) =>
+            mut t := need(s, id)?
+            t.mute = m
+            put(s, t)
+        Setting(id, key, v) =>
+            mut t := need(s, id)?
+            mut ins := t.instrument else return fail("“{t.name}” has no instrument.")
+            if key == "preset" or key == "patch"
+                # a named sound is the whole sound: its other sound settings make way
+                ins.settings = [m for m in ins.settings if knob(ins.type, m.key) == none and m.key != "preset" and m.key != "patch"]
+            t.instrument = with_setting(ins, key, v)
+            put(s, t)
+        Pick(part, opt, bars) => pick(s, ctx, part, opt, bars)?
+        Rewrite(id, bars, seed) => rewrite(s, ctx, id, bars, seed)?
+        RemoveHits(id, name, bars) =>
+            mut t := need(s, id)?
+            t.notes = [n for n in t.notes if not (n.name == name and in_bars(s.grid, bars, n.t))]
+            put(s, t)
+        AddHits(id, name, rule, bars) => add_hits(s, ctx, id, name, rule, bars)?
+        DoubleHits(id, name, bars) =>
+            mut t := need(s, id)?
+            beat := s.grid.bar / s.grid.beats_per_bar.to_float()
+            hits := [n for n in t.notes if n.name == name and in_bars(s.grid, bars, n.t)]
+            mut add := List[score.Note]()
+            for i in 0..hits.len()
+                if i + 1 < hits.len()
+                    gap := hits[i + 1].t - hits[i].t
+                    if gap > 0.001 and gap <= beat + 0.001
+                        add.push(score.Note(t: r4(hits[i].t + gap / 2.0), d: hits[i].d, name: name, v: r4(hits[i].v * 0.8)))
+            if add.is_empty()
+                return fail("There are no {plural_hit(name)} a beat or less apart in {where_text(bars)} to double.")
+            t.notes.extend(add)
+            t.sort_notes()
+            put(s, t)
+        HalveHits(id, name, bars) =>
+            mut t := need(s, id)?
+            mut k := 0
+            mut kept := List[score.Note]()
+            for n in t.notes
+                if n.name == name and in_bars(s.grid, bars, n.t)
+                    k += 1
+                    if k % 2 == 0
+                        continue
+                kept.push(n)
+            t.notes = kept
+            put(s, t)
+        Transpose(id, st, bars) =>
+            # new notes, never fields set through a copy (kksimp/ail#2886)
+            mut t := need(s, id)?
+            mut moved := 0
+            mut notes := List[score.Note]()
+            for n in t.notes
+                if m := n.midi
+                    if in_bars(s.grid, bars, n.t)
+                        p := m + st
+                        if p < 0.0 or p > 127.0
+                            return fail("That would take a note off the keyboard (MIDI {num_text(p)}).")
+                        notes.push(score.Note(t: n.t, d: n.d, midi: p, name: n.name, v: n.v, slide: n.slide, rest: n.rest))
+                        moved += 1
+                        continue
+                notes.push(n)
+            if moved == 0
+                return fail("“{t.name}” has no notes in {where_text(bars)}.")
+            t.notes = notes
+            put(s, t)
+        Shift(id, n, bars) =>
+            mut t := need(s, id)?
+            dt := n.to_float() * step_len(s.grid)
+            mut moved := 0
+            mut notes := List[score.Note]()
+            for x in t.notes
+                if in_bars(s.grid, bars, x.t)
+                    nt := r4(x.t + dt)
+                    if nt < 0.0 or nt >= s.duration
+                        return fail("That would move a note outside the song.")
+                    notes.push(score.Note(t: nt, d: x.d, midi: x.midi, name: x.name, v: x.v, slide: x.slide, rest: x.rest))
+                    moved += 1
+                else
+                    notes.push(x)
+            if moved == 0
+                return fail("“{t.name}” has no notes in {where_text(bars)}.")
+            t.notes = notes
+            t.sort_notes()
+            put(s, t)
+        AddTrack(id) => add_track(s, ctx, id)?
+        RemoveTrack(id) =>
+            _ := need(s, id)?
+            mut o := s
+            o.tracks = [t for t in s.tracks if t.id != id]
+            o
+    Applied(score: out, changed: changed_tracks(s, out))
+
+# ---- Steps that use the composer -----------------------------------------------------
+
+fn plan_of(s score.Score, force Map[str, str]) composer.Plan
+    composer.Plan(
+        seed: s.seed else 1,
+        aware: s.lyric_aware,
+        key: composer.parse_key(s.key else "") else composer.Key(tonic: 2, minor: true),
+        overrides: composer.overrides_of(s),
+        force: force,
+    )
+
+fn map_of(s score.Score, ctx Ctx) composer.LyricMap ! Fail
+    lm0 := ctx.map else return fail("The lyric map beside this beat is missing.")
+    composer.map_for(s, lm0)
+
+## The tracks a palette part decides.
+pub fn part_tracks(part str) List[str]
+    composer.part_tracks(part)
+
+fn composer_member(s score.Score) Json
+    for m in s.rest
+        if m.key == "composer"
+            if m.value.as_obj() != none
+                return m.value
+    Json.Obj([])
+
+fn with_composer(s score.Score, comp Json) score.Score
+    mut out := s
+    mut rest := [m for m in s.rest if m.key != "composer"]
+    rest.push(JsonMember(key: "composer", value: comp))
+    out.rest = rest
+    out
+
+## The 808 tracks: "bass" and a section's own-sound "bass-NAME" (kind "bass").
+pub fn is_808(t score.Track) bool
+    t.kind == "bass"
+
+## Every 808 track spliced from `beat` over `bars`: tracks the beat now uses are
+## added (as the composer writes them), and own-sound tracks left with no notes go.
+fn splice_808s(s score.Score, r composer.Recipe, beat composer.Beat, bars List[Bars]) score.Score ! Fail
+    mut ids := [t.id for t in s.tracks if is_808(t)]
+    for id, _ in beat.tracks
+        if id.starts_with("bass") and not ids.contains(id)
+            ids.push(id)
+    ids = ids.sorted()
+    mut out := s
+    for id in ids
+        fresh := beat.tracks.get(id) else []
+        if out.track(id) == none
+            if not fresh.any(|x| in_bars(s.grid, bars, x.t))
+                continue
+            out = insert_808(out, r, beat, id)?
+        out = splice(out, id, bars, fresh)?
+    # an own-sound 808 that no longer plays anywhere goes
+    out.tracks = [t for t in out.tracks if not (is_808(t) and t.id != "bass" and t.notes.is_empty())]
+    out
+
+## A new own-sound 808 track ("bass-warm"), empty, right after the other 808s.
+fn insert_808(s score.Score, r composer.Recipe, beat composer.Beat, id str) score.Score ! Fail
+    spec := r.tracks.find(|x| x.kind == "bass") else return fail("The recipe {r.name} has no 808.")
+    snd := id.slice(5, id.len())
+    rd := beat.reading
+    settings := rd.sound_settings.get(snd) else []
+    mut t := score.note_track(id, "{spec.name} ({snd})", spec.kind, composer.instrument_of(spec.instrument, settings), [])
+    t.gain_db = ((spec.gain_db + (rd.sound_db.get(snd) else 0.0)) * 1000.0).round() / 1000.0
+    mut tracks := List[score.Track]()
+    mut placed := false
+    for i, x in s.tracks.enumerate()
+        tracks.push(x)
+        nxt := if i + 1 < s.tracks.len() then s.tracks[i + 1].kind else ""
+        if not placed and is_808(x) and nxt != "bass"
+            tracks.push(t)
+            placed = true
+    if not placed
+        tracks.push(t)
+    mut out := s
+    out.tracks = tracks
+    out
+
+## `notes` of a track from the composer, spliced in over `bars` (all bars when empty).
+fn splice(s score.Score, id str, bars List[Bars], fresh List[composer.Note]) score.Score ! Fail
+    mut t := need(s, id)?
+    if bars.is_empty()
+        t.notes = [composer.to_score_note(t.kind, x) for x in fresh]
+    else
+        mut kept := [n for n in t.notes if not in_bars(s.grid, bars, n.t)]
+        for x in fresh
+            if in_bars(s.grid, bars, x.t)
+                kept.push(composer.to_score_note(t.kind, x))
+        t.notes = kept
+    t.sort_notes()
+    put(s, t)
+
+fn pick(s score.Score, ctx Ctx, part str, opt str, bars List[Bars]) score.Score ! Fail
+    r := ctx.recipe else return fail(not_written(s))
+    lm := map_of(s, ctx)?
+    mut force := composer.forced_of(s)
+    force[part] = opt
+    mut out := s
+    beat := composer.compose(lm, r, plan_of(s, force))
+    if part == "808" or part == "808 sound"
+        # a section's 808 may play on its own track ("bass-warm"): the notes go
+        # to whichever 808 track the beat written again puts them on
+        out = splice_808s(out, r, beat, bars)?
+    if part == "808 sound"
+        # one sound for the whole song now: the main 808 takes it, your own settings stay
+        o := r.options(part).find(|x| x.name == opt) else return fail("{part} can be: {options_of(r, part).join(", ")}.")
+        mut t := need(out, "bass")?
+        mut ins := t.instrument else return fail("The 808 has no instrument.")
+        named := o.settings.any(|m| m.key == "preset")
+        if named
+            ins.settings = [m for m in ins.settings if knob(ins.type, m.key) == none and m.key != "preset"]
+        for m in o.settings
+            if m.key != "level_db"
+                ins = with_setting(ins, m.key, m.value)
+        t.instrument = ins
+        out = put(out, t)
+    elif part != "808"
+        for id in part_tracks(part)
+            if s.track(id) == none
+                continue
+            out = splice(out, id, bars, beat.tracks.get(id) else [])?
+    # remember the pick: song-wide under its part (so later rewrites keep it), per
+    # range as "part@A-B" (the composer ignores parts it doesn't know)
+    # new JSON values throughout (never `set` on a member read out of the score)
+    comp := composer_member(out)
+    mut added := List[JsonMember]()
+    if bars.is_empty()
+        added.push(JsonMember(key: part, value: Json.Str(opt)))
+    else
+        for b in bars
+            added.push(JsonMember(key: "{part}@{b.from}-{b.to}", value: Json.Str(opt)))
+    old_picked := (comp.get("picked") else Json.Obj([])).as_obj() else []
+    mut picked := [JsonMember(key: x.key, value: x.value) for x in old_picked if not added.any(|y| y.key == x.key)]
+    picked.extend(added)
+    old_choices := comp.arr("choices") else []
+    mut choices := [c for c in old_choices if not (bars.is_empty() and c.text("part", "") == part)]
+    if bars.is_empty()
+        choices.push(Json.Obj([
+            JsonMember(key: "part", value: Json.Str(part)),
+            JsonMember(key: "value", value: Json.Str(opt)),
+            JsonMember(key: "why", value: Json.Str("you asked for it in the chat")),
+        ]))
+    else
+        for b in bars
+            choices.push(Json.Obj([
+                JsonMember(key: "section", value: Json.Str(b.label)),
+                JsonMember(key: "part", value: Json.Str(part)),
+                JsonMember(key: "value", value: Json.Str(opt)),
+                JsonMember(key: "why", value: Json.Str("you asked for it in the chat")),
+            ]))
+    old_members := comp.as_obj() else []
+    mut members := [JsonMember(key: x.key, value: x.value) for x in old_members if x.key != "picked" and x.key != "choices"]
+    members.push(JsonMember(key: "picked", value: Json.Obj(picked)))
+    members.push(JsonMember(key: "choices", value: Json.Arr(choices)))
+    with_composer(out, Json.Obj(members))
+
+fn rewrite(s score.Score, ctx Ctx, id str, bars List[Bars], seed int?) score.Score ! Fail
+    r := ctx.recipe else return fail(not_written(s))
+    lm := map_of(s, ctx)?
+    ranges := if bars.is_empty() then [Bars(from: 0, to: last_bar(s), label: "the whole song")] else bars
+    mut out := s
+    for b in ranges
+        earlier := composer.overrides_of(out)
+        sd := seed else (s.seed else 1) + 1000 * (earlier.len() + 1)
+        o := composer.Override(track: id, from_bar: b.from, to_bar: b.to, seed: sd)
+        mut overrides := earlier
+        overrides.push(o)
+        mut p := plan_of(out, composer.forced_of(out))
+        p.overrides = overrides
+        beat := composer.compose(lm, r, p)
+        fresh := beat.tracks.get(id) else return fail("The recipe {r.name} doesn't write a “{id}” track.")
+        out = composer.swap_notes(out, id, s.grid.bar_start(b.from), s.grid.bar_start(b.to + 1), fresh, o)?
+    out
+
+fn add_hits(s score.Score, ctx Ctx, id str, name str, rule str, bars List[Bars]) score.Score ! Fail
+    mut t := need(s, id)?
+    g := s.grid
+    st := step_len(g)
+    beat := g.bar / g.beats_per_bar.to_float()
+    mut times := List[float]()
+    match rule
+        "stressed" | "hit-words" =>
+            lm := map_of(s, ctx)?
+            for w in lm.words
+                if (rule == "stressed" and w.stress) or (rule == "hit-words" and w.hit)
+                    times.push(snap(g, w.t))
+        _ =>
+            top := last_bar(s)
+            for b in 0..(top + 1)
+                for k in 0..g.beats_per_bar
+                    bt := g.bar_start(b) + k.to_float() * beat
+                    ok := match rule
+                        "beats" => true
+                        "downbeats" => k == 0
+                        "backbeat" => k % 2 == 1
+                        _ => false
+                    if ok
+                        times.push(r4(bt))
+                    if rule == "offbeats"
+                        times.push(r4(bt + beat / 2.0))
+    v := usual_v(t, name)
+    d := (t.notes.find(|n| n.name == name) else score.Note(t: 0.0)).d
+    mut added := 0
+    for x in times
+        if x < 0.0 or x >= s.duration or not in_bars(g, bars, x)
+            continue
+        # one hit per spot: skip where the same sound already plays within half a step
+        if t.notes.any(|n| n.name == name and (n.t - x).abs() < st / 2.0)
+            continue
+        t.notes.push(score.Note(t: x, d: d, name: name, v: v))
+        added += 1
+    if added == 0
+        return fail("Every spot that rule gives in {where_text(bars)} already has a {name}.")
+    t.sort_notes()
+    put(s, t)
+
+## Where a track id comes in the recipe's list (past the end when it isn't there).
+fn order_of(r composer.Recipe, id str) int
+    for i, x in r.tracks.enumerate()
+        if x.id == id
+            return i
+    r.tracks.len()
+
+fn add_track(s score.Score, ctx Ctx, id str) score.Score ! Fail
+    r := ctx.recipe else return fail(not_written(s))
+    lm := map_of(s, ctx)?
+    spec := r.tracks.find(|x| x.id == id) else return fail("The recipe {r.name} has no “{id}” track.")
+    beat := composer.compose(lm, r, plan_of(s, composer.forced_of(s)))
+    notes := beat.tracks.get(id) else []
+    if notes.is_empty()
+        return fail("With this song's picks the recipe's “{spec.name}” would play nothing (the music pick decides the keys, pad and bell). Swap the music pick first.")
+    over := if spec.kind == "bass" then beat.reading.sound else []
+    mut t := score.note_track(
+        spec.id,
+        spec.name,
+        spec.kind,
+        composer.instrument_of(spec.instrument, over),
+        [composer.to_score_note(spec.kind, x) for x in notes],
+    )
+    t.gain_db = composer.track_gain(spec, beat.reading)
+    # in the recipe's order, before the vocal
+    mut out := s
+    mut tracks := List[score.Track]()
+    mut placed := false
+    for x in s.tracks
+        if not placed and (x.id == "vocals" or order_of(r, x.id) > order_of(r, id))
+            tracks.push(t)
+            placed = true
+        tracks.push(x)
+    if not placed
+        tracks.push(t)
+    out.tracks = tracks
+    out

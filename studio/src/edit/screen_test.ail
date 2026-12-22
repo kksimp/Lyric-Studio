@@ -180,6 +180,62 @@ fn kind_name(e Effect) str
     assert(sc.model.note?.starts_with("Line 1: 3 tries, none came out better"))
     assert_eq(sc.model.take?, "/r/a.wav")
 
+@allow("expr.match.3") fn sung_args(es List[Effect]) List[str]
+    for e in es
+        match e
+            RunEngine(_, args, _) => return args
+            _ => continue
+    []
+
+@test fn changing_a_word_sings_its_line_and_then_changes_the_sheet()
+    mut sc := opened()
+    sc.reword(3, " tight ", ["a.wav"], [])
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["save-timing", "pause", "engine resing"])
+    args := sung_args(es)
+    assert_eq(args.slice(args.len() - 4), ["--text", "hold tight", "--said", "tight"])
+    assert(args.any(|x| x == "a + line 2 reworded"))
+    assert_eq(sc.model.note?, "Singing line 2 with “tight” instead of “on”. Only the voice on that line changes.")
+    assert_eq(sc.song.lyrics.trim(), "[Verse]\nhey you\nhold on") # not before it's sung
+    s := word_swap(sc.model.word_timing?, sc.song.lyrics, 3, "tight")?
+    res := parse_json("\{\"words_right\": 2, \"words\": 2, \"tries\": 1, \"region\": [3.5, 5.2]}") else Json.Null
+    sc.job_done(JobKind.Reword(swap: s), res, "/r/a + line 2 reworded.mp3", "", "")
+    assert_eq(sc.song.lyrics.trim(), "[Verse]\nhey you\nhold tight")
+    done := sc.take_effects()
+    assert_eq(kinds(done), ["save-song", "save-timing", "engine words"])
+    match done[1]
+        SaveTiming(take, t) =>
+            assert_eq(take, "/r/a + line 2 reworded.wav")
+            assert_eq(t.lines, ["hey you", "hold tight"])
+            assert_eq(t.words[3].word, "tight")
+        _ => assert(false)
+    # the take it came from keeps its own words
+    assert_eq(sc.model.word_timing?.words[3].word, "on")
+
+@test fn a_changed_word_no_try_sang_changes_nothing()
+    mut sc := opened()
+    s := word_swap(sc.model.word_timing?, sc.song.lyrics, 3, "tight")?
+    res := parse_json("\{\"kept_original\": true, \"tries\": 3, \"words\": 2, \"words_right\": 1}") else Json.Null
+    sc.job_done(JobKind.Reword(swap: s), res, "/r/a.wav", "", "")
+    assert(sc.model.note?.starts_with("Line 2: 3 tries, and “tight” was never sung clearly."))
+    assert(sc.song.lyrics.contains("hold on"))
+    assert(sc.take_effects().is_empty())
+
+@test fn a_word_that_cant_be_changed_says_why()
+    mut sc := opened()
+    sc.reword(3, "()", [], [])
+    assert_eq(sc.model.note?, "Type the word you want sung there.")
+    sc.reword(3, "on", [], [])
+    sc.song.lyrics = "[Verse]\nhey you\nhold it"
+    sc.reword(3, "tight", [], [])
+    assert(sc.model.note?.starts_with("Line 2 of the lyric sheet was changed"))
+    mut t := timing_of("/r/a.wav")
+    t.words[1].extra = true
+    sc.model.word_timing = t
+    sc.reword(1, "tight", [], [])
+    assert(sc.model.note?.starts_with("“you” isn't in your lyrics"))
+    assert(sc.take_effects().is_empty())
+
 @test fn chat_asks_the_model_and_shows_its_plan()
     mut sc := opened()
     sc.send_chat("add a bass drop at line 2")
@@ -271,3 +327,25 @@ fn kind_name(e Effect) str
     assert_eq(kinds(sc.take_effects()), ["seek", "resume"])
     sc.player_at(5.2, true, 20.0)
     assert_eq(kinds(sc.take_effects()), ["pause"])
+
+@test fn one_word_is_sung_again_and_only_it_is_retimed()
+    mut sc := opened()
+    sc.sing_word(3, ["a.wav"], [])
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["save-timing", "pause", "engine resing"])
+    args := sung_args(es)
+    assert_eq(args.slice(args.len() - 2), ["--word", "3"])
+    assert(args.any(|x| x == "a + word in line 2 re-sung"))
+    k := JobKind.SingWord(word: 3, line: 1, text: "on")
+    res := parse_json("\{\"words_right\": 2, \"words\": 2, \"tries\": 2, \"picked\": 2, \"region\": [4.5, 5.0]}") else Json.Null
+    sc.job_done(k, res, "/r/a + word in line 2 re-sung.mp3", "", "")
+    after := sc.take_effects()
+    assert_eq(kinds(after), ["save-timing", "engine words"])
+    more := sung_args(after)
+    assert_eq(more.slice(more.len() - 3), ["--region", "4.50", "5.00"])
+    assert_eq(sc.model.note?, "Listening to the new word…")
+    mut kept := opened()
+    kept.sing_word(3, [], [])
+    kept.job_done(k, parse_json("\{\"kept_original\": true, \"tries\": 3, \"file\": \"/r/a.mp3\"}") else Json.Null, "/r/a.mp3", "", "")
+    assert(kept.model.note?.contains("Nothing was changed"))
+    assert_eq(kept.model.busy, none)

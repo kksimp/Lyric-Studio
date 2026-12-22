@@ -161,7 +161,7 @@ def main():
         ok &= compare(f"vocalfx {fx['kind']} {json.dumps({k: v for k, v in fx.items() if k != 'kind'})}",
                       ref, read_wav(out)[0], loud_only=noisy, tol=1e-3)
 
-    # auto-tune: the AIL app shifts with PSOLA (src/vocalfx/psola.ail) where engine.py ran Rubber
+    # auto-tune: the AIL app shifts with PSOLA (std.audio.pitch.retune) where engine.py ran Rubber
     # Band. The reference is engine.py's autotune with its shifter swapped for tools/psola_ref.py
     # (the same PSOLA in NumPy); Rubber Band, when installed, is only reported as an A/B.
     import psola_ref

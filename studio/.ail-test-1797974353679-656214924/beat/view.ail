@@ -1,0 +1,1764 @@
+# Step 2, the Beat step: describe the sound, set tempo, key and length, render
+# a Draft or a Final (now or queued), and play, rate and open the takes.
+# Ported from the Swift app's BeatView.swift (`BeatView`, `NowPlayingBar`),
+# BeatPieces.swift (`SongSettingsCard`, `StyleChipsRow`, `ModeCard`,
+# `TakeRowView`, `BeatJobView`), TempoControl.swift and RenderQueue.swift
+# (`QueueView`, `QueueRow`) at claude/project-thread-iqdd3z 8461078
+# (2026-12-19), and the two Double time switches at 3d35617. Drawn with widget
+# kit A (`src/ui`); widgets.ail has the pieces the kit doesn't have yet.
+#
+# Deliberate change (Kaleb, 2026-12-19): a new song starts with an EMPTY style
+# box and no preselected genre. The Swift app's `BeatView.defaultStyle` ("bass-
+# heavy rock pop rap blend, ...") is not carried over.
+#
+# The screen owns its own state (the song being edited, the tempo box, the
+# queue sheet, scrolling); what belongs to other lanes comes in as plain data
+# (takes, the running job, the player) and goes out as `Action`s: the engine
+# bridge (lane 12) renders and plays, Library (lane 5) saves, the take sheets
+# (lanes 10 and 11) open.
+use std.app
+use song
+use std.kit
+use theme
+use std.kit.controls
+use std.kit.panels
+use std.kit.icons
+use std.kit.field as kfield
+
+# ---- What other lanes give the screen ------------------------------------------
+
+## One take in the song's renders folder, newest first (the mp3 of a take,
+## else its wav).
+pub struct Take
+    pub path str
+    ## The file name without its extension: "Final 2026-10-17 20.15.00 + Kaleb".
+    pub name str
+    ## When the take was made (ms since 1970).
+    pub created int = 0
+    ## Seconds; 0 until read.
+    pub duration float = 0.0
+    ## "92 BPM · F# minor" from its .plan.json.
+    pub plan str? = none
+    ## 200 peaks scaled 0 to 1 (`normalized`); empty until read.
+    pub peaks List[float] = []
+    ## 1 liked, -1 disliked, 0 neither (taste).
+    pub rating int = 0
+
+## The render running from this screen (lane 12's RenderJob, as shown).
+pub struct Job
+    pub mode RenderMode
+    pub running bool = true
+    ## 0 to 1; never goes back.
+    pub overall float = 0.0
+    pub message str = ""
+    pub plan str? = none
+    pub error str? = none
+    pub error_kind str = ""
+    pub error_detail List[str] = []
+    pub log str? = none
+    pub can_try_draft bool = false
+    pub retry_notes List[str] = []
+    ## ms since 1970.
+    pub started int = 0
+    pub last_activity int = 0
+
+## The player (lane 12), as shown.
+pub struct Playing
+    ## The loaded take (stays set while paused).
+    pub path str? = none
+    pub playing bool = false
+    pub time float = 0.0
+    pub duration float = 0.0
+    pub rate float = 1.0
+    ## The time the listener hears now (output delay taken off).
+    pub heard float = 0.0
+
+PLAYER_SPEEDS := [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+## "1×", "0.25×"
+pub fn speed_text(r float) str
+    if r == r.round() then "{r.to_int()}×" else "{r}×"
+
+## What the screen asks the app to do.
+pub enum Action
+    ## The song changed (save it; the engine reads the file).
+    Changed
+    Back
+    ## Open the edit view on a take (the player's take, else the newest).
+    EditMix(path str?)
+    Render(mode RenderMode)
+    CancelJob
+    TryDraft
+    ShowLog(path str)
+    PlayToggle(path str)
+    Pause
+    Resume
+    Seek(time float)
+    Skip(seconds float)
+    SetRate(rate float)
+    StopPlayer
+    AddSound(path str)
+    Voice(path str)
+    Export(path str)
+    ShowInFinder(path str)
+    ## Move the take's files to the Trash (confirmed).
+    Trash(path str)
+    ## Thumbs: 1 liked, -1 disliked, 0 cleared.
+    Rate(path str, rating int)
+    PickProfile
+    ## The queue changed: save Queue.json (and start, stop or time it).
+    QueueChanged
+    QueueStop
+    QueueSkip
+    ## Renders were queued: ask the system once for permission to say when they're done.
+    AskNotify
+
+# ---- The screen's state ------------------------------------------------------
+
+pub struct Beat
+    ## The song being edited (its .lyric file).
+    pub file song.Song
+    pub song_path str = ""
+    pub takes List[Take] = []
+    pub job Job? = none
+    pub player Playing
+    pub queue Queue
+    pub engine_ok bool = true
+    pub engine_folder str = ""
+    ## The profile picker's shown name (lane 11 draws the real one).
+    pub profile str = "None"
+    ## The sound profiles to pick from (the window lists them), and the last one picked
+    ## ("None" for none) when `PickProfile` is sent.
+    pub profile_names List[str] = []
+    pub picked_profile str = ""
+    ## Draw only the render queue sheet (the toolbar's Queue button, over any screen).
+    pub queue_only bool = false
+    ## An artist name in the style (lane 18's warning).
+    pub artist_warning str = ""
+    ## Style phrases liked before and not in the style yet (taste, lane 11).
+    pub taste_ideas List[str] = []
+    pub taste_bpm int? = none
+    ## Clock (ms since 1970) and the local zone's offset in minutes.
+    pub now int = 0
+    pub tz_offset int = 0
+    ## The widget kit's state: palette, measured widths, hover, press, menu.
+    pub ui kit.Ui
+    pub w float = 900.0
+    pub h float = 760.0
+    pub scroll float = 0.0
+    pub tempo Tempo
+    custom_length bool = false
+    ## The text box with the focus: "", "style", "bpm" or "length-box".
+    focus str = ""
+    ## The kit's text fields (src/ui/field.ail) of the three boxes.
+    style_f kfield.Field
+    bpm_f kfield.Field
+    len_f kfield.Field
+    show_queue bool = false
+    queue_when int = 0
+    take_to_trash str? = none
+    show_detail bool = false
+    ## The take a take menu was opened for.
+    menu_take str = ""
+    cv kit.Canvas
+    content_h float = 0.0
+    out List[Action] = []
+
+## The Beat step on a song. A song with no style stays empty: no default style
+## and no preselected genre (Kaleb, 2026-12-19).
+pub fn open(s song.Song, path str) Beat
+    mut b := Beat(
+        file: s,
+        song_path: path,
+        player: Playing(),
+        queue: Queue(),
+        ui: theme.new_ui(false),
+        tempo: Tempo(),
+        cv: kit.Canvas.new(),
+        style_f: kfield.new_field("style", s.style, 3),
+        bpm_f: kfield.new_field("bpm", "", 1),
+        len_f: kfield.new_field("length-box", "", 1),
+    )
+    b.tempo.follow(b.file)
+    b.sync_fields()
+    b.custom_length = length_selection(b.length()) == CUSTOM_LENGTH
+    b
+
+## The actions since the last call.
+pub fn Beat.actions(mut self) List[Action]
+    a := self.out
+    self.out = []
+    a
+
+fn Beat.emit(mut self, a Action)
+    self.out.push(a)
+
+fn Beat.changed(mut self)
+    self.emit(Changed)
+
+fn Beat.length(self) int
+    v := song.header_value(self.file, "duration") else return 0
+    v.to_int() else 0
+
+fn Beat.current_take(self) Take?
+    p := self.player.path?
+    self.takes.find(|t| t.path == p)
+
+# ---- Layout constants (SwiftUI's, in points) -----------------------------------
+
+PAD := 20.0
+GAP := 14.0
+FOOTER_H := 46.0
+BAR_H := 76.0
+
+SMALL := kit.ControlSize.Small
+REGULAR := kit.ControlSize.Regular
+LARGE := kit.ControlSize.Large
+
+# ---- Drawing -------------------------------------------------------------------
+
+## The whole screen, top to bottom: the scrolling column, the now-playing bar,
+## the footer, then any sheet on top.
+pub fn Beat.render(mut self) kit.Canvas
+    if self.queue_only
+        mut q := kit.Canvas.new()
+        if self.show_queue
+            self.draw_queue_sheet(mut q)
+        return q
+    self.sync_fields()
+    p := self.ui.p
+    mut cv := kit.Canvas.new()
+    cv.fill(0.0, 0.0, self.w, self.h, p.window)
+    bar_h := if self.player.path != none then 8.0 + BAR_H else 0.0
+    view_h := (self.h - FOOTER_H - bar_h).max(0.0)
+    self.scroll = self.scroll.min((self.content_h - view_h).max(0.0)).max(0.0)
+    cv.clip(0.0, 0.0, self.w, view_h)
+    col_w := self.w - PAD * 2.0
+    mut y := PAD - self.scroll
+    y += self.draw_style_card(mut cv, PAD, y, col_w) + GAP
+    y += self.draw_settings_card(mut cv, PAD, y, col_w) + GAP
+    y += self.draw_render_section(mut cv, PAD, y, col_w) + GAP
+    y += self.draw_takes(mut cv, PAD, y, col_w)
+    self.content_h = y + self.scroll + PAD
+    cv.unclip()
+    # what scrolled out of sight, or under the bar and the footer, can't be clicked
+    cv.hits = cv.hits.filter(|h| h.y < view_h and h.y + h.h > 0.0)
+    cv.hit("", 0.0, view_h, self.w, self.h - view_h)
+    if self.player.path != none
+        self.draw_now_playing(mut cv, PAD, view_h + 8.0, col_w)
+    self.draw_footer(mut cv, PAD, self.h - FOOTER_H, col_w)
+    if self.show_queue
+        self.draw_queue_sheet(mut cv)
+    if t := self.take_to_trash
+        self.draw_trash_dialog(mut cv, t)
+    cv
+
+# ---- Style card ------------------------------------------------------------------
+
+fn Beat.draw_style_card(mut self, mut cv kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
+    ix := x + pad
+    iw := w - pad * 2.0
+    mut cy := y + pad
+    t := panels.section_title(
+        mut c,
+        ui,
+        ix,
+        cy,
+        "Style",
+        "Describe the sound in your own words: genre, instruments, mood, tempo.",
+    )
+    cy += t.h + 8.0
+    box(mut c, ui, self.style_f, ix, cy, iw, 70.0)
+    cy += 70.0 + 8.0
+    if self.artist_warning != ""
+        _ := icons.draw_icon(
+            mut c,
+            "exclamationmark.triangle",
+            ix,
+            cy,
+            line_h(ui, kit.CALLOUT),
+            p.orange,
+        )
+        cy += para(
+            mut c,
+            ui,
+            ix + 18.0,
+            cy,
+            self.artist_warning,
+            kit.CALLOUT,
+            p.orange,
+            iw - 18.0,
+        ) + 8.0
+    cy += self.draw_chips(mut c, ix, cy, iw) + 8.0
+    cy += self.draw_profile_row(mut c, ix, cy) + 8.0
+    th := self.draw_taste(mut c, ix, cy, iw)
+    if th > 0.0
+        cy += th + 8.0
+    h := cy - 8.0 - y + pad
+    card(mut cv, ui, x, y, w, h, false, c)
+    h
+
+## `StyleChipsRow`: Genre, Mood and Sound rows of tap-to-toggle chips.
+fn Beat.draw_chips(mut self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    mut cy := y
+    for gi in 0..CHIP_GROUPS.len()
+        g := CHIP_GROUPS[gi]
+        text(mut c, ui, x, cy + 4.0, g.title, kit.CAPTION, ui.p.tertiary, 400)
+        left := x + 44.0 + 8.0
+        mut cx := left
+        mut row_y := cy
+        for ii in 0..g.items.len()
+            item := g.items[ii]
+            cw := (tw(ui, mut c, item, kit.CAPTION, 400) + 30.0).ceil()
+            if cx > left and cx + cw > x + w
+                cx = left
+                row_y += chip_h(ui) + 5.0
+            _ := chip(
+                mut c,
+                ui,
+                "chip:{gi}:{ii}",
+                cx,
+                row_y,
+                item,
+                has_style(self.file.style, item),
+            )
+            cx += cw + 5.0
+        cy = row_y + chip_h(ui) + 6.0
+    cy - 6.0 - y
+
+## The profile picker's items: None, the profiles, and the song's own pick when its file is gone.
+pub fn Beat.profile_items(self) List[str]
+    mut items := ["None"]
+    items.extend(self.profile_names)
+    if not items.contains(self.profile)
+        items.push(self.profile)
+    items
+
+## Whether the render queue sheet is open.
+pub fn Beat.queue_shown(self) bool
+    self.show_queue
+
+## The Sound profile row.
+fn Beat.draw_profile_row(mut self, mut c kit.Canvas, x float, y float) float
+    r := controls.popup(
+        mut c,
+        self.ui,
+        REGULAR,
+        "profile",
+        x,
+        y,
+        self.profile_items(),
+        self.profile_items().index_of(self.profile) else 0,
+        label: "Sound profile",
+    )
+    r.h
+
+## "Your taste:" with "+ phrase" buttons and the usual tempo.
+fn Beat.draw_taste(mut self, mut c kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    # as taste.suggestions: up to four liked phrases not in the style yet
+    ideas := self.taste_ideas.filter(|i| not has_style(self.file.style, i)).take(4)
+    if ideas.is_empty() and self.taste_bpm == none
+        return 0.0
+    rh := controls.bezel_h(SMALL)
+    mut cx := x
+    mut cy := y
+    lead := "Your taste:"
+    text(mut c, ui, cx, ui.text_top(cy, rh, kit.CAPTION), lead, kit.CAPTION, p.secondary, 400)
+    cx += tw(ui, mut c, lead, kit.CAPTION, 400) + 6.0
+    for i in 0..ideas.len()
+        label := "+ {ideas[i]}"
+        bw, _ := controls.button_size(ui, mut c, SMALL, label, controls.Look.Bordered)
+        if cx > x and cx + bw > x + w
+            cx = x
+            cy += rh + 6.0
+        _ := controls.button(mut c, ui, SMALL, "taste:{i}", cx, cy, label, controls.Look.Bordered)
+        cx += bw + 6.0
+    if b := self.taste_bpm
+        t := "you tend to keep songs around {b} BPM"
+        if cx > x and cx + tw(ui, mut c, t, kit.CAPTION, 400) > x + w
+            cx = x
+            cy += rh + 6.0
+        text(mut c, ui, cx, ui.text_top(cy, rh, kit.CAPTION), t, kit.CAPTION, p.tertiary, 400)
+    cy + rh - y
+
+# ---- Song settings card --------------------------------------------------------------
+
+fn Beat.draw_settings_card(mut self, mut cv kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
+    ix := x + pad
+    mut cy := y + pad
+    cy += panels.section_title(mut c, ui, ix, cy, "Song settings", "").h + 10.0
+    # Tempo gets its own row: its box, slider and Double time switches need the width
+    cy += self.field_title(mut c, ix, cy, "Tempo")
+    cy += self.draw_tempo(mut c, ix, cy) + 10.0
+    kh := self.field_title(mut c, ix, cy, "Key")
+    kw := self.draw_key(mut c, ix, cy + kh)
+    lx := ix + kw + 24.0
+    _ := self.field_title(mut c, lx, cy, "Length")
+    self.draw_length(mut c, lx, cy + kh)
+    cy += kh + controls.bezel_h(REGULAR) + 10.0
+    text(
+        mut c,
+        ui,
+        ix,
+        cy,
+        "Leave on Auto and the AI picks what fits the lyrics.",
+        kit.CAPTION,
+        ui.p.secondary,
+        400,
+    )
+    cy += line_h(ui, kit.CAPTION)
+    h := cy - y + pad
+    card(mut cv, ui, x, y, w, h, false, c)
+    h
+
+fn Beat.field_title(mut self, mut c kit.Canvas, x float, y float, t str) float
+    text(mut c, self.ui, x, y, t, kit.CAPTION, self.ui.p.secondary, 600)
+    line_h(self.ui, kit.CAPTION) + 4.0
+
+## `TempoControl`: box, BPM, stepper, Tap, Auto; the 60 to 180 slider; the
+## two Double time switches, each with its line.
+## The tempo slider's tick marks (the Swift app's stepped Slider draws them):
+## one every 2 BPM, across the track, under the knob.
+fn Beat.draw_ticks(self, mut c kit.Canvas, x float, y float, w float)
+    knob := 20.0
+    n := ((SLIDER_MAX - SLIDER_MIN) / 2.0).to_int()
+    for i in 0..n + 1
+        tx := x + knob / 2.0 + (w - knob) * i.to_float() / n.to_float()
+        c.round_a(tx.floor(), y + 7.0, 1.0, 8.0, 0.0, self.ui.p.text, 0.35)
+
+fn Beat.draw_tempo(mut self, mut c kit.Canvas, x float, y float) float
+    ui := self.ui
+    p := ui.p
+    tempo := tempo_of(self.file)
+    range := tempo_range_label(self.file)
+    rh := controls.bezel_h(REGULAR) + 2.0
+    self.bpm_f.placeholder = range else "Auto"
+    box(mut c, ui, self.bpm_f, x, y, 84.0, rh)
+    mut cx := x + 84.0 + 6.0
+    text(mut c, ui, cx, ui.text_top(y, rh, kit.CAPTION), "BPM", kit.CAPTION, p.secondary, 400)
+    cx += tw(ui, mut c, "BPM", kit.CAPTION, 400) + 6.0
+    _, sh := controls.stepper_size(REGULAR)
+    cx += controls.stepper(
+        mut c,
+        ui,
+        REGULAR,
+        "tempo-step",
+        cx,
+        y + (rh - sh) / 2.0,
+        can_up: tempo < TEMPO_MAX,
+    ).w + 6.0
+    by := y + (rh - controls.bezel_h(SMALL)) / 2.0
+    cx += controls.button(mut c, ui, SMALL, "tap", cx, by, "Tap", controls.Look.Bordered).w + 6.0
+    if tempo != 0
+        label := if r := range then "Use {r}" else "Auto"
+        _ := controls.button(mut c, ui, SMALL, "tempo-auto", cx, by, label, controls.Look.Bordered)
+    mut cy := y + rh + 6.0
+    sx := x + tw(ui, mut c, "60", kit.CAPTION2, 400) + 6.0
+    value := slider_value(tempo, song.header_value(self.file, "bpm_range"))
+    self.draw_ticks(mut c, sx, cy, 200.0)
+    sl := controls.slider(
+        mut c,
+        ui,
+        REGULAR,
+        "tempo-slider",
+        sx,
+        cy,
+        200.0,
+        value,
+        SLIDER_MIN,
+        SLIDER_MAX,
+        step: 1.0,
+    )
+    text(mut c, ui, x, ui.text_top(cy, sl.h, kit.CAPTION2), "60", kit.CAPTION2, p.tertiary, 400)
+    text(
+        mut c,
+        ui,
+        sx + 206.0,
+        ui.text_top(cy, sl.h, kit.CAPTION2),
+        "180",
+        kit.CAPTION2,
+        p.tertiary,
+        400,
+    )
+    cy += sl.h + 6.0
+    for d in DOUBLE_SWITCHES
+        r := controls.switch(
+            mut c,
+            ui,
+            SMALL,
+            "switch:{d.key}",
+            x,
+            cy,
+            switch_on(self.file, d.key),
+            text: d.title,
+        )
+        cy += r.h + 2.0
+        cy += para(mut c, ui, x, cy, d.line, kit.CAPTION, p.secondary, 300.0) + 6.0
+    cy - 6.0 - y
+
+fn Beat.key_items(self) List[str]
+    auto := if c := key_choices_label(self.file) then "Auto: {c}" else "Auto"
+    mut items := [auto]
+    if k := song.header_value(self.file, "key")
+        if not KEYS.contains(k)
+            items.push(k)
+    items.extend(KEYS)
+    items
+
+fn Beat.key_index(self, items List[str]) int
+    k := song.header_value(self.file, "key") else return 0
+    items.index_of(k) else 0
+
+fn Beat.draw_key(mut self, mut c kit.Canvas, x float, y float) float
+    items := self.key_items()
+    controls.popup(mut c, self.ui, REGULAR, "key", x, y, items, self.key_index(items)).w
+
+fn length_items() List[str]
+    mut items := [length_label(n) for n in LENGTHS]
+    items.push("Custom")
+    items
+
+fn Beat.draw_length(mut self, mut c kit.Canvas, x float, y float)
+    ui := self.ui
+    n := self.length()
+    custom := self.custom_length or length_selection(n) == CUSTOM_LENGTH
+    sel := if custom then LENGTHS.len() else LENGTHS.index_of(n) else 0
+    mut cx := x + controls.popup(mut c, ui, REGULAR, "length", x, y, length_items(), sel).w + 6.0
+    if custom
+        fh := controls.bezel_h(REGULAR) + 2.0
+        self.len_f.placeholder = "seconds"
+        box(mut c, ui, self.len_f, cx, y - 1.0, 64.0, fh)
+        cx += 64.0 + 6.0
+        text(
+            mut c,
+            ui,
+            cx,
+            ui.text_top(y, controls.bezel_h(REGULAR), kit.CAPTION),
+            "seconds",
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+
+# ---- Make a beat -------------------------------------------------------------------------
+
+QUEUE_MENU := [
+    "Queue a Final",
+    "Queue 3 Finals (pick the best)",
+    "Queue a Draft",
+    "Open the queue…",
+]
+
+fn Beat.queue_label(self) str
+    n := self.queue.waiting().len()
+    if n == 0 then "Queue" else "Queue ({n} waiting)"
+
+fn Beat.draw_render_section(mut self, mut cv kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    _ := panels.section_title(mut cv, ui, x, y + 2.0, "Make a beat", "")
+    # the Queue menu (`.menuStyle(.borderlessButton)`): icon, label, chevron
+    ql := self.queue_label()
+    fs := kit.BODY
+    lw := tw(ui, mut cv, ql, fs, 400)
+    qw := 16.0 + 5.0 + lw + 4.0 + 8.0
+    qx := x + w - qw
+    color := if self.engine_ok then ui.accent else p.tertiary
+    rh := line_h(ui, fs) + 4.0
+    _ := icons.draw_icon(mut cv, "list.bullet.rectangle", qx, y + (rh - 15.0) / 2.0, 15.0, color)
+    text(mut cv, ui, qx + 21.0, ui.text_top(y, rh, fs), ql, fs, color, 400)
+    cvx := qx + 21.0 + lw + 4.0
+    cv.line(
+        [cvx, y + rh / 2.0 - 1.5, cvx + 3.5, y + rh / 2.0 + 2.0, cvx + 7.0, y + rh / 2.0 - 1.5],
+        color,
+        1.4,
+    )
+    if self.engine_ok
+        menu_hit(mut cv, "queue-menu", qx, y, qw, rh, QUEUE_MENU)
+    mut cy := y + rh + 8.0
+    cw := (w - 12.0) / 2.0
+    mut tallest := 0.0
+    for i in 0..MODES.len()
+        tallest = tallest.max(self.draw_mode_card(
+            mut cv,
+            MODES[i],
+            x + i.to_float() * (cw + 12.0),
+            cy,
+            cw,
+        ))
+    cy += tallest
+    if not self.engine_ok
+        cy += 8.0
+        _ := icons.draw_icon(
+            mut cv,
+            "exclamationmark.triangle",
+            x,
+            cy,
+            line_h(ui, kit.CALLOUT),
+            p.orange,
+        )
+        msg := "The music engine isn't set up at {self.engine_folder}. See engine/README.md, or change the folder in Settings."
+        cy += para(mut cv, ui, x + 18.0, cy, msg, kit.CALLOUT, p.orange, w - 18.0)
+    cy - y
+
+## `ModeCard`: the mode, its line, the job running in it, Render and Queue instead.
+fn Beat.draw_mode_card(mut self, mut cv kit.Canvas, mode RenderMode, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    pad := kit.CARD_PADDING
+    mut c := kit.Canvas.new()
+    ix := x + pad
+    iw := w - pad * 2.0
+    mut cy := y + pad
+    raw := mode_raw(mode)
+    final := mode == Final
+    mode_icon(mut c, final, ix, cy + 3.0, if final then ui.accent else p.secondary)
+    text(mut c, ui, ix + 40.0, cy, mode_title(mode), kit.HEADLINE, p.text, 600)
+    text(
+        mut c,
+        ui,
+        ix + 40.0,
+        cy + line_h(ui, kit.HEADLINE) + 1.0,
+        mode_card_line(mode),
+        kit.CAPTION,
+        p.secondary,
+        400,
+    )
+    cy += 30.0 + 10.0
+    busy := if j := self.job then j.running else false
+    if j := self.job
+        if j.mode == mode
+            cy += self.draw_job(mut c, j, ix, cy, iw) + 10.0
+    color := if final then ui.accent else p.gray
+    r := controls.button(
+        mut c,
+        ui,
+        LARGE,
+        "render:{raw}",
+        ix,
+        cy,
+        "Render {mode_title(mode)}",
+        controls.Look.Filled(color),
+        icon: "play.fill",
+        enabled: not busy and self.engine_ok,
+        w: iw,
+    )
+    cy += r.h + 10.0
+    q := controls.button(
+        mut c,
+        ui,
+        SMALL,
+        "queue-one:{raw}",
+        ix,
+        cy,
+        "Queue instead",
+        controls.Look.Link,
+        enabled: self.engine_ok,
+    )
+    cy += q.h
+    h := cy - y + pad
+    card(mut cv, ui, x, y, w, h, final, c)
+    h
+
+fn clock_of(ms int) str
+    song.clock((ms / 1000).to_float())
+
+## `BeatJobView`: plan, elapsed and Cancel; progress, or the error and what to do.
+fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    mut c := kit.Canvas.new()
+    ix := x + 10.0
+    iw := w - 20.0
+    mut cy := y + 10.0
+    sh := controls.bezel_h(SMALL)
+    if pl := j.plan
+        text(mut c, ui, ix, ui.text_top(cy, sh, kit.CAPTION), pl, kit.CAPTION, p.secondary, 400)
+    if j.running
+        bw, _ := controls.button_size(ui, mut c, SMALL, "Cancel", controls.Look.Bordered)
+        _ := controls.button(mut c, ui, SMALL, "job-cancel", ix + iw - bw, cy, "Cancel", controls.Look.Bordered)
+        el := clock_of(self.now - j.started)
+        text(
+            mut c,
+            ui,
+            ix + iw - bw - 8.0 - tw(ui, mut c, el, kit.CAPTION, 400),
+            ui.text_top(cy, sh, kit.CAPTION),
+            el,
+            kit.CAPTION,
+            p.secondary,
+            400,
+        )
+    if j.plan != none or j.running
+        cy += sh + 6.0
+    if e := j.error
+        _ := icons.draw_icon(
+            mut c,
+            "exclamationmark.triangle",
+            ix,
+            cy,
+            line_h(ui, kit.CALLOUT),
+            p.red,
+        )
+        cy += para(mut c, ui, ix + 18.0, cy, e, kit.CALLOUT, p.red, iw - 18.0) + 6.0
+        if j.error_kind != "cancelled"
+            mut cx := ix
+            if j.can_try_draft
+                cx += controls.button(
+                    mut c,
+                    ui,
+                    SMALL,
+                    "job-try-draft",
+                    cx,
+                    cy,
+                    "Try a Draft instead",
+                    controls.Look.Filled(ui.accent),
+                ).w + 8.0
+            if not j.error_detail.is_empty()
+                cx += controls.button(
+                    mut c,
+                    ui,
+                    SMALL,
+                    "job-detail",
+                    cx,
+                    cy + 1.0,
+                    if self.show_detail then "Hide details" else "What happened?",
+                    controls.Look.Link,
+                ).w + 8.0
+            if j.log != none
+                _ := controls.button(
+                    mut c,
+                    ui,
+                    SMALL,
+                    "job-log",
+                    cx,
+                    cy + 1.0,
+                    "Show the log",
+                    controls.Look.Link,
+                )
+            cy += sh + 6.0
+            if self.show_detail
+                mut lines := List[str]()
+                for d in j.error_detail
+                    lines.extend(wrap(ui, mut c, d, kit.CAPTION, iw - 12.0))
+                lh := line_h(ui, kit.CAPTION)
+                dh := lines.len().to_float() * lh + 12.0
+                c.round_a(ix, cy, iw, dh, 4.0, p.window, 0.6)
+                for i in 0..lines.len()
+                    c.label(
+                        ix + 6.0,
+                        cy + 6.0 + i.to_float() * lh,
+                        lines[i],
+                        kit.MONO,
+                        kit.CAPTION,
+                        p.secondary,
+                        400,
+                    )
+                cy += dh + 6.0
+    else
+        _ := controls.progress_bar(mut c, ui, REGULAR, ix, cy, iw, j.overall)
+        cy += 6.0 + 6.0
+        cy += para(mut c, ui, ix, cy, j.message, kit.CAPTION, p.secondary, iw) + 6.0
+        quiet := (self.now - j.last_activity) / 60000
+        if j.running and quiet >= 5
+            msg := "No word from the engine for {quiet} min. It may still be working (the audio step is quiet); Cancel if it seems stuck."
+            cy += para(mut c, ui, ix, cy, msg, kit.CAPTION, p.orange, iw) + 6.0
+    if not j.retry_notes.is_empty() and j.error == none
+        note := if j.running then j.retry_notes.last() else "" else "Ran out of memory once, so it used {j.retry_notes.join(" and ")}."
+        _ := icons.draw_icon(mut c, "memorychip", ix, cy, line_h(ui, kit.CAPTION), p.secondary)
+        cy += para(mut c, ui, ix + 16.0, cy, note, kit.CAPTION, p.secondary, iw - 16.0) + 6.0
+    h := cy - 6.0 - y + 10.0
+    cv.round_a(x, y, w, h, 8.0, p.window, 0.5)
+    merge(mut cv, c)
+    h
+
+# ---- Takes ---------------------------------------------------------------------------------
+
+fn kind_color(ui kit.Ui, k TakeKind) int
+    match k
+        TFinal => ui.accent
+        TDraft => ui.p.gray
+        Edited => ui.p.blue
+        Voice => ui.p.purple
+
+TAKE_MENU := [
+    "Edit mix…",
+    "Add sound…",
+    "My voice…",
+    "Export & release…",
+    "Show in Finder",
+    "Move Take to Trash…",
+]
+
+fn Beat.draw_takes(mut self, mut cv kit.Canvas, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    t := panels.section_title(mut cv, ui, x, y, "Takes", "")
+    if not self.takes.is_empty()
+        tw0 := tw(ui, mut cv, "Takes", kit.HEADLINE, 600)
+        _ := panels.badge_plain(mut cv, ui, x + tw0 + 8.0, y, "{self.takes.len()}")
+    mut cy := y + t.h + 8.0
+    if self.takes.is_empty()
+        pad := kit.CARD_PADDING
+        mut c := kit.Canvas.new()
+        text(
+            mut c,
+            ui,
+            x + pad,
+            cy + pad,
+            "Nothing yet. Start with a Draft to hear how it's shaping up.",
+            kit.CALLOUT,
+            p.secondary,
+            400,
+        )
+        h := line_h(ui, kit.CALLOUT) + pad * 2.0
+        card(mut cv, ui, x, cy, w, h, false, c)
+        return cy + h - y
+    for i in 0..self.takes.len()
+        cy += self.draw_take(mut cv, i, x, cy, w) + 8.0
+    cy - 8.0 - y
+
+TAKE_ROW_H := 30.0
+
+## `TakeRowView`: play, kind and date, plan and suffix, waveform, thumbs,
+## Edit mix and the ... menu.
+fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    t := self.takes[i]
+    current := self.player.path == t.path
+    playing := current and self.player.playing
+    pad := 10.0
+    h := TAKE_ROW_H + pad * 2.0
+    mut c := kit.Canvas.new()
+    ix := x + pad
+    cy := y + pad
+    play_icon(mut c, ix, cy, 30.0, if current then ui.accent else p.text, playing)
+    c.hit("take-play:{i}", ix, cy, 30.0, 30.0)
+    # the right side, from the right edge in
+    mut rx := x + w - pad - 22.0
+    _ := icons.draw_icon(mut c, "ellipsis.circle", rx, cy + 7.0, 16.0, p.text)
+    menu_hit(mut c, "take-more:{i}", rx, cy + 5.0, 22.0, 20.0, TAKE_MENU)
+    ew, eh := controls.button_size(ui, mut c, SMALL, "Edit mix", controls.Look.Filled(ui.accent))
+    rx -= 8.0 + ew
+    _ := controls.button(
+        mut c,
+        ui,
+        SMALL,
+        "take-edit:{i}",
+        rx,
+        cy + (30.0 - eh) / 2.0,
+        "Edit mix",
+        controls.Look.Filled(ui.accent),
+    )
+    rx -= 8.0 + 16.0
+    thumb_icon(mut c, rx, cy + 7.0, p.text, false, t.rating < 0)
+    c.hit("take-down:{i}", rx, cy + 7.0, 16.0, 16.0)
+    rx -= 8.0 + 16.0
+    thumb_icon(mut c, rx, cy + 7.0, p.text, true, t.rating > 0)
+    c.hit("take-up:{i}", rx, cy + 7.0, 16.0, 16.0)
+    rx -= 12.0 + 130.0
+    prog := if current
+        and self.player.duration > 0.0 then self.player.heard / self.player.duration else 0.0
+    waveform(mut c, ui, rx, cy + 1.0, 130.0, 28.0, t.peaks, prog)
+    # the middle
+    tx := ix + 30.0 + 12.0
+    tmax := rx - 8.0 - tx
+    kind := kind_of(t.name)
+    mut lx := tx + panels.badge(mut c, ui, tx, cy, kind_name(kind), kind_color(ui, kind)).w + 6.0
+    date := friendly_date(t.created, self.now, self.tz_offset)
+    text(mut c, ui, lx, cy, date, kit.CALLOUT, p.text, 500)
+    lx += tw(ui, mut c, date, kit.CALLOUT, 500) + 6.0
+    if t.duration > 0.0
+        text(mut c, ui, lx, cy, song.clock(t.duration), kit.CALLOUT, p.secondary, 400)
+    mut sx := tx
+    l2 := cy + line_h(ui, kit.CALLOUT) + 3.0
+    if pl := t.plan
+        text(mut c, ui, sx, l2, pl, kit.CAPTION, p.secondary, 400)
+        sx += tw(ui, mut c, pl, kit.CAPTION, 400) + 6.0
+    if s := name_suffix(t.name)
+        text_fit(mut c, ui, sx, l2, s, kit.CAPTION, p.tertiary, 400, (tx + tmax - sx).max(20.0))
+    panels.card(mut cv, ui, kit.Rect(x: x, y: y, w: w, h: h), current)
+    merge(mut cv, c)
+    h
+
+# ---- Now playing bar and footer -------------------------------------------------------------
+
+## `NowPlayingBar`: ±10 s, play or pause, the time, a scrubbable waveform,
+## the length and the speed.
+fn Beat.draw_now_playing(mut self, mut cv kit.Canvas, x float, y float, w float)
+    ui := self.ui
+    p := ui.p
+    pl := self.player
+    pad := 10.0
+    panels.card(mut cv, ui, kit.Rect(x: x, y: y, w: w, h: BAR_H), false)
+    ix := x + pad
+    mut cy := y + pad
+    if path := pl.path
+        name := if t := self.current_take() then t.name else path
+        text_fit(mut cv, ui, ix, cy, name, kit.CAPTION, p.secondary, 400, w - pad * 2.0)
+    cy += line_h(ui, kit.CAPTION) + 4.0
+    mid := cy + 18.0
+    mut cx := ix
+    _ := icons.draw_icon(mut cv, "gobackward.10", cx, mid - 8.0, 16.0, p.text)
+    cv.hit("np-back", cx - 2.0, mid - 10.0, 20.0, 20.0)
+    cx += 16.0 + 10.0
+    play_icon(mut cv, cx, mid - 15.0, 30.0, ui.accent, pl.playing)
+    cv.hit("np-play", cx, mid - 15.0, 30.0, 30.0)
+    cx += 30.0 + 10.0
+    _ := icons.draw_icon(mut cv, "goforward.10", cx, mid - 8.0, 16.0, p.text)
+    cv.hit("np-fwd", cx - 2.0, mid - 10.0, 20.0, 20.0)
+    cx += 16.0 + 10.0
+    now_t := song.clock(pl.time)
+    th := line_h(ui, kit.CAPTION)
+    text(
+        mut cv,
+        ui,
+        cx + 40.0 - tw(ui, mut cv, now_t, kit.CAPTION, 400),
+        mid - th / 2.0,
+        now_t,
+        kit.CAPTION,
+        p.text,
+        400,
+    )
+    cx += 40.0 + 10.0
+    sp := speed_text(pl.rate)
+    spw := tw(ui, mut cv, sp, kit.CAPTION, 400) + 12.0
+    ww := x + w - pad - spw - 10.0 - 40.0 - 10.0 - cx
+    peaks := if t := self.current_take() then t.peaks else []
+    waveform(
+        mut cv,
+        ui,
+        cx,
+        mid - 18.0,
+        ww,
+        36.0,
+        peaks,
+        if pl.duration > 0.0 then pl.heard / pl.duration else 0.0,
+    )
+    cv.hits.push(kit.Hit(
+        id: "np-scrub",
+        x: cx,
+        y: mid - 18.0,
+        w: ww,
+        h: 36.0,
+        part: "slider",
+        lo: 0.0,
+        hi: pl.duration,
+    ))
+    cx += ww + 10.0
+    text(mut cv, ui, cx, mid - th / 2.0, song.clock(pl.duration), kit.CAPTION, p.secondary, 400)
+    cx += 40.0 + 10.0
+    text(mut cv, ui, cx, mid - th / 2.0, sp, kit.CAPTION, p.text, 400)
+    items := [if r == pl.rate then "✓ {speed_text(r)}" else speed_text(r) for r in PLAYER_SPEEDS]
+    menu_hit(mut cv, "np-speed", cx - 4.0, mid - 10.0, spw, 20.0, items)
+
+fn Beat.draw_footer(mut self, mut cv kit.Canvas, x float, y float, w float)
+    ui := self.ui
+    by := y + (FOOTER_H - controls.bezel_h(REGULAR)) / 2.0
+    back := controls.button(
+        mut cv,
+        ui,
+        REGULAR,
+        "back",
+        x,
+        by,
+        "Back to lyrics",
+        controls.Look.Bordered,
+        icon: "arrow.left",
+    )
+    nw, _ := controls.button_size(
+        ui,
+        mut cv,
+        REGULAR,
+        "Next: edit mix",
+        controls.Look.Bordered,
+        icon: "arrow.right",
+    )
+    _ := controls.button(
+        mut cv,
+        ui,
+        REGULAR,
+        "next",
+        x + w - nw,
+        by,
+        "Next: edit mix",
+        controls.Look.Bordered,
+        icon: "arrow.right",
+        enabled: not self.takes.is_empty(),
+    )
+    secs := song.sections(self.file)
+    if not secs.is_empty()
+        room := w - nw - 8.0 - back.w - 8.0
+        line := fit(ui, mut cv, secs.join(" · "), kit.CAPTION, 400, room)
+        lw := tw(ui, mut cv, line, kit.CAPTION, 400)
+        text(
+            mut cv,
+            ui,
+            x + w - nw - 8.0 - lw,
+            ui.text_top(by, controls.bezel_h(REGULAR), kit.CAPTION),
+            line,
+            kit.CAPTION,
+            ui.p.secondary,
+            400,
+        )
+
+# ---- Sheets ----------------------------------------------------------------------------------
+
+fn Beat.sheet_frame(mut self, mut cv kit.Canvas, sw float, sh float)(float, float)
+    p := self.ui.p
+    cv.ops.push(app.Op.Shade(x: 0.0, y: 0.0, w: self.w, h: self.h, color: 0x000000, alpha: 0.25))
+    cv.hit("", 0.0, 0.0, self.w, self.h)
+    sx := ((self.w - sw) / 2.0).max(0.0)
+    sy := ((self.h - sh) / 2.0).max(0.0)
+    panels.shadow(mut cv, sx, sy, sw, sh, 10.0, 16.0, 6.0, 0.3)
+    cv.round(sx, sy, sw, sh, 10.0, if p.dark then 0x2c2c2e else 0xf6f6f6)
+    cv.outline_a(sx, sy, sw, sh, 10.0, p.text, 0.12, 1.0)
+    (sx, sy)
+
+fn queue_icon(ui kit.Ui, s Status)(str, int)
+    match s
+        Waiting => ("clock", ui.p.secondary)
+        Running => ("waveform", ui.accent)
+        Done => ("checkmark.circle.fill", ui.p.green)
+        Failed => ("exclamationmark.triangle.fill", ui.p.orange)
+        Cancelled => ("xmark.circle", ui.p.secondary)
+
+## `QueueView`: what's waiting, running (with progress) and done; start now
+## or at a time.
+fn Beat.draw_queue_sheet(mut self, mut cv kit.Canvas)
+    ui := self.ui
+    p := ui.p
+    sw := 600.0
+    sh := 540.0
+    sx, sy := self.sheet_frame(mut cv, sw, sh)
+    pad := 20.0
+    x := sx + pad
+    w := sw - pad * 2.0
+    mut y := sy + pad
+    hh := controls.bezel_h(REGULAR) + 4.0
+    _ := icons.draw_icon(mut cv, "list.bullet.rectangle", x, y + (hh - 20.0) / 2.0, 20.0, ui.accent)
+    title := "Render queue"
+    text(mut cv, ui, x + 28.0, ui.text_top(y, hh, kit.TITLE2), title, kit.TITLE2, p.text, 600)
+    n := self.queue.waiting().len()
+    if n > 0
+        bx := x + 28.0 + tw(ui, mut cv, title, kit.TITLE2, 600) + 8.0
+        _ := panels.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", ui.accent)
+    dw, _ := controls.button_size(ui, mut cv, REGULAR, "Done", controls.Look.Bordered)
+    _ := controls.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", controls.Look.Bordered)
+    y += hh + 12.0
+    mut info := kit.Canvas.new()
+    msg := "Queued renders run one after another, so you can line up Finals and sleep. The Mac stays awake while the queue runs (keep it plugged in with the lid open), and you get a notification when it's done."
+    ih := para(mut info, ui, x + 14.0, y + 14.0, msg, kit.CALLOUT, p.secondary, w - 28.0)
+    card(mut cv, ui, x, y, w, ih + 28.0, false, info)
+    y += ih + 28.0 + 12.0
+    controls_y := sy + sh - pad - controls.bezel_h(REGULAR)
+    list_bottom := controls_y - 12.0 - 1.0 - 12.0
+    if self.queue.items.is_empty()
+        mid := (y + list_bottom) / 2.0
+        _ := icons.draw_icon(
+            mut cv,
+            "list.bullet.rectangle",
+            x + w / 2.0 - 20.0,
+            mid - 64.0,
+            40.0,
+            p.tertiary,
+        )
+        t := "Nothing queued"
+        text(
+            mut cv,
+            ui,
+            x + (w - tw(ui, mut cv, t, kit.TITLE3, 600)) / 2.0,
+            mid - 14.0,
+            t,
+            kit.TITLE3,
+            p.text,
+            600,
+        )
+        d := "On the Beat step, use Queue to line up Draft or Final renders."
+        text(
+            mut cv,
+            ui,
+            x + (w - tw(ui, mut cv, d, kit.CALLOUT, 400)) / 2.0,
+            mid + 10.0,
+            d,
+            kit.CALLOUT,
+            p.secondary,
+            400,
+        )
+    else
+        mut rows := kit.Canvas.new()
+        for i in 0..self.queue.items.len()
+            y += self.draw_queue_row(mut rows, i, x, y, w) + 8.0
+        rows.hits = rows.hits.filter(|h| h.y < list_bottom)
+        cv.clip(x, sy, w, list_bottom - sy)
+        merge(mut cv, rows)
+        cv.unclip()
+    controls.divider(mut cv, ui, x, list_bottom + 12.0, w)
+    self.draw_queue_controls(mut cv, x, controls_y, w)
+
+fn Beat.draw_queue_row(mut self, mut cv kit.Canvas, i int, x float, y float, w float) float
+    ui := self.ui
+    p := ui.p
+    item := self.queue.items[i]
+    running := item.status == Running
+    pad := 10.0
+    mut c := kit.Canvas.new()
+    ix := x + pad
+    mut cy := y + pad + 2.0
+    icon, color := queue_icon(ui, item.status)
+    _ := icons.draw_icon(mut c, icon, ix, cy, 16.0, color)
+    tx := ix + 18.0 + 10.0
+    text(mut c, ui, tx, cy, item.title, kit.CALLOUT, p.text, 500)
+    mut bx := tx + tw(ui, mut c, item.title, kit.CALLOUT, 500) + 6.0
+    mode := item.render_mode()
+    bx += panels.badge(
+        mut c,
+        ui,
+        bx,
+        cy,
+        mode_title(mode),
+        if mode == Final then ui.accent else p.gray,
+    ).w + 6.0
+    if running
+        _ := panels.badge(mut c, ui, bx, cy, "Rendering", ui.accent)
+    # actions on the right
+    mut rx := x + w - pad
+    match item.status
+        Waiting =>
+            rx -= 16.0
+            _ := icons.draw_icon(mut c, "xmark", rx, cy, 12.0, p.secondary)
+            c.hit("q-remove:{i}", rx - 4.0, cy - 4.0, 20.0, 20.0)
+        Done =>
+            if item.output != none
+                rx -= 18.0
+                _ := icons.draw_icon(mut c, "folder", rx, cy, 15.0, p.secondary)
+                c.hit("q-finder:{i}", rx - 3.0, cy - 3.0, 22.0, 21.0)
+        Failed | Cancelled =>
+            aw, _ := controls.button_size(ui, mut c, SMALL, "Again", controls.Look.Bordered)
+            rx -= aw
+            _ := controls.button(mut c, ui, SMALL, "q-again:{i}", rx, cy - 2.0, "Again", controls.Look.Bordered)
+            if mode == Final
+                dw, _ := controls.button_size(ui, mut c, SMALL, "Try as Draft", controls.Look.Bordered)
+                rx -= dw + 6.0
+                _ := controls.button(
+                    mut c,
+                    ui,
+                    SMALL,
+                    "q-draft:{i}",
+                    rx,
+                    cy - 2.0,
+                    "Try as Draft",
+                    controls.Look.Bordered,
+                )
+        Running => rx -= 0.0
+    cy += line_h(ui, kit.CALLOUT) + 3.0
+    room := rx - 8.0 - tx
+    if running and self.job_for_queue() != none
+        j := self.job_for_queue() else unreachable("checked")
+        _ := controls.progress_bar(mut c, ui, SMALL, tx, cy + 2.0, room, j.overall)
+        cy += 10.0
+        text_fit(mut c, ui, tx, cy, j.message, kit.CAPTION, p.secondary, 400, room)
+        cy += line_h(ui, kit.CAPTION)
+    elif n := item.note
+        cy += para(
+            mut c,
+            ui,
+            tx,
+            cy,
+            n,
+            kit.CAPTION,
+            if item.status == Failed then p.red else p.secondary,
+            room,
+        )
+    elif item.status == Waiting
+        st := if item.style == "" then "the song's default" else item.style
+        text_fit(mut c, ui, tx, cy, "Style: {st}", kit.CAPTION, p.secondary, 400, room)
+        cy += line_h(ui, kit.CAPTION)
+    h := cy + 2.0 - y + pad
+    card(mut cv, ui, x, y, w, h, running, c)
+    h
+
+## The queue's running render, as the engine bridge reports it (it sets
+## `job` with the queue's mode while the queue runs).
+fn Beat.job_for_queue(self) Job?
+    j := self.job?
+    if self.queue.running then j else none
+
+fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w float)
+    ui := self.ui
+    p := ui.p
+    q := self.queue
+    bh := controls.bezel_h(REGULAR)
+    if q.running
+        _ := controls.spinner(mut cv, ui, SMALL, x, y + (bh - controls.spinner_d(SMALL)) / 2.0, 0)
+        text(
+            mut cv,
+            ui,
+            x + controls.spinner_d(SMALL) + 6.0,
+            ui.text_top(y, bh, kit.CALLOUT),
+            "Rendering… {q.waiting().len()} more waiting",
+            kit.CALLOUT,
+            p.text,
+            400,
+        )
+        sw, _ := controls.button_size(ui, mut cv, REGULAR, "Stop the queue", controls.Look.Bordered)
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-stop",
+            x + w - sw,
+            y,
+            "Stop the queue",
+            controls.Look.Bordered,
+        )
+        kw, _ := controls.button_size(ui, mut cv, REGULAR, "Skip this one", controls.Look.Bordered)
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-skip",
+            x + w - sw - 8.0 - kw,
+            y,
+            "Skip this one",
+            controls.Look.Bordered,
+        )
+    elif at := q.start_at
+        _ := icons.draw_icon(mut cv, "moon.zzz", x, y + 2.0, 16.0, p.secondary)
+        text(
+            mut cv,
+            ui,
+            x + 22.0,
+            ui.text_top(y, bh, kit.CALLOUT),
+            "Starts at {time_of_day(at, self.tz_offset)}",
+            kit.CALLOUT,
+            p.text,
+            400,
+        )
+        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-start",
+            x + w - nw,
+            y,
+            "Start now",
+            controls.Look.Filled(ui.accent),
+        )
+        dw, _ := controls.button_size(ui, mut cv, REGULAR, "Don't start", controls.Look.Bordered)
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-dont",
+            x + w - nw - 8.0 - dw,
+            y,
+            "Don't start",
+            controls.Look.Bordered,
+        )
+    else
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-clear",
+            x,
+            y,
+            "Clear finished",
+            controls.Look.Bordered,
+            enabled: q.has_finished(),
+        )
+        some_waiting := not q.waiting().is_empty()
+        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
+        mut rx := x + w - nw
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-start",
+            rx,
+            y,
+            "Start now",
+            controls.Look.Filled(ui.accent),
+            enabled: some_waiting,
+        )
+        aw, _ := controls.button_size(ui, mut cv, REGULAR, "Start at this time", controls.Look.Bordered)
+        rx -= 8.0 + aw
+        _ := controls.button(
+            mut cv,
+            ui,
+            REGULAR,
+            "q-at",
+            rx,
+            y,
+            "Start at this time",
+            controls.Look.Bordered,
+            enabled: some_waiting,
+        )
+        # the time picker (DatePicker, hour and minute): the time and its stepper
+        when := time_of_day(self.queue_when, self.tz_offset)
+        stw, sth := controls.stepper_size(REGULAR)
+        rx -= 8.0 + stw
+        _ := controls.stepper(mut cv, ui, REGULAR, "q-when-step", rx, y + (bh - sth) / 2.0)
+        ww := tw(ui, mut cv, when, kit.BODY, 400) + 14.0
+        rx -= 3.0 + ww
+        field(mut cv, ui, "q-when", rx, y - 1.0, ww, bh + 2.0, when, "", false)
+
+## "1:00 AM"
+pub fn time_of_day(ms int, offset_min int) str
+    s := friendly_date(ms, ms, offset_min)
+    s.strip_prefix("Today, ") else s
+
+fn Beat.draw_trash_dialog(mut self, mut cv kit.Canvas, path str)
+    ui := self.ui
+    p := ui.p
+    sw := 300.0
+    name := if t := self.takes.find(|t| t.path == path) then t.name else path
+    msg := "“{name}” and its plan, words and layers go to the Trash. You can put them back from there."
+    lines := wrap(ui, mut cv, msg, kit.CAPTION, sw - 40.0)
+    bh := controls.bezel_h(REGULAR)
+    sh := 20.0 + line_h(
+        ui,
+        kit.HEADLINE,
+    ) + 8.0 + lines.len().to_float() * line_h(ui, kit.CAPTION) + 16.0 + bh * 2.0 + 8.0 + 20.0
+    sx, sy := self.sheet_frame(mut cv, sw, sh)
+    mut y := sy + 20.0
+    t := "Move this take to the Trash?"
+    text(
+        mut cv,
+        ui,
+        sx + (sw - tw(ui, mut cv, t, kit.HEADLINE, 600)) / 2.0,
+        y,
+        t,
+        kit.HEADLINE,
+        p.text,
+        600,
+    )
+    y += line_h(ui, kit.HEADLINE) + 8.0
+    for l in lines
+        text(
+            mut cv,
+            ui,
+            sx + (sw - tw(ui, mut cv, l, kit.CAPTION, 400)) / 2.0,
+            y,
+            l,
+            kit.CAPTION,
+            p.text,
+            400,
+        )
+        y += line_h(ui, kit.CAPTION)
+    y += 16.0
+    _ := controls.button(
+        mut cv,
+        ui,
+        REGULAR,
+        "trash-yes",
+        sx + 20.0,
+        y,
+        "Move to Trash",
+        controls.Look.Filled(p.red),
+        w: sw - 40.0,
+        h: bh,
+    )
+    y += bh + 8.0
+    _ := controls.button(
+        mut cv,
+        ui,
+        REGULAR,
+        "trash-no",
+        sx + 20.0,
+        y,
+        "Cancel",
+        controls.Look.Bordered,
+        w: sw - 40.0,
+    )
+
+# ---- Events ------------------------------------------------------------------------------------
+
+fn index_after(id str, prefix str) int?
+    id.strip_prefix(prefix)?.to_int()
+
+## The items of the menu or picker hit `id` in the last frame.
+fn Beat.items_of(self, id str) List[str]
+    for h in self.cv.hits
+        if h.id == id
+            return h.items
+    []
+
+## Leaving a text box: the tempo box takes what was typed.
+fn Beat.blur(mut self)
+    if self.focus == "bpm"
+        self.tempo.commit(mut self.file)
+        self.changed()
+    self.focus = ""
+    self.tempo.typing = false
+    self.style_f.set_focused(false)
+    self.bpm_f.set_focused(false)
+    self.len_f.set_focused(false)
+    self.sync_fields()
+
+## Gives the text box `id` the focus.
+fn Beat.focus_on(mut self, id str)
+    if self.focus != id
+        self.blur()
+    self.focus = id
+    self.tempo.typing = id == "bpm"
+    self.style_f.set_focused(id == "style")
+    self.bpm_f.set_focused(id == "bpm")
+    self.len_f.set_focused(id == "length-box")
+
+## The boxes without the focus show the song (a chip, the stepper, Tap or Auto
+## may have changed it); the one being typed in keeps what was typed.
+fn Beat.sync_fields(mut self)
+    if self.focus != "style"
+        self.style_f.set_text(self.file.style)
+    if self.focus != "bpm"
+        self.bpm_f.set_text(self.tempo.text)
+    if self.focus != "length-box"
+        n := self.length()
+        self.len_f.set_text(if n == 0 then "" else "{n}")
+
+## An event for the text boxes: what was typed goes into the song.
+@allow("expr.match.3")
+fn Beat.field_event(mut self, ev app.Event)
+    for id in ["style", "bpm", "length-box"]
+        r := self.cv.rect_of(id) else continue
+        a := match id
+            "style" => self.style_f.handle(ev, r, self.ui)
+            "bpm" => self.bpm_f.handle(ev, r, self.ui)
+            _ => self.len_f.handle(ev, r, self.ui)
+        match a
+            Changed => self.typed(id)
+            Submit =>
+                if id == "style"
+                    # the style box is a TextEditor: Return starts a line
+                    self.style_f.doc.insert("\n")
+                    self.typed(id)
+                else
+                    self.blur()
+            Cancel => self.blur()
+            Next => self.blur()
+            Focus(on) =>
+                if on
+                    self.focus_on(id)
+                elif self.focus == id
+                    self.blur()
+            _ => continue
+
+fn Beat.typed(mut self, id str)
+    match id
+        "style" =>
+            self.file.style = self.style_f.text()
+            self.changed()
+        "bpm" => self.tempo.text = self.bpm_f.text()
+        _ =>
+            n := custom_length(self.len_f.text())
+            song.set_header(mut self.file, "duration", if v := n then "{v}" else none)
+            self.changed()
+
+fn is_field(id str) bool
+    id == "style" or id == "bpm" or id == "length-box"
+
+## What the user did to a widget (widget kit A's `Act`).
+pub fn Beat.act(mut self, a kit.Act)
+    match a
+        Press(id) => self.press(id)
+        Toggle(id, on) =>
+            self.blur()
+            if key := id.strip_prefix("switch:")
+                set_switch(mut self.file, key, on)
+                self.changed()
+        Value(id, v, done) =>
+            self.blur()
+            if id == "tempo-slider"
+                self.tempo.slide(mut self.file, v)
+                self.changed()
+            elif id == "np-scrub" and done
+                self.emit(Seek(v))
+        Step(id, by) =>
+            self.blur()
+            if id == "tempo-step"
+                self.tempo.step(mut self.file, by)
+                self.changed()
+            elif id == "q-when-step"
+                self.queue_when += by * 3600000
+        Pick(id, index) =>
+            self.blur()
+            items := self.items_of(id)
+            if index >= 0 and index < items.len()
+                self.picked(id, items[index])
+
+## A button or a clickable region.
+fn Beat.press(mut self, id str)
+    if id == ""
+        return
+    if is_field(id)
+        self.focus_on(id)
+        return
+    if f := id.strip_prefix("box:")
+        self.focus_on(f)
+        return
+    self.blur()
+    if c := id.strip_prefix("chip:")
+        parts := c.split(":")
+        g := CHIP_GROUPS[(parts[0].to_int() else 0)]
+        item := g.items[(parts[1].to_int() else 0)]
+        self.file.style = toggle_style(self.file.style, item)
+        self.changed()
+        return
+    if i := index_after(id, "taste:")
+        ideas := self.taste_ideas.filter(|t| not has_style(self.file.style, t))
+        if i < ideas.len()
+            add_style(mut self.file, [ideas[i]])
+            self.changed()
+        return
+    if id.starts_with("take-")
+        self.press_take(id)
+        return
+    if id.starts_with("q-") and id.contains(":")
+        self.press_queue_row(id)
+        return
+    match id
+        "tap" =>
+            self.tempo.tap(mut self.file, self.now.to_float() / 1000.0)
+            self.changed()
+        "tempo-auto" =>
+            self.tempo.auto(mut self.file)
+            self.changed()
+        "render:draft" => self.start_render(Draft)
+        "render:final" => self.start_render(Final)
+        "queue-one:draft" => self.enqueue(Draft, 1)
+        "queue-one:final" => self.enqueue(Final, 1)
+        "job-cancel" => self.emit(CancelJob)
+        "job-try-draft" => self.emit(TryDraft)
+        "job-detail" => self.show_detail = not self.show_detail
+        "job-log" =>
+            if j := self.job
+                if l := j.log
+                    self.emit(ShowLog(l))
+        "np-back" => self.emit(Skip(-10.0))
+        "np-fwd" => self.emit(Skip(10.0))
+        "np-play" => self.emit(if self.player.playing then Pause else Resume)
+        "back" => self.emit(Back)
+        "next" =>
+            mut target := self.player.path
+            if target == none
+                if t := self.takes.first()
+                    target = t.path
+            self.emit(StopPlayer)
+            self.emit(EditMix(target))
+        "queue-done" => self.show_queue = false
+        "q-start" =>
+            self.queue.start(none, self.now)
+            self.emit(QueueChanged)
+        "q-at" =>
+            self.queue.start(self.queue_when, self.now)
+            self.emit(QueueChanged)
+        "q-dont" =>
+            self.queue.cancel_start()
+            self.emit(QueueChanged)
+        "q-clear" =>
+            self.queue.clear_finished()
+            self.emit(QueueChanged)
+        "q-stop" => self.emit(QueueStop)
+        "q-skip" => self.emit(QueueSkip)
+        "trash-yes" =>
+            if t := self.take_to_trash
+                self.emit(Trash(t))
+            self.take_to_trash = none
+        "trash-no" => self.take_to_trash = none
+        _ => self.focus = ""
+
+fn Beat.press_take(mut self, id str)
+    if i := index_after(id, "take-play:")
+        self.emit(PlayToggle(self.takes[i].path))
+    elif i := index_after(id, "take-up:")
+        t := self.takes[i]
+        self.emit(Rate(t.path, if t.rating == 1 then 0 else 1))
+    elif i := index_after(id, "take-down:")
+        t := self.takes[i]
+        self.emit(Rate(t.path, if t.rating == -1 then 0 else -1))
+    elif i := index_after(id, "take-edit:")
+        self.emit(StopPlayer)
+        self.emit(EditMix(self.takes[i].path))
+
+fn Beat.press_queue_row(mut self, id str)
+    if i := index_after(id, "q-remove:")
+        self.queue.remove(self.queue.items[i].id)
+    elif i := index_after(id, "q-again:")
+        self.queue.again(self.queue.items[i].id, none, self.now)
+    elif i := index_after(id, "q-draft:")
+        self.queue.again(self.queue.items[i].id, Draft, self.now)
+    elif i := index_after(id, "q-finder:")
+        if o := self.queue.items[i].output
+            self.emit(ShowInFinder(o))
+        return
+    else
+        return
+    self.emit(QueueChanged)
+
+## A menu item or picker choice, by its label.
+pub fn Beat.picked(mut self, id str, item str)
+    if i := index_after(id, "take-more:")
+        self.menu_take = self.takes[i].path
+        self.take_menu(item)
+        return
+    match id
+        "key" =>
+            song.set_header(mut self.file, "key", if item.starts_with("Auto") then none else item)
+            self.changed()
+        "length" =>
+            if item == "Custom"
+                self.custom_length = true
+                self.focus_on("length-box")
+                self.len_f.doc.move_to(self.len_f.doc.end(), false)
+                return
+            self.custom_length = false
+            n := LENGTHS.find(|n| length_label(n) == item) else 0
+            song.set_header(mut self.file, "duration", if n == 0 then none else "{n}")
+            self.changed()
+        "queue-menu" =>
+            match item
+                "Queue a Final" => self.enqueue(Final, 1)
+                "Queue 3 Finals (pick the best)" => self.enqueue(Final, 3)
+                "Queue a Draft" => self.enqueue(Draft, 1)
+                _ => self.open_queue()
+        "np-speed" =>
+            r := PLAYER_SPEEDS.find(|r| item.ends_with(speed_text(r))) else 1.0
+            self.emit(SetRate(r))
+        "profile" =>
+            self.picked_profile = item
+            self.profile = item
+            self.emit(PickProfile)
+        _ => self.focus = ""
+
+fn Beat.take_menu(mut self, item str)
+    path := self.menu_take
+    match item
+        "Edit mix…" =>
+            self.emit(StopPlayer)
+            self.emit(EditMix(path))
+        "Add sound…" => self.emit(AddSound(path))
+        "My voice…" =>
+            self.emit(StopPlayer)
+            self.emit(Voice(path))
+        "Export & release…" => self.emit(Export(path))
+        "Show in Finder" => self.emit(ShowInFinder(path))
+        "Move Take to Trash…" => self.take_to_trash = path
+        _ => self.focus = ""
+
+pub fn Beat.open_queue(mut self)
+    self.show_queue = true
+    self.queue_when = next_at(self.now, self.tz_offset, 1, 0)
+
+fn Beat.start_render(mut self, mode RenderMode)
+    self.emit(Changed)
+    self.emit(Render(mode))
+
+fn Beat.enqueue(mut self, mode RenderMode, count int)
+    self.emit(Changed)
+    self.queue.add(self.song_path, self.file, self.file.style, mode, count, self.now)
+    self.emit(QueueChanged)
+    self.emit(AskNotify)
+
+## A key outside the text boxes: Escape closes what's open, Space plays or
+## pauses.
+pub fn Beat.key(mut self, k str)
+    if k == "escape"
+        if self.take_to_trash != none
+            self.take_to_trash = none
+        elif self.show_queue
+            self.show_queue = false
+        else
+            self.blur()
+        return
+    if k == " " and self.player.path != none
+        self.emit(if self.player.playing then Pause else Resume)
+    # the page keys, as a ScrollView takes them (render clamps the end)
+    page := (self.h - FOOTER_H - 40.0).max(40.0)
+    match k
+        "pagedown" => self.wheel(page)
+        "pageup" => self.wheel(-page)
+        "end" => self.wheel(1.0e9)
+        "home" => self.scroll = 0.0
+        "down" => self.wheel(40.0)
+        "up" => self.wheel(-40.0)
+        _ => return
+
+pub fn Beat.wheel(mut self, dy float)
+    self.scroll = (self.scroll + dy).max(0.0)
+
+impl app.App for Beat
+    fn update(mut self, ev app.Event)
+        match ev.kind
+            Resize =>
+                if ev.id == "beat" and ev.dx > 0.0
+                    self.w = ev.dx
+                    self.h = ev.dy
+            Down | Click =>
+                # a press outside every widget leaves the text box
+                if self.cv.hit_at(ev.x, ev.y) == none
+                    self.blur()
+            Scroll => self.wheel(ev.dy)
+            Key =>
+                if self.focus == ""
+                    self.key(ev.text)
+            Paste => self.scroll = self.scroll
+            External =>
+                if ev.id == "tick"
+                    self.now = ev.text.to_int() else self.now
+                    self.queue.tick(self.now)
+            _ => self.scroll = self.scroll
+        self.field_event(ev)
+        for a in self.ui.handle(ev, self.cv.hits)
+            self.act(a)
+        self.cv = self.render()
+
+    fn view(self) app.Node
+        app.canvas("beat", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        "{self.file.title} · Beat"
+
+    fn popup(self) app.Popup?
+        if m := self.style_f.popup()
+            return m
+        if m := self.bpm_f.popup()
+            return m
+        if m := self.len_f.popup()
+            return m
+        self.ui.popup
+
+    fn lines(mut self) List[str]
+        mut out := self.style_f.take_lines()
+        out.extend(self.bpm_f.take_lines())
+        out.extend(self.len_f.take_lines())
+        out
+
+    fn hover(self) bool
+        true
+
+    fn measures(self) List[app.Measure]
+        mut out := self.ui.measures(self.cv)
+        out.extend(self.style_f.wants())
+        out.extend(self.bpm_f.wants())
+        out.extend(self.len_f.wants())
+        out
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.style_f.measured(runs, widths)
+        self.bpm_f.measured(runs, widths)
+        self.len_f.measured(runs, widths)
+        self.cv = self.render()

@@ -138,74 +138,85 @@ fn note_len(n Note) float
 
 fn play_808(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
     snd := sound_808(o)?
+    release := 0.06
+    live0 := notes.filter(|n| n.t >= 0.0)
+    live := if snd.legato then legato_notes(live0, release) else live0
+    ps := phrases(live, release)
+    frames := bus.frames()
+    mut from := 0
+    while from < ps.len()
+        end := ps.len().min(from + BATCH)
+        made := [phrase_808(snd, live, ps, pi, rate, frames, release) par for pi in from..end]
+        for i in 0..made.len()
+            bus.add(frame_of(live[ps[from + i].first].t, rate), made[i], 1.0, 1.0)
+        from = end
+
+## Phrase `pi` as it sounds, from its first note on (nothing when it has no room).
+fn phrase_808(snd Sound808, live List[Note], ps List[Phrase], pi int, rate int, frames int, release float) List[float]
     drive := snd.drive
     decay := snd.decay
     punch := snd.punch
     glide := snd.glide
     tone := snd.tone
     hnorm := 1.0 + (snd.h2 + snd.h3 + snd.h4) * 2.0 / 3.0
-    release := 0.06
     sr := rate.to_float()
     cut := (0.004 * sr).to_int().max(1)
-    live0 := notes.filter(|n| n.t >= 0.0)
-    live := if snd.legato then legato_notes(live0, release) else live0
-    ps := phrases(live, release)
-    for pi, p in ps.enumerate()
-        a := live[p.first]
-        z := live[p.last]
-        start := frame_of(a.t, rate)
-        natural := frame_of(z.t + note_len(z) + release, rate)
-        next := if pi + 1 < ps.len() then frame_of(live[ps[pi + 1].first].t, rate) else natural
-        stop := natural.min(next).min(bus.frames())
-        n := stop - start
-        if n <= 0
-            continue
-        # a slide that starts a phrase glides from the note before it
-        from := if a.slide
-            and p.first > 0 then midi_hz(live[p.first - 1].pitch) else midi_hz(a.pitch)
-        mut y := List[float]()
-        y.reserve(n)
-        mut ph := 0.0
-        mut lp := 0.0
-        lpk := 1.0 - (-2.0 * float.PI * clampf(tone, 200.0, 0.45 * sr) / sr).exp()
-        mut k := p.first
-        mut f_prev := from
-        mut gain := a.v
-        clicks := synth.noise((0.01 * sr).to_int() + 1, 808 + pi)
-        for i in 0..n
-            t := a.t + i.to_float() / sr
-            while k < p.last and t >= live[k + 1].t
-                f_prev = cur_hz(live, k, p.first, from, t, glide)
-                k += 1
-            nk := live[k]
-            # pitch: glide into a slid note, then the knock at the phrase's attack
-            target := midi_hz(nk.pitch)
-            mut f := target
-            if (k > p.first or a.slide) and nk.slide
-                x := ((t - nk.t) / glide).min(1.0)
-                f = f_prev * (target / f_prev).pow(rise(x))
-            tau := t - a.t
-            f = f * (1.0 + 2.2 * punch * (-tau / 0.022).exp())
-            ph = wrap(ph + f / sr)
-            w := 2.0 * float.PI * ph
-            x0 := (w.sin() + snd.h2 * (2.0 * w).sin() + snd.h3 * (3.0 * w).sin() + snd.h4 * (4.0 * w).sin())
-                / hnorm
-            mut s := drive_curve(x0, drive)
-            if i < clicks.len()
-                s += 0.12 * punch * clicks[i] * (-tau / 0.002).exp()
-            lp += lpk * (s - lp)
-            # level: attack, the long fall, the note's own loudness eased
-            gain += (nk.v - gain) * 0.002
-            env := (tau / 0.003).min(1.0) * (if decay > 0.0 then (-tau / decay).exp() else 1.0)
-            mut e := env * gain
-            # release after the last note's end, or the cut before the next phrase
-            hold_end := z.t + note_len(z)
-            if t > hold_end
-                e = e * fall((t - hold_end) / release)
-            if stop < natural and i >= n - cut
-                e = e * fall((i - (n - cut) + 1).to_float() / cut.to_float())
-            y.push(0.82 * lp * e)
-        bus.add(start, y, 1.0, 1.0)
+    p := ps[pi]
+    a := live[p.first]
+    z := live[p.last]
+    start := frame_of(a.t, rate)
+    natural := frame_of(z.t + note_len(z) + release, rate)
+    next := if pi + 1 < ps.len() then frame_of(live[ps[pi + 1].first].t, rate) else natural
+    stop := natural.min(next).min(frames)
+    n := stop - start
+    if n <= 0
+        return []
+    # a slide that starts a phrase glides from the note before it
+    from := if a.slide
+        and p.first > 0 then midi_hz(live[p.first - 1].pitch) else midi_hz(a.pitch)
+    mut y := List[float]()
+    y.reserve(n)
+    mut ph := 0.0
+    mut lp := 0.0
+    lpk := 1.0 - (-2.0 * float.PI * clampf(tone, 200.0, 0.45 * sr) / sr).exp()
+    mut k := p.first
+    mut f_prev := from
+    mut gain := a.v
+    clicks := synth.noise((0.01 * sr).to_int() + 1, 808 + note_seed(a.t))
+    for i in 0..n
+        t := a.t + i.to_float() / sr
+        while k < p.last and t >= live[k + 1].t
+            f_prev = cur_hz(live, k, p.first, from, t, glide)
+            k += 1
+        nk := live[k]
+        # pitch: glide into a slid note, then the knock at the phrase's attack
+        target := midi_hz(nk.pitch)
+        mut f := target
+        if (k > p.first or a.slide) and nk.slide
+            x := ((t - nk.t) / glide).min(1.0)
+            f = f_prev * (target / f_prev).pow(rise(x))
+        tau := t - a.t
+        f = f * (1.0 + 2.2 * punch * (-tau / 0.022).exp())
+        ph = wrap(ph + f / sr)
+        w := 2.0 * float.PI * ph
+        x0 := (w.sin() + snd.h2 * (2.0 * w).sin() + snd.h3 * (3.0 * w).sin() + snd.h4 * (4.0 * w).sin())
+            / hnorm
+        mut s := drive_curve(x0, drive)
+        if i < clicks.len()
+            s += 0.12 * punch * clicks[i] * (-tau / 0.002).exp()
+        lp += lpk * (s - lp)
+        # level: attack, the long fall, the note's own loudness eased
+        gain += (nk.v - gain) * 0.002
+        env := (tau / 0.003).min(1.0) * (if decay > 0.0 then (-tau / decay).exp() else 1.0)
+        mut e := env * gain
+        # release after the last note's end, or the cut before the next phrase
+        hold_end := z.t + note_len(z)
+        if t > hold_end
+            e = e * fall((t - hold_end) / release)
+        if stop < natural and i >= n - cut
+            e = e * fall((i - (n - cut) + 1).to_float() / cut.to_float())
+        y.push(0.82 * lp * e)
+    y
 
 ## The pitch sounding at time `t` while note `k` of the phrase plays (for the
 ## start of the next slide).

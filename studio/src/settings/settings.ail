@@ -6,7 +6,6 @@
 use std.app
 use std.fs
 use std.path
-use std.proc
 use std.time
 use std.kit
 use std.kit.controls
@@ -35,6 +34,11 @@ pub NO_AIL_LLM := "Models found, but not ail-llm, which runs them. Build Ail-LLM
 ## macOS's Notifications pane.
 pub NOTIFY_URL := "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
 
+## The line Settings writes to standard error (standard output waits in a buffer
+## until exit) when Allow Notifications is pressed; the app's window, which
+## started it, asks the system.
+pub ASK_NOTIFY := "ask-notify"
+
 ## What the form asks the app to do.
 pub enum Action
     ## Use this library folder (library.Library.set_folder).
@@ -55,8 +59,8 @@ pub struct View
     pub engine_folder str
     ## What the engine there lacks, or none.
     pub engine_lacks engine.Lack? = none
-    ## Whether the host can post notifications. std.app has no notifications
-    ## yet, so the button is disabled, as the Swift app's is without a bundle.
+    ## Whether the app's window can post notifications (its host says so); the
+    ## button is disabled when not, as the Swift app's is without a bundle.
     pub can_notify bool = false
     pub ui kit.Ui
     pub w float = 560.0
@@ -297,6 +301,8 @@ pub fn View.picker(self) app.Picker?
 pub struct Window
     pub view View
     pub prefs library.Prefs
+    ## Lines for the window's host (show in Finder, open a link), taken by `lines`.
+    pub out List[str] = []
 
 impl app.App for Window
     fn update(mut self, ev app.Event)
@@ -309,6 +315,11 @@ impl app.App for Window
 
     fn title(self) str
         "Lyric Studio Settings"
+
+    fn lines(mut self) List[str]
+        out := self.out
+        self.out = []
+        out
 
     fn measures(self) List[app.Measure]
         self.view.ui.measures(self.view.cv)
@@ -335,23 +346,15 @@ pub fn Window.carry_out(mut self, a Action)
         EngineFolder(f) =>
             self.prefs.engine_folder = f
             self.prefs.save()
-        Reveal(p) => reveal(p)
-        OpenUrl(u) => open_url(u)
-        AskNotifications => return
+        Reveal(p) => self.out.push(app.reveal(p))
+        OpenUrl(u) => self.out.push(app.open_url(u))
+        AskNotifications => io.eprint(ASK_NOTIFY)
 
-## Selects `p` in Finder (xdg-open its folder elsewhere).
-pub fn reveal(p str)
-    if fs.exists("/System/Library/CoreServices/Finder.app")
-        _ := proc.run("open", ["-R", p], none, 5000) else return
-    else
-        _ := proc.run("xdg-open", [path.dir(p)], none, 5000) else return
-
-pub fn open_url(u str)
-    if fs.exists("/System/Library/CoreServices/Finder.app")
-        _ := proc.run("open", [u], none, 5000) else return
-
-## Opens the Settings window on the prefs file.
-pub fn run_window(prefs_file str, dark bool) ! app.AppError
+## Opens the Settings window on the prefs file. `can_notify`: the app's window
+## started it and can ask for notifications (mainwin's `serve_settings`).
+pub fn run_window(prefs_file str, dark bool, can_notify bool) ! app.AppError
     p := library.load_prefs(prefs_file)
     mut w := Window(view: from_prefs(p, dark), prefs: p)
+    w.view.can_notify = can_notify
+    w.view.cv = w.view.render()
     app.run(mut w)?

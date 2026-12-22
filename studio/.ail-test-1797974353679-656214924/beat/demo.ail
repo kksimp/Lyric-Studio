@@ -1,0 +1,89 @@
+# Demo states of the Beat step, for the look check against the Swift app's
+# screenshots of the same states (`studio --beat-demo NAME`, AIL_APP_SHOT) and
+# for tests. New in the port, 2026-12-19.
+use song
+use std.app
+
+## "empty" (a new song), "takes" (three takes, one playing), "job" (a Final
+## rendering, a queue waiting), "queue" (the queue sheet open) or "typing"
+## (the takes, with the caret and a selection in the Style box).
+pub fn demo_state(name str, now int) Beat
+    mut s := song.parse("#title: Took Her to the O\n#style: chicago drill, dark piano, sliding 808s\n#bpm: 92\n#bpm_range: 107-125\n#key_choices: A# minor|C minor|E minor\n\n[Intro]\nyeah\n\n[Verse 1]\nline one\n\n[Chorus]\nhook line\n")
+    if name == "empty"
+        s = song.new_song()
+    mut b := open(s, "/Users/me/Lyric Studio/Songs/Took Her to the O.lyric")
+    b.now = now
+    b.profile = "Kaleb's Hard Mix"
+    if name == "empty"
+        b.cv = b.render()
+        return b
+    b.taste_ideas = ["sliding 808s", "hard-hitting drums", "dark synth"]
+    b.taste_bpm = 98
+    b.takes = [
+        Take(
+            path: "/r/Final 1.mp3",
+            name: "Final 2026-12-18 21.30.12 + Kaleb",
+            created: now - 3600000,
+            duration: 151.0,
+            plan: "92 BPM · F# minor",
+            peaks: demo_peaks(1),
+            rating: 1,
+        ),
+        Take(
+            path: "/r/Final 2.mp3",
+            name: "Final 2026-12-18 20.15.00 + bass drop at 1.16.0 (AI blend)",
+            created: now - 7200000,
+            duration: 148.0,
+            plan: "92 BPM · F# minor",
+            peaks: demo_peaks(2),
+        ),
+        Take(
+            path: "/r/Draft 1.mp3",
+            name: "Draft 2026-12-17 13.41.12",
+            created: now - 30 * 3600000,
+            duration: 95.0,
+            plan: "110 BPM · C minor",
+            peaks: demo_peaks(3),
+            rating: -1,
+        ),
+    ]
+    b.player = Playing(
+        path: "/r/Final 1.mp3",
+        playing: true,
+        time: 46.0,
+        duration: 151.0,
+        heard: 46.0,
+    )
+    if name == "job" or name == "queue"
+        b.job = Job(
+            mode: Final,
+            overall: 0.42,
+            message: "Writing the music (step 31 of 60)",
+            plan: "92 BPM · F# minor",
+            started: now - 254000,
+            last_activity: now - 2000,
+        )
+        b.queue.add(b.song_path, b.file, b.file.style, Final, 2, now)
+        b.queue.add("/s/Von.lyric", song.new_song(), "", Draft, 1, now)
+    if name == "queue"
+        b.open_queue()
+    if name == "typing"
+        b.focus_on("style")
+        b.cv = b.render()
+        mut ev := app.key("left")
+        ev.shift = true
+        ev.alt = true
+        b.update(ev)
+    b.cv = b.render()
+    b
+
+## A made-up but song-like waveform: 200 peaks.
+fn demo_peaks(seed int) List[float]
+    mut out := List[float]()
+    for i in 0..200
+        t := i.to_float()
+        v := 0.45
+            + 0.3 * (t * 0.11 + seed.to_float()).sin()
+            + 0.2 * (t * 0.73 * seed.to_float()).sin()
+        out.push(v.max(0.05).min(1.0))
+    normalized(out)

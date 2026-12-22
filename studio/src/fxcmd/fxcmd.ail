@@ -23,6 +23,7 @@ use glue.common
 use safety
 use listen
 use afile
+use safefile
 
 # ---- arguments -------------------------------------------------------------------------
 
@@ -90,6 +91,7 @@ fn error_event(message str) int
 
 fn temp_dir(prefix str, near str) str ! Fail
     base := if near != "" then near else "."
+    common.sweep(base)
     d := path.join(base, "{prefix}{proc.pid()}-{time.now_ms()}")
     fs.make_dir(d) else err
         return Fail(msg: "{err}")
@@ -106,7 +108,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 ## Seconds of audio in a file, from its header.
@@ -124,6 +126,16 @@ fn to_sr(p str, sr int, work str) str ! Fail
     out := path.join(work, "conv{time.mono_ns() % 100000000}.wav")
     afile.convert_file(p, out, sr, 2)?
     out
+
+## A file in stereo at `sr` Hz: a WAV at that rate as it is, anything else converted (as its
+## 16-bit copy reads).
+pub fn read_at(p str, sr int) dsp.Audio ! Fail
+    b := fs.read_bytes(p) else err
+        return Fail(msg: "{err}")
+    if afile.kind_of(b) == "wav" and afile.info_of(b).sample_rate == sr
+        x, _ := mixing.read_take(b) else return afile.stereo16(p, sr)?
+        return x
+    afile.stereo16(p, sr)?
 
 ## `text` with artist names taken out (safety.clean_caption over the built-in list, the
 ## engine's data/artist_names.txt or LYRIC_STUDIO_NAMES, plus the sound catalog).
@@ -182,20 +194,12 @@ pub fn layer_cmd(argv List[str]) int
     out := a.text("out", "")
     snd_len := duration(sound)
     start := blend.layer_start(a.num("at", 0.0), snd_len, a.flags.contains("ends-at-point"))
-    work := temp_dir("layer-", "") else err
-        return error_event("{err.msg}")
-    defer remove_tree(work)
-    take48 := to_sr(take, 48000, work) else err
+    sr := 48000
+    mut mixed := read_at(take, sr) else err
         return error_event(err.msg)
-    base_got := read_take(take48) else err
+    snd := read_at(sound, sr) else err
         return error_event(err.msg)
-    base, sr := base_got
-    snd_path := to_sr(sound, sr, work) else err
-        return error_event(err.msg)
-    snd_got := read_take(snd_path) else err
-        return error_event(err.msg)
-    snd := snd_got.0
-    mixed := mixing.mix_add(base, snd, start, a.num("gain", 0.0), sr)
+    mixing.add_layer(mut mixed, snd, start, a.num("gain", 0.0), sr)
     write_take(out, mixed, sr) else err
         return error_event(err.msg)
     mut res := [py.kv("event", py.str_("done")), py.kv("wav", py.str_(out)), py.kv("sound_start", py.num(r3(start))),
@@ -284,7 +288,7 @@ pub fn blend_cmd(argv List[str]) int
     afile.mp3_file(out_wav, mp3, 192) else err
         return error_event(err.msg)
     if plan != "" and fs.exists(plan)
-        fs.copy(plan, path.join(out, "{name}.plan.json")) else err
+        safefile.copy(plan, path.join(out, "{name}.plan.json")) else err
             return error_event("{err}")
     done_progress("blend")
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
@@ -306,8 +310,7 @@ fn voices(gen str, z0 float, z1 float, dir str) dsp.Audio ! Fail
     trim_at(gen, zone, z0, z1)?
     stems := splitter().separate(zone, path.join(dir, "stems")) else err
         return Fail(msg: "{err}")
-    v, _ := read_take(to_sr(stems["vocals"], 48000, dir)?)?
-    v
+    read_at(stems["vocals"], 48000)?
 
 fn dit_progress(line str, f fn(int, int))
     if s := harmony.dit_step(line)

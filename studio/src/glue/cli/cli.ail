@@ -2,7 +2,7 @@
 # Python engine). Ported from engine/engine.py and engine/tools.py (`check`) at app commit 84610786
 # (claude/project-thread-iqdd3z, 2026-12-19).
 #
-#   render  <song.lyric> --mode draft|final --out <dir> [--style TEXT] [--seed N] [--limit-gb G]
+#   render  <song.lyric> --mode draft|final --out <dir> [--style TEXT] [--seed N] [--limit-gb G] [--profile P.json]
 #   suggest <lyrics.txt|-> [--fast] [--limit-gb G]
 #   polish  <song.lyric|-> [--bpm N] [--fix N --goal fit|rhyme | --rhymes WORD --line N] [--limit-gb G]
 #   chat    (JSON on stdin)
@@ -18,6 +18,7 @@
 #   score render <S.score.json> [--only TRACK]   play a score-first take (src/score/render)
 #   score keep|closeness   a take's beat as a score (src/keepbeat)
 #   score edit|why   the edit chat's score steps (src/scorechat)
+#   tone read|compare|match   a take's mix matched to its sound profile (src/soundprint)
 use std.fs
 use std.io
 use std.path
@@ -40,6 +41,7 @@ use score.render as scorerender
 use keepbeat
 use composer
 use scorechat
+use soundprint
 
 pub struct Parsed
     pub pos List[str]
@@ -82,7 +84,7 @@ fn opt_int(p Parsed, name str) int?
 
 fn read_input(arg str) str ! fs.IoError
     if arg == "-"
-        return io.read_all()
+        return common.read_stdin()
     fs.read_text(arg)?
 
 fn usage() int
@@ -128,8 +130,8 @@ pub fn main(args List[str]) int
             mut seed := opt_int(p, "seed") else -1
             if seed < 0
                 seed = (time.now_ms() / 1000) % 100000
-            render.render(render.Args(song: p.pos[0], mode: opt(p, "mode", "draft"), out: opt(p, "out", ""), style: opt(p, "style", ""),
-                seed: seed, limit_gb: opt_float(p, "limit-gb", 7.0)))
+            render.render(render.Args(song: p.pos[0], mode: opt(p, "mode", "draft"), out: opt(p, "out", ""), style: p.opts.get("style"),
+                seed: seed, limit_gb: opt_float(p, "limit-gb", 7.0), profile: opt(p, "profile", "")))
         "suggest" =>
             p := parse_args(rest, ["fast"])
             if p.pos.is_empty()
@@ -149,10 +151,10 @@ pub fn main(args List[str]) int
             chat.chat_main(7.0) else err
                 common.fail("{err}", none, "crash")
         "compose" =>
-            p := parse_args(rest, [])
+            p := parse_args(rest, ["parts"])
             if p.pos.is_empty() or opt(p, "out", "") == ""
                 return usage()
-            compose.compose_cmd(p.pos[0], opt(p, "out", ""))
+            compose.compose_cmd(p.pos[0], opt(p, "out", ""), parts: p.flags.contains("parts"))
         "bake" =>
             p := parse_args(rest, [])
             if p.pos.is_empty() or opt(p, "out", "") == "" or opt(p, "name", "") == ""
@@ -193,6 +195,7 @@ pub fn main(args List[str]) int
         "wordedit" => words.run(["wordedit"].concat(rest))
         "voice" => voicecopy.voice_cmd(rest)
         "resing" => resing.resing_cmd(rest)
+        "tone" => soundprint.tone_cmd(rest)
         "lyricmap" => lyricmap.lyricmap_cmd(rest)
         "score" => scorerender.score_cmd(rest)
         "tracks" => if rest.len() > 0 and (rest[0] == "rows" or rest[0] == "split") then words.run(rest) else usage()

@@ -1,0 +1,156 @@
+# Songs with the same file name in different folders: each has its own Renders and
+# Backups folder, and what songs made before that rule is still found.
+
+use std.path
+use song
+
+fn put(file str, title str, words str)
+    fs.make_dir(path.dir(file)) else return
+    fs.write_text(file, "#title: {title}\n\n{words}\n") else return
+
+fn data_dir() str
+    fs.make_temp_dir("lyric-folders") else unreachable("temp dir")
+
+fn library_at(root str, external List[str] = []) Library
+    open_library(Prefs(library_folder: path.join(root, "Songs"), external: external))
+
+@needs(fs) @test fn two_songs_with_one_name_have_their_own_folders()
+    root := data_dir()
+    a := path.join(root, "Songs/Demo.lyric")
+    b := path.join(root, "Desktop/Demo.lyric")
+    put(a, "Demo", "first song")
+    put(b, "Demo", "another song")
+    mut lib := library_at(root)
+    lib.open(b)
+    assert_eq(lib.renders_folder(a), path.join(root, "Renders/Demo"))
+    assert_eq(lib.renders_folder(b), path.join(root, "Renders/Demo (Desktop)"))
+    assert_eq(lib.backups(a).folder, path.join(root, "Backups/Demo"))
+    assert_eq(lib.backups(b).folder, path.join(root, "Backups/Demo (Desktop)"))
+    # a third one from a folder of the same name
+    c := path.join(root, "Other/Desktop/demo.lyric")
+    put(c, "Demo", "a third song")
+    lib.open(c)
+    assert_eq(path.base(lib.renders_folder(c)), "demo (Desktop) 2")
+    # the same after a restart, whichever is listed first
+    again := library_at(root, external: [c, b])
+    for p in [a, b, c]
+        assert_eq(again.renders_folder(p), lib.renders_folder(p))
+
+@needs(fs) @test fn takes_and_history_dont_mix()
+    root := data_dir()
+    a := path.join(root, "Songs/Demo.lyric")
+    b := path.join(root, "Desktop/Demo.lyric")
+    put(a, "Demo", "first song")
+    put(b, "Demo", "another song")
+    mut lib := library_at(root)
+    put(path.join(lib.renders_folder(a), "Final 1.wav"), "x", "x")
+    lib.open(b)
+    lib.set_status(b, song.Status.Released)
+    assert_eq(lib.takes(a).len(), 1)
+    assert_eq(lib.takes(b).len(), 0)
+    assert_eq([x.first_line for x in lib.backups(b).list()], ["another song"])
+    assert_eq(lib.backups(a).list().len(), 0)
+
+# Two songs that shared a folder before each had its own.
+fn shared_before() (str, str, str)
+    root := data_dir()
+    a := path.join(root, "Songs/Demo.lyric")
+    b := path.join(root, "Desktop/Demo.lyric")
+    put(a, "Demo", "first song")
+    put(b, "Demo", "another song")
+    put(path.join(root, "Renders/Demo/Final 1.wav"), "x", "x")
+    put(path.join(root, "Renders/Demo/Cover.jpg"), "x", "x")
+    put(path.join(root, "Backups/Demo/2026-01-01 10.00.00.lyric"), "Demo", "an old version")
+    (root, a, b)
+
+@needs(fs) @test fn songs_that_shared_a_folder_still_find_everything_in_it()
+    root, a, b := shared_before()
+    mut lib := library_at(root, external: [b])
+    old := path.join(root, "Renders/Demo/Final 1.wav")
+    for p in [a, b]
+        assert_eq(lib.takes(p), [old])
+        assert_eq([x.first_line for x in lib.backups(p).list()], ["an old version"])
+        assert(lib.info(p).cover != none)
+    # new work is kept apart
+    assert(lib.renders_folder(a) != lib.renders_folder(b))
+    put(path.join(lib.renders_folder(b), "Final 1.wav"), "x", "x")
+    lib.set_status(b, song.Status.Released)
+    assert_eq((lib.takes(a).len(), lib.takes(b).len()), (1, 2))
+    assert_eq((lib.backups(a).list().len(), lib.backups(b).list().len()), (1, 2))
+    # after a restart too, with nothing moved or gone
+    again := library_at(root, external: [b])
+    assert_eq((again.takes(a).len(), again.takes(b).len()), (1, 2))
+    assert_eq((fs.list_dir(path.join(root, "Renders/Demo"))?).sorted(), ["Cover.jpg", "Final 1.wav"])
+    assert_eq(fs.list_dir(path.join(root, "Backups/Demo"))?, ["2026-01-01 10.00.00.lyric"])
+
+@needs(fs) @test fn clearing_out_old_copies_leaves_the_shared_ones()
+    root, _, b := shared_before()
+    lib := library_at(root, external: [b])
+    mut k := lib.backups(b)
+    k.keep = 1
+    k.min_gap_ms = 0
+    assert(k.record("one\n", 1900000000000, true))
+    assert(k.record("two\n", 1900000100000, true))
+    assert_eq([x.first_line for x in k.list()], ["two", "an old version"])
+
+@needs(fs) @test fn show_in_finder_opens_a_folder_that_is_there()
+    root, _, b := shared_before()
+    lib := library_at(root, external: [b])
+    k := lib.backups(b)
+    assert_eq(k.shown_folder(), path.join(root, "Backups/Demo"))
+    assert(k.record("one\n", 1900000000000, true))
+    assert_eq(k.shown_folder(), path.join(root, "Backups/Demo (Desktop)"))
+
+@needs(fs) @test fn a_song_opened_again_later_finds_its_old_work()
+    root, _, b := shared_before()
+    put(b, "Demo", "an old version\nwith a new line")
+    mut lib := library_at(root)           # b was not in the list when the folders were given out
+    lib.open(b)
+    assert_eq(lib.takes(b).len(), 1)
+    assert_eq(lib.backups(b).list().len(), 1)
+
+@needs(fs) @test fn a_song_moved_to_another_folder_keeps_its_work()
+    root := data_dir()
+    b := path.join(root, "Desktop/Demo.lyric")
+    put(b, "Demo", "a song")
+    mut lib := library_at(root)
+    lib.open(b)
+    folder := lib.renders_folder(b)
+    to := path.join(root, "Songs/Demo.lyric")
+    fs.rename(b, to)?
+    lib.reload()
+    assert_eq(lib.renders_folder(to), folder)
+
+@needs(fs) @test fn moving_the_whole_library_keeps_every_folder()
+    root, a, b := shared_before()
+    mut lib := library_at(root, external: [b])
+    was := path.base(lib.renders_folder(b))
+    to := "{root}-moved"
+    fs.rename(root, to)?
+    again := library_at(to, external: [path.join(to, "Desktop/Demo.lyric")])
+    assert_eq(path.base(again.renders_folder(path.join(to, "Desktop/Demo.lyric"))), was)
+    assert_eq(again.renders_folder(path.join(to, "Songs/Demo.lyric")), path.join(to, "Renders/Demo"))
+    _ := a
+
+@needs(fs) @test fn a_song_with_its_own_folder_keeps_it_when_moved()
+    root, _, b := shared_before()
+    mut lib := library_at(root, external: [b])
+    was := lib.renders_folder(b)
+    to := path.join(root, "Documents/Demo.lyric")
+    fs.make_dir(path.dir(to))?
+    fs.rename(b, to)?
+    lib.open(to)
+    assert_eq(lib.renders_folder(to), was)
+    assert_eq(lib.takes(to).len(), 1)
+
+@needs(fs) @test fn a_new_library_folder_beside_the_old_has_its_own_same_named_songs()
+    root := data_dir()
+    a := path.join(root, "Songs/Demo.lyric")
+    b := path.join(root, "Songs 2/Demo.lyric")
+    put(a, "Demo", "first song")
+    put(b, "Demo", "another song")
+    mut lib := library_at(root)
+    lib.set_folder(path.join(root, "Songs 2"))
+    assert_eq(path.base(lib.renders_folder(b)), "Demo (Songs 2)")
+    lib.set_folder(path.join(root, "Songs"))
+    assert_eq(path.base(lib.renders_folder(a)), "Demo")

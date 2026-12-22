@@ -12,6 +12,7 @@ use theme
 use std.kit.controls
 use std.kit.panels
 use std.kit.icons
+use safefile
 
 pub W := 640.0
 pub H := 720.0
@@ -860,17 +861,12 @@ fn png_to_jpeg(src str) bytes ! str
 
 ## A staged JPEG becomes the cover.
 fn View.cover_ready(mut self, staged str, from str)
-    self.sheet.archive_cover()
-    s := self.sheet
-    if fs.exists(s.plain_cover())
-        fs.remove(s.plain_cover()) else err
-            self.sheet.show("Couldn't save the cover: {err}", true)
-            return
-    fs.copy(staged, s.plain_cover()) else err
-        self.sheet.show("Couldn't save the cover: {err}", true)
+    if not self.sheet.place_cover(staged)
+        fs.remove(staged) else return
         return
-    fs.rename(staged, s.cover()) else err
-        self.sheet.show("Couldn't save the cover: {err}", true)
+    s := self.sheet
+    safefile.copy(s.cover(), s.plain_cover()) else err
+        self.sheet.show("Couldn't save the cover without its text: {err}", true)
         return
     self.sheet.show("Cover set from {from}", false)
     self.cover_version += 1
@@ -1054,7 +1050,7 @@ impl app.App for View
                 self.picker = none
                 self.sheet.show("Couldn't open the chooser: {ev.text}", true)
             Close => self.sheet.save_meta()
-            Press | Edit | Submit | Toggle | Click | Down | Up | Move | Leave | KeyUp | External | Popup | Appearance | Pad | Vsync | Measured | Presented | Exited | Compose | Open | Other => self.focus = self.focus
+            _ => self.focus = self.focus
         for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
         self.cv = self.render()

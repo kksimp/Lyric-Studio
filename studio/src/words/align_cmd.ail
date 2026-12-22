@@ -12,6 +12,7 @@
 
 use song
 use std.audio
+use safefile
 
 ## The Whisper options of the first pass (the cache is stale when they change).
 WHISPER_OPTS := r"""{"model":"mlx-community/whisper-large-v3-turbo","language":"en","no_speech_threshold":null,"hallucination_silence_threshold":2.0,"condition_on_previous_text":false}"""
@@ -28,7 +29,7 @@ fn cached_whisper(eng Engine, vocals str) !List[Heard]
     words := eng.whisper(vocals, 0.0, none)?
     doc := Json.Obj([ev("key", Json.Str(key)), ev("words", Json.Arr([Json.Arr([Json.Str(h.tok), Json.Num(h.start),
         Json.Num(h.end), Json.Str(h.raw)]) for h in words]))])
-    fs.write_text(cache, doc.to_text()) else
+    safefile.write_text(cache, doc.to_text()) else
         return words
     words
 
@@ -262,7 +263,7 @@ fn run_align(args List[str]) !
     if fs.exists(lp) and not old.words.is_empty()
         remapped := remap_layers_text(fs.read_text(lp)?, old.words, t.words) else none
         if text := remapped
-            fs.write_text(lp, text)?
+            safefile.write_text(lp, text)?
     detail := t.doc.get("timing_detail") else Json.Null
     emit([ev("event", Json.Str("done")), ev("timing", Json.Str(out)), ev("match_rate", Json.Num(rate)),
         ev("words", Json.Num(words.len().to_float())), ev("skipped", Json.Num(ch.skipped.len().to_float())),
@@ -274,6 +275,10 @@ fn fine(mut t Timing, mono Mono) !
     stems := t.doc.get("stems") else return Fail(msg: "no stems in the timing file")
     vocals := stems.str("vocals") else return Fail(msg: "no vocal stem in the timing file")
     exe, args := fa_command(vocals)?
+    fine_with(mut t, mono, exe, args)?
+
+# `fine` with the aligner's program and arguments given (tests pass a stub).
+fn fine_with(mut t Timing, mono Mono, exe str, args List[str]) !
     mut child := proc.start(exe, args, none)?
     mut first := child.out.recv()
     if first == none and args.contains("--gpu")
@@ -296,7 +301,10 @@ fn fine(mut t Timing, mono Mono) !
         else
             fp.give(server.align(win))
     child.stdin.close()
-    _ := proc.wait(move child)?
+    status := proc.wait(move child)?
+    # it answered nothing from there on, so those words would only look aligned
+    if status != 0
+        return Fail(msg: "the aligner stopped early")
     aligned := fp.finish(voiced_frames(fa_audio(mono.x, mono.sr), 16000))
     t.words = fp.words
     t.set("aligned", Json.Num(aligned))

@@ -24,6 +24,8 @@ use glue.lyric2req as l2r
 use safety
 use listen
 use afile
+use safefile
+use soundprint
 
 ## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
 pub fn planner_attempts(m common.Mode) List[str]
@@ -60,9 +62,12 @@ pub struct Args
     pub song str
     pub mode str = "draft"
     pub out str
-    pub style str = ""
+    ## The words the app sends (`--style`): none when it sends none, "" for a song with no style.
+    pub style str? = none
     pub seed int = 42
     pub limit_gb float = 7.0
+    ## The song's sound profile file: the finished take is measured against its songs.
+    pub profile str = ""
 
 ## Python's `round(x, n)`: the same digits as formatting with n decimals.
 pub fn round_to(x float, n int) float
@@ -139,8 +144,20 @@ fn clean_caption(caption str) (str, List[str])
     file := common.names_file()
     safety.clean(caption, [], safety.all_names(file, safety.catalog_dir(), true))
 
+## The caption for the words the app sent (none: keep the song file's; "": the
+## song has no style, and gets no default one: Kaleb, 2026-12-19). The
+## double-time sentence follows the tags lyric2req wrote (caption and tags must agree).
+fn caption_for(style str?, lyrics str) str?
+    s := style else return none
+    l2r.with_note(l2r.tidy_caption(s), l2r.double_time_note(lyrics))
+
+@test fn a_song_with_no_style_gets_no_default_style()
+    assert_eq(caption_for("", "[Verse]\none"), "")
+    assert_eq(caption_for(none, "[Verse]\none"), none)
+    assert_eq(caption_for("dark trap", "[Verse]\none"), "dark trap")
+
 fn write_json(p str, v py.Val) ! Fail
-    fs.write_text(p, py.dumps_indent(v, 1)) else err
+    safefile.write_text(p, py.dumps_indent(v, 1)) else err
         return Fail(msg: "{err}")
 
 fn retry_event(stage str, message str)
@@ -161,6 +178,7 @@ pub fn render(a Args) int
     gpu := common.synth_gpu(exe)
     fs.make_dir(a.out) else err
         return common.fail("Couldn't make the output folder: {err}", none, "input")
+    common.sweep(a.out)
     work := path.join(a.out, "render-{proc.pid()}-{time.now_ms()}")
     fs.make_dir(work) else err
         return common.fail("Couldn't make the work folder: {err}", none, "input")
@@ -178,9 +196,8 @@ pub fn render(a Args) int
         return common.fail("Couldn't read the lyric file: {err}", none, "input")
     mut req := r.json
     lyrics := py.py_str(py.get(req, "lyrics") else py.Val.Null)
-    if a.style != ""
-        # the double-time sentence follows the tags lyric2req wrote (caption and tags must agree)
-        py.set(mut req, "caption", py.str_(l2r.with_note(l2r.tidy_caption(a.style), l2r.double_time_note(lyrics))))
+    if c := caption_for(a.style, lyrics)
+        py.set(mut req, "caption", py.str_(c))
     # no artist names ever reach the model ("like <artist>" is dropped, the rest of the style stays)
     caption, removed := clean_caption(py.py_str(py.get(req, "caption") else py.Val.Null))
     py.set(mut req, "caption", py.str_(caption))
@@ -308,6 +325,12 @@ pub fn render(a Args) int
     fs.rename(wav_tmp, wav) else err
         return common.fail("Couldn't save the song: {err}", log, "crash")
     py.set(mut plan, "style", py.str_(style))   # the words you typed (the planner may rewrite "caption"); the taste index reads it
+    if a.profile != ""
+        # a profile without songs, or a song file that's gone, never costs the take
+        if heard := soundprint.hear(wav, name, a.profile)
+            py.set(mut plan, "sound_match", py.loads(heard.to_text()) else py.Val.Null)
+        else err
+            io.eprint("not measured against the sound profile: {err.msg}")
     write_json(path.join(a.out, "{name}.plan.json"), plan) else err
         return common.fail("Couldn't save the plan: {err}", log, "crash")
     fs.remove(plan_path) else err

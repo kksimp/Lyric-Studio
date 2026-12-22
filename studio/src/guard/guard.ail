@@ -123,31 +123,9 @@ fn pump_plain(out Channel[str], err Channel[str], lines Channel[str])
             line := err.recv() => lines.send(line)
             closed => break
 
-## The swap in use, in MB, or none when it can't be read. macOS: `sysctl -n
-## vm.swapusage` ("total = 2048.00M  used = 1024.50M  free = ..."); Linux:
-## SwapTotal minus SwapFree in /proc/meminfo.
-pub fn swap_used_mb() float?
-    if fs.exists("/proc/meminfo")
-        text := fs.read_text("/proc/meminfo") else return none
-        total := status_kb(text, "SwapTotal:")?
-        free := status_kb(text, "SwapFree:")?
-        return (total - free).to_float() / 1024.0
-    r := proc.run("sysctl", ["-n", "vm.swapusage"]) else return none
-    parse_swapusage(r.out)
-
-## The kB number on the line of /proc/meminfo that starts with `key`.
-fn status_kb(text str, key str) int?
-    for line in text.lines()
-        if rest := line.strip_prefix(key)
-            return rest.trim().split(" ")[0].to_int()
-    none
-
-## The "used = N M" number of `sysctl -n vm.swapusage`.
-pub fn parse_swapusage(text str) float?
-    parts := text.split("used = ")
-    if parts.len() < 2
-        return none
-    parts[1].split("M")[0].trim().to_float()
+## The swap in use, in MB (0 when there is none or it can't be read).
+fn swap_used_mb() float
+    os.swap_used().to_float() / 1048576.0
 
 ## Bytes as guard.py writes them: "4.55G".
 pub fn gb(bytes int) str
@@ -177,7 +155,7 @@ pub fn cli(args List[str]) int
     cmd := args[i + 1]
     rest := args[i + 2..]
     limit := (limit_gb * GB.to_float()).to_int()
-    swap0 := swap_used_mb() else 0.0
+    swap0 := swap_used_mb()
     c := proc.start(cmd, rest) else err
         io.eprint("guard: cannot start {cmd}: {err}")
         return 127
@@ -196,7 +174,7 @@ pub fn cli(args List[str]) int
     g.wait_all() else _
         done.close()
     end := seen.get()
-    swap_after := swap_used_mb() else 0.0
+    swap_after := swap_used_mb()
     summary := "GUARD SUMMARY rc={rc} killed={end.killed} peak_footprint={gb(end.peak)} limit={limit_gb}G swap_before={swap0:.0}M swap_peak={end.peak_swap.max(swap0):.0}M swap_after={swap_after:.0}M"
     append_line(log, summary)
     io.eprint(summary)
@@ -229,7 +207,7 @@ fn watch_ticks(pid int, limit int, limit_gb float, done Channel[int], seen Mutex
                 return
             after TICK_MS =>
                 fp := proc.memory(pid) else 0
-                sw := swap_used_mb() else 0.0
+                sw := swap_used_mb()
                 with seen as mut s
                     s.peak = s.peak.max(fp)
                     s.peak_swap = s.peak_swap.max(sw)
@@ -262,9 +240,7 @@ fn write_report(ticks Channel[str], log str)
     w.close() else _
         io.eprint("guard: cannot write {log}")
 
-@test fn swapusage_parses()
-    assert_eq(parse_swapusage("total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)"), 1024.5)
-    assert_eq(parse_swapusage("nonsense"), none)
+@test fn footprints_read_in_gb()
     assert_eq(gb(4885618278), "4.55G")
 
 @test fn limit_in_bytes()

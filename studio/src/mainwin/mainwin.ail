@@ -29,6 +29,7 @@ use editstep
 use voice
 use profiles
 use taste
+use soundprint
 use export
 use sounds
 use fxedit
@@ -79,6 +80,8 @@ pub struct Main
     pub sent List[Quick] = []
     pub queued_runs List[JobRun] = []
     pub lyric_runs List[LyricRun] = []
+    pub measure_runs List[MeasureRun] = []
+    pub match_run MatchRun? = none
     pub timers List[Timer] = []
     next_id int = 0
     ## The one render at a time: its job, its song and its queue item ("" from the beat step).
@@ -106,11 +109,14 @@ pub struct Main
     pub sheet_running bool = false
     pub sheet_calls List[(int, str)] = []
     pub steps Steps? = none
-    ## `caffeinate` while the queue runs (0 when none).
-    pub awake_pid int = 0
+    ## Whether the host was told to keep the Mac awake (while the queue runs).
+    pub awake bool = false
     ## Settings, a window of its own (`serve_settings`).
     pub settings_asks Channel[str]
     settings_open bool = false
+    ## Whether the host can post notifications (`start`), and lines waiting to go to it.
+    pub can_notify bool = false
+    notes List[str] = []
     ## The song's History sheet, while `Shell.show_history` is set.
     pub hist history.View
     pub hist_open bool = false
@@ -228,6 +234,7 @@ fn Main.open_beat(mut self)
     self.bt = b
     self.reload_takes()
     self.show_render()
+    self.show_match()
     self.show_player()
 
 fn Main.open_edit(mut self)
@@ -259,6 +266,9 @@ fn Main.open_profiles(mut self)
     learned := taste.open(lib.app_data()).profile()
     mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
     p.ui.widths = self.sh.ui.widths
+    p.busy = not self.measure_runs.is_empty()
+    p.catalog = soundprint.catalog_songs(path.join(lib.app_data(), "My Catalog"))
+    p.refresh()
     self.pr = p
 
 ## Tells the pane its size (the content area) as a host `resize` would.
@@ -340,7 +350,7 @@ fn Main.history_event(mut self, ev app.Event)
                 self.close_history()
                 # the open step reopens on the restored text
                 self.song_path = ""
-            Reveal(folder) => settings.reveal(folder)
+            Reveal(folder) => self.sh.reveal(folder)
             Close => self.close_history()
     self.sync_nav()
 
@@ -373,7 +383,11 @@ fn Main.after_pane(mut self)
             for a in self.bt.actions()
                 self.beat_action(a)
         Edit => self.edit_effects()
-        Nothing | Voice | Profiles => return
+        Profiles =>
+            for a in self.pr.actions()
+                self.profile_action(a)
+            return
+        Nothing | Voice => return
     self.sync_song()
     self.sync_nav()
 
@@ -394,7 +408,7 @@ fn Main.feed(mut self, ev app.Event)
         Nothing => return
         Lyrics => self.lyr.update(ev)
         Beat => self.bt.update(ev)
-        Edit => self.ed.update(ev)
+        Edit => self.ed.take(ev)
         Voice => self.vc.update(ev)
         Profiles => self.pr.update(ev)
 
@@ -545,8 +559,12 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                         self.bt.queue = self.queue
             elif ev.id == "quick"
                 self.answered(ev.text)
+            elif ev.id == "quick-text"
+                self.answering(ev.text)
             elif ev.id == "settings"
                 self.settings_closed(ev.text)
+            elif ev.id == "ask-notify"
+                self.notes.push(app.notify_ask())
             elif ev.id == "peaks"
                 self.peaks_read(ev.text)
             else
@@ -586,6 +604,10 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                 self.after_pane()
         Down | Click | Up | Move | Leave | Scroll => self.pointer(ev)
         Open => self.to_shell(ev)
+        Start =>
+            self.can_notify = ev.notify
+            self.to_shell(ev)
+            self.feed(self.to_pane(ev))
         _ =>
             self.to_shell(ev)
             self.feed(self.to_pane(ev))
@@ -648,6 +670,9 @@ fn Main.pane_popup(self) app.Popup?
 impl app.App for Main
     fn update(mut self, ev app.Event)
         self.handle(ev)
+        # drawn once, after everything the event changed
+        if self.pane == Pane.Edit
+            self.ed.refresh()
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.ops())
@@ -711,6 +736,8 @@ impl app.App for Main
 
     fn lines(mut self) List[str]
         mut out := self.sh.lines()
+        out.extend(self.notes)
+        self.notes = []
         match self.pane
             Nothing => return out
             Lyrics => out.extend(self.lyr.lines())

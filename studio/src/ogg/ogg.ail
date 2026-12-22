@@ -1,0 +1,388 @@
+# Ogg files in AIL (RFC 3533): the pages of a .ogg, .oga or .opus file to the
+# packets of its first sound stream, and that stream to samples: Vorbis
+# (`vorbis`), Opus (std.audio.opus, RFC 7845) or FLAC (std.audio, the Xiph
+# mapping). Files that join several streams one after another play through.
+
+use std.audio
+use std.audio.opus
+use vorbis
+
+fn bad(why str) audio.AudioError
+    audio.AudioError(why: "ogg: {why}")
+
+pub enum Codec
+    Vorbis
+    Opus
+    Flac
+
+## One sound stream: its packets end to end in `data` (16 spare bytes after
+## the last), and what the pages say about where it starts and stops.
+pub struct Stream
+    pub codec Codec
+    pub data bytes
+    ## each packet's place in `data`
+    pub packets List[(int, int)]
+    ## the packets that end on the first page with sound, and its position
+    first_count int
+    first_at int
+    ## the position of the last page, when it says it is the last; else -1
+    last_at int
+
+fn codec_of(p bytes) Codec?
+    if p.starts_with(b"\x01vorbis")
+        return Codec.Vorbis
+    if p.starts_with(b"OpusHead")
+        return Codec.Opus
+    if p.starts_with(b"\x7fFLAC")
+        return Codec.Flac
+    none
+
+## Packets before the sound: Vorbis has three, Opus two; FLAC's are counted by
+## the stream itself (`flac_file` keeps them all).
+fn head_packets(c Codec) int
+    match c
+        Vorbis => 3
+        Opus => 2
+        Flac => 0
+
+struct Building
+    serial int
+    codec Codec
+    data List[u8]
+    packets List[(int, int)]
+    from int ## where the packet being read starts
+    open bool ## a packet goes on on the next page
+    first_count int
+    first_at int
+    last_at int
+
+fn Building.done(self) Stream
+    mut d := self.data
+    for _ in 0..16
+        d.push(0.to_u8())
+    Stream(
+        codec: self.codec,
+        data: bytes.from_list(d),
+        packets: self.packets,
+        first_count: self.first_count,
+        first_at: self.first_at,
+        last_at: self.last_at,
+    )
+
+## The sound streams of `b`, one for each part of a joined file. Where a file
+## plays several streams at once (a video, stems), the first with sound counts.
+pub fn streams(b bytes) List[Stream] ! audio.AudioError
+    mut out := List[Stream]()
+    mut now := List[Building]() # the stream being read: none or one
+    mut heads := false # the last page began a stream
+    mut others := List[str]()
+    mut pos := 0
+    while pos + 27 <= b.len()
+        if not b[pos..pos + 4].starts_with(b"OggS")
+            # damage: on to the next page
+            pos += 1
+            continue
+        flags := b[pos + 5].to_int()
+        at := b.i64_le(pos + 6)
+        serial := b.u32_le(pos + 14)
+        segs := b[pos + 26].to_int()
+        mut body := pos + 27 + segs
+        if body > b.len()
+            break
+        begins := (flags & 2) != 0
+        if begins
+            if not heads
+                # a new part: the streams before it are over
+                for s in now
+                    out.push(s.done())
+                now = []
+            if now.is_empty()
+                if c := codec_of(b[body..(body + 32).min(b.len())])
+                    now.push(Building(
+                        serial: serial,
+                        codec: c,
+                        data: [],
+                        packets: [],
+                        from: 0,
+                        open: false,
+                        first_count: 0,
+                        first_at: -1,
+                        last_at: -1,
+                    ))
+                else
+                    others.push(b[body..(body + 8).min(b.len())].text())
+        heads = begins
+        mut size := 0
+        for i in 0..segs
+            size += b[pos + 27 + i].to_int()
+        if now.len() == 1 and now[0].serial == serial
+            whole := body + size <= b.len()
+            add_page(mut now[0], b, pos, segs, (flags & 1) != 0)
+            if whole and at >= 0
+                if now[0].first_at < 0
+                    and now[0].packets.len() > head_packets(now[0].codec)
+                    and at > 0
+                    now[0].first_at = at
+                    now[0].first_count = now[0].packets.len()
+                now[0].last_at = if (flags & 4) != 0 then at else -1
+        pos = body + size
+    for s in now
+        out.push(s.done())
+    if out.is_empty()
+        what := (others.first() else "").trim()
+        return bad(if what.starts_with("Speex") then "Speex files can't be read" else "no Vorbis, Opus or FLAC sound in this file")
+    out
+
+## Adds the packets of the page at `pos`. A page the file cuts short gives the
+## packets that are whole.
+fn add_page(mut s Building, b bytes, pos int, segs int, goes_on bool)
+    mut at := pos + 27 + segs
+    mut skipping := goes_on and not s.open # the packet's start is lost
+    if s.open and not goes_on
+        s.from = s.data.len() # its end is lost
+    mut open := s.open and goes_on
+    for i in 0..segs
+        n := b[pos + 27 + i].to_int()
+        if at + n > b.len()
+            s.from = s.data.len()
+            s.open = false
+            return
+        if not skipping
+            s.data.push_bytes(b[at..at + n])
+        open = true
+        at += n
+        if n < 255
+            if not skipping
+                s.packets.push((s.from, s.data.len()))
+            s.from = s.data.len()
+            skipping = false
+            open = false
+    s.open = open and not skipping
+
+# ---------------------------------------------------------------- sound
+
+## What a file holds, without decoding it.
+pub struct Info
+    pub codec Codec
+    pub rate int
+    pub channels int
+    pub frames int
+
+## The frames to drop from the start and to keep of the `total` a stream's
+## packets give, `first` of them by the end of the first page with sound: a
+## first page that ends sooner than its packets do starts before 0, and the
+## last page says where the sound stops. `lead` more are dropped (Opus).
+fn window(s Stream, first int, total int, lead int)(int, int)
+    if s.first_at < 0
+        return (lead.min(total), (total - lead).max(0))
+    # one page with sound: it is the end that is cut, not the start
+    only := s.last_at >= 0 and s.packets.len() == s.first_count
+    base := if only then 0 else s.first_at - first
+    skip := (0 - base).max(0) + lead
+    end := if s.last_at >= 0 then (s.last_at - base).min(total) else total
+    (skip.min(total), (end - skip).max(0))
+
+## A Vorbis stream ready to decode: its setup, its sound packets and the
+## frames to skip and keep.
+struct Ready
+    setup vorbis.Setup
+    packets List[(int, int)]
+    skip int
+    keep int
+
+fn ready(s Stream) Ready ! audio.AudioError
+    if s.packets.len() < 3
+        return bad("the file ends before its sound")
+    st := vorbis.setup(s.data, s.packets[0], s.packets[2])?
+    mut sound := List[(int, int)]()
+    mut total := 0
+    mut first := 0
+    mut before := 0
+    for i in 3..s.packets.len()
+        n := st.block(s.data, s.packets[i].0, s.packets[i].1)
+        if n == 0
+            continue
+        sound.push(s.packets[i])
+        if before > 0
+            total += n / 4 + before / 4
+        before = n
+        if i < s.first_count
+            first = total
+    skip, keep := window(s, first, total, 0)
+    Ready(setup: st, packets: sound, skip: skip, keep: keep)
+
+struct OpusHead
+    channels int
+    lead int
+    gain float
+
+fn opus_head(s Stream) OpusHead ! audio.AudioError
+    a, e := s.packets.first() else (0, 0)
+    if e - a < 19
+        return bad("a short Opus header")
+    channels := s.data[a + 9].to_int()
+    streams := if s.data[a + 18].to_int()
+        == 0 then 1 elif e - a > 19 then s.data[a + 19].to_int() else 0
+    if channels < 1 or channels > 2 or streams != 1
+        return bad("Opus with {channels} channels can't be read, only mono and stereo")
+    gain := s.data.i16_le(a + 16).to_float() / 256.0
+    OpusHead(channels: channels, lead: s.data.u16_le(a + 10), gain: (10.0).pow(gain / 20.0))
+
+## The frames of each Opus sound packet (0: damaged), all together and by the
+## end of the first page.
+fn opus_lengths(s Stream)(List[int], int, int)
+    mut lens := List[int]()
+    mut total := 0
+    mut first := 0
+    for i in 2..s.packets.len()
+        # the length is in the first bytes, but parse_packet wants it all
+        n := if p := opus.parse_packet(s.data[s.packets[i].0..s.packets[i].1]) then p.duration() else 0
+        lens.push(n)
+        total += n
+        if i < s.first_count
+            first = total
+    (lens, total, first)
+
+## The first stream of `b`, and the frames of all of them.
+pub fn info(b bytes) Info ! audio.AudioError
+    parts := [stream_info(s)? for s in streams(b)?]
+    mut all := parts[0]
+    all.frames = parts.map(|i| i.frames).sum()
+    all
+
+fn stream_info(s Stream) Info ! audio.AudioError
+    match s.codec
+        Vorbis =>
+            r := ready(s)?
+            Info(codec: s.codec, rate: r.setup.rate, channels: r.setup.channels, frames: r.keep)
+        Opus =>
+            h := opus_head(s)?
+            _, total, first := opus_lengths(s)
+            Info(
+                codec: s.codec,
+                rate: 48000,
+                channels: h.channels,
+                frames: window(s, first, total, h.lead).1,
+            )
+        Flac =>
+            f := flac_file(s)?
+            if f.len() < 26
+                return bad("a short FLAC header")
+            v := f.i64_be(18) # 20 bits rate, 3 channels - 1, 5 bits - 1, 36 frames
+            listed := v & 68719476735
+            Info(
+                codec: s.codec,
+                rate: v.shr(44) & 1048575,
+                channels: (v.shr(41) & 7) + 1,
+                frames: if listed > 0 then listed else s.last_at.max(0),
+            )
+
+## An Ogg file as a clip. Opus gives 48 kHz.
+pub fn decode(b bytes) audio.Clip ! audio.AudioError
+    parts := [decode_stream(s)? for s in streams(b)?]
+    mut out := parts[0]
+    for c in parts[1..]
+        if out.rate != c.rate or out.channels != c.channels
+            return bad("the file joins sounds of different kinds ({out.rate} Hz and {c.rate} Hz, {out.channels} and {c.channels} channels)")
+        out.samples.extend(c.samples)
+    out
+
+fn decode_stream(s Stream) audio.Clip ! audio.AudioError
+    match s.codec
+        Vorbis =>
+            r := ready(s)?
+            all := vorbis.decode(r.setup, s.data, r.packets)
+            cut(r.setup.rate, r.setup.channels, all, r.skip, r.keep)
+        Opus => decode_opus(s)?
+        Flac => audio.decode_flac(flac_file(s)?)?
+
+fn cut(rate int, channels int, all List[float], skip int, keep int) audio.Clip
+    whole := skip == 0 and keep * channels == all.len()
+    audio.Clip(
+        rate: rate,
+        channels: channels,
+        samples: if whole then all else all.slice(skip * channels, (skip + keep) * channels),
+    )
+
+fn decode_opus(s Stream) audio.Clip ! audio.AudioError
+    h := opus_head(s)?
+    lens, total, first := opus_lengths(s)
+    mut all := List[float]()
+    all.reserve(total * h.channels)
+    mut st := opus.stream(h.channels)
+    mut good := 0
+    mut why := "no packets"
+    for i in 0..lens.len()
+        if lens[i] == 0
+            continue
+        p := s.data[s.packets[i + 2].0..s.packets[i + 2].1]
+        got := opus.decode(mut st, p) else err
+            # std.audio.opus refuses a change of coding mode that the encoder
+            # didn't bridge, and damage. A new decoder takes the first; the
+            # second is silence, so what follows stays in time.
+            st = opus.stream(h.channels)
+            opus.decode(mut st, p) else err2
+                why = err2.why
+                st = opus.stream(h.channels)
+                audio.Clip(rate: 48000, channels: h.channels, samples: [])
+        if got.samples.len() == lens[i] * h.channels
+            good += 1
+            all.extend(got.samples)
+        else
+            for _ in 0..lens[i] * h.channels
+                all.push(0.0)
+    if good == 0
+        return bad("the Opus sound can't be read: {why}")
+    if h.gain != 1.0
+        for k in 0..all.len()
+            all[k] = all[k] * h.gain
+    skip, keep := window(s, first, total, h.lead)
+    cut(48000, h.channels, all, skip, keep)
+
+## The FLAC file inside an Ogg one: its first packet has 9 bytes before the
+## file's own start, and the packets after it are the metadata and frames.
+fn flac_file(s Stream) bytes ! audio.AudioError
+    a, _ := s.packets.first() else return bad("no FLAC header")
+    end := s.packets[s.packets.len() - 1].1
+    if a + 13 > end or not s.data[a + 9..a + 13].starts_with(b"fLaC")
+        return bad("a bad FLAC header")
+    s.data[a + 9..end]
+
+# ---------------------------------------------------------------- tags
+
+## The comments of the first stream as (KEY, value), keys in capitals; none
+## when the file has none or can't be read.
+pub fn comments(b bytes) List[(str, str)]
+    all := streams(b) else return []
+    s := all.first() else return []
+    if s.packets.len() < 2
+        return []
+    a, e := s.packets[1]
+    lead := match s.codec
+        Vorbis => 7
+        Opus => 8
+        Flac => 4
+    comment_list(s.data, a + lead, e)
+
+## The comment list (vendor, count, then `KEY=value` each) at `at`, up to `end`.
+pub fn comment_list(b bytes, at int, end int) List[(str, str)]
+    mut out := List[(str, str)]()
+    if at + 4 > end
+        return out
+    mut p := at + 4 + b.u32_le(at)
+    if p + 4 > end
+        return out
+    count := b.u32_le(p)
+    p += 4
+    for _ in 0..count
+        if p + 4 > end
+            break
+        n := b.u32_le(p)
+        p += 4
+        if p + n > end
+            break
+        kv := b[p..p + n].text()
+        p += n
+        eq := kv.find("=") else continue
+        out.push((kv.slice(0, eq).to_upper(), kv.slice(eq + 1)))
+    out

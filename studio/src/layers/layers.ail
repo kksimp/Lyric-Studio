@@ -125,6 +125,8 @@ pub enum FxKind
     AiBackup
     Radio
     VocalGain
+    ## The sung note moved up or down (`amount` is semitones), the voice kept.
+    Pitch
     Autotune
     Stutter
     Swell
@@ -152,6 +154,7 @@ pub VOCAL_KINDS := [
     FxKind.Tone,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
 ]
 
 ## Effects on the beat or the whole song, in the picker's order.
@@ -173,6 +176,7 @@ pub ALL_KINDS := [
     FxKind.AiBackup,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
     FxKind.Autotune,
     FxKind.Stutter,
     FxKind.Swell,
@@ -197,6 +201,7 @@ pub fn kind_raw(k FxKind) str
         AiBackup => "aiBackup"
         Radio => "radio"
         VocalGain => "vocalGain"
+        Pitch => "pitch"
         Autotune => "autotune"
         Stutter => "stutter"
         Swell => "swell"
@@ -228,6 +233,7 @@ pub fn kind_title(k FxKind) str
         AiBackup => "AI backup vocals"
         Radio => "Radio voice"
         VocalGain => "Vocal volume"
+        Pitch => "Note change"
         Autotune => "Auto-tune"
         Stutter => "Stutter"
         Swell => "Swell (reverse reverb)"
@@ -261,6 +267,7 @@ pub fn kind_help(k FxKind) str
         Backup => "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
         AiBackup => "The AI sings real backing vocals for this part (base model, about a minute to make)."
         Radio => "Thin telephone / radio voice on this part."
+        Pitch => "Moves the vocal to a higher or lower note here, and keeps the voice sounding like the same person."
         VocalGain => "Turn the vocal up or down here (the beat stays the same)."
         BeatMute => "The beat drops out and leaves just the vocal, e.g. right before a drop."
         FilterSweep => "The beat starts muffled and opens up across the range: a build-up into the next part."
@@ -334,6 +341,9 @@ pub struct VocalFX
     ## "every “shit”": what the spots are, for the layer list.
     pub target str? = none
     pub stem_ranges List[List[float]]? = none
+    ## Set in the word panel for one word (its index in the take's timing): the effect
+    ## follows the word when it is moved or stretched.
+    pub word int? = none
 
 pub fn new_fx(kind FxKind, start float, end float) VocalFX
     VocalFX(id: new_id(), kind: kind, start: start, end: end)
@@ -412,6 +422,7 @@ fn ranges_from(j Json, key str) List[List[float]]?
             o = o.with_opt("delay_ms", self.delay_ms)
         Backup => o.set("interval", Json.Str(self.interval))
         VocalGain => o.set("gain_db", Json.Num(self.amount))
+        Pitch => o.set("semitones", Json.Num(self.amount))
         BeatMute => o.set("depth", Json.Num(self.amount))
         FilterSweep =>
             o.set("from_hz", Json.Num(self.from_hz else 300.0))
@@ -471,6 +482,8 @@ pub fn VocalFX.to_json(self) Json
     o = o.with_opt("target", self.target)
     if r := self.stem_ranges
         o.set("stemRanges", ranges_json(r))
+    if w := self.word
+        o.set("word", Json.Num(w.to_float()))
     o
 
 ## Reads a saved effect; `none` for a kind this app doesn't know.
@@ -504,6 +517,7 @@ pub fn fx_from_json(j Json) VocalFX?
         ranges: ranges_from(j, "ranges"),
         target: j.str("target"),
         stem_ranges: ranges_from(j, "stemRanges"),
+        word: j.int("word"),
     )
 
 # ---- The stack ----------------------------------------------------------------
@@ -543,6 +557,10 @@ pub fn LayerStack.has_active_changes(self) bool
     (self.words_enabled and not self.words.is_empty())
         or self.sounds.any(|s| s.enabled)
         or self.vocal_fx.any(|f| f.enabled)
+
+## An effect that works on the finished mix is on: the beat no longer sounds as written.
+pub fn LayerStack.changes_the_beat(self) bool
+    self.vocal_fx.any(|f| f.enabled and kind_is_song(f.kind))
 
 fn groups(list List[WordChange], visible bool) List[WordLayer]
     mut by := Map[int, List[WordChange]]()

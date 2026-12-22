@@ -151,7 +151,11 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
         badge_ok: ok,
         has_confidence: inp.timing.has_confidence(),
     )
-    word := word_info(inp, selected)
+    mut word := word_info(inp, selected)
+    if w := word
+        mut moved := w
+        moved.note_moved = inp.notes.get(w.index) else 0.0
+        word = moved
     line := if l := page.inspected_line then l elif w := word then w.line else none
     entry := if l := line then (if lt := inp.takes then lt.lines.get(l) else none) else none
     Frame(
@@ -162,7 +166,8 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
         time: time,
         playing: playing,
         bar: bar,
-        panel: InspectorState(word: word, line: line, entry: entry, grid: inp.grid),
+        notes: inp.notes,
+        panel: InspectorState(word: word, line: line, entry: entry, grid: inp.grid, reword: page.open_box(selected)),
     )
 
 @test fn the_demo_page_lays_out_and_draws()
@@ -209,14 +214,46 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     d := page.draw(f, p)
     h := d.c.hits.find(|x| x.id == "word:4") else unreachable("no word 4")
     assert_eq(page.down(f, p, h.x + 3.0, h.y + 3.0), [])
-    assert_eq(page.drag_to(f, h.x + 4.0, false), []) # under 3 points: not a drag yet
-    reqs := page.drag_to(f, h.x + 43.0, false)
+    assert_eq(page.drag_to(f, h.x + 4.0, h.y + 3.0, false), []) # under 3 points: not a drag yet
+    reqs := page.drag_to(f, h.x + 43.0, h.y + 3.0, false)
     assert_eq(reqs.len(), 1)
     word, t := move_of(reqs[0]) else unreachable("expected a move")
     assert_eq(word, 4)
     assert(near(snap(t, demo_grid(), 4), t))
     page.up()
     assert_eq(page.act(f, kit.Act.Press("word:4")), []) # a drag is not a click
+
+@allow("expr.match.3") fn pitch_of(r Request)(int, float)?
+    match r
+        Pitch(word, semitones) => (word, semitones)
+        _ => none
+
+@test fn dragging_a_melody_bar_moves_the_note()
+    mut inp := demo_input()
+    mut page := new_page("words,melody")
+    page.view_w = 1100.0
+    page.view_h = 700.0
+    p := theme.new_ui(false)
+    f := demo_frame(page, inp, none, none, false)
+    h := page.draw(f, p).c.hits.find(|x| x.id == "melody:4") else unreachable("no melody bar 4")
+    y := h.y + h.h / 2.0
+    assert_eq(page.down(f, p, h.x + 3.0, y), [])
+    assert_eq(page.drag_to(f, h.x + 40.0, y - 1.0, false), []) # sideways is no drag
+    reqs := page.drag_to(f, h.x + 40.0, y - 2.0 * NOTE_DRAG, false)
+    assert_eq(pitch_of(reqs[0])?, (4, 2.0))
+    page.up()
+    assert_eq(page.act(f, kit.Act.Press("melody:4")), [])
+    # with nothing dragged a click on the bar selects the word
+    assert_eq(page.act(f, kit.Act.Press("melody:4")), [Request.Select(word: 4)])
+    # the moved note is drawn higher, and a second drag goes on from it
+    before := line_words(inp, [4, 5])[0]
+    inp.notes[4] = 2.0
+    after := line_words(inp, [4, 5])[0]
+    assert(after.note_label != "" and before.note_label == "")
+    assert(after.level > (after.sung_level else 1.0))
+    f2 := demo_frame(page, inp, none, none, false)
+    assert_eq(page.down(f2, p, h.x + 3.0, y), [])
+    assert_eq(pitch_of(page.drag_to(f2, h.x + 3.0, y + NOTE_DRAG, false)[0])?, (4, 1.0))
 
 @test fn following_the_playhead_scrolls_unless_you_just_scrolled()
     inp := demo_input()
@@ -265,3 +302,23 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     reqs := page.act(f, kit.Act.Press(h.id))
     assert_eq(reqs.len(), 1)
     assert_eq(reqs[0], Request.NudgeStart(d: nudge_step(demo_grid())))
+
+@test fn changing_a_word_asks_for_its_line_with_the_new_word()
+    inp := demo_input()
+    mut page := new_page("")
+    page.view_w = 1100.0
+    page.view_h = 900.0
+    mut f := demo_frame(page, inp, 4, none, false)
+    assert_eq(page.act(f, kit.Act.Press("reword")), [])
+    assert_eq(page.box.text(), inp.timing.words[4].word)
+    f = demo_frame(page, inp, 4, none, false)
+    assert(page.draw(f, theme.new_ui(true)).c.hits.any(|h| h.id == "reword-box"))
+    page.box.set_text(" ")
+    assert_eq(page.act(f, kit.Act.Press("reword_go")), []) # nothing typed: it stays open
+    page.box.set_text("without")
+    assert_eq(page.act(f, kit.Act.Press("reword_go")), [Request.Reword(word: 4, text: "without")])
+    assert(page.rewording == none)
+    # another word closes it
+    _ := page.act(f, kit.Act.Press("reword"))
+    _ := page.select(f, 5)
+    assert(page.open_box(5) == none)

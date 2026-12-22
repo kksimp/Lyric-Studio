@@ -2,9 +2,10 @@
 # (claude/project-thread-iqdd3z).
 #
 # Auto-tune tracks pitch with WORLD's DIO + StoneMask (std.audio.pitch), as the Python does through
-# pyworld, and moves it with PSOLA (psola.ail), formants kept, where the Python ran Rubber
-# Band's R3 engine (no outside program).
+# pyworld (f0track.dio is the whole-song form of std's), and moves it with PSOLA, formants kept,
+# where the Python ran Rubber Band's R3 engine (no outside program).
 use dsp
+use f0track
 use std.stats
 use std.audio.pitch as wpitch
 
@@ -121,6 +122,188 @@ fn runs(flags List[bool]) List[(int, int)]
             i += 1
     out
 
+# One moved grain of the voice: the input around sample `from` laid around output sample `to`,
+# `width` samples each way.
+struct Grain
+    to int
+    from int
+    width int
+
+# Where std's `pitch.retune` lays its grains (std.audio.40): the same marks and the same steps.
+fn grains(x dsp.Audio, sr int, t wpitch.Track, semis List[float]) List[Grain]
+    n := x.frames()
+    hop := (t.times[1] - t.times[0]) * sr.to_float()
+    at, voiced := marks(x, sr, t.f0, hop)
+    nm := at.len()
+    mut gap := [1.max(sr / 200) for _ in 0..nm]
+    for i in 0..nm
+        if i + 1 < nm
+            gap[i] = at[i + 1] - at[i]
+        elif i > 0
+            gap[i] = at[i] - at[i - 1]
+    mut out := List[Grain]()
+    mut pos := 0.0
+    mut j := 0
+    while pos < n.to_float()
+        while j + 1 < nm and (at[j + 1].to_float() - pos).abs() <= (at[j].to_float() - pos).abs()
+            j += 1
+        i0 := if at[j].to_float() > pos and j > 0 then j - 1 else j
+        k := (pos / hop).to_int()
+        st := if voiced[j] and k < semis.len() then semis[k] else 0.0
+        before := if j > 0 then at[j] - at[j - 1] else gap[j]
+        out.push(Grain(to: (pos + 0.5).to_int(), from: at[j], width: 1.max(before.max(gap[j]))))
+        step := gap[i0].to_float() / (2.0).pow(st / 12.0)
+        pos += if step > 1.0 then step else 1.0
+    out
+
+# the period (samples) at sample `i`, 0 where the track is unvoiced
+fn period_at(f0 List[float], hop float, sr int, i int) int
+    k := (i.to_float() / hop + 0.5).to_int()
+    if k < 0 or k >= f0.len() or f0[k] <= 0.0
+        return 0
+    (sr.to_float() / f0[k] + 0.5).to_int().max(sr / 1200).min(sr / 40)
+
+# a running mean over k samples, the ends counted as silence
+fn smoothed(x List[float], k int) List[float]
+    n := x.len()
+    mut acc := [0.0 for _ in 0..n + 1]
+    mut sum := 0.0
+    for i in 0..n
+        sum += x[i]
+        acc[i + 1] = sum
+    h := k / 2
+    kf := k.to_float()
+    mut out := [0.0 for _ in 0..n]
+    par for i in 0..n
+        a := if i - h < 0 then 0 else i - h
+        b := if i - h + k > n then n else i - h + k
+        out[i] = (acc[b] - acc[a]) / kf
+    out
+
+# The pitch marks: one per period at the voice's highest point, every 5 ms where unvoiced.
+fn marks(x dsp.Audio, sr int, f0 List[float], hop float)(List[int], List[bool])
+    n := x.frames()
+    unv := 1.max(sr / 200)
+    k := 1.max(sr / 1000)
+    s := smoothed(smoothed(x.mono(), k), k)
+    mut at := [0]
+    mut voiced := [false]
+    mut p := 0
+    mut in_voice := false
+    while p < n
+        per := period_at(f0, hop, sr, p)
+        if per == 0
+            if p > 0
+                at.push(p)
+                voiced.push(false)
+            p += unv
+            in_voice = false
+            continue
+        lo := if in_voice then (p - per / 4).max(0) else p
+        hi := if in_voice then (p + per / 4 + 1).min(n) else (p + per).min(n)
+        mut best := lo
+        for i in lo..hi
+            if s[i] > s[best]
+                best = i
+        best = best.max(at[at.len() - 1] + 1)
+        if best >= n
+            break
+        at.push(best)
+        voiced.push(true)
+        nxt := period_at(f0, hop, sr, best)
+        in_voice = nxt > 0
+        p = best + (if in_voice then nxt else unv)
+    (at, voiced)
+
+# Output samples lo..hi of the retuned voice, one list per channel: the windowed grains' sum
+# over the windows' sum. `first` is the first grain that may reach `lo`.
+fn retuned(x dsp.Audio, gs List[Grain], first int, reach int, lo int, hi int) List[List[float]]
+    n := x.frames()
+    mut norm := [0.0 for _ in lo..hi]
+    mut out := List[List[float]]()
+    for c in 0..x.channels()
+        src := x.ch[c]
+        mut sum := [0.0 for _ in lo..hi]
+        mut g := first
+        while g < gs.len() and gs[g].to - reach < hi
+            to := gs[g].to
+            from := gs[g].from
+            w := gs[g].width
+            wf := w.to_float()
+            g += 1
+            for d in (-w).max(lo - to).max(-from)..(w + 1).min(hi - to).min(n - from)
+                wt := 0.5 + 0.5 * (float.PI * d.to_float() / wf).cos()
+                if c == 0
+                    norm[to + d - lo] += wt
+                sum[to + d - lo] += wt * src[from + d]
+        for i in 0..sum.len()
+            sum[i] = if norm[i] > 0.001 then sum[i] / norm[i] else src[lo + i]
+        out.push(sum)
+    out
+
+# std's `pitch.retune` mixed into `x` by `amount` (0..1 per sample), made only where `amount`
+# is above 0 and a second at a time on all cores.
+fn retune_where(x dsp.Audio, sr int, t wpitch.Track, semis List[float], amount List[float]) dsp.Audio
+    n := x.frames()
+    if n == 0 or t.f0.len() < 2
+        return x
+    gs := grains(x, sr, t, semis)
+    mut reach := 0
+    for g in gs
+        reach = reach.max(g.width + 1)
+    # the stretches to make, and each one's first grain
+    mut spots := List[(int, int, int)]()
+    mut g := 0
+    for r in runs([v > 0.0 for v in amount])
+        mut lo := r.0
+        while lo < r.1
+            while g < gs.len() and gs[g].to + reach < lo
+                g += 1
+            spots.push((lo, r.1.min(lo + sr), g))
+            lo += sr
+    mut made := [List[List[float]]() for _ in 0..spots.len()]
+    par for k in 0..spots.len()
+        lo, hi, first := spots[k]
+        mut y := retuned(x, gs, first, reach, lo, hi)
+        for c in 0..y.len()
+            for i in 0..hi - lo
+                y[c][i] = x.ch[c][lo + i] * (1.0 - amount[lo + i]) + y[c][i] * amount[lo + i]
+        made[k] = y
+    mut out := x
+    for k in 0..spots.len()
+        lo := spots[k].0
+        for c in 0..x.channels()
+            part := made[k][c]
+            for i in 0..part.len()
+                out.ch[c][lo + i] = part[i]
+    out
+
+# How much of the retuned voice each of `n` samples takes: 1 where a fix is needed (`need` per
+# `hop` samples), with fades of `k` samples, kept on through gaps shorter than that.
+fn fades(need List[bool], hop int, n int, k int) List[float]
+    end := n.min(need.len() * hop)
+    off := (k - 1) / 2
+    # both steps are running means over k samples: of `need`, then of where the first is above 0.01
+    mut on := [false for _ in 0..n]
+    mut count := 0
+    for i in -off..n
+        if i + off < end and need[(i + off) / hop]
+            count += 1
+        if i + off - k >= 0 and i + off - k < end and need[(i + off - k) / hop]
+            count -= 1
+        if i >= 0
+            on[i] = count.to_float() / k.to_float() > 0.01
+    mut out := [0.0 for _ in 0..n]
+    count = 0
+    for i in -off..n
+        if i + off < n and on[i + off]
+            count += 1
+        if i + off - k >= 0 and on[i + off - k]
+            count -= 1
+        if i >= 0
+            out[i] = (count.to_float() * (1.0 / k.to_float())).min(1.0)
+    out
+
 ## Snap the vocal's pitch to the key's notes. strength 1 = instant (hard, robotic), lower =
 ## slower retune (natural pitch fixing). Only the moments that are actually off pitch are
 ## changed; everywhere else the original vocal passes through untouched.
@@ -128,7 +311,7 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     period := 5.0
     # the mid channel in float32, as NumPy's mean of the float32 take gives it
     mid := [v.to_f32().to_float() for v in x.mono()]
-    track := wpitch.dio(mid, 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: period)
+    track := f0track.dio(mid, sr, 60.0, 1000.0, period)
     f0 := wpitch.stonemask(mid, 1, sr, track)
     t := track.times
     allowed := scale_notes(key)
@@ -186,17 +369,23 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     need := [sm[i].abs() > 0.04 and (use_[i] or sm[i].abs() > 0.1) for i in 0..nf]   # > 4 cents off on a note
     if not need.any(|v| v)
         return x
-    shifted := retune(x, sr, f0, sm, period)
-    # mask: shifted audio only where a fix is needed (40 ms fades, kept on through short gaps)
+    # the moved voice only where a fix is needed (40 ms fades, kept on through short gaps)
     hop := (period / 1000.0 * sr.to_float()).to_int()
-    n := x.frames()
-    mut mask := dsp.zeros(n)
-    for i in 0..n.min(nf * hop)
-        mask[i] = if need[i / hop] then 1.0 else 0.0
-    k := (0.04 * sr.to_float()).to_int()
-    on := [if v > 0.01 then 1.0 else 0.0 for v in dsp.box_same(mask, k)]
-    m2 := [dsp.clip(v, 0.0, 1.0) for v in dsp.box_same(on, k)]
-    dsp.Audio(ch: [[x.ch[c][i] * (1.0 - m2[i]) + shifted.ch[c][i] * m2[i] for i in 0..n] for c in 0..x.channels()])
+    mask := fades(need, hop, x.frames(), (0.04 * sr.to_float()).to_int())
+    retune_where(x, sr, wpitch.Track(f0: f0, times: t), sm, mask)
+
+## The voice moved by `semitones`, the voice's own sound (formants) kept; breaths and
+## consonants pass through.
+pub fn shift_note(x dsp.Audio, sr int, semitones float) dsp.Audio
+    if semitones == 0.0
+        return x
+    mid := [v.to_f32().to_float() for v in x.mono()]
+    track := wpitch.dio(mid, 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: 5.0)
+    f0 := wpitch.stonemask(mid, 1, sr, track)
+    if not f0.any(|f| f > 0.0)
+        return x
+    semis := [if f > 0.0 then semitones else 0.0 for f in f0]
+    retune_where(x, sr, wpitch.Track(f0: f0, times: track.times), semis, dsp.ones(x.frames()))
 
 @test fn keys_give_their_scales()
     assert_eq(scale_notes("D minor"), [0, 2, 4, 5, 7, 9, 10])
@@ -212,3 +401,35 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     f0 := track_f0(x, sr)
     mid := f0[f0.len() / 2]
     assert((mid - 220.0).abs() < 1.0)
+
+@test fn a_semitone_up_moves_both_channels()
+    sr := 16000
+    x := [0.5 * (2.0 * float.PI * 200.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr]
+    t := wpitch.Track(f0: [200.0 for _ in 0..201], times: [k.to_float() * 0.005 for k in 0..201])
+    y := retune_where(dsp.Audio(ch: [x, dsp.zeros(sr)]), sr, t, [1.0 for _ in 0..201], dsp.ones(sr))
+    got := track_f0(y.ch[0], sr)
+    assert((got[got.len() / 2] - 200.0 * (2.0).pow(1.0 / 12.0)).abs() < 2.0)
+    assert(y.ch[1].all(|v| v == 0.0))
+
+@test fn retune_where_gives_stds_samples()
+    sr := 16000
+    n := sr * 3 + 57
+    x := dsp.Audio(ch: [[0.4 * (2.0 * float.PI * 170.0 * i.to_float() / sr.to_float()).sin() + 0.2 * (0.31 * i.to_float()).cos() for i in 0..n],
+        [0.3 * (0.17 * i.to_float()).sin() for i in 0..n]])
+    frames := n / 80 + 1
+    t := wpitch.Track(f0: [if k % 200 < 160 then 168.0 + 4.0 * (k.to_float() * 0.05).sin() else 0.0 for k in 0..frames],
+        times: [k.to_float() * 0.005 for k in 0..frames])
+    semis := [1.5 * (k.to_float() * 0.02).sin() for k in 0..frames]
+    want := wpitch.retune([x.ch[c][i] for i in 0..n for c in 0..2], 2, sr, t, semis)
+    amount := [if i / 7000 % 2 == 1 then 0.0 elif i < 20000 then 1.0 else 0.25 for i in 0..n]
+    got := retune_where(x, sr, t, semis, amount)
+    for i in 0..n
+        for c in 0..2
+            v := x.ch[c][i] * (1.0 - amount[i]) + want[i * 2 + c] * amount[i]
+            assert((got.ch[c][i] - v).abs() < 0.000000000001)
+
+@test fn fades_are_two_running_means()
+    need := [k % 9 == 2 or k % 31 > 20 for k in 0..100]
+    mask := [if i < 1000 and need[i / 10] then 1.0 else 0.0 for i in 0..1040]
+    on := [if v > 0.01 then 1.0 else 0.0 for v in dsp.box_same(mask, 176)]
+    assert_eq(fades(need, 10, 1040, 176), [dsp.clip(v, 0.0, 1.0) for v in dsp.box_same(on, 176)])

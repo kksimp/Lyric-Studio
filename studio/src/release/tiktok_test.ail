@@ -78,3 +78,18 @@ fn made_up_mono() List[float]
 @test fn post_captions_text()
     c := Clip(name: "Chorus", start: 10.6, end: 21.4, text: "Ride with me / J-J-Just ride", loud: -17.7, fade_out: 0.75)
     assert_eq(post_captions([c], "Fearful Avoidant", "Night Drive"), "Hook 1: \"Ride with me\" 🔊 Fearful Avoidant - Night Drive\n#newmusic #nightdrive #rap #fyp\n\n")
+
+@test fn a_section_name_with_a_slash_makes_one_file_name()
+    c := Clip(name: "Verse 1/2", start: 65.2, end: 80.0, text: "", loud: -12.0, fade_out: 1.2)
+    assert_eq(video_name("Draft 1", 1, c), "Draft 1 - Hook 2 (Verse 1-2 1.05).mp4")
+
+@test fn a_song_with_only_short_parts_still_gives_a_clip()
+    a := Block(name: "Song", start: 0.4, end: 2.0, first_line: 0, last_line: 0, breaks: [(2.0, 1e9)], loud: -20.0, text: "one line")
+    b := Block(name: "Song", start: 5.0, end: 8.5, first_line: 2, last_line: 3, breaks: [(8.5, 1e9)], loud: -25.0, text: "another line")
+    got := pick([a, b], 3, 15.0, 30.0, 9.0, none)
+    assert_eq([c.text for c in got], ["another line"])
+    assert(got[0].end > got[0].start and got[0].end <= 9.0)
+
+@test fn a_start_past_the_end_makes_no_clip()
+    got := clips_at([2.0, 200.0, -3.0], 15.0, 30.0)
+    assert_eq([(c.start, c.end) for c in got], [(2.0, 17.0), (0.0, 15.0)])

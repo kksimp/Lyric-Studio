@@ -21,19 +21,22 @@ pub enum BeatStep
     Render(track str)
     ## `score rewrite S --track TRACK --bars A-B`.
     Rewrite(track str, bars str)
+    ## `score carry S --to TAKE`: a line was sung again on a score take, or its layers were
+    ## saved; the new take gets its notes too. `summary` is the note for when it opens.
+    Carry(take str, summary str)
 
 ## Runs that make a take or ask the language model go through the one-big-job gate, so
 ## the lyric map's model question never runs beside another model (8 GB Macs).
 pub fn BeatStep.heavy(self) bool
     match self
-        Render(_) => false
+        Render(_) | Carry(_, _) => false
         Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) => true
 
 ## A track's re-render after an edit shows no progress bar (the note line says it).
 pub fn BeatStep.quiet(self) bool
     match self
         Render(_) => true
-        Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) => false
+        Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) | Carry(_, _) => false
 
 ## `beat_renders` entry for a whole `score render` (no --only).
 pub ALL_TRACKS := ""
@@ -125,6 +128,18 @@ pub fn Screen.rewrite_bars(mut self, track str, bars str)
     self.rewrite_before = before
     self.model.note = "Rewriting bars {bars} of {track}…"
     self.run(JobKind.Beat(BeatStep.Rewrite(track: track, bars: bars)), ["score", "rewrite", file, "--track", track, "--bars", bars], "")
+
+## A new take was made from this score take (a line sung again, or its layers saved): bring
+## the beat's notes along.
+## False when this take has no score (the new take then opens as it is).
+fn Screen.carry_score(mut self, take str, summary str) bool
+    file := self.model.score_file else return false
+    if self.model.score == none
+        return false
+    self.model.note = "Keeping the beat's notes with the new take…"
+    self.model.busy = "words"
+    self.run(JobKind.Beat(BeatStep.Carry(take: take, summary: summary)), ["score", "carry", file, "--to", take], "")
+    true
 
 ## A hand edit (or a chat step) changed the score to `after`: one undo step, the score saved,
 ## the changed tracks re-rendered. `what` goes on the note line.
@@ -219,6 +234,17 @@ pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_ki
             if take := self.model.take
                 self.emit(Effect.ReloadScore(take: take))
             self.reload_player()
+        Carry(take, summary) =>
+            self.model.busy = none
+            written := if sc := self.model.score then sc.mode == "written" else false
+            self.model.pending_note = if failed
+                "{summary} (The beat's notes couldn't come along: {err_})"
+            elif written
+                "{summary} If its words landed elsewhere, the Beat page can refit the beat there."
+            else
+                summary
+            self.add_render(take)
+            self.pick(take)
 
 ## The take's mix changed on disk: load it again where the playhead is.
 fn Screen.reload_player(mut self)

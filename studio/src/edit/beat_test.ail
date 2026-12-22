@@ -142,3 +142,50 @@ fn bjs(text str) Json
     assert_eq(layout_at(layout_index(Layout.Beat)), Layout.Beat)
     assert_eq(layout_at(7), Layout.Lines)
 
+
+@test fn a_line_sung_again_brings_the_beats_notes_along()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", written("/r/a.wav", 1))
+    new_take := "/r/a (new beat 1) + line 1 re-sung.wav"
+    sc.job_done(JobKind.Retime(line: 0, take: new_take, summary: "Line 1 is new."), Json.Null, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "carry", "/r/a (new beat 1).score.json", "--to", new_take]])
+    # it opens once its notes are there
+    assert_eq(sc.model.take?, "/r/a (new beat 1).wav")
+    sc.job_done(JobKind.Beat(BeatStep.Carry(take: new_take, summary: "Line 1 is new.")), Json.Null, "", "", "")
+    assert_eq(sc.model.take?, new_take)
+    assert(sc.model.pending_note?.starts_with("Line 1 is new. If its words landed elsewhere"))
+
+@test fn a_failed_carry_still_opens_the_new_take()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", written("/r/a.wav", 1))
+    sc.job_done(JobKind.Beat(BeatStep.Carry(take: "/r/b.wav", summary: "ok")), Json.Null, "", "no disk", "")
+    assert_eq(sc.model.take?, "/r/b.wav")
+    assert_eq(sc.model.pending_note?, "ok (The beat's notes couldn't come along: no disk)")
+
+fn edited_beat() Screen
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", written("/r/a.wav", 1))
+    sc.now_ms = 1000
+    sc.resize(0, true, 1.4)
+    _ := sc.take_effects()
+    sc
+
+@test fn saving_a_moved_word_keeps_the_beats_notes()
+    mut sc := edited_beat()
+    sc.save(false, "", ["a.wav"], [])
+    args := engine_args(sc.take_effects())
+    assert(args[0].contains("--parts"))
+    dest := args[0][3]
+    sc.job_done(JobKind.Save(name: "n", dest: dest), Json.Null, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "carry", "/r/a (new beat 1).score.json", "--to", dest]])
+
+@test fn a_bake_that_blended_is_audio_only()
+    mut sc := edited_beat()
+    sc.job_done(JobKind.Bake(name: "b"), bjs(r"{'regions': [[1.0, 2.0]]}"), "/r/b.mp3", "", "")
+    assert(engine_args(sc.take_effects()).is_empty())
+    assert_eq(sc.model.take?, "/r/b.wav")
+    assert(sc.model.pending_note?.contains("It is audio only"))
+    # effects only: nothing was blended, the notes still are what sounds
+    mut sc2 := edited_beat()
+    sc2.job_done(JobKind.Bake(name: "b"), bjs(r"{'regions': []}"), "/r/b.mp3", "", "")
+    assert_eq(engine_args(sc2.take_effects()), [["score", "carry", "/r/a (new beat 1).score.json", "--to", "/r/b.wav"]])

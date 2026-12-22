@@ -80,9 +80,9 @@ pub fn run_whisper(engine str, wav str, words bool, temperature float?) Json ! S
     vocab := whisper_vocab(model) else
         return StepFailed(what: "Whisper", code: 2, tail: "its word list (data/multilingual.tiktoken, part of the app) isn't there; set AIL_LLM_WHISPER_VOCAB to it")
     gpu := common.mac_gpu(exe, "whisper-gpu")
-    mut out := proc.run(exe, whisper_args(model, vocab, wav, words, temperature, gpu), none, none)?
+    mut out := common.run_child(exe, whisper_args(model, vocab, wav, words, temperature, gpu))?
     if gpu and out.status != 0
-        out = proc.run(exe, whisper_args(model, vocab, wav, words, temperature, false), none, none)?
+        out = common.run_child(exe, whisper_args(model, vocab, wav, words, temperature, false))?
     if out.status != 0
         return StepFailed(what: "Whisper", code: out.status, tail: last_lines(out.err, 3))
     parse_json(out.out)?

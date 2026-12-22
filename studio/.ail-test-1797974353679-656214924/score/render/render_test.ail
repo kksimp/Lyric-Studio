@@ -1,0 +1,199 @@
+# Tests for `score render`: determinism, --only locality, rows from the notes,
+# audio tracks, and refusing to overwrite a file the score plays. Tiny
+# synthetic takes at 8 kHz; instruments are the stub's test tones.
+use dsp
+use score
+use mixing
+
+TEST_SR := 8000
+
+fn sine(f float, seconds float, amp float) dsp.Audio
+    n := (seconds * TEST_SR.to_float()).to_int()
+    x := [amp * (2.0 * float.PI * f * i.to_float() / TEST_SR.to_float()).sin() for i in 0..n]
+    dsp.Audio(ch: [x, x])
+
+fn test_score(dir str) score.Score
+    mut s := score.Score(
+        source_take: "",
+        mode: "written",
+        sample_rate: TEST_SR,
+        duration: 2.0,
+        grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+        recipe: "hard-808-rap",
+        seed: 1,
+        lyric_aware: true,
+    )
+    s.tracks.push(score.note_track("drums", "Drums", "drums", score.sampler("synth:default"), [
+        score.hit(0.0, 0.0, "kick", 1.0),
+        score.hit(0.5, 0.0, "snare", 0.8),
+        score.hit(0.25, 0.0, "hat", 0.5),
+        score.hit(1.0, 0.0, "clap", 0.6),
+    ]))
+    s.tracks.push(score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), [
+        score.tone(0.0, 0.5, 26.0, 1.0),
+        score.tone(1.0, 0.5, 28.4, 0.9),
+    ]))
+    s.tracks.push(score.note_track(
+        "keys",
+        "Keys",
+        "keys",
+        score.synth("pluck"),
+        [score.tone(0.1, 0.4, 62.0, 0.6)],
+    ))
+    s.tracks.push(score.audio_track("music", "Music", path.join(dir, "src-other.wav")))
+    s.tracks.push(score.audio_track("vocals", "Vocal", "vocals.wav"))
+    s
+
+# A score take in a fresh folder: the score, its vocal and a source music file.
+fn setup(name str, s score.Score) str
+    dir := fs.make_temp_dir("score-render-{name}") else unreachable("temp dir")
+    p := paths_of(path.join(dir, "T (new beat 1).score.json"))
+    fs.make_dir(p.stems) else err
+        unreachable("stems: {err}")
+    fs.write_bytes(
+        path.join(p.stems, "vocals.wav"),
+        mixing.wav16(sine(330.0, 2.0, 0.3), TEST_SR),
+    ) else err
+        unreachable("vocal: {err}")
+    fs.write_bytes(
+        path.join(dir, "src-other.wav"),
+        mixing.wav16(sine(110.0, 1.5, 0.2), TEST_SR),
+    ) else err
+        unreachable("music: {err}")
+    mut s2 := s
+    s2.tracks[3].file = path.join(dir, "src-other.wav")
+    score.save_score(s2, p.score) else err
+        unreachable("save: {err}")
+    p.score
+
+fn tones(only str = "") Options
+    Options(only: only, tones: true)
+
+fn files_of(p Paths) List[str]
+    [
+        p.mix,
+        path.join(p.stems, "drums.wav"),
+        path.join(p.stems, "bass.wav"),
+        path.join(p.stems, "other.wav"),
+        path.join(p.stems, "tracks.json"),
+        path.join(p.stems, "rows.json"),
+    ].concat([p.track_file(t) for t in ["drums", "bass", "keys", "music", "vocals"]])
+
+fn bytes_of(f str) bytes
+    fs.read_bytes(f) else unreachable("read {f}")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

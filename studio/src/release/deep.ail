@@ -40,7 +40,25 @@ fn delivery_fields(file str, work str) List[(str, Json)]
     got := vocals_of(file, work) else err
         return [("delivery_error", Json.Str(err))]
     d := vocal_delivery(got.0, got.1) else return [("delivery", Json.Null), ("held_ratio", Json.Num(0.0))]
-    [("delivery", Json.Str(d.0)), ("held_ratio", Json.Num(d.1))]
+    [("delivery", Json.Str(d.0)), ("held_ratio", Json.Num(d.1))].concat(part_fields(file, got.0, got.1))
+
+## Verses and hooks heard apart: `verse` and `hook` are directions for those parts, `about`
+## says what was heard. Nothing when the song has no hook that comes back.
+fn part_fields(file str, vocal List[float], rate int) List[(str, Json)]
+    mix := listen.decode_mono(file, rate, 0.0, 900.0) else return []
+    p := listen.parts(vocal, mix, rate)
+    verse := vocal_delivery(listen.only(vocal, rate, p.verses), rate)
+    hook := vocal_delivery(listen.only(vocal, rate, p.hooks), rate)
+    v := if d := verse then d.0 else none
+    h := if d := hook then d.0 else none
+    mut out := [("about", Json.Str(listen.parts_line(p, v, h, listen.hook_lift(mix, rate, p))))]
+    if p.hooks.is_empty() or p.verses.is_empty()
+        return out
+    if d := v
+        out.push(("verse", Json.Str(listen.direction(d))))
+    if d := h
+        out.push(("hook", Json.Str(listen.direction(d))))
+    out
 
 fn tag_fields(file str) List[(str, Json)]
     j := audiomodels.clap_tags(file) else err

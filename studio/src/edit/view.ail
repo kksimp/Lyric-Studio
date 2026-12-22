@@ -595,9 +595,12 @@ fn word_block(
 
 # ---- Controls -----------------------------------------------------------------------------
 
+fn controls_h(sc Screen) float
+    2.0 * kit.CARD_PADDING + 28.0 + 10.0 + 22.0 + 10.0 + 1.0 + 10.0 + mix_height(sc)
+
 fn controls_card(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
     p := kit.CARD_PADDING
-    h := p + 28.0 + 10.0 + 22.0 + 10.0 + 1.0 + 10.0 + mix_height(sc) + p
+    h := controls_h(sc)
     panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
     ix := x + p
     iw := w - 2.0 * p
@@ -1333,9 +1336,13 @@ fn bubbles(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float, h 
     c.clip(x, y, w, h)
     # newest at the bottom: lay out from the end upwards
     mut yy := y + h
-    mut i := sc.chat.messages.len() - 1
+    # the reply being written is the newest
+    mut shown := sc.chat.messages
+    if sc.chat.so_far != ""
+        shown.push(Message(from_user: false, text: sc.chat.so_far))
+    mut i := shown.len() - 1
     while i >= 0 and yy > y
-        m := sc.chat.messages[i]
+        m := shown[i]
         lines := m.text.split("\n")
         lh := ui.line(kit.CALLOUT)
         bh := lines.len().to_float() * lh + 14.0
@@ -1751,6 +1758,32 @@ pub fn send(mut sc Screen, mut v ViewState)
         return
     sc.send_chat(t)
     v.chat.set_text("")
+
+## The wheel or two fingers over the Timeline page: both ways move the word timeline when the
+## pointer is over it, up and down the lyric sheet elsewhere. Positive amounts move toward
+## the end, as the hosts send them (std.app.8).
+pub fn scroll(sc Screen, mut v ViewState, ui kit.Ui, x float, y float, dx float, dy float, r kit.Rect)
+    tl := timeline_rect(r)
+    if x >= tl.x and x <= tl.right() and y >= tl.y and y <= tl.bottom()
+        v.tl_x = (v.tl_x + dx + dy).min(duration_width(sc) - tl.w).max(0.0)
+        v.follow = false
+    else
+        v.sheet_y = (v.sheet_y + dy).min(sheet_max(sc, v, ui, r)).max(0.0)
+
+## How far the lyric sheet scrolls: its lines' height past the card's, as `paint` lays them out.
+fn sheet_max(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) float
+    t := sc.model.word_timing else return 0.0
+    mut c := kit.Canvas.new()
+    mut h := 0.0
+    for g in groups(sc.song.lyrics, t.lines, [wd.line for wd in t.words])
+        if g.name != none
+            _, bh := panels.badge_size(ui, mut c, g.label, "")
+            h += 8.0 + bh + 2.0
+        h += g.lines.len().to_float() * 27.0
+    left := r.w - RIGHT_W - GAP
+    top := timeline_rect(r).bottom() + SPACING + controls_h(sc) + SPACING
+    chat_top := r.bottom() - 22.0 - SPACING - chat_height(sc, v, ui, left)
+    h - ((chat_top - SPACING - top).max(140.0) - 2.0 * kit.CARD_PADDING - 24.0)
 
 ## Keep the playhead in the middle of the timeline while it plays.
 pub fn follow_playhead(sc Screen, mut v ViewState, r kit.Rect)

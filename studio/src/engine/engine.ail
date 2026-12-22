@@ -141,10 +141,12 @@ pub fn Tail.last(self, n int) List[str]
 pub struct Engine
     pub cfg Config
     pub gate Gate
+    ## The lyric assistant kept loaded between answers.
+    pub assist Assist
     live Mutex[List[int]]
 
 pub fn Engine.new(cfg Config) Engine
-    Engine(cfg: cfg, gate: Gate.new(), live: Mutex(List[int]()))
+    Engine(cfg: cfg, gate: Gate.new(), assist: Assist.new(), live: Mutex(List[int]()))
 
 fn Engine.remember(self, pid int)
     with live as mut ps
@@ -169,21 +171,38 @@ pub fn Engine.quick(self, args List[str]) Json ! EngineError
 
 ## `quick` with `input` as the command's standard input.
 pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
-    l := cfg.launch(args)
+    quick_shown(args, input, no_text)
+
+## `quick_input`, where `on_text` gets the model's answer so far while the kept
+## assistant writes it (at most every TEXT_MS).
+pub fn Engine.quick_shown(self, args List[str], input str?, on_text fn(str)) Json ! EngineError
+    if is_light(args)
+        return quick_run(args, input, on_text)
+    assist.hold()
+    defer assist.release()
+    quick_run(args, input, on_text)
+
+fn Engine.quick_run(self, args List[str], input str?, on_text fn(str)) Json ! EngineError
+    mut l := cfg.launch(args)
+    asks := asks_model(args) and assist.open()
+    l.opts.env[common.ASK_ENV] = if asks then "1" else ""
     # start_with takes no `input` (std.proc.14): the text goes down the child's stdin
     c := proc.start_with(l.cmd, l.args, l.opts) else err
         return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
     pid := c.pid
     remember(pid)
     if text := input
-        c.stdin.send(text)
-    c.stdin.close()
+        c.stdin.send(if asks then "{Json.Str(text).to_text()}\n" else text)
+    if not asks
+        c.stdin.close()
     mut tail := Tail()
     mut last := ""
     while true
         select
             line := c.out.recv() =>
-                if line.trim() != ""
+                if asks and line.starts_with("\{\"event\": \"ask\"")
+                    c.stdin.send("{common.answer_line(ask(line, on_text))}\n")
+                elif line.trim() != ""
                     last = line
             line := c.err.recv() => tail.add(line)
             closed => break
@@ -196,6 +215,32 @@ pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
         return EngineError(message: msg, kind: obj.text("kind", "crash"))
     why := explain_exit(status, false, tail.lines)
     EngineError(message: why.message, kind: why.kind)
+
+TEXT_MS := 60
+
+fn no_text(_t str)
+    return
+
+## Passes a command's ask to the kept assistant: the text after the prefill, or
+## none when the command must run the model itself.
+fn Engine.ask(self, line str, on_text fn(str)) str?
+    j := parse_json(line) else return none
+    prefill := j.text("prefill", "")
+    parts := assist.say(Ask(dir: cfg.dir(), messages: j.get("messages") else Json.Null, max_tokens: j.int("max_tokens") else 800,
+        sampler: j.text("sampler", ""), prefill: prefill))
+    mut text := prefill
+    mut at := 0
+    while part := parts.recv()
+        match part
+            Text(piece) =>
+                text = "{text}{piece}"
+                now := time.now_ms()
+                if now - at >= TEXT_MS
+                    at = now
+                    on_text(text)
+            Done(whole) => return whole
+            No => return none
+    none
 
 ## Only one model-running engine process at a time (8 GB Mac): the AI
 ## suggestions skip while a render runs, and a render waits for an AI pass to
