@@ -1,0 +1,288 @@
+use std.env as ail_env
+use std.io as ail_io
+use theme as ail_mod_theme
+use timing as ail_mod_timing
+use tracks as ail_mod_tracks
+use edit as ail_mod_edit
+use glue.common as ail_mod_glue_common
+use afile as ail_mod_afile
+use disk as ail_mod_disk
+use layers as ail_mod_layers
+use score as ail_mod_score
+use listen as ail_mod_listen
+use profiles as ail_mod_profiles
+use taste as ail_mod_taste
+use export as ail_mod_export
+use sounds as ail_mod_sounds
+use fxedit as ail_mod_fxedit
+use history as ail_mod_history
+use safety as ail_mod_safety
+use synth as ail_mod_synth
+use audiomodels as ail_mod_audiomodels
+use vocalfx as ail_mod_vocalfx
+use dsp as ail_mod_dsp
+use limiter as ail_mod_limiter
+use vocalpolish as ail_mod_vocalpolish
+use scorepage as ail_mod_scorepage
+use glue.py as ail_mod_glue_py
+use glue.lyric2req as ail_mod_glue_lyric2req
+use glue.polish as ail_mod_glue_polish
+use glue.suggest as ail_mod_glue_suggest
+use glue.chat as ail_mod_glue_chat
+use glue.render as ail_mod_glue_render
+use glue.compose as ail_mod_glue_compose
+use voicecopy as ail_mod_voicecopy
+use resing as ail_mod_resing
+use lyricmap as ail_mod_lyricmap
+use score.render as ail_mod_score_render
+use keepbeat as ail_mod_keepbeat
+use composer as ail_mod_composer
+use scorechat as ail_mod_scorechat
+use forms as ail_mod_forms
+use glue.syllables as ail_mod_glue_syllables
+## Lyric Studio, written in AIL. While the port is in progress, each lane's
+## screen opens on its own in a window, on demo states for look checks.
+##   studio --window [--demo empty|library|disk] [--start-step beat|edit] [--area voice|profiles|history|queue|export|sound]   the app: one window, sidebar, every screen
+##   studio FILE.lyric                              a song's summary
+##   studio --gallery [--light]                     the widget kit, for comparing with the Swift app
+##   studio --kit-b [--light] [sheet|alert]         lists, menus, sheets and alerts (widget kit B)
+##   studio --demo editor [dark]                    the lyric editor and style chips
+##   studio --demo fields [dark]                    the kit's text fields
+##   studio --beat-demo [empty|takes|job|queue|typing] the Beat step
+##   studio demo lyrics NAME [dark]                 the lyric builder (lyrics.DEMOS)
+##   studio voice [demo:NAME]                       the voice copier (voice.DEMOS)
+##   studio lines-demo [light|dark] [word] [time]   the line page with a demo take
+##   studio edit-demo [timeline|select|layers|chat|lines|empty] [dark]   the Edit step
+##   studio settings [dark]                         the Settings window on the saved settings
+##   studio guard [--limit-gb 7] [--log FILE] -- CMD ARGS...   the memory guard
+##   studio release|safety|tiktok|reference|sound|beatgrid|bassnote ...   engine commands, JSON lines (release/cli.ail)
+##   studio fx song|vocal|limit|f0|sung-end|polish ...          vocal and song effects on WAV files
+##   studio engine CMD ...                          the engine's commands, as engine.py CMD ... (lane 15)
+##   studio words align|lock|wordedit|score ...     word timing (engine.py words, words-lock, wordedit; lyric_score.py)
+use std.ui
+use std.app
+use song
+use gallery
+use kitb
+use fields
+use beat
+use lyrics
+use voice
+use lines
+use guard
+use engine
+use playback
+use library
+use shell
+use mainwin
+use release
+
+use fxcli
+use blend
+use mixing
+use harmony
+use editstep
+use glue.cli
+use words
+use sheets
+use settings
+use instruments
+
+USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light] | --kit-b [--light] [sheet|alert] | --demo editor [dark] | --beat-demo [NAME] | demo lyrics NAME [dark] | voice [demo:NAME] | lines-demo | guard ... -- CMD | engine CMD ... | words align|lock|wordedit|score ... | fx ... | instruments demo DIR | edit-demo [NAME] [dark] | sheet-demo export|profiles|sound|fx|history|settings NAME [dark] | settings [dark] | release|safety|tiktok|reference|sound|beatgrid|bassnote ..."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## Started from Lyric Studio AIL.app (AIL's app host in launcher mode, std.app.46): the
+## bundle's own studio runs the engine commands, its audio host plays and records, and
+## Homebrew's tools (ffmpeg, rubberband), which a Finder launch leaves off the PATH, are found.
+fn from_bundle()
+    bundle := env.get("AIL_APP_BUNDLE") else return
+    if bundle == ""
+        return
+    if (env.get("LYRIC_STUDIO_BIN") else "") == ""
+        env.set("LYRIC_STUDIO_BIN", path.join(bundle, "Contents/MacOS/studio"))
+    audio := path.join(bundle, "Contents/Helpers/ail-audio-host")
+    if (env.get("AIL_AUDIO_HOST") else "") == "" and fs.exists(audio)
+        env.set("AIL_AUDIO_HOST", audio)
+    inherited := env.get("PATH") else "/usr/bin:/bin:/usr/sbin:/sbin"
+    if not inherited.contains("/opt/homebrew/bin")
+        env.set("PATH", "/opt/homebrew/bin:/usr/local/bin:{inherited}")
+
+fn window(demo str, step str, area str)
+    home := env.get("HOME") else "."
+    jobs := Channel[str](4)
+    inbox := app.new_inbox()
+    stop := Mutex(0)
+    mut prefs := library.load_prefs(shell.prefs_file(home))
+    # A LYRIC_STUDIO_HOME sandbox starts clean: nothing from the Swift app's
+    # settings (its last song and outside songs are the real library's).
+    if not library.sandboxed()
+        # The first start carries the Swift app's settings over (library/swiftprefs.ail).
+        prefs = library.load_or_import(shell.prefs_file(home))
+        # songs the Swift app opened from elsewhere since then come over too
+        if prefs.adopt_swift(library.swift_external())
+            prefs.save()
+    # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
+    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
+    sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
+        library.open_library(prefs),
+        eng_folder,
+        home,
+        jobs,
+        true,
+    )
+    mut s := sh
+    if step != ""
+        s.start_step = shell.step_named(step)
+        s.step = s.start_step
+    if area == "voice"
+        s.area = shell.Area.Voice
+    elif area == "profiles"
+        s.area = shell.Area.Profiles
+    elif area == "history"
+        s.show_history = true
+    elif area == "queue"
+        s.show_queue = true
+    mut a := mainwin.new_main(s)
+    if area == "queue"
+        a.open_queue_sheet()
+    elif (area == "export" or area == "sound") and a.pane == mainwin.Pane.Lyrics
+        # on the song's newest take (for look checks)
+        a.sh.step = shell.Step.Beat
+        a.sync_nav()
+        if t := a.bt.takes.first()
+            if area == "export" then a.open_export(t.path) else a.open_sound(t.path, none, false)
+    host := app.host_path() else err
+        io.eprint("studio: no window ({err.kind}: {err.message})")
+        io.exit(1)
+    # the voice copier's mic, player and engine jobs run beside the window
+    a.vc.has_audio = true
+    a.vc.has_engine = true
+    g := TaskGroup()
+    g.add(spawn shell.disk_loop(jobs, inbox))
+    g.add(spawn shell.ticker(inbox, stop, 200))
+    g.add(spawn voice.serve_tap(a.vc.tap, voice.Source.Input, inbox))
+    g.add(spawn playback.serve(a.vc.player, playback.Output.Device, inbox))
+    g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
+    # the screens' engine calls and renders
+    a.worker = true
+    g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
+    g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
+    g.add(spawn mainwin.serve_jobs(a.eng, a.job_runs, inbox))
+    g.add(spawn mainwin.serve_settings(a.settings_asks, inbox))
+    g.add(spawn mainwin.serve_jobs(a.eng, a.edit_jobs, inbox))
+    g.add(spawn mainwin.serve_peaks(a.peak_files, inbox))
+    app.run_with(mut a, host, [], inbox) else err
+        io.eprint("studio: the window closed ({err.kind}: {err.message})")
+    stop.set(1)
+    jobs.close()
+    a.vc.tap.quit()
+    a.vc.player.quit()
+    a.vc.runs.close()
+    a.light_calls.close()
+    a.heavy_calls.close()
+    a.job_runs.close()
+    a.settings_asks.close()
+    a.edit_jobs.close()
+    a.peak_files.close()
+    if a.rendering
+        a.eng.cancel(a.render)
+    a.vc.eng.cancel(a.vc.job)
+    a.vc.eng.stop_all()
+    g.wait_all() else return
+
+fn main() !
+    ail_args := ail_env.args()
+    k := ail_args[0].len()
+    if k == 1
+        mainwin.ail_run_streamed_peaks_match_the_whole_file()
+        ail_io.exit(0)
+    if k == 2
+        mainwin.ail_run_a_missing_file_has_no_peaks()
+        ail_io.exit(0)
+    ail_io.exit(4)

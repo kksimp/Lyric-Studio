@@ -1,0 +1,299 @@
+# The Edit step's Lines layout: lane 9's line page (`lines.LinePage`) fed from the Edit
+# screen, and its requests carried out on the screen. Ported from the glue half of the Swift
+# app's LineEditorView.swift (lineActions, lineInspector, lineSelect, hearLine, openEffect,
+# jumpToUnsure, loadTracks), claude/project-thread-iqdd3z @ 8461078, 2026-12-19.
+#
+# It lives outside `edit` because `lines` already uses `edit` (groups, lines).
+
+use edit
+use layers
+use lines
+use lyrics
+use timing
+use tracks
+use std.kit
+
+## The page and the take's track files it reads (tracks.json, rows.json, lines/lines.json).
+pub struct LinesHost
+    pub page lines.LinePage
+    pub info tracks.TrackInfo? = none
+    pub rows tracks.TrackRows? = none
+    pub takes tracks.LineTakes? = none
+    ## The take the track files were read for.
+    pub read_for str = ""
+    ## Where the page sits in the window (the Edit view's "lines-page" rect).
+    pub at kit.Rect
+    ## The sections last built and what from: building them reads every word and every track
+    ## row of the take, and most frames change none of it.
+    built List[lines.LineSection] = []
+    built_from BuiltFrom? = none
+
+## What `lines.sections` was built from. The track files are known by the take they were read
+## for: they are only read with it (`read_tracks`).
+struct BuiltFrom
+    lyrics str
+    timing timing.WordTiming
+    edits timing.WordEdits
+    grid tracks.BeatGrid?
+    layers List[lines.LayerSpan]
+    read_for str
+
+pub fn new_host(rows_setting str) LinesHost
+    LinesHost(page: lines.new_page(rows_setting), at: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
+
+## Read the take's track files once it has loaded (the page shows words only without them).
+pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
+    take := sc.model.loaded_take else ""
+    if take == self.read_for
+        return
+    self.read_for = take
+    if take == ""
+        self.info = none
+        self.rows = none
+        self.takes = none
+        return
+    t := sc.model.word_timing
+    tt := if x := t then x.tracks else none
+    self.info = tracks.load_info(take, tt)
+    self.rows = tracks.load_rows(take, tt)
+    self.takes = tracks.load_lines(take, tt)
+    if l := self.page.open_line
+        if x := t
+            if not x.words.any(|w| w.line == l)
+                self.page.open_line = none
+
+## The beat grid: the take's tracks.json, else the plan's tempo and the beat grid job.
+pub fn LinesHost.grid(self, sc edit.Screen) tracks.BeatGrid?
+    if i := self.info
+        if g := i.grid()
+            return g
+    bpm := sc.bpm else return none
+    tracks.beat_grid(60.0 / bpm, sc.model.grid_phase else 0.0, sc.model.bar_phase else 0.0, 4)
+
+## The layer stack's sounds and effects as time ranges for the cards.
+pub fn layer_spans(st layers.LayerStack) List[lines.LayerSpan]
+    mut out := List[lines.LayerSpan]()
+    for l in st.sounds
+        a, b := lines.sound_range(l.kind, l.at, l.length, l.rhythm, l.bars, l.bpm)
+        out.push(lines.LayerSpan(
+            id: l.id,
+            layer: l.id,
+            title: l.title(edit.kind_title, edit.rhythm_or_raw),
+            kind: lines.EffectKind.Sound,
+            start: a,
+            end: b,
+            enabled: l.enabled,
+        ))
+    for f in st.vocal_fx
+        kind := if layers.kind_is_song(f.kind) then lines.EffectKind.Song else lines.EffectKind.Vocal
+        for k, sp in f.spans().enumerate()
+            out.push(lines.LayerSpan(
+                id: "{f.id}-{k}",
+                layer: f.id,
+                title: f.title(),
+                kind: kind,
+                start: sp.0,
+                end: sp.1,
+                enabled: f.enabled,
+            ))
+    out
+
+pub fn LinesHost.input(self, sc edit.Screen) lines.PageInput?
+    t := sc.model.word_timing else return none
+    e := sc.model.edits else return none
+    lines.PageInput(
+        lyrics: sc.song.lyrics,
+        timing: t,
+        edits: e,
+        grid: self.grid(sc),
+        rows: self.rows,
+        takes: self.takes,
+        layers: layer_spans(sc.model.stack),
+    )
+
+fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
+    t := sc.model.word_timing else return none
+    e := sc.model.edits else return none
+    BuiltFrom(
+        lyrics: sc.song.lyrics,
+        timing: t,
+        edits: e,
+        grid: self.grid(sc),
+        layers: layer_spans(sc.model.stack),
+        read_for: self.read_for,
+    )
+
+## Builds the sections again when something they are built from changed.
+fn LinesHost.build(mut self, sc edit.Screen)
+    now := self.source(sc) else return
+    if self.built_from == now
+        return
+    inp := self.input(sc) else return
+    self.built = lines.sections(inp)
+    self.built_from = now
+
+## The page's sections now: the ones `build` made while they still hold.
+fn LinesHost.sections(self, sc edit.Screen, inp lines.PageInput) List[lines.LineSection]
+    if self.built_from != none and self.built_from == self.source(sc)
+        return self.built
+    lines.sections(inp)
+
+## What the page draws this frame.
+pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
+    inp := self.input(sc) else return none
+    t := inp.timing
+    badge, ok := lines.timing_badge(t)
+    time := if sc.playing != none then sc.time else none
+    take_name := if tk := sc.model.take then path.stem(tk) else none
+    bar := lines.TopBar(
+        title: sc.song.title,
+        facts: lines.facts(take_name, sc.bpm, none),
+        playing: sc.is_playing,
+        clock: sc.time,
+        duration: sc.duration,
+        badge: badge,
+        badge_ok: ok,
+        has_confidence: t.has_confidence(),
+    )
+    word := lines.word_info(inp, sc.model.selected)
+    line := if l := self.page.inspected_line then l elif w := word then w.line else none
+    entry := if l := line then (if lt := self.takes then lt.lines.get(l) else none) else none
+    busy := sc.model.busy == "lock" or sc.model.busy == "lines"
+    lines.Frame(
+        sections: self.sections(sc, inp),
+        grid: inp.grid,
+        selected: sc.model.selected,
+        current: sc.sung_word(),
+        time: time,
+        playing: sc.is_playing,
+        bar: bar,
+        panel: lines.InspectorState(
+            word: word,
+            line: line,
+            entry: entry,
+            grid: inp.grid,
+            busy: busy,
+        ),
+    )
+
+## Draws the page into `r` of canvas `c`: its ops and hits moved there, hit ids kept.
+pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r kit.Rect)
+    self.at = r
+    self.page.view_w = r.w
+    self.page.view_h = r.h
+    self.build(sc)
+    f := self.frame(sc) else return
+    now := time.now_ms()
+    self.page.follow(ui, f, now)
+    _ := self.page.tick(now)
+    d := self.page.draw(f, ui)
+    c.clip(r.x, r.y, r.w, r.h)
+    for op in d.c.ops
+        c.ops.push(lyrics.shift(op, r.x, r.y))
+    c.unclip()
+    for h in d.c.hits
+        mut m := h
+        m.x += r.x
+        m.y += r.y
+        c.hits.push(m)
+    for k in d.c.miss
+        c.miss.push(k)
+
+## Whether a point is on the page.
+pub fn LinesHost.has(self, x float, y float) bool
+    self.at.w > 0.0
+        and x >= self.at.x
+        and x < self.at.right()
+        and y >= self.at.y
+        and y < self.at.bottom()
+
+## The ids of the page's own hits this frame, so presses go to the page and not the Edit view.
+pub fn LinesHost.ids(self, c kit.Canvas) Set[str]
+    {h.id for h in c.hits if self.has(h.x + h.w / 2.0, h.y + h.h / 2.0) and h.id != "lines-page"}
+
+# ---- The page's requests -----------------------------------------------------------
+
+fn card_of(f lines.Frame, line int) lines.LineCardModel?
+    for s in f.sections
+        if c := s.cards.find(|c| c.id == line)
+            return c
+    none
+
+## Before adding a sound or effect on a line: the playhead goes to the selected word in it,
+## else to the line's first word, so the editor opens on this line.
+fn seek_for_line(mut sc edit.Screen, f lines.Frame, line int)
+    c := card_of(f, line) else return
+    if s := sc.model.selected
+        if c.holds(s)
+            if e := sc.model.edits
+                sc.seek_for(e.spans[s].start)
+                return
+    sc.seek_for(c.line_start)
+
+@allow("expr.match.3") fn open_effect(mut sc edit.Screen, layer str)
+    if sc.model.stack.sounds.any(|s| s.id == layer)
+        sc.open_layer(edit.RowKind.Sound(id: layer))
+    elif sc.model.stack.vocal_fx.any(|x| x.id == layer)
+        sc.open_layer(edit.RowKind.Effect(id: layer))
+
+## Carry out what the page asked for.
+pub fn LinesHost.apply(
+    mut self,
+    mut sc edit.Screen,
+    f lines.Frame,
+    reqs List[lines.Request],
+    files List[str],
+    stems List[str],
+)
+    for r in reqs
+        match r
+            OpenLine(_) => continue
+            Select(w) =>
+                # moves the playhead there unless it's playing
+                if sc.is_playing
+                    sc.model.selected = w
+                else
+                    sc.select(w)
+            Move(w, t) => sc.move_word(w, t)
+            Stretch(w, t) => sc.resize(w, true, t)
+            SingAgain(line) => sc.resing(line, files, stems)
+            AddSound(line) =>
+                seek_for_line(mut sc, f, line)
+                sc.effects.push(edit.Effect.EditSound(layer: none))
+            AddEffect(line) =>
+                seek_for_line(mut sc, f, line)
+                sc.effects.push(edit.Effect.EditEffect(fx: none))
+            Hear(_, from, stop) => sc.hear_range(from, stop)
+            Effect(layer) => open_effect(mut sc, layer)
+            NudgeStart(d) =>
+                if i := sc.model.selected
+                    if e := sc.model.edits
+                        sc.move_word(i, e.spans[i].start + d)
+            NudgeLength(d) =>
+                if i := sc.model.selected
+                    if e := sc.model.edits
+                        sc.resize(i, true, e.spans[i].end + d)
+            Confirm => sc.confirm_word()
+            Shift(d) => sc.shift_word(d)
+            # one word can't be sung again on its own yet: its whole line is
+            SingWord =>
+                if i := sc.model.selected
+                    if t := sc.model.word_timing
+                        sc.resing(t.words[i].line, files, stems)
+            WordEffect =>
+                if i := sc.model.selected
+                    if e := sc.model.edits
+                        sc.seek_for(e.spans[i].start)
+                sc.effects.push(edit.Effect.EditEffect(fx: none))
+            PickTake(line, take) => sc.pick_line_take(line, take)
+            Back10 => sc.skip(-10.0)
+            PlayPause => sc.toggle_play()
+            Forward10 => sc.skip(10.0)
+            JumpUnsure =>
+                t := sc.model.word_timing else continue
+                e := sc.model.edits else continue
+                after := if s := sc.model.selected then e.spans[s].start else sc.time
+                i := lines.next_unsure(t, e, after) else continue
+                _ := self.page.select(f, i)
+                sc.select(i)
+            SetRows(_) => continue

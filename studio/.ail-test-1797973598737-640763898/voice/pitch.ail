@@ -1,0 +1,226 @@
+# Live pitch for the voice copier: YIN on each mic buffer, notes and their names,
+# and what a take's run of notes says (per-note seconds, the longest held note,
+# the steady notes the range finder uses). Ported from the Swift app's
+# PitchTools.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+#
+# The Swift PitchTracker also owned the mic tap; here the tracker is plain data
+# that `hear` feeds one buffer at a time, so the screen, the tests and any
+# capture source share it.
+
+## Note names, sharps as the Swift app writes them.
+NAMES := ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+
+## A frequency in Hz as a MIDI note (60 = middle C, 69 = A4 = 440 Hz).
+pub fn midi(hz float) float
+    69.0 + 12.0 * (hz / 440.0).log2()
+
+## A MIDI note's name with its octave: 57.0 is "A3", 61.0 is "C♯4".
+pub fn name(m float) str
+    n := m.round().to_int()
+    # `/` truncates toward zero, as Swift's does
+    "{NAMES[((n % 12) + 12) % 12]}{n / 12 - 1}"
+
+## YIN pitch in Hz of one buffer, or `none` for silence or no clear pitch.
+## `fmin` and `fmax` bound the voice (65 Hz to 1 kHz by default).
+pub fn detect(x List[float], sr float, fmin float = 65.0, fmax float = 1000.0) float?
+    n := x.len()
+    w := n / 2
+    tmin := 2.max((sr / fmax).to_int())
+    tmax := (w - 2).min((sr / fmin).to_int())
+    if tmax <= tmin + 2
+        return none
+    mut energy := 0.0
+    for v in x
+        energy += v * v
+    # about -48 dB: too quiet to judge
+    if (energy / n.to_float()).sqrt() <= 0.004
+        return none
+    mut d := [0.0 for _ in 0..tmax + 2]
+    for tau in 1..=tmax + 1
+        mut s := 0.0
+        for i in 0..w
+            v := x[i] - x[i + tau]
+            s += v * v
+        d[tau] = s
+    # cumulative mean normalised difference
+    mut cm := [1.0 for _ in 0..tmax + 2]
+    mut run := 0.0
+    for tau in 1..=tmax + 1
+        run += d[tau]
+        cm[tau] = if run > 0.0 then d[tau] * tau.to_float() / run else 1.0
+    mut tau := tmin
+    mut found := false
+    while tau <= tmax
+        if cm[tau] < 0.15
+            while tau + 1 <= tmax and cm[tau + 1] < cm[tau]
+                tau += 1
+            found = true
+            break
+        tau += 1
+    if not found
+        return none
+    a := cm[tau - 1]
+    b := cm[tau]
+    c := cm[tau + 1]
+    den := a - 2.0 * b + c
+    off := if den != 0.0 then (a - c) / (2.0 * den) else 0.0
+    hz := sr / (tau.to_float() + off.min(1.0).max(-1.0))
+    if hz >= fmin and hz <= fmax then hz else none
+
+## One buffer heard: its note (`none` for silence or unclear) and its length.
+pub struct Heard
+    pub note float?
+    pub seconds float
+
+## What the mic heard since `start`: the current note and every buffer's note.
+pub struct Tracker
+    ## The note heard last, `none` when nothing clear is heard.
+    pub note float? = none
+    pub running bool = false
+    pub samples List[Heard] = []
+
+## Starts listening afresh.
+pub fn Tracker.start(mut self)
+    self.samples = []
+    self.note = none
+    self.running = true
+
+## Stops listening; what was heard stays for grading.
+pub fn Tracker.stop(mut self)
+    self.running = false
+    self.note = none
+
+## One mic buffer at `sr` Hz, while running.
+pub fn Tracker.hear(mut self, x List[float], sr float)
+    if not self.running or sr <= 0.0
+        return
+    mut m := none
+    if hz := detect(x, sr)
+        m = midi(hz)
+    self.note = m
+    self.samples.push(Heard(note: m, seconds: x.len().to_float() / sr))
+
+## Seconds of clear pitch per semitone (the rounded MIDI note).
+pub fn Tracker.histogram(self) Map[int, float]
+    seconds_per_note(self.samples)
+
+pub fn seconds_per_note(samples List[Heard]) Map[int, float]
+    mut h := Map[int, float]()
+    for s in samples
+        if m := s.note
+            k := m.round().to_int()
+            h[k] = (h.get(k) else 0.0) + s.seconds
+    h
+
+## The longest stretch held on one note (within 0.7 semitone of where it
+## started): its seconds and its median note.
+pub struct HeldNote
+    pub seconds float
+    pub note float
+
+pub fn Tracker.longest_hold(self) HeldNote
+    hold_in(self.samples)
+
+pub fn hold_in(samples List[Heard]) HeldNote
+    mut best := HeldNote(seconds: 0.0, note: 0.0)
+    # where the current run started; NaN when no run is going
+    mut run_start := float.NAN
+    mut run := 0.0
+    mut notes := List[float]()
+    for s in samples
+        mut joined := false
+        if m := s.note
+            if (m - run_start).abs() <= 0.7
+                run += s.seconds
+                notes.push(m)
+                joined = true
+        if not joined
+            if run > best.seconds and not notes.is_empty()
+                best = HeldNote(seconds: run, note: median(notes))
+            run_start = float.NAN
+            notes = []
+            run = 0.0
+            if m := s.note
+                run_start = m
+                run = s.seconds
+                notes.push(m)
+    if run > best.seconds and not notes.is_empty()
+        best = HeldNote(seconds: run, note: median(notes))
+    best
+
+## The upper median, as Swift's `sorted()[count / 2]`.
+fn median(xs List[float]) float
+    xs.sorted()[xs.len() / 2]
+
+## Clear notes heard, for the range finder: only steady ones, within a
+## semitone of a neighbour.
+pub fn Tracker.steady_notes(self) List[float]
+    steady_in(self.samples)
+
+pub fn steady_in(samples List[Heard]) List[float]
+    mut out := List[float]()
+    if samples.len() <= 2
+        return out
+    for i in 1..samples.len() - 1
+        if a := samples[i].note
+            if near(samples[i - 1].note, a) or near(samples[i + 1].note, a)
+                out.push(a)
+    out
+
+fn near(m float?, a float) bool
+    if b := m
+        return (b - a).abs() < 1.0
+    false
+
+fn sine(hz float, sr float, seconds float) List[float]
+    n := (sr * seconds).to_int()
+    [0.5 * (float.TAU * hz * i.to_float() / sr).sin() for i in 0..n]
+
+fn heard(notes List[float?], seconds float) List[Heard]
+    [Heard(note: m, seconds: seconds) for m in notes]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

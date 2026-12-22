@@ -1,0 +1,44 @@
+# The waveform peaks read piece by piece are the ones the whole file gives.
+
+use std.fs
+use std.path
+use std.time
+use std.audio
+use std.audio.wav
+
+fn noise(rate int, channels int, frames int) audio.Clip
+    mut x := 12345
+    mut out := List[float]()
+    for i in 0..frames * channels
+        x = (x * 1103515245 + 12345) & 0x7fffffff
+        out.push((x.to_float() / 2147483648.0 - 0.5) * (0.2 + (i % 50000).to_float() / 40000.0))
+    audio.Clip(rate: rate, channels: channels, samples: out)
+
+fn same_both_ways(c audio.Clip, k wav.Kind)
+    file := path.join(fs.temp_dir(), "peaks-{time.now_ms()}-{c.rate}-{c.samples.len()}.wav")
+    fs.write_bytes(file, wav.encode(c, k)) else err
+        unreachable("{err}")
+    a := peaks_of(file)
+    b := peaks_whole(file)
+    assert_eq(a.len(), b.len())
+    assert(b.len() > 0)
+    for i in 0..a.len()
+        assert((a[i] - b[i]).abs() < 1e-12)
+    fs.remove(file) else return
+
+fn streamed_peaks_match_the_whole_file() !
+    same_both_ways(noise(44100, 2, 44100 * 23 + 1234), wav.Kind.Int16)
+    same_both_ways(noise(48000, 2, 480000 + 7), wav.Kind.Int24)
+    same_both_ways(noise(32000, 1, 320000), wav.Kind.Float32)
+    same_both_ways(noise(44100, 2, 900), wav.Kind.Int16)
+
+fn a_missing_file_has_no_peaks() !
+    assert_eq(peaks_of("/no/such/take.wav").len(), 0)
+
+pub fn ail_run_streamed_peaks_match_the_whole_file()
+    streamed_peaks_match_the_whole_file() else err
+        assert_eq("{err}", "")
+
+pub fn ail_run_a_missing_file_has_no_peaks()
+    a_missing_file_has_no_peaks() else err
+        assert_eq("{err}", "")

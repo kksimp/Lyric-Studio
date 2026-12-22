@@ -1,0 +1,164 @@
+# AIFF and AIFF-C files in AIL: Apple's uncompressed sound files, with samples
+# of 1 to 32 bits in either byte order, 32 and 64-bit floats, and G.711.
+
+use std.audio
+
+fn bad(why str) audio.AudioError
+    audio.AudioError(why: "aiff: {why}")
+
+## A file's format and where its samples are.
+pub struct Head
+    pub rate int
+    pub channels int
+    pub bits int
+    pub frames int
+    ## the AIFF-C coding: "NONE" (big-endian integers), "sowt" (little-endian),
+    ## "fl32", "fl64", "ulaw", "alaw", "raw " (unsigned 8-bit)
+    pub coding str
+    ## bytes a sample
+    pub width int
+    pub start int
+
+pub fn is_aiff(b bytes) bool
+    b.len() >= 12
+        and b[0..4].starts_with(b"FORM")
+        and b[8..11].starts_with(b"AIF")
+        and (b[11..12].starts_with(b"F") or b[11..12].starts_with(b"C"))
+
+## The chunks of the file: (name, start, end), an end past the file cut to it.
+pub fn chunks(b bytes) List[(str, int, int)]
+    mut out := List[(str, int, int)]()
+    mut pos := 12
+    while pos + 8 <= b.len()
+        size := b.u32_be(pos + 4)
+        out.push((b[pos..pos + 4].text(), pos + 8, (pos + 8 + size).min(b.len())))
+        pos += 8 + size + size % 2
+    out
+
+pub fn head(b bytes) Head ! audio.AudioError
+    if not is_aiff(b)
+        return bad("not an AIFF file")
+    all := chunks(b)
+    ca, ce := of(all, "COMM") else return bad("the file doesn't say its format")
+    if ce - ca < 18
+        return bad("a short format chunk")
+    channels := b.u16_be(ca)
+    listed := b.u32_be(ca + 2)
+    bits := b.u16_be(ca + 6)
+    rate := extended(b, ca + 8)
+    named := if b[11..12].starts_with(b"C")
+        and ce - ca >= 22 then b[ca + 18..ca + 22].text() else "NONE"
+    coding, width := match named
+        "NONE" | "twos" | "in24" | "in32" => ("NONE", (bits + 7) / 8)
+        "sowt" | "42ni" | "23ni" => ("sowt", (bits + 7) / 8)
+        "raw " => ("raw ", 1)
+        "fl32" | "FL32" => ("fl32", 4)
+        "fl64" | "FL64" => ("fl64", 8)
+        "ulaw" | "ULAW" => ("ulaw", 1)
+        "alaw" | "ALAW" => ("alaw", 1)
+        _ => return bad("this file's compression ({named}) can't be read")
+    if channels == 0 or rate <= 0 or width < 1 or (width > 4 and coding != "fl64")
+        return bad("a format of {channels} channels, {bits} bits at {rate} Hz")
+    sa, se := of(all, "SSND") else (0, 0)
+    if se - sa < 8
+        return Head(
+            rate: rate,
+            channels: channels,
+            bits: bits,
+            frames: 0,
+            coding: coding,
+            width: width,
+            start: 0,
+        )
+    start := (sa + 8 + b.u32_be(sa)).min(se)
+    have := (se - start) / (width * channels)
+    Head(
+        rate: rate,
+        channels: channels,
+        bits: bits,
+        frames: if listed > 0 then have.min(listed) else have,
+        coding: coding,
+        width: width,
+        start: start,
+    )
+
+fn of(all List[(str, int, int)], name str)(int, int)?
+    for c in all
+        if c.0 == name
+            return (c.1, c.2)
+    none
+
+## The 80-bit float at `at` as a whole number: a sample rate.
+fn extended(b bytes, at int) int
+    power := (b.u16_be(at) & 32767) - 16383
+    top := b.u32_be(at + 2)
+    if (b.u16_be(at) & 32768) != 0 or power < 0 or power > 30
+        return 0
+    (top.to_float() / 1.shl(31 - power).to_float()).round().to_int()
+
+## An AIFF or AIFF-C file as a clip.
+pub fn decode(b bytes) audio.Clip ! audio.AudioError
+    h := head(b)?
+    n := h.frames * h.channels
+    at := h.start
+    mut out := List[float]()
+    out.reserve(n)
+    match h.coding
+        "NONE" =>
+            match h.width
+                1 =>
+                    for i in 0..n
+                        out.push(b.i8(at + i).to_float() / 128.0)
+                2 =>
+                    for i in 0..n
+                        out.push(b.i16_be(at + i * 2).to_float() / 32768.0)
+                3 =>
+                    for i in 0..n
+                        out.push((b.i8(at + i * 3) * 65536 + b.u16_be(at + i * 3 + 1)).to_float() / 8388608.0)
+                _ =>
+                    for i in 0..n
+                        out.push(b.i32_be(at + i * 4).to_float() / 2147483648.0)
+        "sowt" =>
+            match h.width
+                1 =>
+                    for i in 0..n
+                        out.push(b.i8(at + i).to_float() / 128.0)
+                2 =>
+                    for i in 0..n
+                        out.push(b.i16_le(at + i * 2).to_float() / 32768.0)
+                3 =>
+                    for i in 0..n
+                        out.push((b.i8(at + i * 3 + 2) * 65536 + b.u16_le(at + i * 3)).to_float() / 8388608.0)
+                _ =>
+                    for i in 0..n
+                        out.push(b.i32_le(at + i * 4).to_float() / 2147483648.0)
+        "raw " =>
+            for i in 0..n
+                out.push((b[at + i].to_int() - 128).to_float() / 128.0)
+        "fl32" =>
+            for i in 0..n
+                out.push(b.f32_be(at + i * 4))
+        "fl64" =>
+            for i in 0..n
+                out.push(b.f64_be(at + i * 8))
+        "ulaw" =>
+            for i in 0..n
+                out.push(ulaw(b[at + i].to_int()).to_float() / 32768.0)
+        _ =>
+            for i in 0..n
+                out.push(alaw(b[at + i].to_int()).to_float() / 32768.0)
+    audio.Clip(rate: h.rate, channels: h.channels, samples: out)
+
+## G.711 mu-law to 16-bit.
+fn ulaw(x int) int
+    v := 255 - x
+    m := ((v & 15) * 8 + 132).shl(v.shr(4) & 7) - 132
+    if (v & 128) != 0 then 0 - m else m
+
+## G.711 A-law to 16-bit.
+fn alaw(x int) int
+    v := x ^ 85
+    e := v.shr(4) & 7
+    m := (v & 15) * 16 + 8
+    a := if e == 0 then m else (m + 256).shl(e - 1)
+    if (v & 128) != 0 then a else 0 - a

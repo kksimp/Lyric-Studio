@@ -1,0 +1,107 @@
+# The rows a line card can show under its lyric text. Ported from `LineRow` in the Swift app's
+# LineCard.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+
+pub enum LineRow
+    Words
+    Melody
+    Drums
+    Bass
+    Music
+    Effects
+
+## Every row, in drawing order.
+pub ALL_ROWS := [
+    LineRow.Words,
+    LineRow.Melody,
+    LineRow.Drums,
+    LineRow.Bass,
+    LineRow.Music,
+    LineRow.Effects,
+]
+
+## The name kept in the settings ("words", "melody", ...).
+pub fn LineRow.key(self) str
+    match self
+        Words => "words"
+        Melody => "melody"
+        Drums => "drums"
+        Bass => "bass"
+        Music => "music"
+        Effects => "effects"
+
+pub fn LineRow.title(self) str
+    match self
+        Words => "Words"
+        Melody => "Melody"
+        Drums => "Drums"
+        Bass => "Bass"
+        Music => "Music"
+        Effects => "Effects"
+
+pub fn LineRow.help(self) str
+    match self
+        Words => "Each word as a block, as long as it is sung. Yellow = not sure about its timing."
+        Melody => "How high or low each word is sung. Rapped words sit on the middle line."
+        Drums => "Drum hits: kick (bottom), snare (middle), hi-hat (top)."
+        Bass => "The bass notes, higher bars are higher notes."
+        Music => "How loud the music (everything except vocal, drums and bass) is."
+        Effects => "Effects and sounds you added on this line. Click one to tune it."
+
+## Row height in points.
+pub fn LineRow.height(self) float
+    match self
+        Words => 26.0
+        Melody => 26.0
+        Drums => 22.0
+        Bass => 20.0
+        Music => 28.0
+        Effects => 22.0
+
+pub fn row_of(key str) LineRow?
+    for r in ALL_ROWS
+        if r.key() == key
+            return r
+    none
+
+## "words,melody,drums" -> a set of rows (Words is always on).
+pub fn parse_rows(text str) Set[LineRow]
+    mut out := {LineRow.Words}
+    for part in text.split(",")
+        if r := row_of(part.trim())
+            out.add(r)
+    out
+
+## A set of rows -> "words,drums,bass", in drawing order.
+pub fn rows_setting(rows Set[LineRow]) str
+    [r.key() for r in ALL_ROWS if rows.contains(r)].join(",")
+
+## The default the Swift app stores: Words, Melody and Drums on closed lines.
+pub DEFAULT_ROWS := "words,melody,drums"
+
+## "Tracks: all" or "Tracks: Words, Drums", for the Tracks menu's button.
+pub fn rows_label(rows Set[LineRow]) str
+    if rows.len() == ALL_ROWS.len()
+        return "Tracks: all"
+    names := [r.title() for r in ALL_ROWS if rows.contains(r)].join(", ")
+    "Tracks: {names}"
+
+## Rows after switching `r` on or off (Words stays on).
+pub fn toggled(rows Set[LineRow], r LineRow, on bool) Set[LineRow]
+    mut out := rows
+    if on
+        out.add(r)
+    else
+        _ := out.remove(r)
+    out.add(LineRow.Words)
+    out
+
+
+
+
+
+
+
+
+
+
+
