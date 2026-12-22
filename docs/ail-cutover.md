@@ -40,17 +40,10 @@ From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and 
    Everything else is shared already: songs, renders, backups, voices, Queue.json, Taste.json, FX
    presets and sound profiles live in `~/Music/Lyric Studio` (the library's parent), the same files
    for both apps.
-4. **Some jobs still run outside AIL** (main, 2026-12-20), so the engine folder, its
-   `.venv-llm` and `.venv-vc`, `acestep.cpp/build` and `models/` must stay where they are:
-   - the song models through acestep.cpp's `ace-lm` and `ace-synth`;
-   - the lyric assistant (Qwen3.5 4B through `mlx_lm`), Whisper (`studio/bridge/words_models.py`)
-     and cover art (`mflux`) in the engine's Python, and Real-ESRGAN as `realesrgan-ncnn-vulkan`;
-   - the voice copier's model when `AIL_LLM` isn't set, its weight conversion, and teaching it a
-     voice (Seed-VC's PyTorch scripts).
-
-   Lyric-Studio PR 86 moves the song models, lyric assistant, Whisper, FLUX and Real-ESRGAN to
-   ail-llm, and PR 85 the voice weight conversion. Demucs, CLAP, the dereverb model and the
-   wav2vec2 word aligner already run on ail-llm. Voice training has no ail-llm version yet.
+4. **The AIL app starts no Python** (2026-12-22). From the engine folder it reads only models and
+   data: `models/`, `seed-vc/checkpoints`, `tools/realesrgan/models` and `data/`. Every model runs on
+   ail-llm. The Swift app still needs `engine.py`, `.venv-llm`, `.venv-vc` and `acestep.cpp/build`,
+   and so do the old-versus-new timings, so keep them until both are done.
 5. **Queue-done notification:** waits on AIL PR 2832.
 6. **Playback crackle.** Playback crackles, worse on AirPods. `.lyric` stays with the Swift app
    until that is fixed and the Finder-open packaging passes a Mac re-check.

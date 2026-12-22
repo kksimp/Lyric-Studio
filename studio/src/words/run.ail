@@ -6,24 +6,16 @@ use std.audio
 use afile
 use audiomodels
 
-## Where the Python engine lives (its venvs, models and scripts).
+## The engine folder (its models).
 pub struct Engine
     pub folder str
-    ## studio/bridge (the engine bridge's folder).
-    pub bridge str
 
 ## The engine folder: --engine DIR, else $LYRIC_ENGINE, else the app's default
-## ~/Documents/Projects/music/engine. The bridge sits next to this program's
-## package (studio/bridge), or $LYRIC_STUDIO_BRIDGE.
+## ~/Documents/Projects/music/engine.
 pub fn find_engine(args List[str]) Engine
     home := env.get("HOME") else "."
     folder := opt(args, "--engine") else env.get("LYRIC_ENGINE") else path.join(home, "Documents/Projects/music/engine")
-    bridge := env.get("LYRIC_STUDIO_BRIDGE") else path.join(path.dir(path.dir(path.abs(env.program()))), "bridge")
-    Engine(folder: folder, bridge: bridge)
-
-## The engine's Python for Whisper and the DSP steps (.venv-llm, as the app uses).
-pub fn Engine.python(self) str
-    path.join(folder, ".venv-llm/bin/python")
+    Engine(folder: folder)
 
 ## The value after `--name`, if given.
 pub fn opt(args List[str], name str) str?

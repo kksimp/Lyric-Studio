@@ -3,13 +3,14 @@
 use std.fs
 use std.path
 use std.kit
+use engine
 use library
 use theme
 
 pub DEMOS := ["found", "missing", "long"]
 
 ## The form in a demo state, or none for an unknown name. "found" has an
-## engine folder with engine.py and its Python; "missing" has neither; "long"
+## engine folder with a model and ail-llm; "missing" has neither; "long"
 ## has folders too long for the row, cut in the middle.
 pub fn demo(name str, dark bool) View?
     if not DEMOS.contains(name)
@@ -17,9 +18,10 @@ pub fn demo(name str, dark bool) View?
     root := fs.make_temp_dir("lyric-settings-demo") else return none
     eng := path.join(root, "engine")
     if name != "missing"
-        fs.make_dir(path.join(eng, ".venv-llm/bin")) else return none
-        fs.write_text(path.join(eng, ".venv-llm/bin/python"), "") else return none
-        fs.write_text(path.join(eng, "engine.py"), "") else return none
+        fs.make_dir(path.join(eng, "models/gguf")) else return none
+        fs.write_text(path.join(eng, "models/gguf/vae-BF16.gguf"), "") else return none
+        fs.make_dir(path.join(eng, "ail-llm/build")) else return none
+        fs.write_text(path.join(eng, "ail-llm/build/ail-llm"), "") else return none
     mut v := open("/Users/kaleb/Music/Lyric Studio/Songs", "/Users/kaleb/Documents/Projects/music/engine", dark)
     v.set_engine(eng)
     v.engine_folder = "/Users/kaleb/Documents/Projects/music/engine"
@@ -29,19 +31,19 @@ pub fn demo(name str, dark bool) View?
     v.cv = v.render()
     v
 
-@needs(fs) @test fn every_settings_demo_draws()
+@needs(fs, proc) @test fn every_settings_demo_draws()
     for n in DEMOS
         v := demo(n, n == "found") else unreachable("no demo {n}")
         assert(v.cv.ops.len() > 10, n)
         assert(v.h > 300.0, n)
 
-@needs(fs) @test fn the_engine_check_follows_the_folder()
+@needs(fs, proc) @test fn the_engine_check_follows_the_folder()
     found := demo("found", false) else unreachable("no demo")
-    assert(found.engine_found)
+    assert_eq(found.engine_lacks, none)
     missing := demo("missing", false) else unreachable("no demo")
-    assert(not missing.engine_found)
+    assert_eq(missing.engine_lacks, engine.Lack.Models)
 
-@needs(fs) @test fn choosing_a_folder_goes_through_the_chooser()
+@needs(fs, proc) @test fn choosing_a_folder_goes_through_the_chooser()
     mut v := demo("found", false) else unreachable("no demo")
     v.press("library-choose")
     k := v.picker() else unreachable("no chooser")
@@ -55,10 +57,10 @@ pub fn demo(name str, dark bool) View?
     assert_eq(v.actions(), [Action.LibraryFolder(path: "/new/Songs")])
     v.press("engine-choose")
     v.picked("engine", "/nowhere")
-    assert(not v.engine_found)
+    assert_eq(v.engine_lacks, engine.Lack.Models)
     assert_eq(v.actions(), [Action.EngineFolder(path: "/nowhere")])
 
-@needs(fs) @test fn buttons_reveal_and_open_settings()
+@needs(fs, proc) @test fn buttons_reveal_and_open_settings()
     mut v := demo("found", false) else unreachable("no demo")
     v.press("library-finder")
     v.press("engine-finder")

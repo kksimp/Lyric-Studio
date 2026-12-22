@@ -71,6 +71,7 @@ case "${1:-}" in
         cp "$host/AILAppHost" "$app/Contents/MacOS/LyricStudioAIL"
         cp "$host/ail-app-relay" "$app/Contents/MacOS/ail-app-relay"
         cp build/studio "$app/Contents/MacOS/studio"
+        cp -R data "$app/Contents/Resources/data"      # Whisper's word list, the artist names (common.app_file)
         cp "$root/tools/audio-host/macos/build/ail-audio-host" "$app/Contents/Helpers/"
         # The plain app host, for the windows studio opens as other processes (Settings).
         cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"

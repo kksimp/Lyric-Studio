@@ -1,8 +1,5 @@
 # The engine's command line, as the app calls it (`engine.py CMD ...` in the
-# Python engine). The ported commands run here, natively; every other command
-# is handed to the Python engine's engine.py unchanged, with its output passed
-# through, until its lane ports it. Ported from engine/engine.py and
-# engine/tools.py (`check`) at app commit 84610786
+# Python engine). Ported from engine/engine.py and engine/tools.py (`check`) at app commit 84610786
 # (claude/project-thread-iqdd3z, 2026-12-19).
 #
 #   render  <song.lyric> --mode draft|final --out <dir> [--style TEXT] [--seed N] [--limit-gb G]
@@ -24,8 +21,6 @@
 use std.fs
 use std.io
 use std.path
-use std.proc
-use std.task
 use std.time
 use glue.py
 use glue.common
@@ -91,7 +86,7 @@ fn read_input(arg str) str ! fs.IoError
     fs.read_text(arg)?
 
 fn usage() int
-    io.eprint("usage: engine render|suggest|polish|chat|compose|bake|check|lyric2req ... (other commands go to engine.py)")
+    io.eprint("usage: engine render|suggest|polish|chat|compose|bake|check|lyric2req ...")
     2
 
 ## `check`: are the music engine's programs and models in place?
@@ -115,24 +110,6 @@ pub fn check() int
     # no "ffmpeg" any more: audio files are read and written in AIL (afile)
     print(py.dumps(py.obj([py.kv("ok", py.bool_(missing.is_empty())), py.kv("missing", py.strs(missing)), py.kv("llm", py.bool_(llm))])))
     if missing.is_empty() then 0 else 1
-
-## A command not ported yet: `python engine.py ARGS`, output passed through.
-pub fn pass_through(args List[str]) int
-    mut all := [path.join(common.engine_dir(), "engine.py")]
-    all.extend(args)
-    c := proc.start(common.python(), all) else err
-        common.emit([py.kv("event", py.str_("error")), py.kv("kind", py.str_("missing")),
-            py.kv("message", py.str_("Couldn't start the Python engine: {err}"))])
-        return 1
-    c.stdin.close()
-    while i := task.select([c.out, c.err])
-        got := if i == 0 then c.out.recv() else c.err.recv()
-        if line := got
-            if i == 0
-                print(line)
-            else
-                io.eprint(line)
-    proc.wait(move c) else 1
 
 ## `engine ARGS`: runs one engine command; returns the exit status.
 pub fn main(args List[str]) int
@@ -218,8 +195,8 @@ pub fn main(args List[str]) int
         "resing" => resing.resing_cmd(rest)
         "lyricmap" => lyricmap.lyricmap_cmd(rest)
         "score" => scorerender.score_cmd(rest)
-        "tracks" => if rest.len() > 0 and (rest[0] == "rows" or rest[0] == "split") then words.run(rest) else pass_through(args)
-        _ => pass_through(args)
+        "tracks" => if rest.len() > 0 and (rest[0] == "rows" or rest[0] == "split") then words.run(rest) else usage()
+        _ => usage()
 
 @test fn parses_engine_args()
     p := parse_args(["song.lyric", "--mode", "final", "--fast", "--out=/tmp/x", "--seed", "7"], ["fast"])
