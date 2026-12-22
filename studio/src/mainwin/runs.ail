@@ -24,6 +24,7 @@ use engine
 use playback
 use profiles
 use taste
+use kept
 use settings
 use shell
 use glue.chat
@@ -457,6 +458,9 @@ pub fn Main.load_queue(mut self)
 
 fn Main.save_queue(mut self)
     fs.make_dir(self.sh.lib.app_data()) else return
+    kept.set_aside_if_unreadable(self.queue_file()) else
+        self.sh.lib.last_error = "Couldn't save the render queue."
+        return
     fs.write_atomic(self.queue_file(), self.queue.to_text()) else
         self.sh.lib.last_error = "Couldn't save the render queue."
 

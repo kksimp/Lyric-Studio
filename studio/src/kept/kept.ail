@@ -1,0 +1,54 @@
+# Nothing in a saved file is lost because this app doesn't know it: the Swift app or a newer
+# version of this one may have written it.
+#
+# A record read from JSON keeps the members it has no field for in `rest` and writes them back.
+# A file that can't be read at all is copied aside before a new one takes its place.
+
+use std.fs
+use std.path
+use safefile
+
+## The members of `j` that are none of `known`.
+pub fn rest(j Json, known List[str]) List[JsonMember]
+    [m for m in (j.as_obj() else []) if not known.contains(m.key)]
+
+## `o` with those members after its own.
+pub fn with_rest(o Json, extra List[JsonMember]) Json
+    if extra.is_empty() then o else Json.Obj((o.as_obj() else []).concat(extra))
+
+## Call before writing over `file`: a file that isn't JSON (cut short, edited by hand) is first
+## copied to "NAME (unreadable).json" beside it, so what is in it can still be got back.
+pub fn set_aside_if_unreadable(file str) ! fs.IoError
+    data := fs.read_bytes(file) else return           # no file yet
+    if text := data.to_str()
+        if text.trim() == "" or is_json(text)
+            return
+    stem := path.join(path.dir(file), "{path.stem(file)} (unreadable)")
+    ext := path.ext(file)
+    mut to := "{stem}.{ext}"
+    mut n := 2
+    while have := fs.read_bytes(to)
+        if have == data
+            return
+        to = "{stem} {n}.{ext}"
+        n += 1
+    safefile.write_bytes(to, data)?
+
+fn is_json(text str) bool
+    _ := parse_json(text) else return false
+    true
+
+@needs(fs) @test fn only_a_damaged_file_is_set_aside_and_once()
+    dir := test.temp_dir()
+    f := path.join(dir, "Queue.json")
+    set_aside_if_unreadable(f)?
+    fs.write_text(f, "\{}")?
+    set_aside_if_unreadable(f)?
+    assert_eq(fs.list_dir(dir)?, ["Queue.json"])
+    fs.write_text(f, "\{\"a\":")?
+    set_aside_if_unreadable(f)?
+    set_aside_if_unreadable(f)?
+    fs.write_bytes(f, b"\xff\x00")?
+    set_aside_if_unreadable(f)?
+    assert_eq(fs.list_dir(dir)?.sorted(), ["Queue (unreadable) 2.json", "Queue (unreadable).json", "Queue.json"])
+    assert_eq(fs.read_text(path.join(dir, "Queue (unreadable).json"))?, "\{\"a\":")

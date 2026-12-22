@@ -23,6 +23,7 @@ use layers
 use profiles
 use settings
 use lyrics
+use kept
 
 ## Which sheet is open.
 pub enum SheetKind
@@ -168,12 +169,13 @@ fn Main.export_prefs_file(self) str
     path.join(self.sh.lib.app_data(), "Export.json")
 
 fn Main.export_prefs(self) export.Prefs
-    text := fs.read_text(self.export_prefs_file()) else return export.Prefs()
+    text := fs.read_text(self.export_prefs_file()) else return export.prefs_from_texts(self.sh.lib.prefs.others)
     j := parse_json(text) else return export.Prefs()
     export.prefs_from_json(j)
 
 fn Main.save_export_prefs(mut self)
     fs.make_dir(self.sh.lib.app_data()) else return
+    kept.set_aside_if_unreadable(self.export_prefs_file()) else return
     fs.write_atomic(self.export_prefs_file(), self.ex.sheet.prefs.to_json().pretty(2)) else
         self.sh.lib.last_error = "Couldn't save the export settings."
 
@@ -215,7 +217,7 @@ pub fn Main.open_fx(mut self, fx layers.VocalFX?)
     bpm := sc.bpm else 120.0
     line := self.line_now()
     ed := fxedit.open(sc.duration, bpm, sc.time, line, fx, sc.model.word_timing != none)
-    store := layers.PresetStore(root: self.sh.lib.app_data())
+    store := layers.PresetStore(root: path.dir(self.sh.lib.shared("FX Presets.json")))
     take := sc.model.take else ""
     stems := path.join(path.dir(take), ".stems")
     mut v := fxedit.view_of(ed, line, store, stems, self.dark)
