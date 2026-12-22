@@ -22,67 +22,96 @@ fn section_lines(lyrics str)(List[str], List[List[str]])
     for k in 0..labels.len().min(lines.len())
         lab := if labels[k] == "" then "Verse" else labels[k]
         if i := labs.index_of(lab)
-            if firsts[i].len() < 4
+            if firsts[i].len() < 4 and not firsts[i].contains(lines[k])
                 firsts[i].push(lines[k])
         else
             labs.push(lab)
             firsts.push([lines[k]])
     (labs, firsts)
 
-## What the words measured in a section, for the question.
+## How the section moves, for the question. Its measured energy is told only as sung harder or
+## softer than the rest: given as a number, the 4B model copied it into every answer.
 fn measured_line(m LyricMap, label str) str
+    es := [s.energy else 0.5 for s in m.sections]
+    mean := if es.is_empty() then 0.5 else es.sum() / es.len().to_float()
     for s in m.sections
         if s.label == label
             f := s.flow else Flow()
-            return "measured: {round_to(s.pace, 1)} words a bar, {f.syllables_per_beat} syllables a beat, flow {f.label}, energy {s.energy else 0.5}"
+            e := s.energy else 0.5
+            how := if e > mean + 0.1 then ", sung harder than the rest" elif e < mean - 0.1 then ", sung softer than the rest" else ""
+            return "{round_to(s.pace, 1)} words a bar, {f.syllables_per_beat} syllables a beat, flow {f.label}{how}"
     ""
 
 fn opts(pick str) str
     options(pick).join(" | ")
 
-## The question: every section with up to four of its lines and what was measured, the taste
-## profile when there is one, and the palette to choose from.
+## The question: the song's style, every section with up to four of its lines and how it
+## moves, the taste profile when there is one, and the palette to choose from.
 pub fn prompt(lyrics str, m LyricMap, taste str) str
     labs, firsts := section_lines(lyrics)
-    parts := [
-        "[{labs[i]}] ({measured_line(m, labs[i])})\n{firsts[i].join("\n")}"
-        for i in 0..labs.len()
-    ]
+    head := if lyrics.trim() == "" then none else song.parse(lyrics)
+    style := if h := head then h.style.trim() else ""
+    bpm := if h := head then song.bpm(h) else none
+    mut top := List[str]()
+    if style != ""
+        top.push("Style: {style}")
+    if b := bpm
+        top.push("Tempo: {b:.0} BPM")
     sf := m.song.flow else Flow()
-    taste_line := if taste == "" then "" else "\nThe artist's taste: {taste}\n"
+    top.push("Whole song: {m.song.words_per_bar_median} words a bar, {sf.syllables_per_beat} syllables a beat, flow {sf.label}")
+    if taste != ""
+        top.push("The artist's taste: {taste}")
+    parts := ["[{labs[i]}] ({measured_line(m, labs[i])})\n{firsts[i].join("\n")}" for i in 0..labs.len()]
+    "{top.join("\n")}\n\n{parts.join("\n\n")}"
+
+fn system() str
     """
-        A hard 808 rap song's lyric sheet, section by section (first lines only), with what was measured from the vocal:
+    You plan the beat for a song. You get its style and its lyrics, section by section (first lines only), with how
+    the words move. Read what the words feel like and choose a beat that fits THESE lyrics and this style.
 
-        {parts.join("\n\n")}
+    - "energy": 0.1 to 0.3 for quiet or sad, 0.4 to 0.6 for calm but moving, 0.7 to 1.0 for loud, angry or party.
+    - Sections must differ: a Chorus or Hook has more energy and busier drums than the Verses; an Intro, Bridge or Outro has less.
+    - Dark, sad or menacing words: brightness dark. Happy, sunny words: bright.
+    - A slow or sad song: drums sparse or steady, 808 long, music pad or bell. A fast or hyped one: drums busy or rolling, 808 punchy or bouncy.
+    - "hit_words": only words in the lyrics that are a sound themselves, like boom, bang, click or crash. Most songs have none: [].
 
-        Whole song: {m.song.words_per_bar_median} words a bar, flow {sf.label}, {sf.syllables_per_beat} syllables a beat.
-        {taste_line}
-        Choose the beat to fit these lyrics. Answer in JSON only, no other text. Every choice must be one of the listed words.
-        \{"sections": [\{"label": "<section label exactly as above>", "mood": "<2 to 4 words>", "energy": <0.0 to 1.0>,
-           "808": "{opts("808")}", "808 sound": "{opts("808 sound")}", "drums": "{opts("drums")}",
-           "music": "{opts("music")}", "brightness": "{opts("brightness")}", "why": "<one short reason>"}],
-         "intro": "{opts("intro")}",
-         "song": \{"mood": "<2 to 4 words for the whole song>", "energy": <0.0 to 1.0>},
-         "hit_words": ["<sound words in these lyrics a drum hit should land on, like boom or bang; at most 8>"]}
-        """
+    Answer with only JSON, every choice one of the listed words, one entry for each section name in order:
+    \{"sections": [\{"label": "<section name>", "mood": "<2 or 3 words>", "energy": <0.0 to 1.0>,
+      "808": "{opts("808")}", "808 sound": "{opts("808 sound")}", "drums": "{opts("drums")}",
+      "music": "{opts("music")}", "brightness": "{opts("brightness")}", "why": "<at most 8 words, about the lyrics>"}],
+     "intro": "{opts("intro")}",
+     "song": \{"mood": "<2 or 3 words>", "energy": <0.0 to 1.0>},
+     "hit_words": []}
+    """
+
+# A made-up song, so the model sees sections that differ.
+EXAMPLE := (
+    "Style: heavy trap, distorted 808\nTempo: 150 BPM\nWhole song: 6.0 words a bar, 2.4 syllables a beat, flow triplet\n\n[Verse 1] (6.5 words a bar, 2.6 syllables a beat, flow triplet)\nCrept through the back with my hood pulled low\nEverybody talking but they don't really know\n\n[Chorus] (4.0 words a bar, 1.5 syllables a beat, flow straight, sung harder than the rest)\nBang bang, kick the door in\nBang bang, now we're roaring",
+    "\{\"sections\": [\{\"label\": \"Verse 1\", \"mood\": \"sneaky, tense\", \"energy\": 0.6, \"808\": \"gliding\", \"808 sound\": \"round\", \"drums\": \"steady\", \"music\": \"bell\", \"brightness\": \"dark\", \"why\": \"creeping in, so it holds back\"}, \{\"label\": \"Chorus\", \"mood\": \"wild, loud\", \"energy\": 0.95, \"808\": \"punchy\", \"808 sound\": \"punchy\", \"drums\": \"rolling\", \"music\": \"stabs\", \"brightness\": \"medium\", \"why\": \"kicking the door in\"}], \"intro\": \"808-alone\", \"song\": \{\"mood\": \"dark, hyped\", \"energy\": 0.8}, \"hit_words\": [\"bang\"]}",
+)
+
+## A section name as the model wrote it, as the sheet has it: brackets and case don't matter.
+fn sheet_label(said str, labels List[str]) str?
+    t := said.replace("[", "").replace("]", "").trim().to_lower()
+    labels.find(|l| l.to_lower() == t)
+
+# Words that are a sound themselves. The model also names words that aren't ("town", "rise");
+# a drum hit on those lands at random.
+SOUND_WORDS := ["boom", "bang", "pow", "shot", "shots", "pop", "click", "clack", "clap", "crash", "crack", "smash", "slam", "slap", "snap", "knock",
+    "stomp", "thump", "thud", "bump", "bam", "blam", "blast", "blow", "bust", "brr", "brrr", "grr", "skrt", "skrrt", "tick", "ring", "ding", "kick", "drum", "drums", "thunder"]
 
 ## The model's notes from its answer, or none when it isn't JSON of that shape.
 pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
     a := answer.find("\{") else return none
-    b := answer.rfind("}") else return none
-    if b <= a
-        return none
-    j := parse_json(answer.slice(a, b + 1)) else return none
+    j := parse_json(common.repaired(answer.slice(a, answer.len()))) else return none
     labels, _ := section_lines(lyrics)
     mut moods := Map[str, (str?, float?)]()
     for s in j.arr("sections") else []
-        lab := s.str("label") else continue
-        if not labels.contains(lab)
-            continue
+        lab := sheet_label(s.str("label") else "", labels) else continue
         mood := if t := s.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
         energy := if e := s.num("energy") then e.max(0.0).min(1.0) else none
         moods[lab] = (mood, energy)
-    # only words that are really in the lyrics
+    # only sound words that are really in the lyrics
     mut sung := Set[str]()
     for w in lyrics.to_lower().words()
         c := clean(w)
@@ -92,7 +121,7 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
     mut hits := List[str]()
     for w in j.strs("hit_words") else []
         c := clean(w)
-        if c != "" and sung.contains(c) and not hits.contains(c) and hits.len() < 8
+        if SOUND_WORDS.contains(c) and sung.contains(c) and not hits.contains(c) and hits.len() < 8
             hits.push(c)
     sg := j.get("song") else Json.Null
     song_mood := if t := sg.str("mood") then (if t.trim() == "" then none else t.trim().slice(0, t.trim().len().min(40))) else none
@@ -100,9 +129,7 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
     mut picks := Map[str, Map[str, str]]()
     mut whys := Map[str, str]()
     for x in j.arr("sections") else []
-        lab := x.str("label") else continue
-        if not labels.contains(lab)
-            continue
+        lab := sheet_label(x.str("label") else "", labels) else continue
         mut got := Map[str, str]()
         for name in PICKS
             if v := x.str(name)
@@ -126,7 +153,12 @@ pub fn parse_answer(key str, answer str, lyrics str) ModelNotes?
     )
 
 pub fn question(prompt_ str) common.Ask
-    common.ask(prompt_, 1400)
+    common.Ask(messages: [
+        common.Message(role: "system", content: system()),
+        common.Message(role: "user", content: EXAMPLE.0),
+        common.Message(role: "assistant", content: EXAMPLE.1),
+        common.Message(role: "user", content: prompt_),
+    ], max_tokens: 1400, sampler: "greedy")
 
 ## Asks the model (once), or none when it isn't installed or answered nothing usable.
 ## The model runs alone in its own memory-guarded process (text only) and exits before anything

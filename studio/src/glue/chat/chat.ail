@@ -129,11 +129,13 @@ pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
     lines := polish.parse(lyrics)
     info, _ := polish.notes_for(lines, 0.0, [])
     said := message.to_lower()
-    re := regex.compile(r"\bline\s+#?(\d+)") else return []
+    clean := if asks_clean(message) then ["The new line must not have any of these words: fuck, shit, damn, hell, ass, bitch."] else []
+    re := regex.compile(r"\bline\s+#?(\d+)") else return clean
+    length := ["long", "short", "syllab", "fit", "flow", "tight", "rush", "wordy", "rhym"].any(|w| said.contains(w))
     mut out := List[str]()
     for d in regex.group_all(re, said, 1)
         n := (d.to_int() else 0) - 1
-        if n < 0 or n >= info.len() or out.len() >= 2
+        if not length or n < 0 or n >= info.len() or out.len() >= 2
             continue
         rest := [r.syllables for r in info if r.section == info[n].section and r.n != n and r.syllables > 0]
         around := if rest.is_empty() then "" else "; the lines around it have about {py.round_even(py.median(rest))}"
@@ -145,45 +147,8 @@ pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
             words := [w for w in book.like(word, 10) if w != own]
             if not words.is_empty()
                 out.push("Words that rhyme with \"{word}\" (line {m + 1}): {words.join(", ")}.")
+    out.extend(clean)
     out
-
-## `text` with the brackets a model forgot: a missing closer goes in before the
-## next one that fits, and what is still open at the end is closed.
-pub fn repaired(text str) str
-    mut out := List[char]()
-    mut open := List[char]()
-    mut quoted := false
-    mut slash := false
-    for c in text.chars()
-        if quoted
-            out.push(c)
-            if slash
-                slash = false
-            elif c == '\\'
-                slash = true
-            elif c == '"'
-                quoted = false
-            continue
-        if c == '"'
-            quoted = true
-        elif c == '\{'
-            open.push('}')
-        elif c == '['
-            open.push(']')
-        elif c == '}' or c == ']'
-            if not open.contains(c)
-                continue
-            while open.last() != c
-                out.push(open.pop() else c)
-            _ := open.pop()
-        out.push(c)
-        if open.is_empty() and c == '}'
-            break
-    if quoted
-        out.push('"')
-    while o := open.pop()
-        out.push(o)
-    out.join("")
 
 ## The JSON object in an answer: as it is, else with its brackets repaired.
 fn object_in(text str) py.Val?
@@ -193,7 +158,7 @@ fn object_in(text str) py.Val?
             whole := loaded(text.slice(a, b + 1))
             if whole != none
                 return whole
-    loaded(repaired(text.slice(a, text.len())))
+    loaded(common.repaired(text.slice(a, text.len())))
 
 fn loaded(text str) py.Val?
     v := py.loads(text) else return none
@@ -218,12 +183,15 @@ pub fn parse(text str) py.Val
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
 
+fn asks_clean(message str) bool
+    said := " {message.to_lower()} "
+    [" clean", " radio", " censor", " no swear", " without swear", " no curs"].any(|w| said.contains(w))
+
 ## The answer for a request: `parse`, and for a clean version of a line in the
 ## lyric chat, without the suggestions that still swear (when others are left).
 pub fn answered(req Json, text str) py.Val
     v := parse(text)
-    said := " {(req.str("message") else "").to_lower()} "
-    if (req.str("mode") else "") != "lyrics" or not [" clean", " radio", " censor", " no swear", " without swear", " no curs"].any(|w| said.contains(w))
+    if (req.str("mode") else "") != "lyrics" or not asks_clean(req.str("message") else "")
         return v
     acts := py.items(py.get(v, "actions"))
     fine := acts.filter(|a| not polish.has_swear(if t := py.get(a, "text") then py.py_str(t) else ""))
@@ -281,7 +249,8 @@ pub fn chat_main(limit_gb float) int ! Fail
     assert_eq(notes[0], "Line 3 has 4 syllables; the lines around it have about 6.")
     assert(notes[1].contains("rhyme with \"day\" (line 4)"))
     assert_eq(line_notes(sheet, "make the hook shorter", book), [])
-    assert_eq(line_notes(sheet, "line 40 please", book), [])
+    assert_eq(line_notes(sheet, "line 40 is too long", book), [])
+    assert_eq(line_notes(sheet, "line 3 should say under the lamp", book), [])
 
 @test fn a_score_take_adds_the_score_actions()
     req := parse_json("""\{"message": "no hats in the bridge", "context": \{"score": \{"map": "Score tracks (id: name, level, sound, notes):\\n  drums: Drums", "mode": "written"}}}""")?

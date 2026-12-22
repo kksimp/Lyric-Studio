@@ -6,7 +6,7 @@
 TOOLS := r"""
     You can use these actions (JSON objects). WHERE picks a moment, RANGE picks a stretch of time.
 
-    WHERE: {"here": true} (the playhead) | {"time": 76.4} (seconds: 1:16 = 76, 0:45 = 45) | {"line": 24} (start of lyric line 24)
+    WHERE: {"here": true} (the playhead: "here", "right now", "at this spot") | {"time": 76.4} (seconds: 1:16 = 76, 0:45 = 45) | {"line": 24} (start of lyric line 24)
            | {"section": "Chorus", "occurrence": 2} (start of the 2nd chorus) | {"word": "Kankakee", "occurrence": 1}
     RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's sung; or a number for one time)
            | {"phrase": "took her to the O", "word": "O", "occurrence": "all"} (only the word "O" inside that
@@ -66,6 +66,9 @@ TOOLS := r"""
     single hits on a beat). Only if the user asks for exact or off-beat timing ("exactly at 1:16.2", "off the
     beat", "between beats") add "free_timing": true to that action.
 
+    Sections: name only sections listed in the song map. If the song has no such section, no actions: say so.
+    What you can't do (change the key, the tempo or the words, play a real instrument): no actions, and say so.
+
     Layers: only the layers listed in the song map can be adjusted, hidden or removed. Sounds that are already in
     the take's audio (e.g. a bass drop that was baked in earlier) are NOT layers: to build on them, add new layers
     (use match_bass_at to match their note). Never adjust a layer that isn't listed.
@@ -88,6 +91,7 @@ EXAMPLES := [
     (r"""hard autotune on the chorus and pan the ad-libs on line 9 to the right""", r"""{"reply": "Hard auto-tune on the first chorus, and line 9 panned right.", "actions": [{"type": "add_vocal_effect", "effect": "autotune", "style": "hard", "range": {"section": "Chorus", "occurrence": 1}}, {"type": "add_vocal_effect", "effect": "pan", "side": "right", "range": {"line": 9}}]}"""),
     (r"""make the beat pump through verse 2 and turn the whole song down 2 dB in the outro""", r"""{"reply": "Sidechain pumping on the beat through verse 2, and the outro 2 dB quieter.", "actions": [{"type": "add_song_effect", "effect": "beat_pump", "range": {"section": "Verse 2", "occurrence": 1}}, {"type": "add_song_effect", "effect": "volume", "gain_db": -2, "range": {"section": "Outro", "occurrence": 1}}]}"""),
     (r"""use my big hook preset on the last chorus""", r"""{"reply": "The Big hook preset on the last chorus.", "actions": [{"type": "apply_preset", "preset": "Big hook", "range": {"section": "Chorus", "occurrence": 3}}]}"""),
+    (r"""snare right here, and a riser that builds into 0:45""", r"""{"reply": "A snare at the playhead, and a riser that ends at 0:45.", "actions": [{"type": "add_sound", "sound": "snare", "pattern": "one", "where": {"here": true}}, {"type": "add_sound", "sound": "riser", "pattern": "one", "where": {"time": 45}}]}"""),
     (r"""make that drop louder""", r"""{"reply": "Turning the bass drop up 3 dB.", "actions": [{"type": "adjust_layer", "layer": "bass drop", "volume_change_db": 3}]}"""),
 ]
 

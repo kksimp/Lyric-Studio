@@ -250,8 +250,8 @@ pub fn partner(lines List[Line], n int, book sounds.Book) int?
 
 # Worked answers for each goal, so the 4B model rewrites the line instead of adding to it.
 FIT_EXAMPLE := (
-    "THE LINE (18 syllables): I been walking round the city with my hood up and my headphones on all night\nWrite 6 different versions of THE LINE. Same meaning, same voice and slang. Each is ONE short line of about 9 syllables (6 to 9 words), so drop the words that matter least.",
-    "Hood up, walking the city all night\nHeadphones on, been walking all night\nAll night in the city, hood up\nWalked the whole city with my hood up\nHood up, headphones on, city at night\nBeen round the city, headphones all night",
+    "THE LINE (18 syllables): I been walking round the city with my hood up and my headphones on all night\nWrite 8 different versions of THE LINE. Same meaning, same voice and slang. Each is ONE short line of about 9 syllables (6 to 9 words), so drop the words that matter least.",
+    "Hood up, walking the city all night\nHeadphones on, been walking all night\nAll night in the city, hood up\nWalked the whole city with my hood up\nHood up, headphones on, city at night\nBeen round the city, headphones all night\nHeadphones on, the whole city's mine\nWalking the city, hood up, music on",
 )
 
 RHYME_EXAMPLES := [
@@ -296,7 +296,7 @@ pub fn fix_ask(lines List[Line], n int, goal str, style str, book sounds.Book) F
             msgs.push(common.Message(role: "assistant", content: ex.1))
     else
         shorter := if row.syllables >= target + 3 then ", so drop the words that matter least" elif row.syllables + 3 <= target then ", so add a detail" else ""
-        q.push("Write 6 different versions of THE LINE. Same meaning, same voice and slang.{swear} {size}{shorter}.")
+        q.push("Write 8 different versions of THE LINE. Same meaning, same voice and slang.{swear} {size}{shorter}.")
         msgs.push(common.Message(role: "user", content: FIT_EXAMPLE.0))
         msgs.push(common.Message(role: "assistant", content: FIT_EXAMPLE.1))
     msgs.push(common.Message(role: "user", content: q.join("\n")))
@@ -339,6 +339,10 @@ pub fn best_fixes(f Fix, answer str) (List[str], bool)
     all.sort(by: |x| x.0)
     good := [x.1 for x in all if x.0 < 5.0]
     if good.is_empty() then ([x.1 for x in all.take(3)], false) else (good.take(3), true)
+
+## Is a second try worth its wait: does no idea of the first fit?
+pub fn again(f Fix, answer str) bool
+    not best_fixes(f, answer).1
 
 ## `fix_line`'s answer from the model's text.
 pub fn fix_result(f Fix, answer str) List[py.Member]
@@ -440,8 +444,7 @@ pub fn polish_cmd(a Args, text str) int
             return 1
         f := fix_ask(lines, n, a.goal, l2r.meta_get(meta, "style"), sounds.load())
         mut answer := ask_model(f.ask, a.limit_gb)
-        _, good := best_fixes(f, answer)
-        if answer != "" and not good                 # one more try: ideas are drawn at random
+        if answer != "" and again(f, answer)         # one more try: ideas are drawn at random
             answer = "{answer}\n{ask_model(f.ask, a.limit_gb)}"
         mut m := [py.kv("event", py.str_("done"))]
         m.extend(fix_result(f, answer))

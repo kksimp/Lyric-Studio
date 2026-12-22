@@ -443,6 +443,44 @@ pub fn ask(prompt str, max_tokens int, varied bool = false, system str = "", pre
     msgs.push(Message(role: "user", content: prompt))
     Ask(messages: msgs, max_tokens: max_tokens, sampler: if varied then "varied" else "greedy", prefill: prefill)
 
+## `text` with the brackets a model forgot: a missing closer goes in before the
+## next one that fits, and what is still open at the end is closed.
+pub fn repaired(text str) str
+    mut out := List[char]()
+    mut open := List[char]()
+    mut quoted := false
+    mut slash := false
+    for c in text.chars()
+        if quoted
+            out.push(c)
+            if slash
+                slash = false
+            elif c == '\\'
+                slash = true
+            elif c == '"'
+                quoted = false
+            continue
+        if c == '"'
+            quoted = true
+        elif c == '\{'
+            open.push('}')
+        elif c == '['
+            open.push(']')
+        elif c == '}' or c == ']'
+            if not open.contains(c)
+                continue
+            while open.last() != c
+                out.push(open.pop() else c)
+            _ := open.pop()
+        out.push(c)
+        if open.is_empty() and c == '}'
+            break
+    if quoted
+        out.push('"')
+    while o := open.pop()
+        out.push(o)
+    out.join("")
+
 ## Local time as the Python engine stamps takes: "2026-12-19 03.04.05".
 pub fn stamp() str
     d := date.now_local()

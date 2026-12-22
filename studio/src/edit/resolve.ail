@@ -341,7 +341,8 @@ pub fn word_spots(m EditModel, v SongView, r Json?) Spots?
         return phrase_spots(m, v, phrase, j.str("word"), j.int("occurrence"))
     word := j.str("word") else return none
     q := norm(word)
-    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q]
+    line := j.int("line")        # {"line": 10, "word": "you"}: only that line's
+    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q and (line == none or t.words[i].line + 1 == (line else 0))]
     if hits.is_empty()
         return none
     pick := if n := j.int("occurrence")
@@ -615,6 +616,8 @@ pub fn resolve(m EditModel, v SongView, a Json) Step?
     bpm := v.bpm else 90.0
     match a.text("type", "")
         "add_sound" => resolve_add_sound(m, v, a, bpm)
+        "add_song_effect" if a.text("effect", "") == "volume" and ["vocal", "vocals", "voice"].contains(a.text("part", "").to_lower()) =>
+            resolve_effect(m, v, with_member(a, "effect", Json.Str("vocal_gain")), bpm)
         "add_vocal_effect" | "add_song_effect" => resolve_effect(m, v, a, bpm)
         "apply_preset" => resolve_preset(m, v, a)
         "stretch_word" =>
@@ -990,6 +993,11 @@ pub fn why_not(m EditModel, v SongView, a Json) str
         return "I couldn't find that word to stretch."
     if m.word_timing == none
         return "I need the words found first (press “Find the words”) to place that."
+    for key in ["range", "where"]
+        name := a.get(key)?.str("section") else continue
+        names := [s.name for s in sections(m, v.lyrics)].counts().keys()
+        if not names.any(|n| norm(n).starts_with(norm(name)))
+            return "This song has no “{name}”. Its sections are: {names.join(", ")}."
     "I couldn't place one step ({kind})."
 
 ## For "add_sound" with "match_bass_at": the time to ask `engine.py bassnote` about

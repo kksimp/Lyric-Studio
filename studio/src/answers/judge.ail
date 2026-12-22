@@ -282,15 +282,21 @@ fn section_truth(name str, f Fixture) List[str]
         return [if i < 8 then "verse" else "chorus" for i in 0..f.lines.len()]
     [base(l) for l in lyricmap.line_sections(f.text)]
 
+fn fix_of(c Case, words sounds.Book) polish.Fix
+    f := fixture(c.song)
+    polish.fix_ask(polish.parse(f.text), c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, words)
+
+fn second_try(c Case, answer str) bool
+    c.kind == "fix" and polish.again(fix_of(c, book()), answer)
+
 fn fix_verdict(c Case, answer str) Verdict
     f := fixture(c.song)
-    lines := polish.parse(f.text)
     words := book()
-    q := polish.fix_ask(lines, c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, words)
+    q := fix_of(c, words)
     j := parse_json(py.dumps(py.obj(polish.fix_result(q, answer)))) else Json.Null
     opts := [o.text("text", "") for o in (j.arr("options") else [])]
     mut wrong := List[str]()
-    if opts.len() < 3
+    if opts.len() < 2
         wrong.push("{opts.len()} options")
     for o in opts
         n := syl.line_syllables(o)

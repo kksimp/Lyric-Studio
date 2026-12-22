@@ -83,18 +83,25 @@ fn run_cmd(args List[str]) int
             file := answer_file(out, c, seed)
             if fs.exists(file)
                 continue
-            child.stdin.send("{request(q, seed)}\n")
+            mut text := ""
             mut done := Json.Null
-            for line in child.out
-                j := parse_json(line) else continue
-                if j.flag("done", false) or j.get("error") != none
-                    done = j
+            # the app asks for a rewrite once more when nothing in the answer fits
+            for go in [seed, seed + 1000]
+                if go != seed and not second_try(c, text)
                     break
-            if done.str("text") == none
-                io.eprint("{c.id}: {done.text("error", "ail-llm stopped")}")
-                return 1
-            fs.write_text(file, "{q.prefill}{done.text("text", "")}") else return 1
-            v := judge(c, "{q.prefill}{done.text("text", "")}")
+                child.stdin.send("{request(q, go)}\n")
+                done = Json.Null
+                for line in child.out
+                    j := parse_json(line) else continue
+                    if j.flag("done", false) or j.get("error") != none
+                        done = j
+                        break
+                if done.str("text") == none
+                    io.eprint("{c.id}: {done.text("error", "ail-llm stopped")}")
+                    return 1
+                text = if go == seed then "{q.prefill}{done.text("text", "")}" else "{text}\n{done.text("text", "")}"
+            fs.write_text(file, text) else return 1
+            v := judge(c, text)
             pipeout.line("{if v.ok then "ok  " else "FAIL"} {c.id} ({done.int("prompt_tokens") else 0} tokens in, {done.int("reused_tokens") else 0} shared, {(done.num("ms_total") else 0.0) / 1000.0:.0} s) {v.why}")
     child.stdin.close()
     _ := proc.wait(move child) else 1
