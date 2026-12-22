@@ -193,10 +193,11 @@ pub fn write(file str, c audio.Clip, bits int, kbps int = 320, dither bool = fal
         return Fail(msg: "can't write {file}: {err}")
 
 pub fn encode(file str, c audio.Clip, bits int, kbps int, dither bool) bytes ! audio.AudioError
-    if file.ends_with(".mp3")
+    name := file.to_lower()
+    if name.ends_with(".mp3")
         x := if c.rate == 32000 or c.rate == 44100 or c.rate == 48000 then c else convert(c, 48000, c.channels)
         return mp3.encode(remix(x, x.channels.min(2)), kbps)?
-    if file.ends_with(".flac")
+    if name.ends_with(".flac")
         return flac.encode(c, bits)?
     if bits == 16 and dither
         return wav.encode16_dither(c, 1)

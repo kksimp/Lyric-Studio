@@ -357,7 +357,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 continue
             p := fx.str("path") else ""
             if p == "" or not fs.exists(p)
-                continue
+                name := if p == "" then "" else " \"{path.base(p)}\""
+                return Fail(msg: "The AI harmony{name} is gone. Make it again, or remove it from the mix.")
             offset := num_or(fx, "offset", 0.0)
             mix = mix_in(mix, p, offset, num_or(fx, "amount", -6.0), work)?
             spots := list_of(fx, "ranges")
@@ -552,3 +553,20 @@ fn pairs(j Json?) List[(float, float)]
     assert_eq(bisect_right(xs, 9.0), 4)
     assert_eq(strip_ext("a/b.take.wav"), "a/b.take")
     assert_eq(strip_ext("a/b.mp3x"), "a/b.mp3x")
+
+@test @needs(fs) fn a_missing_harmony_is_an_error_not_a_mix_without_it() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    afile.write16(take, audio.Clip(rate: 48000, channels: 2, samples: [0.1 for _ in 0..9600]))?
+    mut fx := Json.Obj([])
+    fx.set("kind", Json.Str("stem"))
+    fx.set("path", Json.Str(path.join(dir, "Harmony 1.wav")))
+    mut spec := Json.Obj([])
+    spec.set("take", Json.Str(take))
+    spec.set("vocal_fx", Json.Arr([fx]))
+    sp := path.join(dir, "spec.json")
+    fs.write_text(sp, spec.to_text())?
+    _ := compose(sp, path.join(dir, "out.wav")) else err
+        assert_eq(err.msg, "The AI harmony \"Harmony 1.wav\" is gone. Make it again, or remove it from the mix.")
+        return
+    assert(false)
