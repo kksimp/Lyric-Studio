@@ -134,6 +134,8 @@ at the top of each file.
 - `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
   true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
   the gain is raised until the loudness is on target.
+  `loudnorm.ail` does it for whole songs: the same samples as std.audio's limiter, true peak
+  and loudness called in turn (`loudnorm_gives_the_samples_of_its_steps`), about 5x faster.
 - MP3 and AAC decode with `std.audio.mp3` and `std.audio.aac`, the encoder's delay and padding
   left out. Still unreadable (ffmpeg read them): HE-AAC, Apple Lossless, AIFF, OGG and Opus.
 

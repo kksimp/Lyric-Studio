@@ -1,5 +1,6 @@
 use std.audio
 use std.audio.loudness
+use std.audio.limiter
 
 fn tone_clip(rate int, secs float, amp float) audio.Clip
     n := (secs * rate.to_float()).to_int()
@@ -124,3 +125,51 @@ fn swr_input() audio.Clip
         assert(pk > 0.08 and pk < 0.16)
     assert_eq(audio.frames(read("src/afile/testdata/tone.m4a")?), 22050)
     assert_eq(artists("src/afile/testdata/tone.m4a"), ["Test Singer", "Test Band"])
+
+# What loudnorm did before it was made for whole songs: std.audio's gain,
+# limiter, true peak and loudness, one after another, each pass.
+fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
+    gain_of := |x float| (10.0).pow(x / 20.0)
+    mut gain := lufs - loudness.lufs(c)
+    mut out := audio.gain(c, gain_of(gain))
+    if loudness.true_peak_db(out) <= tp
+        return out
+    mut ceiling := tp - 0.1
+    mut last_gain := gain
+    mut last_now := 0.0 - float.INF
+    for _ in 0..16
+        out = limiter.limit_clip(audio.gain(c, gain_of(gain)), ceiling: gain_of(ceiling))
+        peak := loudness.true_peak_db(out)
+        now := loudness.lufs(out)
+        if peak > tp
+            ceiling -= peak - tp + 0.05
+            continue
+        if (now - lufs).abs() <= 0.05
+            return out
+        mut slope := 1.0
+        if last_now > -1000.0 and gain != last_gain and now != last_now
+            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
+        last_gain = gain
+        last_now = now
+        gain += (lufs - now) / slope
+    out
+
+@test fn loudnorm_gives_the_samples_of_its_steps()
+    # a quiet bed with loud hits, some close enough that the limiter never lets go
+    for rate, channels in [(44100, 2), (48000, 1), (96000, 2)]
+        n := rate * 3 + 77
+        mut s := List[float]()
+        for i in 0..n
+            t := i.to_float() / rate.to_float()
+            since := t - (t * 3.0).floor() / 3.0
+            hit := (-since * 40.0).exp() * (2.0 * float.PI * 90.0 * since).sin()
+            for k in 0..channels
+                s.push(0.1 * (2.0 * float.PI * (220.0 + 110.0 * k.to_float()) * t).sin() + 0.8 * hit)
+        c := audio.Clip(rate: rate, channels: channels, samples: s)
+        assert((true_peak_db(c) - loudness.true_peak_db(c)).abs() < 1.0e-9)
+        for target in [-30.0, -14.0, -8.0]
+            a := loudnorm(c, target, -1.0)
+            b := loudnorm_by_steps(c, target, -1.0)
+            assert_eq(a.samples.len(), b.samples.len())
+            # far below a step of a 24-bit file (1.2e-7)
+            assert(zip(a.samples, b.samples).all(|p| (p.0 - p.1).abs() < 1.0e-9))
