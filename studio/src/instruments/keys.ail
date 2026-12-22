@@ -30,16 +30,16 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
     width := clampf(o.num("width", 1.0), 0.0, 1.0)
     sh := shape_of(o, patch)
-    for i, n in notes.enumerate()
+    for n in notes
         if n.t < 0.0 or n.v <= 0.0
             continue
         at := frame_of(n.t, rate)
         if at >= bus.frames()
             continue
         l, r := match patch
-            "pluck" => pluck(n, i, rate, sh)
+            "pluck" => pluck(n, rate, sh)
             "bell" => bell(n, rate, sh)
-            _ => pad(n, i, rate, sh)
+            _ => pad(n, rate, sh)
         # width: pull both sides toward their middle
         if width < 1.0
             mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
@@ -81,7 +81,7 @@ fn frames_for(seconds float, rate int) int
 fn vel(v float) float
     clampf(v, 0.0, 1.0).pow(1.3)
 
-fn pluck(n Note, idx int, rate int, sh Shape)(List[float], List[float])
+fn pluck(n Note, rate int, sh Shape)(List[float], List[float])
     tone := sh.tone
     release := sh.release
     sr := rate.to_float()
@@ -90,6 +90,7 @@ fn pluck(n Note, idx int, rate int, sh Shape)(List[float], List[float])
     len := frames_for(hold + release, rate)
     dt1 := f * 2.0.pow(-6.0 / 1200.0) / sr
     dt2 := f * 2.0.pow(6.0 / 1200.0) / sr
+    idx := note_seed(n.t)
     mut p1 := seed_phase(n.pitch, idx)
     mut p2 := seed_phase(n.pitch + 0.5, idx)
     mut p3 := 0.0
@@ -158,7 +159,7 @@ fn bell(n Note, rate int, sh Shape)(List[float], List[float])
         r.push(e * fr.low(c2 + oct))
     (l, r)
 
-fn pad(n Note, idx int, rate int, sh Shape)(List[float], List[float])
+fn pad(n Note, rate int, sh Shape)(List[float], List[float])
     tone := sh.tone
     release := sh.release
     sr := rate.to_float()
@@ -170,6 +171,7 @@ fn pad(n Note, idx int, rate int, sh Shape)(List[float], List[float])
     cents_r := [-7.0, 2.0, 11.0]
     dl := [f * 2.0.pow(c / 1200.0) / sr for c in cents_l]
     dr := [f * 2.0.pow(c / 1200.0) / sr for c in cents_r]
+    idx := note_seed(n.t)
     mut pl := [seed_phase(n.pitch + j.to_float(), idx) for j in 0..3]
     mut pr := [seed_phase(n.pitch - j.to_float() - 1.0, idx) for j in 0..3]
     mut fl := Svf()

@@ -9,6 +9,7 @@
 # clock. Only the cards that are on screen are drawn (SwiftUI's LazyVStack).
 use std.kit
 use std.kit.controls
+use std.kit.field
 use std.kit.panels
 use std.app
 use song
@@ -41,6 +42,8 @@ pub enum Request
     ## Panel: move the selected word's highlight by `d` seconds and lock it.
     Shift(d float)
     SingWord
+    ## Sing word's line again with `text` in the word's place.
+    Reword(word int, text str)
     WordEffect
     PickTake(line int, take str)
     ## Top bar.
@@ -106,9 +109,12 @@ pub struct LinePage
     drag Drag? = none
     ## The last press ended a word drag, so the kit's press of that word is not a click.
     dragged bool = false
+    ## The word "Change this word" is open for, and its text box.
+    pub rewording int? = none
+    pub box field.Field
 
 pub fn new_page(setting str) LinePage
-    LinePage(rows: parse_rows(if setting == "" then DEFAULT_ROWS else setting))
+    LinePage(rows: parse_rows(if setting == "" then DEFAULT_ROWS else setting), box: field.new_field("reword-box", "", 1))
 
 ## What the page draws this frame (from the Edit step).
 pub struct Frame
@@ -420,6 +426,32 @@ fn LinePage.find_card(self, f Frame, line int) LineCardModel?
 fn LinePage.card_of_word(self, f Frame, word int) LineCardModel?
     cards_of(f.sections).find(|c| c.holds(word))
 
+## Opens "Change this word" for the selected word, its text ready to type over.
+fn LinePage.open_reword(mut self, f Frame)
+    w := f.panel.word else return
+    self.rewording = w.index
+    self.box = field.new_field("reword-box", w.text, 1)
+    self.box.set_focused(true)
+    self.box.doc.select_all()
+
+pub fn LinePage.close_reword(mut self)
+    self.rewording = none
+    self.box.set_focused(false)
+
+## The box while it is open for the selected word.
+pub fn LinePage.open_box(self, selected int?) field.Field?
+    w := self.rewording else return none
+    if selected == w then self.box else none
+
+## "Sing it", or Return in the box.
+pub fn LinePage.send_reword(mut self) List[Request]
+    w := self.rewording else return []
+    text := self.box.text().trim()
+    if text == ""
+        return []
+    self.close_reword()
+    [Request.Reword(word: w, text: text)]
+
 ## Turns a finished click on hit `id` into requests (word clicks come from `up`).
 fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
     if n := id_num(id, "open:")
@@ -458,7 +490,14 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
     if take := id.strip_prefix("pick:")
         line := self.inspected_line else return []
         return [Request.PickTake(line: line, take: take)]
+    if id == "reword"
+        self.open_reword(f)
+        return []
+    if id == "reword_cancel"
+        self.close_reword()
+        return []
     match id
+        "reword_go" => self.send_reword()
         "confirm" => [Request.Confirm]
         "sing_word" => [Request.SingWord]
         "word_effect" => [Request.WordEffect]
@@ -470,6 +509,8 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
 
 ## Click a word: select it and open its line.
 pub fn LinePage.select(mut self, f Frame, word int) List[Request]
+    if self.rewording != word
+        self.close_reword()
     if c := self.card_of_word(f, word)
         self.open_line = c.id
         self.inspected_line = c.id
