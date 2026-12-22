@@ -1,0 +1,137 @@
+# Saving layers on a score take: what goes into the new take's notes, voice and layers. A
+# synthetic 3 s take at 48 kHz: test tones for the beat, a sine with two "words" as the voice.
+
+use dsp
+use mixing
+use score
+use score.render as scorerender
+
+SR := 48000
+LEN := 3
+
+## A tone of `f` Hz from a to b, silence elsewhere, with 10 ms fades.
+fn tone_at(f float, amp float, a float, b float) List[float]
+    [
+        if t < a
+            or t > b then 0.0 else amp * (2.0 * float.PI * f * t).sin() * ((t - a) / 0.01).min(1.0) * ((b - t) / 0.01).min(1.0)
+        for t in [i.to_float() / SR.to_float() for i in 0..LEN * SR]
+    ]
+
+fn voice() List[float]
+    a := tone_at(440.0, 0.5, 0.5, 0.9)
+    b := tone_at(440.0, 0.5, 2.2, 2.6)
+    [a[i] + b[i] for i in 0..a.len()]
+
+fn level(x dsp.Audio, a float, b float) float
+    lo := (a * SR.to_float()).to_int()
+    hi := (b * SR.to_float()).to_int().min(x.frames())
+    mut s := 0.0
+    for i in lo..hi
+        s += x.ch[0][i] * x.ch[0][i]
+    (s / (hi - lo).max(1).to_float()).sqrt()
+
+fn wav_at(p str) dsp.Audio
+    got := read_any(p) else err
+        unreachable("{p}: {err}")
+    got.0
+
+## A written beat's take in a fresh folder; its score file.
+fn beat_take(dir str) str ! Fail | fs.IoError
+    stems := path.join(dir, ".stems/T")
+    fs.make_dir(stems)?
+    v := voice()
+    fs.write_bytes(path.join(stems, "vocals.wav"), mixing.wav16(dsp.Audio(ch: [v, v]), SR))?
+    fs.write_text(
+        path.join(dir, "T.words.json"),
+        r"""{"take": "/another/take.wav", "words": [{"line": 0, "index": 0, "word": "a", "start": 0.5, "end": 0.9, "matched": true}, {"line": 0, "index": 1, "word": "b", "start": 2.2, "end": 2.6, "matched": true}], "lines": ["a b"], "match_rate": 1, "duration": 3}""",
+    )?
+    file := path.join(dir, "T.score.json")
+    score.save_score(
+        score.Score(
+            mode: "written",
+            sample_rate: SR,
+            duration: LEN.to_float(),
+            grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+            seed: 1,
+            lyric_aware: true,
+            tracks: [
+                score.note_track(
+                    "bass",
+                    "808",
+                    "bass",
+                    score.eight08(0.6, 1.0, 0.5),
+                    [score.tone(0.0, 0.4, 26.0, 0.8)],
+                ),
+                score.audio_track("vocals", "Vocal", "vocals.wav"),
+            ],
+        ),
+        file,
+    )?
+    _ := scorerender.render(file, scorerender.Options(lufs: -20.0))?
+    file
+
+fn spec_file(dir str, more str) str ! fs.IoError
+    p := path.join(dir, "spec.json")
+    fs.write_text(p, "\{\"take\": \"{dir}/T.wav\", \"timing\": \"{dir}/T.words.json\", {more}}")?
+    p
+
+@needs(fs) @test fn a_saved_word_move_and_sound_keep_the_notes()
+    dir := path.join(test.temp_dir(), "r")
+    file := beat_take(dir)?
+    before := wav_at(path.join(dir, "T.wav"))
+    spec := spec_file(
+        dir,
+        r""""words": [{"i": 0, "start": 1.3, "end": 1.7}], "sounds": [{"kind": "snare", "rhythm": "one", "at": 2.0, "gain": -6}]""",
+    )?
+    out := path.join(dir, "N.wav")
+    _ := compose(spec, out, parts: out)?
+    saved := wav_at(out)
+    # the word's old place is empty: no ghost of it (the mix is quieter than the raw vocal)
+    was := level(before, 0.55, 0.85)
+    assert(was > 0.01)
+    assert(level(saved, 0.6, 0.8) < 0.05 * was, "{level(saved, 0.6, 0.8)} was {was}")
+    assert(
+        (level(saved, 1.35, 1.65) / was - 1.0).abs() < 0.1,
+        "{level(saved, 1.35, 1.65)} was {was}",
+    )
+    c := scorerender.carry(file, out, scorerender.Options(lufs: -20.0))?
+    s := score.load_score(c.paths.score)?
+    assert_eq([t.id for t in s.tracks], ["bass", "vocals", "layers"])
+    assert_eq(s.tracks[0], (score.load_score(file)?).tracks[0])
+    # its own mix, played from the notes, is the one Save made, brought to the song's
+    # loudness (at 2.0 s the limiter also holds the snare's first hit)
+    mine := wav_at(c.paths.mix)
+    k := level(mine, 0.0, 1.9) / level(saved, 0.0, 1.9)
+    diff := minus(mine, saved.scale(k))
+    assert(level(diff, 0.0, 1.95) < 0.005 * level(mine, 0.0, 1.95), "{level(diff, 0.0, 1.95)}")
+    assert(level(diff, 2.1, 3.0) < 0.01 * level(mine, 2.1, 3.0), "{level(diff, 2.1, 3.0)}")
+    assert(level(mine, 2.0, 2.1) > 0.5 * k * level(saved, 2.0, 2.1))
+    # the voice moved, and holds none of the sound
+    v := wav_at(path.join(c.paths.stems, "vocals.wav"))
+    assert(level(v, 1.35, 1.65) > 0.2 and level(v, 0.6, 0.8) < 0.02 and level(v, 1.9, 2.15) < 0.002)
+    assert(not fs.exists(path.join(c.paths.stems, scorerender.WORDS_PART)))
+    # and a second save on top gets its own track, the first one's sound coming along
+    spec2 := path.join(dir, "spec2.json")
+    fs.write_text(
+        spec2,
+        "\{\"take\": \"{out}\", \"sounds\": [\{\"kind\": \"kick\", \"rhythm\": \"one\", \"at\": 1.0, \"gain\": -6}]}",
+    )?
+    out2 := path.join(dir, "M.wav")
+    _ := compose(spec2, out2, parts: out2)?
+    c2 := scorerender.carry(c.paths.score, out2, scorerender.Options(lufs: -20.0))?
+    assert_eq(
+        [t.id for t in (score.load_score(c2.paths.score)?).tracks],
+        ["bass", "vocals", "layers", "layers-2"],
+    )
+    assert(fs.exists(path.join(c2.paths.stems, "layers.wav")))
+
+@needs(fs) @test fn effects_on_the_whole_mix_are_marked_audio_only()
+    dir := path.join(test.temp_dir(), "r")
+    _ := beat_take(dir)?
+    spec := spec_file(dir, r""""song_fx": [{"kind": "fade_out", "start": 2.0, "end": 3.0}]""")?
+    out := path.join(dir, "N.wav")
+    _ := compose(spec, out, parts: out)?
+    a := scorerender.audio_only(out)?
+    assert_eq(a.why, "song-effects")
+    assert_eq(a.from, path.join(dir, "T.wav"))
+    assert(not fs.exists(path.join(dir, ".stems/N/{scorerender.LAYERS_PART}")))

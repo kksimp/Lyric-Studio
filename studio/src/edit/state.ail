@@ -10,6 +10,7 @@
 use layers
 use score
 use timing
+use words
 
 ## Changes closer together than this (one drag) are one undo step.
 pub UNDO_MERGE_MS := 700
@@ -601,6 +602,79 @@ pub fn resing_note(line int, r ResingResult, had_layers bool) str
     if had_layers
         s = "{s} Your layers stay on that take."
     s
+
+## The note after re-singing one word when no try was as good as the word there now.
+pub fn word_kept_note(word str, line int, r ResingResult) str
+    tries := if r.tries == 1 then "1 try" else "{r.tries} tries"
+    "“{word}” in line {line + 1}: {tries}, none as clear as what you have. Nothing was changed. Tap again for new tries, or sing the whole line again."
+
+## The note after one word was sung again.
+pub fn word_note(word str, line int, r ResingResult, had_layers bool) str
+    tried := if r.tries > 1 then " (try {r.picked} of {r.tries})" else ""
+    mut s := "“{word}” in line {line + 1} re-sung{tried}. The rest of the line and the beat are untouched, and the take you started from is still under Take."
+    if had_layers
+        s = "{s} Your layers stay on that take."
+    s
+
+## Why a word can't be changed ("" when there is nothing to say).
+pub error struct NoSwap "{msg}"
+    pub msg str
+
+## What changing word `i` to `typed` means for its line, or why it can't be done.
+pub fn word_swap(t timing.WordTiming, lyrics str, i int, typed str) WordSwap ! NoSwap
+    w := t.words[i]
+    if not can_reword(w) or w.line < 0 or w.line >= t.lines.len()
+        return NoSwap(msg: "“{w.word}” isn't in your lyrics, so there is no word to change. Add it to the lyric sheet first.")
+    to := words.clean_word(typed)
+    if to == ""
+        return NoSwap(msg: "Type the word you want sung there.")
+    if to == w.word
+        return NoSwap(msg: "")
+    was := t.lines[w.line]
+    # its place among the line's own words, as the lyric sheet counts them
+    at := t.words.count(|x| x.line == w.line and can_reword(x) and x.index < w.index)
+    text := words.replace_word(was, at, to) else
+        return NoSwap(msg: "I can't tell where “{w.word}” is in line {w.line + 1}. Change it in the lyric sheet, then press Relearn words.")
+    if words.replace_line(lyrics, w.line, was, text) == none
+        return NoSwap(msg: "Line {w.line + 1} of the lyric sheet was changed since this take was made. Press Relearn words first, then change the word.")
+    WordSwap(word: i, line: w.line, from: w.word, to: to, was: was, text: text)
+
+## A word of the lyric line itself: not an (ad-lib), not one the AI added.
+pub fn can_reword(w timing.Word) bool
+    not w.is_adlib() and not w.is_extra()
+
+## The take's words with the swap made; the line is timed again after.
+pub fn with_swap(t timing.WordTiming, s WordSwap) timing.WordTiming
+    mut out := t
+    if s.line < out.lines.len()
+        out.lines[s.line] = s.text
+    if s.word < out.words.len()
+        mut w := out.words[s.word]
+        w.word = s.to
+        w.heard = none
+        w.use_ = none
+        w.skipped = none
+        w.locked = none
+        out.words[s.word] = w
+    out
+
+## The note after a changed word that no try sang.
+pub fn reword_kept_note(s WordSwap, r ResingResult) str
+    tries := if r.tries == 1 then "1 try" else "{r.tries} tries"
+    "Line {s.line + 1}: {tries}, and “{s.to}” was never sung clearly. Nothing was changed. Try again, or spell it the way it sounds."
+
+## The note after a changed word made a new take. `on_sheet`: the lyric sheet was changed too.
+pub fn reword_note(s WordSwap, r ResingResult, on_sheet bool, had_layers bool) str
+    mut out := "Line {s.line + 1} now sings “{s.to}” instead of “{s.from}”"
+    if r.words > 0
+        out = if r.words_right >= r.words then "{out}, all {r.words} words right" else "{out} ({r.words_right} of {r.words} words heard right)"
+    out = "{out}."
+    if on_sheet
+        out = "{out} The lyric sheet says so too."
+    out = "{out} The beat is untouched, and the take you started from is still under Take."
+    if had_layers
+        out = "{out} Your layers stay on that take."
+    out
 
 ## Timing for a take made from this one: the same words, at the edited times when
 ## word edits are on; its vocal split is its own.

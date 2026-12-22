@@ -142,6 +142,9 @@ pub fn pick(blocks List[Block], count int, min_len float, max_len float, total f
         chosen.push(b)
         if chosen.len() >= count
             break
+    # a very short song: its longest part, however short
+    if chosen.is_empty()
+        chosen = blocks.sorted(by: |b| b.start - b.end).take(1)
     mut clips := List[Clip]()
     for b in chosen
         mut s := 0.0
@@ -321,9 +324,19 @@ pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len f
     mono := audio.mono()
     total := mono.len().to_float() / 22050.0
     if starts.len() > 0
-        return [Clip(name: "Clip {k + 1}", start: s, end: total.min(s + min_len), text: "", loud: 0.0, fade_out: 1.2) for k, s in starts.enumerate()]
+        return clips_at(starts, min_len, total)
     blocks := candidates(t, lyric_text, mono, 22050)
     pick(blocks, count, min_len, max_len, total, grid(take, src.audio))
+
+## A clip of `min_len` seconds from each start inside the song.
+fn clips_at(starts List[float], min_len float, total float) List[Clip]
+    inside := [s.max(0.0) for s in starts if s < total]
+    [Clip(name: "Clip {k + 1}", start: s, end: total.min(s + min_len), text: "", loud: 0.0, fade_out: 1.2) for k, s in inside.enumerate()]
+
+## The file name of clip `k` (from 0) of the take called `base`.
+fn video_name(base str, k int, c Clip) str
+    at := c.start.to_int()
+    safe_name("{base} - Hook {k + 1} ({c.name} {at / 60}.{at % 60:02}).mp4")
 
 ## What `make` made.
 pub struct Videos
@@ -336,6 +349,8 @@ pub struct Videos
 pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_text str?, clips List[Clip], bg str?, prompt str, artist str, title str, hook_text str, limit_gb float, progress fn(float, str)) Videos ! Fail
     src := sources(take)
     tf := src.timing else return Fail(msg: "This take has no word timing yet: open it in Edit mix once to listen for the words.")
+    if clips.is_empty()
+        return Fail(msg: "I couldn't find a part of this song to make a video from.")
     fs.make_dir(out_dir) else err
         return Fail(msg: "can't make {out_dir}: {err}")
     mut picture := bg else ""
@@ -351,6 +366,7 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
     work := path.join(fs.temp_dir(), "tiktok-{proc.pid()}-{time.mono_ns()}")
     fs.make_dir(work) else err
         return Fail(msg: "can't make {work}: {err}")
+    defer listen.remove_tree(work)
     master := path.join(work, "master.wav")
     # the mastering runs while the first video is drawn and coded:
     # only the clips' audio needs it
@@ -378,13 +394,11 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
             v = video_file(c, tf, picture, artist, title, hook_text)?
         wav := path.join(work, "clip{k}.wav")
         clip_audio(master, c.start, c.end, wav, c.fade_out)?
-        at := c.start.to_int()
-        out := path.join(out_dir, "{base} - Hook {k + 1} ({c.name} {at / 60}.{at % 60:02}).mp4")
+        out := path.join(out_dir, video_name(base, k, c))
         finish_clip(v, wav, out)?
         made.push(out)
     fs.write_text(path.join(out_dir, "Post captions.txt"), post_captions(clips, artist, title)) else err
         return Fail(msg: "can't write Post captions.txt: {err}")
-    listen.remove_tree(work)
     Videos(folder: out_dir, videos: made, clips: clips, background: picture)
 
 ## The style header of a .lyric file's text.
