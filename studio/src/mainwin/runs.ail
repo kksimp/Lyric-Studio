@@ -436,10 +436,23 @@ pub fn serve_settings(asks Channel[str], inbox app.Inbox)
             inbox.post(app.external("settings", "Settings can't open: the studio program wasn't found."))
             continue
         args := if dark == "dark" then ["settings", "dark"] else ["settings"]
-        _ := proc.run(bin, args, none, 86400000) else err
+        mut opts := proc.options()
+        opts.timeout_ms = 86400000
+        opts.env = settings_env()
+        _ := proc.run_with(bin, args, opts) else err
             inbox.post(app.external("settings", "Settings can't open: {err}"))
             continue
         inbox.post(app.external("settings", ""))
+
+## In Lyric Studio AIL.app the window's AIL_APP_HOST is the relay to the bundle's own
+## app host (std.app.46), which serves one program: Settings gets the plain app host
+## beside it instead. Elsewhere it inherits the window's host as before.
+fn settings_env() Map[str, str]
+    bundle := env.get("AIL_APP_BUNDLE") else return {}
+    plain := path.join(bundle, "Contents/Helpers/AIL App Host.app/Contents/MacOS/AILAppHost")
+    if bundle == "" or not fs.exists(plain)
+        return {}
+    {"AIL_APP_HOST": plain, "AIL_APP_NAME": "Lyric Studio AIL", "AIL_APP_RELAY": ""}
 
 pub fn Main.open_settings(mut self)
     if self.settings_open or not self.worker

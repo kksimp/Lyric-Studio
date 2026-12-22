@@ -22,11 +22,69 @@
 	<string>public.app-category.music</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<!-- The window and its Dock icon belong to the app host this starts; this bundle stays out of the Dock. -->
-	<key>LSUIElement</key>
+	<!-- Launcher mode (AIL std.app.46, ADR 1644): the executable is AIL's app host. Started by
+	     Finder, it runs MacOS/studio (window mode) through ail-app-relay, so the Dock icon, the name,
+	     the .lyric files Finder opens and the microphone prompt all belong to this bundle. -->
+	<key>AILProgram</key>
+	<string>studio</string>
+	<key>AILProgramArguments</key>
+	<array>
+		<string>--window</string>
+	</array>
+	<key>AILSettingsMenu</key>
 	<true/>
+	<key>AILProgramLog</key>
+	<string>Library/Logs/Lyric Studio AIL.log</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<!-- The audio host records under this bundle, so the microphone prompt names it. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Lyric Studio records you talking so it can sing your songs in your voice. Recordings stay on this Mac.</string>
+
+	<!-- .lyric files: the Swift app owns the type (it exports com.kksimp.lyricstudio.lyric); this
+	     app imports it and is an Alternate handler, so it shows in Open With while Finder keeps
+	     opening songs with the Swift app. After Kaleb's "go": export the type, rank Owner. -->
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.kksimp.lyricstudio.lyric</string>
+			<key>UTTypeDescription</key>
+			<string>Lyric Studio Song</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>lyric</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>text/x-lyric</string>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Lyric Studio Song</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<!-- The extension too, so the Dock takes a dropped song even where the type isn't registered yet. -->
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>lyric</string>
+			</array>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.kksimp.lyricstudio.lyric</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
