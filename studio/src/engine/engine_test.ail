@@ -213,6 +213,7 @@ case "$1" in
     echo '\{"event": "plan", "bpm": 90, "key": "A minor"}'
     echo "some log line" >&2
     echo '\{"event": "done", "wav": "/out/a.wav", "mp3": "/out/a.mp3"}' ;;
+  compose|bake) spec=$(cat "$2") || exit 1; echo '\{"event": "done", "wav": "'"$4"'", "layers": '"$spec"'}' ;;
   crash) echo "loading" >&2; echo "boom" >&2; exit 3 ;;
   slow) trap 'exit 130' TERM; echo '\{"event": "progress", "overall": 0.1, "message": "Working"}'; sleep 20 & wait ;;
 esac
@@ -236,6 +237,37 @@ esac
     assert(e.running().is_empty())
     s := e.suggest("a\nb\n", true)?
     assert_eq(s.source, "pattern")
+
+@test @needs(fs) @needs(proc) fn a_mix_gets_its_layers_as_a_file_and_a_place_to_go()
+    e := Engine.new(fake_engine()?)
+    r := e.quick_input(["compose", "-", "--out", "-"], "[1, 2]")?
+    assert_eq(r.arr("layers")?.len(), 2)
+    out := r.text("wav", "")
+    assert(out.ends_with("mix.wav"))
+    # the folder stays for the player, the layers file doesn't outlive a mix with its own place
+    assert(fs.exists(path.dir(out)))
+    other := e.quick_input(["compose", "-", "--out", "-"], "[1]")?
+    assert(other.text("wav", "") != out)
+    saved := e.quick_input(["compose", "-", "--out", "/take.wav", "--parts"], "[3]")?
+    assert_eq(saved.text("wav", ""), "/take.wav")
+
+@test @needs(fs) @needs(proc) fn a_job_gets_its_layers_as_a_file()
+    e := Engine.new(fake_engine()?)
+    job := Mutex(Job.new("b1", Final))
+    e.run_job(job, ["bake", "-", "--strength", "medium"], Watcher(), input: "[1, 2, 3]")
+    j := job.get()
+    assert_eq(j.error_text, none)
+    assert_eq(j.finished_file, "medium")
+    assert_eq(j.result.arr("layers")?.len(), 3)
+
+@test @needs(fs) @needs(proc) fn only_the_newest_previews_are_kept()
+    e := Engine.new(fake_engine()?)
+    first := e.quick_input(["compose", "-", "--out", "-"], "[]")?.text("wav", "")
+    mut last := ""
+    for _ in 0..KEEP_MIXES
+        last = e.quick_input(["compose", "-", "--out", "-"], "[]")?.text("wav", "")
+    assert(not fs.exists(path.dir(first)))
+    assert(fs.exists(path.dir(last)))
 
 @test @needs(fs) @needs(proc) fn a_missing_engine_folder_says_so()
     e := Engine.new(Config(folder: "/nowhere/engine", studio: "/nowhere/studio"))

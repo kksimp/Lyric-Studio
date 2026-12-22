@@ -520,6 +520,23 @@ fn meta_key(k str) app.Event
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
 
+@needs(fs) @test fn mixes_saves_and_bakes_are_jobs_with_the_layers_along()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen = edit.demo("lines")
+    m.ed.screen.song_path = m.song_path
+    m.ed.screen.hear_mix()
+    m.edit_effects()
+    r := m.queued_runs.last() else unreachable("a mix")
+    assert_eq(r.args, ["compose", "-", "--out", "-"])
+    assert(r.input.contains("\"take\""))
+    # its end is the screen's: the mix plays
+    with r.job as mut j
+        j.is_running = false
+        j.finished_file = "/tmp/mix.wav"
+    m.edit_changed()
+    assert_eq(m.ed.screen.model.preview, "/tmp/mix.wav")
+
 @needs(fs) @test fn a_scroll_with_no_position_scrolls_what_is_under_the_pointer()
     mut m := demo_main("library")
     m.update(meta_key("2"))

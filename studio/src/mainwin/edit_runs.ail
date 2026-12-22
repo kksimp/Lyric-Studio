@@ -229,13 +229,13 @@ fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy
     job := Mutex(j)
-    if stdin != ""
+    if args.first() == "chat"
         # the chat: one JSON answer, read from standard input
         self.edit_runs.push(EditRun(kind: kind, job: job, quick: self.next_id, song_path: self.song_path))
         self.call(Quick(id: self.next_id, args: args, input: stdin, heavy: heavy, cfg: self.eng.cfg))
         return
     self.edit_runs.push(EditRun(kind: kind, job: job, song_path: self.song_path))
-    run := JobRun(job: job, args: args, cfg: self.eng.cfg)
+    run := JobRun(job: job, args: args, input: stdin, cfg: self.eng.cfg)
     if self.worker then self.edit_jobs.send(run) else self.queued_runs.push(run)
 
 ## A run started on this song's Edit screen isn't done, or has more to do there.

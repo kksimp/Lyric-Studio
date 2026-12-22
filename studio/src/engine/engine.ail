@@ -182,7 +182,14 @@ pub fn Engine.quick_shown(self, args List[str], input str?, on_text fn(str)) Jso
     defer assist.release()
     quick_run(args, input, on_text)
 
-fn Engine.quick_run(self, args List[str], input str?, on_text fn(str)) Json ! EngineError
+fn Engine.quick_run(self, given List[str], text_in str?, on_text fn(str)) Json ! EngineError
+    layers := takes_layers(given, text_in)
+    files := layers_files(given, text_in) else err
+        return EngineError(message: "Couldn't write the layers file: {err}", kind: "crash")
+    defer files.tidy()
+    args := files.args
+    # the layers are in their file now
+    input := if layers then none else text_in
     mut l := cfg.launch(args)
     asks := asks_model(args) and assist.open()
     l.opts.env[common.ASK_ENV] = if asks then "1" else ""
@@ -346,6 +353,54 @@ pub fn Engine.chat(self, payload Json) Json ! EngineError
     r := quick_input(["chat"], payload.to_text()) else err
         return EngineError(message: "The chat model stopped. {err.message}", kind: err.kind)
     r
+
+## How many preview mixes stay for the player.
+KEEP_MIXES := 6
+
+## Is `input` the layers of a mix or a bake (not text for the command's standard input)?
+fn takes_layers(args List[str], input str?) bool
+    input != none and args.get(1) == "-" and ["compose", "bake"].contains(args.first() else "")
+
+## A command's arguments with its layers in a file (`files_for`), and the folder made for it.
+struct LayersFiles
+    args List[str]
+    work str = ""
+    ## The mix goes into `work`, so the folder stays for the player.
+    keep bool = false
+
+fn layers_files(args List[str], input str?) LayersFiles ! fs.IoError
+    if not takes_layers(args, input)
+        return LayersFiles(args: args)
+    # "mix-PID-TIME": `common.sweep` clears the ones whose program is gone
+    work := path.join(fs.temp_dir(), "mix-{proc.pid()}-{time.mono_ns()}")
+    out, made := files_for(args, input, work)?
+    if made != ""
+        common.sweep(fs.temp_dir())
+        drop_old_mixes()
+    LayersFiles(args: out, work: work, keep: made != "")
+
+## The layers file goes when the command ends; a preview's mix stays.
+fn LayersFiles.tidy(self)
+    if work == ""
+        return
+    fs.remove(path.join(work, "spec.json")) else
+        return
+    if not keep
+        fs.remove(work) else
+            return
+
+## This program's preview mixes but the newest KEEP_MIXES.
+fn drop_old_mixes()
+    mine := "mix-{proc.pid()}-"
+    mut times := [
+        (n.strip_prefix(mine) else "").to_int() else 0
+        for n in (fs.list_dir(fs.temp_dir()) else []) if n.starts_with(mine)
+    ]
+    times.sort(by: |t| t)
+    if times.len() <= KEEP_MIXES
+        return
+    for t in times[0..times.len() - KEEP_MIXES]
+        common.remove_tree(path.join(fs.temp_dir(), "{mine}{t}"))
 
 ## Engine commands that take a file (compose and bake read a spec.json path;
 ## compose writes `--out PATH`) when the caller has text instead: a "-" spec is

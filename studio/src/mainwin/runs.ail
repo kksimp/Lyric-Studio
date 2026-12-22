@@ -43,6 +43,8 @@ pub struct Quick
 pub struct JobRun
     pub job Mutex[engine.Job]
     pub args List[str]
+    ## The layers for a `-` in `args` (`engine.files_for`).
+    pub input str = ""
     pub cfg engine.Config
 
 ## A lyric builder run waiting for its answer.
@@ -105,7 +107,7 @@ pub fn serve_jobs(engine_ engine.Engine, runs Channel[JobRun], inbox app.Inbox)
     for r in runs
         mut e := engine_
         e.cfg = r.cfg
-        e.run_job(r.job, r.args, engine.Watcher(inbox: inbox))
+        e.run_job(r.job, r.args, engine.Watcher(inbox: inbox), input: if r.input == "" then none else r.input)
 
 # ---- The lyric builder ---------------------------------------------------------
 

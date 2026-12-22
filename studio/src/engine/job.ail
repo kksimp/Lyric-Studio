@@ -139,12 +139,12 @@ pub fn Engine.cancel(self, job Mutex[Job])
 
 ## Runs any streaming engine command (render, blend) for `job`, waiting its turn
 ## when the job is heavy: one model job at a time. Blocks until the command
-## ends, so the window calls it in a task of its own. The gate is always
+## ends (`input` is the layers for a "-": `files_for`), so the window calls it in a task of its own. The gate is always
 ## released, even if nobody is watching any more.
-pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher)
+pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher, input str? = none)
     j0 := job.get()
     if not j0.heavy
-        launch_alone(job, args, w)
+        launch_alone(job, args, w, input)
         return
     if gate.busy()
         with job as mut j
@@ -160,23 +160,31 @@ pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher)
             j.error_kind = "cancelled"
         w.changed(j0.id)
         return
-    launch_alone(job, args, w)
+    launch_alone(job, args, w, input)
 
 ## `launch` with the kept assistant out of memory first, unless the command is a small one.
-fn Engine.launch_alone(self, job Mutex[Job], args List[str], w Watcher)
+fn Engine.launch_alone(self, job Mutex[Job], args List[str], w Watcher, input str?)
     if is_light(args)
-        launch(job, args, w)
+        launch(job, args, w, input)
         return
     assist.hold()
     defer assist.release()
-    launch(job, args, w)
+    launch(job, args, w, input)
 
-fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)
+fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher, input str?)
     id := job.get().id
     with job as mut j
         j.message = "Starting…"
     w.changed(id)
-    l := cfg.launch(args)
+    files := layers_files(args, input) else err
+        with job as mut j
+            j.error_text = "Couldn't write the layers file: {err}"
+            j.error_kind = "crash"
+            j.is_running = false
+        w.changed(id)
+        return
+    defer files.tidy()
+    l := cfg.launch(files.args)
     c := proc.start_with(l.cmd, l.args, l.opts) else err
         with job as mut j
             j.error_text = cfg.cant_start("{err}")
