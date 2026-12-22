@@ -1,0 +1,63 @@
+# Tests for `score carry` on a tiny synthetic take at 8 kHz (the instruments are test tones).
+use dsp
+use score
+use mixing
+use afile
+
+fn span_diff(a dsp.Audio, b dsp.Audio, lo float, hi float) float
+    mut most := 0.0
+    for i in (lo * TEST_SR.to_float()).to_int()..(hi * TEST_SR.to_float()).to_int().min(a.frames())
+        most = most.max((a.ch[0][i] - b.ch[0][i]).abs())
+    most
+
+fn wav_of(f str) dsp.Audio
+    read_audio(f, TEST_SR, 2 * TEST_SR) else err
+        unreachable("read {f}: {err}")
+
+## Another note sung from 0.6 to 1.0 s, at the vocal's level.
+fn new_line(at float) dsp.Audio
+    x := [
+        if i >= 4800
+            and i < 8000 then at * (2.0 * float.PI * 200.0 * i.to_float() / 8000.0).sin() else 0.0
+        for i in 0..2 * TEST_SR
+    ]
+    dsp.Audio(ch: [x, x])
+
+@test fn the_new_take_gets_the_notes_and_only_its_line_is_new()
+    file := setup("carry", test_score(""))
+    r := render(file, tones()) else err
+        unreachable("{err}")
+    # what a re-sing makes: the same mix with something else on one line
+    mix := wav_of(r.paths.mix)
+    new_take := path.join(r.paths.dir, "T (new beat 1) + line 2 re-sung.wav")
+    fs.write_bytes(new_take, mixing.wav16(mix.plus(new_line(0.1)), TEST_SR))?
+    fs.write_text(path.join(r.paths.dir, "T (new beat 1) + line 2 re-sung.mp3"), "old mix")?
+    c := carry(file, new_take, tones()) else err
+        unreachable("{err}")
+    assert(c.start > 0.5 and c.start < 0.62 and c.end > 0.98 and c.end < 1.1, "{c.start} {c.end}")
+    # the notes came along, the source score is as it was
+    a := score.load_score(file)?
+    b := score.load_score(c.paths.score)?
+    assert(a == b)
+    # its beat's tracks are the same files
+    for id in ["drums", "bass", "keys", "music"]
+        assert(bytes_of(c.paths.track_file(id)) == bytes_of(r.paths.track_file(id)), id)
+    # the vocal is the old one outside the line, and has the new voice inside
+    old_v := wav_of(path.join(r.paths.stems, "vocals.wav"))
+    new_v := wav_of(path.join(c.paths.stems, "vocals.wav"))
+    assert_eq(span_diff(old_v, new_v, 0.0, 0.5), 0.0)
+    assert_eq(span_diff(old_v, new_v, 1.1, 2.0), 0.0)
+    assert(span_diff(old_v, new_v, 0.6, 1.0) > 0.05)
+    # played from the score, the new take sounds like the one the re-sing made
+    heard := wav_of(c.paths.mix)
+    want := mix.plus(new_line(0.1))
+    assert(span_diff(heard, want, 0.0, 2.0) < 0.03, "{span_diff(heard, want, 0.0, 2.0)}")
+    assert(not fs.exists(path.join(r.paths.dir, "T (new beat 1) + line 2 re-sung.mp3")))
+
+@test fn a_carry_needs_another_take()
+    file := setup("carry-same", test_score(""))
+    r := render(file, tones()) else unreachable("render")
+    _ := carry(file, r.paths.mix, tones()) else err
+        assert(err.msg.contains("is the take the score is from"))
+        return
+    assert(false)

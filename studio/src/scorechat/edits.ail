@@ -689,24 +689,11 @@ fn plan_of(s score.Score, force Map[str, str]) composer.Plan
 
 fn map_of(s score.Score, ctx Ctx) composer.LyricMap ! Fail
     lm0 := ctx.map else return fail("The lyric map beside this beat is missing.")
-    composer.LyricMap(
-        grid: composer.from_score_grid(s.grid),
-        words: lm0.words,
-        gaps: lm0.gaps,
-        bars: lm0.bars,
-        sections: lm0.sections,
-        flow: lm0.flow,
-        intro: lm0.intro,
-        brief_source: lm0.brief_source,
-    )
+    composer.map_for(s, lm0)
 
 ## The tracks a palette part decides.
 pub fn part_tracks(part str) List[str]
-    match part
-        "808" | "808 sound" => ["bass"]
-        "drums" => ["drums"]
-        "music" | "brightness" => ["keys", "pad", "lead"]
-        _ => ["drums", "bass", "keys", "pad", "lead", "fx"]
+    composer.part_tracks(part)
 
 fn composer_member(s score.Score) Json
     for m in s.rest
@@ -872,7 +859,7 @@ fn add_hits(s score.Score, ctx Ctx, id str, name str, rule str, bars List[Bars])
     mut times := List[float]()
     match rule
         "stressed" | "hit-words" =>
-            lm := ctx.map else return fail("This beat has no lyric map beside it.")
+            lm := map_of(s, ctx)?
             for w in lm.words
                 if (rule == "stressed" and w.stress) or (rule == "hit-words" and w.hit)
                     times.push(snap(g, w.t))

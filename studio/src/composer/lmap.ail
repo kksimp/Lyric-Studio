@@ -96,6 +96,17 @@ pub struct LyricMap
     pub flow Flow? = none
     pub intro str = ""
     pub brief_source str = ""
+    ## Hit words the language model added (the map's `model.hit_words`).
+    pub hit_words List[str] = []
+    ## On a map with refits laid over it (refit.ail): the words the song was read
+    ## from when the beat was written, so its sounds and styles stay the ones picked then.
+    pub read_from ReadFrom? = none
+
+## The facts `read_song` reads, when they aren't the map's own.
+pub struct ReadFrom
+    pub words List[MapWord]
+    pub gaps List[Gap]
+    pub bars List[MapBar]
 
 fn flow_of(j Json?) Flow?
     f := j?
@@ -194,6 +205,7 @@ pub fn map_from(j Json) LyricMap ! Fail
         flow: song_flow,
         intro: brief_j.text("intro", ""),
         brief_source: brief_j.text("source", ""),
+        hit_words: (j.get("model") else Json.Null).strs("hit_words") else [],
     )
 
 pub fn read_map(p str) LyricMap ! Fail

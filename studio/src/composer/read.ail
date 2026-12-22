@@ -219,7 +219,11 @@ fn tag_list(tags List[str]) str
 
 ## Reads the song. A lyric-blind plan reads one neutral section (tags "medium").
 pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
-    bars := m.bars
+    # a refitted map keeps the reading the beat was written with
+    src := m.read_from else ReadFrom(words: m.words, gaps: m.gaps, bars: m.bars)
+    all_words := src.words
+    all_gaps := src.gaps
+    bars := src.bars
     n := bars.len()
     mut picks := List[Pick]()
     mut sections := List[SectionRead]()
@@ -248,7 +252,7 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
             sec := m.sections.find(|s| s.bar == bars[a].bar)
             t0 := g.bar_start(bars[a].bar)
             t1 := g.bar_start(bars[e - 1].bar + 1)
-            words := [w for w in m.words if w.t >= t0 and w.t < t1]
+            words := [w for w in all_words if w.t >= t0 and w.t < t1]
             per_bar := words.len().to_float() / count.to_float()
             pace := if per_bar >= 10.0 then "fast" elif per_bar <= 6.0 then "slow" else "medium"
             tags.push(pace)
@@ -260,7 +264,7 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
                 tags.push("drawn")
             pauses := [
                 x
-                for x in m.gaps if x.start >= t0 and x.start < t1 and x.end - x.start >= r.gap_min
+                for x in all_gaps if x.start >= t0 and x.start < t1 and x.end - x.start >= r.gap_min
             ].len()
             if pauses.to_float() >= 0.5 * count.to_float()
                 tags.push("gappy")

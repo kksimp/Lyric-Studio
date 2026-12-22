@@ -196,6 +196,8 @@ fn EditApp.act(mut self, a kit.Act, page Set[str])
 
 ## The chat field's turn at an event: true when it took the event (a key while it has the focus).
 @allow("expr.match.3") fn EditApp.field(mut self, ev app.Event, c kit.Canvas) bool
+    if self.word_box(ev, c)
+        return true
     r := c.rect_of("chat") else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
     had := self.view.chat.focused
     match self.view.chat.handle(ev, r, self.ui)
@@ -220,6 +222,19 @@ pub fn EditApp.take(mut self, ev app.Event)
         for a in acts
             self.act(a, page)
 
+## The line page's "Change this word" box, its turn at an event like the chat field's.
+@allow("expr.match.3") fn EditApp.word_box(mut self, ev app.Event, c kit.Canvas) bool
+    if self.host.at.w <= 0.0 or self.host.page.open_box(self.screen.model.selected) == none
+        return false
+    r := c.rect_of("reword-box") else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    had := self.host.page.box.focused
+    match self.host.page.box.handle(ev, r, self.ui)
+        Submit => self.page_apply(self.host.page.send_reword())
+        Cancel => self.host.page.close_reword()
+        Next(_) => self.host.page.box.set_focused(false)
+        _ => return had and (ev.kind == app.EventKind.Key or ev.kind == app.EventKind.Paste)
+    true
+
 impl app.App for EditApp
     fn update(mut self, ev app.Event)
         self.take(ev)
@@ -237,20 +252,27 @@ impl app.App for EditApp
     fn measures(self) List[app.Measure]
         mut out := self.ui.measures(self.last_frame())
         out.extend(self.view.chat.wants())
+        if self.host.page.rewording != none
+            out.extend(self.host.page.box.wants())
         out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
         self.view.chat.measured(runs, widths)
+        self.host.page.box.measured(runs, widths)
         self.refresh()
 
     fn popup(self) app.Popup?
         if m := self.view.chat.popup()
             return m
+        if m := self.host.page.box.popup()
+            return m
         self.ui.popup
 
     fn lines(mut self) List[str]
-        self.view.chat.take_lines()
+        mut out := self.view.chat.take_lines()
+        out.extend(self.host.page.box.take_lines())
+        out
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: 1680, h: 900)

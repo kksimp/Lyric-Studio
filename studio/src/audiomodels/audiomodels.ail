@@ -190,7 +190,10 @@ pub fn separate(take str, out_dir str) Map[str, str] ! ModelFailed
     stem_dir := path.join(out_dir, path.stem(take))
     vocals := path.join(stem_dir, "vocals.wav")
     take_ms := (fs.metadata(take) else return ModelFailed(msg: "A file it needed isn't there: {take}")).modified_ms
-    stale := not fs.exists(vocals) or modified(vocals) < take_ms
+    # a score take's tracks are played from its score and its vocal is the one it was mixed
+    # from: splitting its mix again would only replace them with worse ones
+    from_score := fs.exists(path.join(path.dir(take), "{path.stem(take)}.score.json"))
+    stale := not fs.exists(vocals) or (not from_score and modified(vocals) < take_ms)
     if stale
         fs.make_dir(out_dir) else err
             return ModelFailed(msg: "couldn't make {out_dir}: {err}")
