@@ -367,6 +367,15 @@ fn Main.pane_song(self) song.Song?
         Edit => self.ed.screen.song
         Nothing | Voice | Profiles => none
 
+## A title typed in the header goes to the open screen's copy of the song too, which `sync_song` copies back.
+fn Main.take_title(mut self)
+    e := self.sh.lib.song_at(self.song_path) else return
+    match self.pane
+        Lyrics => self.lyr.screen.file.title = e.file.title
+        Beat => self.bt.file.title = e.file.title
+        Edit => self.ed.screen.song.title = e.file.title
+        Nothing | Voice | Profiles => return
+
 ## Copies the pane's song back to the library when it changed; it is saved once typing pauses.
 fn Main.sync_song(mut self)
     f := self.pane_song() else return
@@ -414,6 +423,7 @@ fn Main.feed(mut self, ev app.Event)
 
 fn Main.to_shell(mut self, ev app.Event)
     self.sh.update(ev)
+    self.take_title()
     if self.sh.show_queue
         self.open_queue_sheet()
     self.sync_nav()
@@ -466,7 +476,7 @@ fn Main.pointer(mut self, ev app.Event)
         self.sh.update(leave)
     if ev.kind == app.EventKind.Down
         self.captured = true
-        self.sh.search_focus = false
+        self.sh.end_typing()
     self.feed(self.to_pane(ev))
     self.after_pane()
 
@@ -597,7 +607,7 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                 self.open_settings()
             elif ev.kind != app.EventKind.Paste and function_char(ev.text)
                 return
-            elif shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
+            elif shell_key(ev) or self.modal() or self.sh.search_focus or self.sh.renaming() or self.pane == Pane.Nothing
                 self.to_shell(ev)
             else
                 self.feed(self.to_pane(ev))

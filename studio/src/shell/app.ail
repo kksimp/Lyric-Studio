@@ -16,6 +16,7 @@ use song
 use library
 use disk
 use std.kit
+use std.kit.field
 use theme
 
 ## How long typing must pause before the song is saved (the Swift app's 800 ms).
@@ -31,6 +32,10 @@ pub struct Shell
     pub area Area = Area.Songs
     pub query str = ""
     pub search_focus bool = false
+    find_f field.Field
+    ## The open song's title in the header, typed over to rename it.
+    title_f field.Field
+    title_r kit.Rect
     pub list_scroll float = 0.0
     ## The open song's step, and the step a newly opened song starts on.
     pub step Step = Step.Lyrics
@@ -76,7 +81,12 @@ pub struct Shell
     pub overlay_at int = 0
 
 pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
-    mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: kit.Canvas.new())
+    mut f := field.new_field("title", "", 1)
+    f.size = kit.TITLE
+    f.weight = 600
+    mut s := Shell(lib: lib, find_f: field.new_field("search", "", 1), title_f: f, title_r: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0),
+        ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker,
+        cv: kit.Canvas.new())
     s.render()
     s
 
@@ -125,6 +135,7 @@ pub fn Shell.select(mut self, song_path str?)
     self.area = area_after_select(self.area)
     self.step = self.start_step
     self.edit_take = none
+    self.title_f.set_focused(false)
     if p := song_path
         self.lib.refresh_info(p)
 
@@ -144,6 +155,53 @@ pub fn Shell.flush_save(mut self)
         self.lib.save(self.save_path)
         self.save_path = ""
         self.save_due = 0
+
+## The song's title is being typed: keys go to it, not to the open screen.
+pub fn Shell.renaming(self) bool
+    self.title_f.focused
+
+## The pointer went to another part of the window.
+pub fn Shell.end_typing(mut self)
+    self.search_focus = false
+    self.find_f.set_focused(false)
+    self.title_f.set_focused(false)
+
+## An event for the sidebar's search box.
+fn Shell.search_event(mut self, ev app.Event)
+    if self.show_disk
+        return
+    act := self.find_f.handle(ev, search_rect(self.sidebar_w), self.ui)
+    match act
+        Changed =>
+            self.query = self.find_f.text()
+            self.list_scroll = 0.0
+        Cancel =>
+            self.clear_search()
+            self.find_f.set_focused(false)
+        Submit | Next(_) => self.find_f.set_focused(false)
+        Idle | Focus(_) => self.list_scroll = self.list_scroll
+    # its icon and edges take a click too
+    if (ev.kind == Down or ev.kind == Click) and ev.text == "left" and self.cv.at(ev.x, ev.y) == "search"
+        self.find_f.set_focused(true)
+    self.search_focus = self.find_f.focused
+
+fn Shell.clear_search(mut self)
+    self.query = ""
+    self.find_f.set_text("")
+    self.list_scroll = 0.0
+
+## An event for the title: typing renames the song (the file keeps its name, as in the Swift app).
+fn Shell.title_event(mut self, ev app.Event)
+    if self.area != Area.Songs or self.show_disk
+        return
+    p := self.lib.selection else return
+    match self.title_f.handle(ev, self.title_r, self.ui)
+        Changed =>
+            if i := self.lib.index_of(p)
+                self.lib.songs[i].file.title = self.title_f.text()
+                self.song_changed(p)
+        Submit | Cancel | Next(_) => self.title_f.set_focused(false)
+        Idle | Focus(_) => return
 
 ## Moves to a step if it makes sense right now (beat needs lyrics, edit needs a take).
 pub fn Shell.go(mut self, target Step)
@@ -218,8 +276,7 @@ pub fn Shell.press(mut self, id str, x float, y float)
     if id.starts_with("song:")
         self.select(id.slice(5, id.len()))
     elif id == "search:clear"
-        self.query = ""
-        self.list_scroll = 0.0
+        self.clear_search()
     elif id == "new" or id == "tool:new"
         self.new_song()
     elif id == "tool:queue"
@@ -294,30 +351,19 @@ pub fn Shell.key(mut self, k str, meta bool)
             _ => return
         return
     if self.pending != none or self.failure != none
-        if k == "Escape"
+        if k == "escape"
             self.pending = none
             self.failure = none
-        elif k == "Return"
+        elif k == "enter"
             if self.pending != none
                 self.remove_pending()
             else
                 self.failure = none
         return
     if self.show_disk
-        if k == "Return" or k == "Escape"
+        if k == "enter" or k == "escape"
             self.show_disk = false
         return
-    if not self.search_focus
-        return
-    if k == "Escape"
-        self.query = ""
-        self.search_focus = false
-    elif k == "Backspace"
-        if self.query != ""
-            self.query = self.query.slice(0, self.query.len() - 1)
-    elif k.chars().len() == 1
-        self.query = "{self.query}{k}"
-    self.list_scroll = 0.0
 
 pub fn Shell.wheel(mut self, x float, dy float)
     if self.show_disk
@@ -351,7 +397,7 @@ pub fn Shell.render(mut self)
     # once per file change, kept small
     if self.covers_rev != self.lib.info_revision or self.covers_n != self.lib.songs.len()
         self.load_covers()
-    st := SidebarState(area: self.area, query: self.query, search_focus: self.search_focus, scroll: self.list_scroll,
+    st := SidebarState(area: self.area, query: self.query, field: self.find_f, scroll: self.list_scroll,
         width: self.sidebar_w, height: self.h)
     mut sent := if self.live then self.sent else Set[str]()
     draw_sidebar(mut c, self.ui, mut self.lib, st, self.covers, mut sent)
@@ -360,7 +406,10 @@ pub fn Shell.render(mut self)
     if self.area == Area.Songs
         if e := self.lib.selected()
             inf := self.lib.info(e.path)
-            draw_header(mut c, self.ui, x, self.w, e, inf, self.step, self.now_ms)
+            # typed text stays as typed; otherwise the field follows the song
+            if not self.title_f.focused and self.title_f.text() != e.file.title
+                self.title_f.set_text(e.file.title)
+            self.title_r = draw_header(mut c, self.ui, x, self.w, e, inf, self.step, self.now_ms, self.title_f)
         else
             draw_hero(mut c, self.ui, x, self.w, self.h, hero(self.lib))
     self.overlay_at = c.ops.len()
@@ -396,10 +445,8 @@ impl app.App for Shell
             self.context(ev.x, ev.y)
             self.render()
             return
-        # a click anywhere but the search field takes its focus away
-        if ev.kind == Down or (ev.kind == Click and not self.ui.downs)
-            if ev.text == "left"
-                self.search_focus = self.cv.at(ev.x, ev.y) == "search"
+        self.search_event(ev)
+        self.title_event(ev)
         for act in self.ui.handle(ev, self.cv.hits)
             match act
                 Press(id) => self.press(id, ev.x, ev.y)
@@ -436,10 +483,17 @@ impl app.App for Shell
         self.render()
 
     fn measures(self) List[app.Measure]
-        self.ui.measures(self.cv)
+        mut out := self.ui.measures(self.cv)
+        if self.title_f.focused
+            out.extend(self.title_f.wants())
+        if self.find_f.focused
+            out.extend(self.find_f.wants())
+        out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
+        self.title_f.measured(runs, widths)
+        self.find_f.measured(runs, widths)
         self.render()
 
     fn hover(self) bool
@@ -461,11 +515,17 @@ impl app.App for Shell
     fn popup(self) app.Popup?
         if m := self.menu
             return m
+        if m := self.title_f.popup()
+            return m
+        if m := self.find_f.popup()
+            return m
         self.ui.popup
 
     fn lines(mut self) List[str]
-        out := self.out
+        mut out := self.out
         self.out = []
+        out.extend(self.title_f.take_lines())
+        out.extend(self.find_f.take_lines())
         out
 
 fn Shell.out_drag(mut self, clicks int)
@@ -571,9 +631,22 @@ fn temp_shell() Shell
         ev.id = "main"
         s.update(ev)
     assert_eq(s.query, "zz")
+    s.update(app.key("backspace"))
+    assert_eq(s.query, "z")
+    mut pasted := app.event(app.EventKind.Paste)
+    pasted.text = "é"
+    s.update(pasted)
+    assert_eq(s.query, "zé")
+    s.update(app.key("backspace"))
+    s.update(app.key("z"))
     assert(not s.cv.hits.any(|h| h.id.starts_with("song:")))
     press(mut s, "search:clear")
     assert_eq(s.cv.hits.filter(|h| h.id.starts_with("song:")).len(), 2)
+    press(mut s, "search")
+    s.update(app.key("z"))
+    s.update(app.key("escape"))
+    assert_eq(s.query, "")
+    assert(not s.search_focus)
 
 @needs(fs) @test fn the_toolbar_switches_area_and_opens_the_disk_sheet()
     mut s := temp_shell()

@@ -15,6 +15,7 @@ use song
 use library
 use disk
 use std.kit
+use std.kit.field
 use theme
 use std.kit.controls
 use std.kit.panels
@@ -119,10 +120,14 @@ pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w flo
 pub struct SidebarState
     pub area Area
     pub query str
-    pub search_focus bool
+    pub field field.Field
     pub scroll float
     pub width float
     pub height float
+
+## Where the search text goes in a sidebar `w` wide.
+pub fn search_rect(w float) kit.Rect
+    kit.Rect(x: 36.0, y: SEARCH_Y + 4.0, w: w - 72.0, h: SEARCH_H - 8.0)
 
 ## The sidebar: search field, area picker, the two song sections and the
 ## overlay; hits are `search`, `search:clear`, `area` (segments) and `song:PATH`.
@@ -134,16 +139,19 @@ pub fn draw_sidebar(mut c kit.Canvas, ui kit.Ui, mut lib library.Library, s Side
 
     # Search field (SwiftUI .searchable, sidebar placement)
     c.round_a(10.0, SEARCH_Y, w - 20.0, SEARCH_H, 6.0, p.text, if p.dark then 0.06 else 0.07)
-    if s.search_focus
+    if s.field.focused
         c.outline_a(8.0, SEARCH_Y - 2.0, w - 16.0, SEARCH_H + 4.0, 8.0, ui.accent, 0.6, 3.0)
     glass := kit.blend(p.text, p.sidebar, 0.5)
     c.hits.push(kit.Hit(id: "search", x: 10.0, y: SEARCH_Y, w: w - 20.0, h: SEARCH_H, part: "button"))
     icons.draw_icon(mut c, "magnifyingglass", 16.0, SEARCH_Y + 5.0, 14.0, glass)
     ty := ui.text_top(SEARCH_Y, SEARCH_H, kit.BODY)
+    if s.field.focused
+        s.field.draw(mut c, ui, search_rect(w))
     if s.query == ""
         ui.text(mut c, 36.0, ty, SEARCH_PROMPT, kit.BODY, glass, 400)
     else
-        ui.text(mut c, 36.0, ty, fit(ui, mut c, s.query, kit.BODY, 400, w - 72.0), kit.BODY, p.text, 400)
+        if not s.field.focused
+            ui.text(mut c, 36.0, ty, fit(ui, mut c, s.query, kit.BODY, 400, w - 72.0), kit.BODY, p.text, 400)
         c.round(w - 31.0, SEARCH_Y + 5.0, 14.0, 14.0, 7.0, glass)
         icons.draw_icon(mut c, "xmark", w - 28.0, SEARCH_Y + 8.0, 8.0, p.sidebar)
         c.hits.push(kit.Hit(id: "search:clear", x: w - 34.0, y: SEARCH_Y, w: 22.0, h: SEARCH_H, part: "button"))
@@ -202,14 +210,18 @@ fn draw_row(mut c kit.Canvas, ui kit.Ui, lib library.Library, e library.Entry, i
 # ---- Song header -----------------------------------------------------------
 
 ## The open song's title, subtitle, History button and step indicator, across
-## the detail column from `x`. Hits: `title`, `history`, `step:N`.
-pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entry, inf library.Info, step Step, now_ms int)
+## the detail column from `x`. Hits: `title`, `history`, `step:N`. The title's place, for its field.
+pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entry, inf library.Info, step Step, now_ms int, title field.Field) kit.Rect
     p := ui.p
     controls.divider(mut c, ui, x, HEADER_H, w - x)
     left := x + 21.0
     title_room := w - left - 360.0
-    ui.text(mut c, left, 64.0, fit(ui, mut c, e.file.title, kit.TITLE, 600, title_room), kit.TITLE, p.text, 600)
-    c.hits.push(kit.Hit(id: "title", x: left, y: 62.0, w: title_room, h: 30.0, part: "field"))
+    title_at := kit.Rect(x: left, y: 64.0, w: title_room, h: 28.0)
+    if title.focused
+        title.draw(mut c, ui, title_at)
+    else
+        ui.text(mut c, left, 64.0, fit(ui, mut c, e.file.title, kit.TITLE, 600, title_room), kit.TITLE, p.text, 600)
+        c.hits.push(kit.Hit(id: "title", x: left, y: 62.0, w: title_room, h: 30.0, part: "field"))
     sub := subtitle(e.file, inf.takes, inf.modified_ms, now_ms)
     ui.text(mut c, left, 96.0, fit(ui, mut c, sub, kit.CALLOUT, 400, w - left - 21.0), kit.CALLOUT, p.secondary, 400)
 
@@ -246,6 +258,7 @@ pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entr
     hw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "History", controls.Look.Borderless, icon: "clock.arrow.circlepath")
     controls.button(mut c, ui, kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
         controls.Look.Borderless, icon: "clock.arrow.circlepath", h: 21.0)
+    title_at
 
 # ---- Empty detail ----------------------------------------------------------
 
