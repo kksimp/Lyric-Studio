@@ -640,16 +640,17 @@ fn ScorePage.nudge(mut self, s score.Score, sel Sel, by float)(bool, List[Reques
     self.sel = ch.sel
     (true, [Request.Change(ch)])
 
-## The wheel: sideways (or with Shift) scrolls time, otherwise the rows.
+## The wheel: sideways (or with Shift) scrolls time, otherwise the rows; positive amounts
+## move toward the end (std.app.8).
 pub fn ScorePage.scrolled(mut self, f Frame, dx float, dy float)
     s := f.score else return
     _, _, content := placed(s)
     room := (self.rows_bottom() - self.rows_top(f)).max(0.0)
     if dx.abs() > dy.abs() or content <= room
         d := if dx.abs() > dy.abs() then dx else dy
-        self.x0 = (self.x0 - d / self.pps).max(0.0).min(f.duration.max(1.0))
+        self.x0 = (self.x0 + d / self.pps).max(0.0).min(f.duration.max(1.0))
     else
-        self.scroll_y = (self.scroll_y - dy).max(0.0).min((content - room).max(0.0))
+        self.scroll_y = (self.scroll_y + dy).max(0.0).min((content - room).max(0.0))
 
 ## While playing, keep the playhead in view (jump a page when it leaves).
 pub fn ScorePage.follow(mut self, f Frame, playing bool)
