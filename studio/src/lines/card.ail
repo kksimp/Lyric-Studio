@@ -349,7 +349,7 @@ fn Draw.words_row(
         )
         self.hit("adlib:{a.index}", x + x0, y + h - 5.0, aw, 5.0)
 
-## A bar per word showing how high it is sung.
+## A bar per word showing how high it is sung; dragging it up or down moves its note.
 fn Draw.melody_row(mut self, m LineCardModel, x float, y float, w float, color int)
     p := self.p
     h := LineRow.Melody.height()
@@ -357,10 +357,27 @@ fn Draw.melody_row(mut self, m LineCardModel, x float, y float, w float, color i
     for k, word in main_words(m).enumerate()
         f := fr[k]
         cy := (1.0 - word.level) * (h - 4.0) + 2.0
-        if word.has_note
+        if was := word.sung_level
+            # moved: where it was sung stays as a faint bar, and the new note is named
+            wy := (1.0 - was) * (h - 4.0) + 2.0
+            self.round(x + f.x, y + wy - 1.5, f.width.max(3.0), 3.0, 1.5, p.secondary, 0.35)
+            self.round(x + f.x, y + cy - 1.5, f.width.max(3.0), 3.0, 1.5, theme.ACCENT, 1.0)
+            # on the side away from where it was sung, when that side has room
+            th := lh(self.ui, 8.0)
+            above := cy - 2.5 - th
+            below := cy + 2.0
+            ny := if word.level >= was
+                if above >= -2.0 then above else below
+            elif below + th <= h + 2.0
+                below
+            else
+                above
+            self.text(x + f.x, y + ny, word.note_label, 8.0, p.text, 600)
+        elif word.has_note
             self.round(x + f.x, y + cy - 1.5, f.width.max(3.0), 3.0, 1.5, color, 1.0)
         else
             self.round(x + f.x, y + cy - 1.5, f.width.max(3.0), 3.0, 1.5, p.secondary, 0.6)
+        self.hit("melody:{word.index}", x + f.x, y, f.width.max(6.0), h)
 
 ## Kick (bottom, amber), snare (middle, pink) and hi-hat (top, grey ticks).
 fn Draw.drums_row(mut self, dots List[Dot], x float, y float, w float, h float)

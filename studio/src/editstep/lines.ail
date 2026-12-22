@@ -36,6 +36,7 @@ struct BuiltFrom
     edits timing.WordEdits
     grid tracks.BeatGrid?
     layers List[lines.LayerSpan]
+    notes Map[int, float]
     read_for str
 
 pub fn new_host(rows_setting str) LinesHost
@@ -110,6 +111,7 @@ pub fn LinesHost.input(self, sc edit.Screen) lines.PageInput?
         rows: self.rows,
         takes: self.takes,
         layers: layer_spans(sc.model.stack),
+        notes: sc.model.word_notes(),
     )
 
 fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
@@ -121,6 +123,7 @@ fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
         edits: e,
         grid: self.grid(sc),
         layers: layer_spans(sc.model.stack),
+        notes: sc.model.word_notes(),
         read_for: self.read_for,
     )
 
@@ -160,6 +163,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
     if w := word
         mut turned := w
         turned.volume = sc.model.word_volume(w.index)
+        turned.note_moved = sc.model.word_note(w.index)
         word = turned
     line := if l := self.page.inspected_line then l elif w := word then w.line else none
     entry := if l := line then (if lt := self.takes then lt.lines.get(l) else none) else none
@@ -172,6 +176,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
         time: time,
         playing: sc.is_playing,
         bar: bar,
+        notes: inp.notes,
         panel: lines.InspectorState(
             word: word,
             line: line,
@@ -280,6 +285,8 @@ pub fn LinesHost.apply(
                 if i := sc.model.selected
                     if e := sc.model.edits
                         sc.resize(i, true, e.spans[i].end + d)
+            Note(d) => sc.nudge_note(d)
+            Pitch(w, semitones) => sc.set_word_note(w, semitones)
             Volume(d) => sc.word_volume(d)
             Confirm => sc.confirm_word()
             Shift(d) => sc.shift_word(d)

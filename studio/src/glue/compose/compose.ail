@@ -352,7 +352,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             regions.push(Region(start: words.r3(w.start), end: words.r3(w.end), fx: false))
     else
         mix = afile.stereo16(take, MIX_SR)?
-    edited := vocal_sr != 0
+    # the vocal in memory is no longer the stem on disk
+    mut edited := vocal_sr != 0
 
     fx_defaults(mut spec)?
     song_list := list_of(spec, "song_fx")
@@ -385,13 +386,20 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + 0.3, fx: true))
         mut wet := List[dsp.Part]()
+        if fx_list.any(|f| (f.str("kind") else "") == "pitch")
+            # moved notes first: every effect after works on the vocal as it is now
+            moved := vocalfx.move_notes(mut vocal, vocal_sr, fx_list) else err
+                return Fail(msg: err)
+            wet.extend(moved)
+            edited = true
         for fx in fx_list
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
-                return Fail(msg: err)
-            wet.extend(pieces)
+            if kind != "pitch"
+                pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
+                    return Fail(msg: err)
+                wet.extend(pieces)
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()
