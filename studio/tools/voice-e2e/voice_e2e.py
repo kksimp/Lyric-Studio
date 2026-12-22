@@ -50,9 +50,11 @@ def writef32(p, x, sr):
 '''
 
 HEAR = r'''
-import numpy as np, wavio
+import os, numpy as np, wavio
 WORDS = "i keep on running through the night".split()
 def words(p, offset=0.0):
+    if os.environ.get("STANDIN_HEARS"):
+        return [[w, offset + i * 0.3, offset + i * 0.3 + 0.25, w] for i, w in enumerate(os.environ["STANDIN_HEARS"].split())]
     x, sr = wavio.read(p)
     n = max(1, min(len(WORDS), int(len(x) / sr)))
     k = int(np.abs(x).mean() * 1000) % 3          # level-dependent: tries are heard differently
@@ -344,6 +346,17 @@ def main():
     reqs = sorted(os.listdir(os.path.join(DATA, "py/req")))
     check(reqs and all(open(os.path.join(DATA, "py/req", r)).read() == open(os.path.join(DATA, "ail/req", r)).read() for r in reqs),
           f"resing: {len(reqs)} identical ace-synth requests")
+    # a changed word (AIL only): the model is told the new line, and a take that doesn't say the word isn't kept
+    for f in os.listdir(os.path.join(DATA, "ail/req")):
+        os.remove(os.path.join(DATA, "ail/req", f))
+    reword = ["resing", "@/songs/take.wav", "--line", "1", "--timing", "@/songs/take.words.json", "--out", "@/rw", "--name", "r",
+              "--plan", "@/songs/take.plan.json", "--seed", "5", "--text", "through the storm", "--said", "storm"]
+    d, _ = run("ail", reword, env=dict(env_for("ail"), STANDIN_HEARS="through the storm"))
+    asked = [json.load(open(os.path.join(DATA, "ail/req", f))).get("lyrics", "") for f in os.listdir(os.path.join(DATA, "ail/req"))]
+    check(d.get("event") == "done" and d.get("wav") == "@/rw/r.wav" and d.get("tries") == 1 and d.get("words_right") == 3
+          and asked and all("through the storm" in a and "night" not in a for a in asked), f"resing, a changed word: {d}")
+    d, _ = run("ail", reword, env=dict(env_for("ail"), STANDIN_HEARS="through the night"))
+    check(d.get("event") == "done" and d.get("kept_original") is True and d.get("tries") == 3, f"resing, the changed word never sung: {d}")
     # the ail-llm route: same jobs, through `ail-llm seedvc run`, `seedvc sim` and `dereverb`
     e = dict(env_for("ail"), STANDIN_ROUTE="1")
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
