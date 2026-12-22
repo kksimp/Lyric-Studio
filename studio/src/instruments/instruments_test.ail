@@ -40,6 +40,22 @@ fn summary(a dsp.Audio) Json
 fn close(a float, b float, tol float) bool
     (a - b).abs() <= tol * (1.0 + b.abs())
 
+# A saved beat's sounds: these goldens are the ones from before the rebuild; never rewrite them.
+FIRST := ["pluck", "bell", "pad"]
+
+@needs(fs) @test fn a_beat_saved_before_the_rebuild_keeps_its_sound() !
+    doc := parse_json(fs.read_text("src/instruments/testdata/golden-first.json")?)?
+    for id in FIRST
+        _, notes := demo(id)
+        # as an old score has it: the patch and nothing else
+        a := play(Opts(kind: "synth", texts: {"patch": id}), notes, RATE, demo_frames(2, RATE))?
+        want := doc.get(id)?
+        assert(close(abs_sum(a), want.num("abs")?, 1e-6), "{id}: abs sum {abs_sum(a)}")
+        for side, key in [(0, "left"), (1, "right")]
+            ws := want.arr(key)?
+            for i, p in PICKS.enumerate()
+                assert(close(a.ch[side][p], ws[i].as_num()?, 1e-6), "{id} {key}[{p}]")
+
 TRACKS := ["drums", "808", "pluck", "pad", "bell", "fx"]
 
 @needs(fs) @test fn each_instrument_matches_its_golden() !
@@ -81,7 +97,7 @@ TRACKS := ["drums", "808", "pluck", "pad", "bell", "fx"]
 
 @test fn a_full_chord_on_every_patch_stays_under_one() !
     for patch in PATCHES
-        o := Opts(kind: "synth", texts: {"patch": patch})
+        o := Opts(kind: "synth", texts: {"patch": patch}, nums: {"voices": 2.0})
         chord := [Note(t: 0.1, d: 1.5, pitch: p, v: 1.0) for p in [50.0, 57.0, 62.0, 65.0, 69.0]]
         p := peak_of(play(o, chord, RATE, RATE * 3)?)
         assert(p < 1.0, "{patch} chord peaks at {p}")
@@ -113,10 +129,10 @@ fn ends_on_a_fade(a dsp.Audio, ms float) bool
 @test fn every_voice_ends_on_a_fade() !
     one := [Note(t: 0.05, d: 0.4, pitch: 45.0, v: 1.0)]
     for patch in PATCHES
-        dry := Opts(kind: "synth", texts: {"patch": patch}, nums: {"room": 0.0})
+        dry := Opts(kind: "synth", texts: {"patch": patch}, nums: {"room": 0.0, "voices": 2.0})
         assert(ends_on_a_fade(play(dry, one, RATE, RATE * 3)?, 1.0), "{patch}")
         # in its room it still ends, a few seconds later
-        wet := Opts(kind: "synth", texts: {"patch": patch})
+        wet := Opts(kind: "synth", texts: {"patch": patch}, nums: {"voices": 2.0})
         assert(ends_on_a_fade(play(wet, one, RATE, RATE * 8)?, 1.0), "{patch} in its room")
     a := play(Opts(kind: "808"), [Note(t: 0.05, d: 0.4, pitch: 29.0, v: 1.0)], RATE, RATE * 3)?
     assert(ends_on_a_fade(a, 1.0), "808")
@@ -286,7 +302,7 @@ fn pitch_hz(x List[float], a int, b int) float
     k := (0.005 * RATE.to_float()).to_int()
     for o in [
         Opts(kind: "808", nums: {"drive": 0.0, "punch": 0.0}),
-        Opts(kind: "synth", texts: {"patch": "pad"}),
+        Opts(kind: "synth", texts: {"patch": "pad"}, nums: {"voices": 2.0}),
     ]
         a := play(o, [Note(t: 0.0, d: 2.0, pitch: 45.0, v: 1.0)], RATE, frames)?
         for c in a.ch
@@ -475,7 +491,9 @@ fn rms_in(x List[float], a int, b int) float
     assert(h2_db["warm"] > h2_db["long"] + 4.0, "{h2_db}")
 
 fn synth_opts(patch str, nums Map[str, float]) Opts
-    Opts(kind: "synth", texts: {"patch": patch}, nums: nums)
+    mut n := nums
+    n["voices"] = 2.0
+    Opts(kind: "synth", texts: {"patch": patch}, nums: n)
 
 ## The brightness centre (Hz) of frames a..b, from levels at 48 spots, 80 Hz to 8 kHz.
 fn centre(x List[float], a int, b int) float

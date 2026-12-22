@@ -4,6 +4,7 @@
 # the score's extra member "composer", which lane 1's reader keeps.
 
 use score
+use instruments
 
 fn mem(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
@@ -68,7 +69,12 @@ pub fn instrument_of(j Json, over List[JsonMember]) score.Instrument
             settings.push(m)
     for o in over
         settings.push(o)
-    score.Instrument(type: j.text("type", "synth"), settings: settings)
+    kind := j.text("type", "synth")
+    # which version of the melodic sounds this beat was written with: a saved beat
+    # keeps the ones it has when they are rebuilt again
+    if kind == "synth" and not settings.any(|m| m.key == "voices")
+        settings.push(mem("voices", num(instruments.VOICES.to_float())))
+    score.Instrument(type: kind, settings: settings)
 
 ## A track's level once the reading has placed the music and the drums under
 ## the 808 (the recipe's gains assume 14 and 3.5 dB under it).

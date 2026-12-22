@@ -26,6 +26,8 @@
 #   drive      0..1       warmth, on `distorted` the amp's gain
 #   width      0..1       0 mono .. 1 the patch's full stereo width
 #   room       0..1       how much room; tail 0.2..8 s is how long it rings
+#   voices     2 = these sounds; without it pluck, bell and pad are the first ones
+#              (keys_first.ail), so a beat saved before these keeps its sound
 #   echo       0..1       how much echo; echo_time 0.05..2 s is the gap
 
 pub PATCHES := ["pluck", "bell", "pad", "keys", "piano", "guitar", "choir", "strings", "distorted"]
@@ -83,9 +85,16 @@ fn named_shape(patch str) Shape
             tail: 2.4,
         )
 
+## The version of the melodic sounds a new beat is written with (the `voices` setting).
+pub VOICES := 2
+
+## Does this track play the first pluck, bell or pad?
+fn first_voices(o Opts, patch str) bool
+    ["pluck", "bell", "pad"].contains(patch) and o.num("voices", 1.0) < 2.0
+
 ## The patch's own shape with `o`'s settings on top (see the header).
 fn shape_of(o Opts, patch str) Shape
-    d := named_shape(patch)
+    d := if first_voices(o, patch) then named_shape_1(patch) else named_shape(patch)
     Shape(
         tone: clampf(o.num("tone", d.tone), 0.25, 4.0),
         attack: clampf(o.num("attack", d.attack), 0.001, 4.0),
@@ -103,7 +112,14 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
     sh := shape_of(o, patch)
     heard := [n for n in notes if n.t >= 0.0 and n.v > 0.0 and frame_of(n.t, rate) < bus.frames()]
-    if patch == "distorted"
+    if first_voices(o, patch)
+        for n in heard
+            l, r := match patch
+                "pluck" => pluck_1(n, rate, sh)
+                "bell" => bell_1(n, rate, sh)
+                _ => pad_1(n, rate, sh)
+            bus.add2(frame_of(n.t, rate), l, r, 1.0)
+    elif patch == "distorted"
         for s in strums(heard)
             l, r := distorted(s, rate, sh)
             bus.add2(frame_of(s[0].t, rate), l, r, 1.0)
