@@ -230,7 +230,7 @@ fn ScorePage.stale_strip(self, mut c kit.Canvas, f Frame, ui kit.Ui, y float)
     p := ui.p
     size := kit.ControlSize.Small
     h := STALE_H - 6.0
-    c.round(0.0, y, self.view_w, h, 6.0, kit.blend(p.orange, p.card, 0.84))
+    c.round(0.0, y, self.view_w, h, 6.0, kit.blend(p.orange, p.card, 0.16))
     c.fill(0.0, y + 4.0, 3.0, h - 8.0, p.orange)
     n := f.stale.len()
     now := self.stale_now(f)
@@ -333,7 +333,7 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
                 sx := self.x_of(g.bar_start(q.0)).max(lane_x)
                 se := self.x_of(g.bar_start(q.1 + 1)).min(self.view_w)
                 if se > sx
-                    c.fill(sx, y, se - sx, h, kit.blend(p.orange, p.card, 0.88))
+                    c.fill(sx, y, se - sx, h, kit.blend(p.orange, p.card, 0.1))
         # beat lines
         if g.bar > 0.0
             beat := g.bar / g.beats_per_bar.max(1).to_float()
@@ -369,9 +369,14 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
             nw := if held then (n.d * self.pps).max(3.0) else 5.0
             on := sel.contains(i)
             fill := if on then ui.accent else col
-            c.round_a(nx, y + ny, nw, nh, 2.0, fill, alpha * (0.35 + 0.65 * n.v.max(0.0).min(1.0)))
+            # a note that starts left of the view isn't drawn over the track's name and level
+            vx := nx.max(HEAD_W)
+            vw := nx + nw - vx
+            if vw <= 0.0
+                continue
+            c.round_a(vx, y + ny, vw, nh, 2.0, fill, alpha * (0.35 + 0.65 * n.v.max(0.0).min(1.0)))
             if on
-                c.outline(nx, y + ny, nw, nh, 2.0, ui.accent)
+                c.outline(vx, y + ny, vw, nh, 2.0, ui.accent)
             c.hit_in("sp:note:{r.track}:{i}", nx, y + ny, nw.max(6.0), nh, HEAD_W, top, self.lane_w(), bottom - top)
             if held and nw >= 10.0
                 c.hit_in("sp:edge:{r.track}:{i}", nx + nw - 4.0, y + ny, 5.0, nh, HEAD_W, top, self.lane_w(), bottom - top)
