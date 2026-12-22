@@ -218,6 +218,7 @@ pub fn ScoreHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     self.page.view_h = r.h
     self.check_words(sc)
     f := self.frame(sc)
+    self.page.keep_up(f)
     self.page.follow(f, sc.is_playing)
     d := self.page.draw(f, ui)
     c.clip(r.x, r.y, r.w, r.h)
@@ -262,12 +263,12 @@ pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request
             Keep => sc.keep_beat()
             Write =>
                 source := sc.beat_source() else continue
-                sc.write_beat(lyricmap_for(source), sc.song_path)
+                sc.write_beat(lyricmap_for(source), sc.song_path, seeds: seeds_of(sc, source))
                 sc.effects.insert(0, edit.Effect.SaveSong)
             TryAnother =>
                 source := sc.beat_source() else continue
                 lm := lyricmap_for(source) else (lyricmap_of_take(sc) else "")
-                sc.write_beat(if lm == "" then none else lm, sc.song_path)
+                sc.write_beat(if lm == "" then none else lm, sc.song_path, seeds: seeds_of(sc, source))
             Rewrite(track, bars) => sc.rewrite_bars(track, bars)
             Refit(bars) => self.refit(mut sc, bars)
             Change(ch) => sc.change_score(ch.score, ch.what)
@@ -275,6 +276,17 @@ pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request
                 if a := self.audio
                     sc.pick(a.from)
             Seek(t) => sc.seek_for(t)
+
+## The seeds of the beats written from `source` that are still there.
+fn seeds_of(sc edit.Screen, source str) List[int]
+    mut out := List[int]()
+    for r in sc.renders
+        if not path.stem(r).starts_with("{path.stem(source)} (new beat ")
+            continue
+        s := score.load_score(path.join(path.dir(r), "{path.stem(r)}.score.json")) else continue
+        if n := s.seed
+            out.push(n)
+    out
 
 ## A written beat's own copy of the lyric map it was written from.
 fn lyricmap_of_take(sc edit.Screen) str?

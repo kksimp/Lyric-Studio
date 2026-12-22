@@ -100,9 +100,9 @@ fn bjs(text str) Json
     sc.change_score(again, "")
     assert(engine_args(sc.take_effects()).is_empty())
     assert_eq(sc.renders_waiting(), ["bass", "drums"])
-    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass")), Json.Null, "", "", "")
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass", file: "/r/a (new beat 1).score.json")), Json.Null, "", "", "")
     assert_eq(engine_args(sc.take_effects()), [["score", "render", "/r/a (new beat 1).score.json", "--only", "drums"]])
-    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums")), Json.Null, "", "", "")
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums", file: "/r/a (new beat 1).score.json")), Json.Null, "", "", "")
     _ := sc.take_effects()
     # ⌘Z: the mute comes off, drums render again
     sc.undo()
@@ -229,3 +229,117 @@ fn edited_beat() Screen
     assert_eq(sc.model.take?, "/r/b.wav")
     assert(sc.model.pending_note?.contains("Your vocal is untouched"))
     assert_eq(sc.model.busy, none)
+
+# ---- Edits beside runs ---------------------------------------------------------------
+
+NB := "/r/a (new beat 1).wav"
+NB_SCORE := "/r/a (new beat 1).score.json"
+
+fn written_screen() Screen
+    mut sc := beat_screen([NB, "/r/a.wav"])
+    sc.score_loaded(NB, NB_SCORE, written("/r/a.wav", 1))
+    sc.now_ms = 10000
+    sc
+
+fn quieter(track int, db float) score.Score
+    mut s := written("/r/a.wav", 1)
+    s.tracks[track].gain_db = db
+    s
+
+@test fn the_beat_holds_still_while_a_line_is_sung_over_it()
+    # the new voice is what the new mix has over the old one: an edit in between would be sung too
+    mut sc := written_screen()
+    sc.change_score(quieter(1, -3.0), "")
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass", file: NB_SCORE)), Json.Null, "", "", "")
+    now := sc.model.score?
+    sc.resing(0, [], [])
+    _ := sc.take_effects()
+    sc.now_ms = 20000
+    sc.change_score(quieter(0, -6.0), "Drums at -6 dB.")
+    assert_eq(sc.model.score?, now)
+    assert(sc.take_effects().is_empty())
+    assert(sc.model.note?.contains("when that is done"), sc.model.note?)
+    sc.undo()
+    assert_eq(sc.model.score?, now)
+    assert(sc.model.can_undo())
+
+@test fn a_run_waits_until_the_last_edit_is_heard()
+    mut sc := written_screen()
+    sc.change_score(quieter(1, -3.0), "")
+    _ := sc.take_effects()
+    sc.resing(0, [], [])
+    sc.rewrite_bars("drums", "0-1")
+    sc.save(false, "", [], [])
+    assert(engine_args(sc.take_effects()).is_empty())
+    assert(sc.model.note?.contains("in a moment"), sc.model.note?)
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass", file: NB_SCORE)), Json.Null, "", "", "")
+    _ := sc.take_effects()
+    sc.rewrite_bars("drums", "0-1")
+    assert_eq(engine_args(sc.take_effects()).len(), 1)
+
+@test fn a_stopped_rewrite_puts_the_notes_back()
+    # it may have saved its notes before it was stopped
+    mut sc := written_screen()
+    sc.rewrite_bars("drums", "0-1")
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Beat(BeatStep.Rewrite(track: "drums", bars: "0-1")), Json.Null, "", "", "cancelled")
+    es := sc.take_effects()
+    assert_eq(saves(es), 1)
+    assert_eq(engine_args(es), [["score", "render", NB_SCORE, "--only", "drums"]])
+    assert_eq(sc.model.note?, "Cancelled.")
+
+@test fn another_take_doesnt_lose_the_edits_still_to_be_played()
+    mut sc := written_screen()
+    mut both := quieter(1, -3.0)
+    both.tracks[0].mute = true
+    sc.change_score(both, "")
+    assert_eq(engine_args(sc.take_effects()), [["score", "render", NB_SCORE, "--only", "drums"]])
+    sc.pick("/r/a.wav")
+    assert_eq(engine_args(sc.take_effects()), [["score", "render", NB_SCORE, "--only", "bass"]])
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), beat_take("/r/a.wav"), [], none, none)
+    _ := sc.take_effects()
+    # the old take's renders end: this one's player is left alone
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums", file: NB_SCORE)), Json.Null, "", "", "")
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass", file: NB_SCORE)), Json.Null, "", "", "")
+    assert(sc.take_effects().is_empty())
+    assert(sc.renders_waiting().is_empty())
+
+@test fn edits_never_played_are_played_when_the_take_opens()
+    mut sc := written_screen()
+    sc.play_missed(["bass", "drums"])
+    assert_eq(engine_args(sc.take_effects()), [["score", "render", NB_SCORE, "--only", "bass"]])
+    assert_eq(sc.renders_waiting(), ["bass", "drums"])
+
+@test fn a_mix_made_between_two_renders_is_made_again()
+    mut sc := written_screen()
+    sc.resize(0, true, 1.4)
+    mut both := quieter(1, -3.0)
+    both.tracks[0].mute = true
+    sc.change_score(both, "")
+    sc.auto_mix(none)
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums", file: NB_SCORE)), Json.Null, "", "", "")
+    sc.job_done(JobKind.Mix(play_from: 0.0), Json.Null, "/tmp/mix.wav", "", "")
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "bass", file: NB_SCORE)), Json.Null, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [["compose", "-", "--out", "-"]])
+
+@test fn try_another_never_repeats_a_beat_you_have()
+    # beat 1 was thrown away, 2 and 3 are still there
+    mut sc := beat_screen(["/r/a.wav", "/r/a (new beat 3).wav", "/r/a (new beat 2).wav"])
+    sc.write_beat("/r/a.lyricmap.json", "/s/T.lyric", seeds: [2, 3])
+    assert_eq(engine_args(sc.take_effects())[0][6], "4")
+
+@test fn a_rewrite_after_undo_is_another_one()
+    mut sc := written_screen()
+    sc.rewrite_bars("drums", "0-1")
+    assert(not engine_args(sc.take_effects())[0].contains("--seed"))
+    sc.job_done(JobKind.Beat(BeatStep.Rewrite(track: "drums", bars: "0-1")), Json.Null, "", "", "")
+    sc.score_loaded(NB, NB_SCORE, quieter(0, -1.0))
+    sc.undo()
+    sc.job_done(JobKind.Beat(BeatStep.Render(track: "drums", file: NB_SCORE)), Json.Null, "", "", "")
+    _ := sc.take_effects()
+    sc.rewrite_bars("drums", "0-1")
+    args := engine_args(sc.take_effects())[0]
+    # the first one was seed 1 + 1000
+    assert_eq(args.slice(args.len() - 2, args.len()), ["--seed", "2001"])
