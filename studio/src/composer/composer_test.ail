@@ -255,6 +255,12 @@ fn near(a float, b float) bool
     assert_eq(back.to_text(), out.to_text())
     refused := if _ := swap_notes(s, "vocals", 0.0, 1.0, fresh, o) then false else true
     assert(refused)
+    # the whole beat: a track the recipe doesn't write stays, but asked for by name it is an error
+    two := [o, Override(track: "whistle", from_bar: 2, to_bar: 3, seed: 5)]
+    tracks := {"keys": fresh}
+    assert_eq(put_fresh(s, tracks, two, 4.5, 8.5, true)?.to_text(), out.to_text())
+    assert(if _ := put_fresh(s, tracks, two, 4.5, 8.5, false) then false else true)
+    assert(if _ := put_fresh(s, tracks, [two[1]], 4.5, 8.5, true) then false else true)
 
 @test fn keys_parse()
     assert_eq(parse_key("D minor")?, Key(tonic: 2, minor: true))
