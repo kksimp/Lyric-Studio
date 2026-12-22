@@ -1,0 +1,89 @@
+# `studio fx ...`: the vocal and song effects on WAV files, for the engine bridge and for the
+# parity check against the Python engine (tools/fx_parity.py).
+#
+#   studio fx song MIX VOCAL OUT EFFECTS_JSON     songfx.apply (a JSON list of effects)
+#   studio fx vocal VOCALS OUT FX_JSON            vocalfx.wet_track (one effect)
+#   studio fx limit IN OUT                        limiter.limit
+#   studio fx f0 IN                               vocalfx.track_f0 as a JSON list (10 ms hops)
+#   studio fx sung-end IN START END [LIMIT]       vocalfx.sung_end
+#   studio fx autotune IN OUT KEY [STRENGTH]      vocalfx.autotune on the whole file
+#   studio fx polish STEP IN OUT [SRC]            vocalpolish: dereverb, deess, compress, tape,
+#                                                 follow, protect, polish, watchdog
+# Outputs are 32-bit float WAV at the input's rate.
+use dsp
+use limiter
+use songfx
+use vocalfx
+use vocalpolish
+use std.audio.pitch as wpitch
+
+fn read(p str) (dsp.Audio, int) ! str
+    b := fs.read_bytes(p) else return "can't read {p}"
+    dsp.read_wav(b)?
+
+fn write(p str, x dsp.Audio, sr int) int ! str
+    fs.write_bytes(p, dsp.wav_f32(x, sr)) else return "can't write {p}"
+    x.frames()
+
+fn json_arg(text str) Json ! str
+    parse_json(text) else return "bad JSON: {text}"
+
+fn mono(x List[float]) dsp.Audio
+    dsp.Audio(ch: [x])
+
+## Runs one `studio fx` command; 0 when done.
+pub fn run(args List[str]) int ! str
+    if args.is_empty()
+        return "usage: studio fx song|vocal|limit|f0|sung-end|polish ..."
+    match args[0]
+        "song" =>
+            mix, sr := read(args[1])?
+            voc, _ := read(args[2])?
+            fx := json_arg(args[4])?
+            out := songfx.apply(mix.stereo(), voc.stereo(), sr, fx.as_arr() else [fx])?
+            _ := write(args[3], out, sr)?
+        "vocal" =>
+            v, sr := read(args[1])?
+            out := vocalfx.wet_track(v, sr, json_arg(args[3])?)?
+            _ := write(args[2], out, sr)?
+        "limit" =>
+            x, sr := read(args[1])?
+            _ := write(args[2], limiter.limit(x, sr), sr)?
+        "f0" =>
+            x, sr := read(args[1])?
+            print(vocalfx.track_f0(x.mono(), sr))
+        "dio" =>
+            # WORLD DIO + StoneMask, 5 ms frames, 60 to 1000 Hz (the autotune's tracker)
+            x, sr := read(args[1])?
+            track := wpitch.dio(x.mono(), 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: 5.0)
+            print(wpitch.stonemask(x.mono(), 1, sr, track))
+        "autotune" =>
+            x, sr := read(args[1])?
+            st := if args.len() > 4 then args[4].to_float() else 0.8 else 0.8
+            _ := write(args[2], vocalfx.autotune(x, sr, args[3], st), sr)?
+        "sung-end" =>
+            x, sr := read(args[1])?
+            lim := if args.len() > 4 then args[4].to_float() else 0.0 else 0.0
+            e := vocalfx.sung_end(x.mono(), sr, args[2].to_float() else 0.0, args[3].to_float() else 0.0, limit: lim)
+            print(e)
+        "polish" =>
+            x0, sr := read(args[2])?
+            x := x0.mono()
+            src := if args.len() > 4 then read(args[4])?.0.mono() else x
+            y := match args[1]
+                "dereverb" => vocalpolish.dereverb(x, sr)
+                "deess" => vocalpolish.deess_eq(x, sr)
+                "compress" => vocalpolish.compress(x, sr)
+                "tape" => vocalpolish.tape(x)
+                "follow" => vocalpolish.follow_dynamics(x, src, sr)
+                "protect" => vocalpolish.protect(x, src, sr)
+                "polish" => vocalpolish.polish(x, sr, vocalpolish.Amounts())
+                "watchdog" =>
+                    p := vocalpolish.watchdog(x, sr, vocalpolish.Amounts())
+                    for n in p.notes
+                        io.eprint(n)
+                    p.audio
+                _ => return "unknown polish step {args[1]}"
+            _ := write(args[3], mono(y), sr)?
+        _ => return "unknown fx command {args[0]}"
+    0

@@ -1,0 +1,99 @@
+# "Why this beat": a written beat's picks and their reasons (`composer.choices` in the score,
+# written by the composer), grouped by section in plain words. Score-first lane 6.
+
+use score
+
+## One group of the panel: a section (or the whole song) and its picks.
+pub struct WhyGroup
+    pub title str
+    pub lines List[str]
+
+fn part_title(part str) str
+    match part
+        "808" => "808"
+        "808 sound" => "808 sound"
+        "drums" => "Drums"
+        "music" => "Music"
+        "brightness" => "Brightness"
+        "intro" => "Intro"
+        "mood" => "Mood"
+        "energy" => "Energy"
+        "groove" => "Groove"
+        "progression" => "Chords"
+        "arrangement" => "Arrangement"
+        "key" => "Key"
+        _ => if part == "" then "Pick" else "{part.slice(0, 1).to_upper()}{part.slice(1, part.len())}"
+
+fn section_title(name str) str
+    if name == ""
+        return "Whole song"
+    "{name.slice(0, 1).to_upper()}{name.slice(1, name.len())}"
+
+## The composer's member of the score (`composer`), or none on a kept beat.
+pub fn composer_of(s score.Score) Json?
+    for m in s.rest
+        if m.key == "composer"
+            return m.value
+    none
+
+## The picks, grouped: the whole song first, then each section in the order it first
+## appears. "808: long, because the brief asked for it".
+pub fn why(s score.Score) List[WhyGroup]
+    c := composer_of(s) else return []
+    mut order := List[str]()
+    mut by := Map[str, List[str]]()
+    for x in c.arr("choices") else []
+        sec := x.str("section") else ""
+        part := x.str("part") else ""
+        value := x.str("value") else ""
+        reason := x.str("why") else ""
+        if value == ""
+            continue
+        line := if reason == "" then "{part_title(part)}: {value}" else "{part_title(part)}: {value}, because {reason}"
+        if not by.contains(sec)
+            order.push(sec)
+        mut lines := by.get(sec) else []
+        lines.push(line)
+        by[sec] = lines
+    mut groups := List[WhyGroup]()
+    if lines := by.get("")
+        groups.push(WhyGroup(title: section_title(""), lines: lines))
+    for sec in order
+        if sec != ""
+            groups.push(WhyGroup(title: section_title(sec), lines: by.get(sec) else []))
+    if k := c.get("key_check")
+        used := k.str("used") else ""
+        asked := k.str("asked") else ""
+        how := k.str("how") else ""
+        if used != ""
+            mut line := "Key: {used}"
+            if asked != "" and asked != used
+                line = "{line} (the plan asked for {asked})"
+            if how != ""
+                line = "{line}, {how}"
+            if groups.is_empty() or groups[0].title != "Whole song"
+                groups.insert(0, WhyGroup(title: "Whole song", lines: []))
+            groups[0].lines.push(line)
+    groups
+
+## One line for the page's header: how the beat was made.
+pub fn made_line(s score.Score) str
+    if s.mode == "kept"
+        return "Kept beat: the music model's beat, played back as notes you can change."
+    seed := if x := s.seed then " {x}" else ""
+    recipe := s.recipe else "the composer"
+    aware := if s.lyric_aware then "written from your lyrics" else "written without reading the lyrics"
+    "New beat{seed}: {recipe}, {aware}."
+
+
+
+
+
+
+
+
+
+
+
+
+

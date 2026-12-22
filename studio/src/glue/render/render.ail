@@ -25,6 +25,7 @@ use safety
 use listen
 use afile
 use safefile
+use soundprint
 
 ## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
 pub fn planner_attempts(m common.Mode) List[str]
@@ -65,6 +66,8 @@ pub struct Args
     pub style str? = none
     pub seed int = 42
     pub limit_gb float = 7.0
+    ## The song's sound profile file: the finished take is measured against its songs.
+    pub profile str = ""
 
 ## Python's `round(x, n)`: the same digits as formatting with n decimals.
 pub fn round_to(x float, n int) float
@@ -322,6 +325,12 @@ pub fn render(a Args) int
     fs.rename(wav_tmp, wav) else err
         return common.fail("Couldn't save the song: {err}", log, "crash")
     py.set(mut plan, "style", py.str_(style))   # the words you typed (the planner may rewrite "caption"); the taste index reads it
+    if a.profile != ""
+        # a profile without songs, or a song file that's gone, never costs the take
+        if heard := soundprint.hear(wav, name, a.profile)
+            py.set(mut plan, "sound_match", py.loads(heard.to_text()) else py.Val.Null)
+        else err
+            io.eprint("not measured against the sound profile: {err.msg}")
     write_json(path.join(a.out, "{name}.plan.json"), plan) else err
         return common.fail("Couldn't save the plan: {err}", log, "crash")
     fs.remove(plan_path) else err

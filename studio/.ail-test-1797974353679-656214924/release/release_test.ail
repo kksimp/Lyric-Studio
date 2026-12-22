@@ -1,0 +1,125 @@
+# The release folder against the app's engine/release.py
+# (testdata/release.json, written by tools/parity/gen_release.py).
+
+use listen
+use std.image
+use safety
+
+DATA := "src/release/testdata"
+
+fn doc() Json ! str
+    text := fs.read_text("{DATA}/release.json") else return "no testdata"
+    parse_json(text) else return "bad testdata"
+
+fn jstrs(j Json) List[str]
+    [x.as_str() else "" for x in (j.as_arr() else List[Json]())]
+
+fn timing() Timing ! str
+    read_timing("{DATA}/take.words.json")?
+
+fn lyric() str
+    fs.read_text("{DATA}/take.lyric") else unreachable("no lyric")
+
+fn words_lyrics_and_swears_match_the_engine() !
+    d := doc()?
+    t := timing()?
+    assert_eq([w.word for w in swears(t)], jstrs(d.get("swears")?))
+    for m in d.get("profane")?.as_obj()?
+        assert_eq(is_profane(m.key), m.value.as_bool()?)
+    assert_eq([w.text for w in shown_words(t)], jstrs(d.get("shown")?))
+    assert_eq(lyrics_sung(t, lyric()), d.str("lyrics_sung")?)
+    assert_eq(lyrics_sung(t, none), d.str("lyrics_sung_no_sheet")?)
+    assert_eq(lyrics_plain(lyric()), d.str("lyrics_plain")?)
+    assert_eq(join_words(["J-", "J-", "Just", "ride", "it"]), d.str("join")?)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## The made-up take of gen_release.py, 35 s at 48 kHz.
+fn take_wav() bytes
+    sr := 48000
+    n := sr * 35
+    mut l := List[float]()
+    mut r := List[float]()
+    for i in 0..n
+        t := i.to_float() / sr.to_float()
+        x := 0.3 * (2.0 * float.PI * 110.0 * t).sin() * (0.6 + 0.4 * (2.0 * float.PI * 0.5 * t).sin()) + 0.1 * (2.0 * float.PI * 1760.0 * t).sin()
+        l.push(x * 32767.0 / 32767.0)
+        r.push(0.8 * x)
+    listen.wav16(l, r, sr, true)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+pub fn ail_run_words_lyrics_and_swears_match_the_engine()
+    words_lyrics_and_swears_match_the_engine() else err
+        assert_eq("{err}", "")

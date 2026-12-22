@@ -1,0 +1,73 @@
+# What the lyric builder asks of the engine, and what comes back. The screen never
+# runs a program itself: `update` returns `Effect`s, the app's shell (lane 12, the
+# engine bridge) carries them out and answers with `Msg.Due` and `Msg.Done`. That
+# keeps the screen a plain value that tests drive event by event.
+#
+# Engine calls, as the Swift app makes them (Engine.swift, LyricPolish.swift,
+# Chat.swift at claude/project-thread-iqdd3z @ 8461078):
+#   engine.py suggest - [--fast]            lyrics on stdin; stdout {source, suggestions}
+#   engine.py polish FILE                   {notes}
+#   engine.py polish FILE --fix N --goal G  {original, options}
+#   engine.py polish FILE --rhymes W --line N   {in_song, ideas}
+#   engine.py chat                          JSON request on stdin; last stdout line {reply, actions}
+
+## Which piece of work a timer or an engine call belongs to.
+pub enum Job
+    ## The section suggester: the instant repeat finder first...
+    SuggestFast
+    ## ...then the local AI (about 25 s, mostly loading a 3 GB model).
+    SuggestAi
+    ## The "Flow & rhyme" check of every line.
+    PolishCheck
+    ## The AI's rewrites of lyric line `line` (an index into the lyric lines).
+    PolishFix(line int)
+    ## Rhymes for `word`, for lyric line `line`.
+    PolishRhymes(line int, word str)
+    ## A chat request.
+    ChatAsk
+
+## One engine run.
+pub struct Request
+    ## Arguments after `engine.py`. `SONG` stands for a temporary `.lyric` file the
+    ## shell writes from `song_text` and removes afterwards.
+    pub args List[str]
+    ## Written to the program's standard input.
+    pub input str = ""
+    ## The song file's text, when `args` names `SONG`.
+    pub song_text str = ""
+    ## Loads the local AI: only one at a time, never during a render (the Swift
+    ## app's HeavyJob). The shell answers `Busy` when it can't run now.
+    pub heavy bool = false
+    ## The answer is the last line of standard output (Engine.quick); otherwise all of it.
+    pub last_line bool = true
+
+## The placeholder in `Request.args` for the song file.
+pub SONG := "@song"
+
+## How an engine run ended.
+pub enum Outcome
+    ## Its JSON answer, and the answer's text as the program wrote it.
+    Ok(answer Json, raw str)
+    ## A heavy job is already running.
+    Busy
+    ## It failed; `message` is plain words for the user.
+    Failed(message str)
+
+## Something the shell does for the screen.
+pub enum Effect
+    ## After `ms` milliseconds, send `Msg.Due(job, generation)`.
+    Wait(job Job, generation int, ms int)
+    ## Run the engine; send `Msg.Done(job, generation, outcome)` when it ends.
+    Run(job Job, generation int, request Request)
+    ## The user pressed "Next: make the beat".
+    Next
+
+## A reply that is an engine error object (`{"event": "error", "message": ...}`)
+## is a failure, as Engine.quick treats it.
+pub fn checked(o Outcome) Outcome
+    match o
+        Ok(j, _) =>
+            if j.text("event", "") == "error"
+                return Failed(j.text("message", "The engine stopped."))
+            o
+        Busy | Failed => o

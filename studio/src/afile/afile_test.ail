@@ -273,3 +273,21 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
     c := audio.Clip(rate: 44100, channels: 1, samples: [0.1 for _ in 0..4410])
     assert_eq(kind_of(encode("Song.MP3", c, 16, 128, false)?), "mp3")
     assert_eq(kind_of(encode("Song.FLAC", c, 16, 128, false)?), "flac")
+
+@test @needs(fs) fn stereo16_is_convert_file_without_the_file() !
+    dir := fs.make_temp_dir("stereo16-")?
+    for rate, channels in [(44100, 2), (48000, 2), (22050, 1)]
+        n := rate / 2 + 7
+        c := audio.Clip(rate: rate, channels: channels, samples: [0.8 * (i.to_float() * 0.11).sin() for i in 0..n * channels])
+        from := path.join(dir, "in.wav")
+        to := path.join(dir, "out.wav")
+        write16(from, c)?
+        convert_file(from, to, 48000, 2)?
+        want := read(to)?
+        got := stereo16(from, 48000)?
+        assert_eq(got.frames(), audio.frames(want))
+        for k in 0..2
+            assert_eq(got.ch[k], [want.samples[i * 2 + k] for i in 0..got.frames()])
+    for f in ["in.wav", "out.wav"]
+        fs.remove(path.join(dir, f))?
+    fs.remove(dir)?

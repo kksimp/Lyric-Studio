@@ -1,0 +1,139 @@
+# The too-close check against the app's engine/closeness.py
+# (testdata/close.json, written by tools/parity/gen_close.py from the same tunes).
+
+use listen
+
+## The generator of gen_close.py: x = (x * 1103515245 + 12345) mod 2^31.
+struct Lcg
+    x int
+
+fn Lcg.next(mut self) int
+    x = (x * 1103515245 + 12345) % 2147483648
+    x
+
+fn Lcg.int(mut self, lo int, hi int) int
+    lo + self.next() % (hi - lo)
+
+fn Lcg.unit(mut self) float
+    self.next().to_float() / 2147483648.0
+
+fn tune(seed int, n int) List[float]
+    mut g := Lcg(x: seed)
+    mut out := List[float]()
+    mut note := 62
+    for _ in 0..n
+        note = (note + g.int(-3, 4)).max(52).min(74)
+        wobble := (g.unit() - 0.5) * 0.3
+        for _ in 0..g.int(2, 8)
+            out.push(note.to_float() + wobble)
+        for _ in 0..g.int(0, 3)
+            out.push(float.NAN)
+    out
+
+fn song(seed int, secs int) List[float]
+    sr := 22050
+    mut g := Lcg(x: seed)
+    mut x := [0.0 for _ in 0..(sr * secs)]
+    half := sr / 2
+    for k in 0..(secs * 2)
+        f := 440.0 * 2.0.pow(g.int(-12, 12).to_float() / 12.0)
+        for i in 0..half
+            t := i.to_float() / sr.to_float()
+            x[k * half + i] = (2.0 * float.PI * f * t).sin() + 0.5 * (3.0 * float.PI * f * t).sin()
+    x
+
+fn doc() Json ! str
+    text := fs.read_text("src/safety/testdata/close.json") else return "no testdata"
+    parse_json(text) else return "bad testdata"
+
+fn want(j Json, key str) Match
+    m := j.get(key) else Json.Null
+    Match(score: m.num("score") else -1.0, at: m.num("at") else -1.0, there: m.num("there") else -1.0, ratio: m.num("ratio") else 1.0)
+
+fn plus3(xs List[float]) List[float]
+    [v + 3.0 for v in xs]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,80 @@
+# Demo states of the History sheet, for look checks against the Swift app
+# (`studio sheet-demo history NAME [dark]`). Copies are written to a temporary
+# folder; nothing touches the real library. New in the port, 2026-12-19.
+use std.fs
+use std.path
+use library
+
+pub DEMOS := ["list", "empty", "confirm", "selected"]
+
+## Noon on 2026-12-19, UTC: the demos' "now", so screenshots don't drift.
+pub DEMO_NOW := 1797681600000
+HOUR := 3600000
+
+## (hours before now, the song's text)
+COPIES := [
+    (1, "#title: Midnight Drive\n\n[Verse 1]\nHeadlights cutting through the rain tonight\nEvery mile a little closer\n\n[Chorus]\nDrive, drive\n"),
+    (3, "#title: Midnight Drive\n\n[Verse 1]\nHeadlights cutting through the rain\nEvery mile\n\n[Chorus]\nDrive\n"),
+    (20, "#title: Midnight Drive\n\n[Verse 1]\nHeadlights cutting through the rain\n"),
+    (75, "#title: Midnight Drive\n\n[Verse 1]\n"),
+    (190, "#title: Midnight Drive\n\n[Intro]\nOne more time for the ones who stayed up late and never learned the words to the song they sang\nyeah\n"),
+]
+
+## The sheet in a demo state, or none for an unknown name.
+pub fn demo(name str, dark bool) View?
+    if not DEMOS.contains(name)
+        return none
+    root := fs.make_temp_dir("lyric-history-demo") else return none
+    b := library.Backups(folder: path.join(root, "Backups/Midnight Drive"), min_gap_ms: 0)
+    if name != "empty"
+        for cp in COPIES
+            _ := b.record(cp.1, DEMO_NOW - cp.0 * HOUR, true)
+    mut v := open(b, dark)
+    v.now_ms = DEMO_NOW
+    v.zone = "UTC"
+    if name == "confirm" and v.versions.len() > 1
+        v.pending = v.versions[1]
+    if name == "selected"
+        v.rows.selected = "v0"
+    v.cv = v.render()
+    v
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,437 @@
+# What the line page shows, as plain values: the sections, their line cards and each card's
+# words, grid, drum dots, bass bars, music level and effects. Built from the take's word
+# timing, the word edits, the beat grid and the track rows; no drawing and no playback state.
+# Ported from the model half of the Swift app's LineEditorView.swift and the model types in
+# LineCard.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+use edit
+use song
+use timing
+use tracks
+
+## One word as a line card draws it.
+pub struct LineWord
+    pub index int
+    pub text str
+    pub start float
+    pub end float
+    pub confirmed bool
+    pub locked bool
+    pub changed bool
+    pub adlib bool
+    pub skipped bool
+    pub extra bool
+    ## 0.1..0.9, how high it is sung (0.5 when spoken or unknown).
+    pub level float
+    pub has_note bool
+
+pub enum EffectKind
+    Vocal
+    Song
+    Sound
+
+## An effect or sound layer that falls inside a line card.
+pub struct LineEffect
+    pub id str
+    ## The layer it belongs to (its id in the layer stack).
+    pub layer str
+    pub title str
+    pub kind EffectKind
+    pub x0 float
+    pub x1 float
+    pub enabled bool
+
+## An effect or sound layer as the Edit step's layer stack has it: one time range of it.
+## The Edit step (lane 8) fills these in; `id` is unique per range.
+pub struct LayerSpan
+    pub id str
+    pub layer str
+    pub title str
+    pub kind EffectKind
+    pub start float
+    pub end float
+    pub enabled bool
+
+## The time a sound layer covers (from `lineEffects`): a riser ends at `at`, a pattern lasts
+## `bars` bars at `bpm`, a one-shot lasts `length`.
+pub fn sound_range(kind str, at float, length float, rhythm str, bars int, bpm float)(float, float)
+    start := if kind == "riser" then (at - length).max(0.0) else at
+    len := if rhythm == "one" then length else (bars * 4).to_float() * 60.0 / bpm.max(1.0)
+    (start, start + len.max(0.05))
+
+## Everything a line card shows (no playback state).
+pub struct LineCardModel
+    ## Lyric line number (Word.line).
+    pub id int
+    pub text str
+    pub section_name str?
+    pub span CardSpan
+    ## First and last sung time of the line (for "Hear just this line").
+    pub line_start float
+    pub line_end float
+    pub words List[LineWord]
+    pub grid List[GridLine]
+    pub has_melody bool
+    pub has_tracks bool
+    pub dots List[Dot]
+    pub bass List[Bar]
+    pub music List[float]
+    pub effects List[LineEffect]
+    pub takes int
+
+pub fn LineCardModel.has_words(self) bool
+    not self.words.is_empty()
+
+pub fn LineCardModel.holds(self, word int?) bool
+    w := word else return false
+    self.words.any(|x| x.index == w)
+
+## A section heading on the line page and its cards.
+pub struct LineSection
+    pub id int
+    pub name str?
+    pub label str
+    pub detail str
+    pub cards List[LineCardModel]
+
+# ---- Building the page ------------------------------------------------------
+
+## What the line page is built from.
+pub struct PageInput
+    pub lyrics str
+    pub timing timing.WordTiming
+    pub edits timing.WordEdits
+    pub grid tracks.BeatGrid?
+    pub rows tracks.TrackRows?
+    pub takes tracks.LineTakes?
+    pub layers List[LayerSpan] = []
+
+pub fn sections(inp PageInput) List[LineSection]
+    gs := edit.groups(inp.lyrics, inp.timing.lines, [w.line for w in inp.timing.words])
+    melody := if r := inp.rows then r.melody else []
+    any_note := inp.timing.words.any(|w| w.note != none) or not melody.is_empty()
+    mut out := List[LineSection]()
+    for g in gs
+        cards := [card_model(inp, l, g.name, any_note) for l in g.lines]
+        out.push(LineSection(
+            id: g.id,
+            name: g.name,
+            label: g.label,
+            detail: section_detail(cards, any_note),
+            cards: cards,
+        ))
+    out
+
+## "rapped · bars 9 to 12" under a section's name.
+pub fn section_detail(cards List[LineCardModel], any_note bool) str
+    sung := cards.filter(|c| c.has_words())
+    mut parts := List[str]()
+    if any_note
+        mut notes := List[float?]()
+        for c in sung
+            for w in c.words
+                if not w.adlib and not w.skipped
+                    notes.push(if w.has_note then 1.0 else none)
+        if d := delivery(notes)
+            parts.push(d)
+    if first := sung.first()
+        last := sung.last() else first
+        a := first.span
+        b := last.span
+        mut barred := false
+        if f := a.first_bar
+            if l := b.last_bar
+                parts.push("bars {(f + 1).max(1)} to {(l + 1).max(1)}")
+                barred = true
+        if not barred
+            parts.push("{song.clock(a.start)} to {song.clock(b.end)}")
+    parts.join(" · ")
+
+fn valid(inp PageInput, i int) bool
+    i >= 0 and i < inp.edits.spans.len() and i < inp.timing.words.len()
+
+pub fn card_model(inp PageInput, l edit.Line, section str?, any_note bool) LineCardModel
+    t := inp.timing
+    e := inp.edits
+    idx := l.words.filter(|i| valid(inp, i))
+    sung := idx.filter(|i| not t.words[i].is_skipped())
+    # The card's stretch of time comes from the line's own words. Backup words and words the
+    # AI added can sit far from the line (a repeat elsewhere) and must not stretch its card.
+    own := sung.filter(|i| not t.words[i].is_adlib() and not t.words[i].is_extra())
+    range_idx := if not own.is_empty() then own elif not sung.is_empty() then sung else idx
+    mut a := float.INF
+    mut b := -float.INF
+    for i in range_idx
+        a = a.min(e.spans[i].start).min(e.original[i].start)
+        b = b.max(e.spans[i].end).max(e.original[i].end)
+    has := not idx.is_empty() and a.is_finite() and b.is_finite()
+    sp := if has then card_span(a, b, inp.grid, t.duration) else span(0.0, 1.0)
+    mut dots := List[Dot]()
+    mut bass := List[Bar]()
+    mut music := List[float]()
+    if has
+        if r := inp.rows
+            dots = drum_dots(r.drums, sp, 120)
+            bass = bass_bars(r.bass, sp)
+            if env := r.env.get("music")
+                music = envelope(env, r.hop, sp, 160)
+    LineCardModel(
+        id: l.id,
+        text: l.text,
+        section_name: section,
+        span: sp,
+        line_start: if has then a else 0.0,
+        line_end: if has then b else 0.0,
+        words: line_words(inp, idx),
+        grid: if has then grid_lines(sp, inp.grid) else [],
+        has_melody: any_note,
+        has_tracks: inp.rows != none,
+        dots: dots,
+        bass: bass,
+        music: music,
+        effects: if has then line_effects(inp.layers, sp) else [],
+        takes: if lt := inp.takes then lt.count(l.id) else 1,
+    )
+
+pub fn line_words(inp PageInput, idx List[int]) List[LineWord]
+    t := inp.timing
+    e := inp.edits
+    melody := if r := inp.rows then r.melody else []
+    mut notes := List[float?]()
+    for i in idx
+        n := t.words[i].note
+        notes.push(if n != none then n else note(e.original[i].start, e.original[i].end, melody))
+    levels := melody_levels(notes)
+    mut out := List[LineWord]()
+    for k, i in idx.enumerate()
+        w := t.words[i]
+        s := e.spans[i]
+        out.push(LineWord(
+            index: i,
+            text: w.display_text(),
+            start: s.start,
+            end: s.end,
+            confirmed: w.is_confirmed(),
+            locked: w.is_locked(),
+            changed: e.is_changed(i),
+            adlib: w.is_adlib(),
+            skipped: w.is_skipped() and not w.is_shown(),
+            extra: w.is_extra(),
+            level: levels[k],
+            has_note: notes[k] != none,
+        ))
+    out
+
+## Effects and sounds that fall inside a card.
+pub fn line_effects(layers List[LayerSpan], sp CardSpan) List[LineEffect]
+    mut out := List[LineEffect]()
+    for l in layers
+        x0, x1 := clip(l.start, l.end, sp) else continue
+        out.push(LineEffect(
+            id: l.id,
+            layer: l.layer,
+            title: l.title,
+            kind: l.kind,
+            x0: x0,
+            x1: x1,
+            enabled: l.enabled,
+        ))
+    out
+
+## The playing line by the clock alone: the line that started last (going by the lit word
+## made the page jump, because a backup word can belong to a far-away line). Before the first
+## line, the first sung line.
+pub fn playing_card(cards List[LineCardModel], time float?) int?
+    t := time else return none
+    mut best := -1
+    mut best_start := -float.INF
+    for c in cards
+        if c.has_words() and c.line_start <= t + 0.05 and c.line_start >= best_start
+            best = c.id
+            best_start = c.line_start
+    if best >= 0
+        return best
+    first := cards.find(|c| c.has_words()) else return none
+    first.id
+
+## The line holding word `selected`.
+pub fn selected_line(cards List[LineCardModel], selected int?) int?
+    s := selected else return none
+    c := cards.find(|c| c.holds(s)) else return none
+    c.id
+
+## The word sung at `t` among `spans` (the same rule as the timeline's current word).
+pub fn current_word(spans List[timing.Span], t float) int?
+    mut lo := 0
+    mut hi := spans.len() - 1
+    mut found := -1
+    while lo <= hi
+        mid := (lo + hi) / 2
+        if spans[mid].start <= t
+            found = mid
+            lo = mid + 1
+        else
+            hi = mid - 1
+    if found < 0
+        return none
+    i := found
+    next := if i + 1 < spans.len() then spans[i + 1].start else float.INF
+    if t < spans[i].end.max(next.min(spans[i].end + 0.25)) then i else none
+
+## The next word whose timing the app isn't sure about, after time `after` (wrapping round).
+pub fn next_unsure(t timing.WordTiming, e timing.WordEdits, after float) int?
+    unsure := t.sung_indices().filter(|i| not t.words[i].is_confirmed() and i < e.spans.len())
+    first := unsure.first() else return none
+    unsure.find(|i| e.spans[i].start > after + 0.01) else first
+
+## "Take 2 (original) · in use"
+pub fn take_title(t tracks.Take, number int, in_use bool) str
+    mut s := "Take {number}"
+    if t.is_original()
+        s = "{s} (original)"
+    if in_use
+        s = "{s} · in use"
+    s
+
+## "5 of 6 words right · score 83%", "As first sung" for a bare original.
+pub fn take_detail(t tracks.Take) str?
+    mut parts := List[str]()
+    if r := t.words_right
+        if n := t.words
+            parts.push("{r} of {n} words right")
+    if s := t.score
+        parts.push("score {(s * 100.0).round().to_int()}%")
+    if not parts.is_empty()
+        return parts.join(" · ")
+    if t.is_original() then "As first sung" else none
+
+## "Word timing: 12 of 14 confirmed", and whether every word is.
+pub fn timing_badge(t timing.WordTiming)(str, bool)
+    if not t.has_confidence()
+        return ("Word timing: not checked yet", false)
+    c, n := t.confirmed_count()
+    ("Word timing: {c} of {n} confirmed", c == n)
+
+## "My Take · 92 BPM · F minor" under the title.
+pub fn facts(take_name str?, bpm float?, key str?) str
+    mut parts := List[str]()
+    if n := take_name
+        parts.push(n)
+    if b := bpm
+        if b > 0.0
+            parts.push("{b.round().to_int()} BPM")
+    if k := key
+        parts.push(k)
+    parts.join(" · ")
+
+# ---- Tests ----------------------------------------------------------------
+
+fn word(line int, i int, start float, end float) timing.Word
+    timing.Word(line: line, index: i, word: "w{i}", start: start, end: end, matched: true)
+
+fn input(lyrics str, words List[timing.Word]) PageInput
+    t := timing.WordTiming(
+        words: words,
+        lines: ["one", "two", "three"],
+        match_rate: 1.0,
+        duration: 60.0,
+        take: "t.wav",
+    )
+    PageInput(
+        lyrics: lyrics,
+        timing: t,
+        edits: timing.edits(t),
+        grid: tracks.beat_grid(0.5, 0.2, 0.2, 4),
+        rows: none,
+        takes: none,
+    )
+
+fn cards_span_the_lines_own_words() !
+    mut far := word(0, 2, 30.0, 31.0)
+    far.adlib = true
+    inp := input("[Verse]\none\ntwo", [
+        word(0, 0, 4.5, 5.0),
+        word(0, 1, 5.0, 7.9),
+        far,
+        word(1, 3, 10.0, 11.0),
+    ])
+    s := sections(inp)
+    assert_eq(s.len(), 1)
+    c := s[0].cards[0]
+    assert(c.span.start > 4.0 and c.span.end < 9.0) # the far ad-lib doesn't stretch it
+    assert_eq(c.words.len(), 3)
+    assert_eq(c.span.label(), "bars 3–4")
+    assert_eq(s[0].detail, "bars 3 to 6")
+    assert(c.holds(1))
+    assert(not c.holds(3))
+    assert_eq(playing_card(s[0].cards, 9.0), 0)
+    assert_eq(playing_card(s[0].cards, 10.5), 1)
+    assert_eq(playing_card(s[0].cards, 1.0), 0)
+    assert_eq(selected_line(s[0].cards, 3), 1)
+
+fn a_line_with_no_words_gets_an_empty_card() !
+    inp := input("one\ntwo", [word(1, 0, 4.0, 5.0)])
+    c := sections(inp)[0].cards[0]
+    assert(not c.has_words())
+    assert(c.grid.is_empty())
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+pub fn ail_run_cards_span_the_lines_own_words()
+    cards_span_the_lines_own_words() else err
+        assert_eq("{err}", "")
+
+pub fn ail_run_a_line_with_no_words_gets_an_empty_card()
+    a_line_with_no_words_gets_an_empty_card() else err
+        assert_eq("{err}", "")
