@@ -127,16 +127,15 @@ at the top of each file.
 ## No ffmpeg (afile)
 
 - `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
-  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV and FLAC decode, WAV/FLAC/MP3
-  encode, band-limited resampling, cuts, fades, the blend splice (`acrossfade`), header
-  info and durations, artist tags (ID3, FLAC, M4A), loudness normalising and a WSOLA time
-  stretch (`atempo`).
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV, FLAC, MP3 and AAC (M4A, .aac)
+  decode, WAV/FLAC/MP3 encode, band-limited resampling, cuts, fades, the blend splice
+  (`acrossfade`), header info and durations, artist tags (ID3, FLAC, M4A) and loudness
+  normalising. Word edits stretch with `std.audio.pitch.stretch` (`atempo` before).
 - `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
   true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
   the gain is raised until the loudness is on target.
-- Reading MP3 and M4A waits on AIL's decoders (std.audio.37 and .38); until the studio pin
-  has them those files give a plain "needs the decoder" message. The stretch goes to AIL as
-  std.audio.pitch.stretch (std.audio.39).
+- MP3 and AAC decode with `std.audio.mp3` and `std.audio.aac`, the encoder's delay and padding
+  left out. Still unreadable (ffmpeg read them): HE-AAC, Apple Lossless, AIFF, OGG and Opus.
 
 ## Lane 12 notes (engine bridge and playback)
 
@@ -144,7 +143,7 @@ at the top of each file.
   with no WAV beside it is decoded once to a cached WAV (afile).
 - `./run.sh test` builds AIL's audio host once and plays through its silent device.
 - Waiting on AIL (pull requests to kksimp/ail): the output delay from the audio host (the
-  measured delay is 0 until then; the Settings fine-tune works) and an MP3 decoder.
+  measured delay is 0 until then; the Settings fine-tune works).
   SIGTERM and a process's memory come from std.proc (std.proc.18-21).
 - Speed changes use WSOLA in AIL (the Swift app used Apple's time-pitch unit); Kaleb's ear
   decides on the Mac.
