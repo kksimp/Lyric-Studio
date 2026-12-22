@@ -4,7 +4,7 @@
 #
 # The sound goes through std.audio.device's stream (the audio host owns the
 # platform's audio API, so no AIL code runs on an audio callback). A task of its
-# own, `serve`, owns the host and feeds it about half a second ahead, 40 ms at a time,
+# own, `serve`, owns the host and feeds it half a second ahead, 40 ms at a time,
 # reading the WAV from disk as it goes. The window talks to it through a
 # `Player`: commands on a channel, and a `Mutex[State]` it reads every frame.
 use std.audio
@@ -15,15 +15,17 @@ use afile
 ## Playback speeds offered in the menus.
 pub SPEEDS := [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 ## How far ahead of the device the player writes, and in what pieces (ms). The host
-## counts a piece played once the device has played it (std.audio.12), so `buffered`
-## includes the output's own latency (tens of ms, 150-250 ms on Bluetooth): far less
-## than this ahead and the device runs dry between pieces, which crackles.
+## counts a piece played once it has been heard, so `buffered` includes the output's
+## own delay (std.audio.41; often over 100 ms on Bluetooth). The player writes this far
+## ahead on top of that delay: with much less the device runs dry and crackles.
 AHEAD_MS := 500
 PIECE_MS := 40
 ## How often the player looks at the device while playing (ms), and how often at most
 ## it asks the window to redraw the playhead (about 60 a second).
 TICK_MS := 10
 FRAME_MS := 16
+## The output's reported delay is never trusted beyond this (s).
+MAX_DELAY := 0.5
 ## How far the smooth clock may drift from the device's count before it jumps (s),
 ## and how much of the gap it closes per tick.
 CLOCK_SNAP := 0.25
@@ -35,14 +37,11 @@ pub struct State
     pub url str? = none
     pub is_playing bool = false
     pub duration float = 0.0
-    ## The song time the player is at (seconds).
+    ## The song time that has been heard (seconds): the output's own delay is counted.
     pub current_time float = 0.0
     ## While dragging the scrubber, the player leaves current_time alone.
     pub is_scrubbing bool = false
     pub rate float = 1.0
-    ## How late the sound reaches the listener (real seconds).
-    pub output_delay float = 0.0
-    pub output_is_bluetooth bool = false
     ## The fine-tune from Settings (seconds).
     pub manual_offset float = 0.0
     ## Where playback last started: the highlight never goes back before it.
@@ -50,20 +49,14 @@ pub struct State
     ## Why the last take couldn't play, for people.
     pub problem str? = none
 
-## The song time the listener hears right now. Use it for anything that lights
+## The song time the listener hears right now: `current_time` with the fine-tune. Use it for anything that lights
 ## up or moves in step with the sound (karaoke words, playheads,
 ## follow-scrolling). While paused or scrubbing it equals `current_time`.
 ## Seeking, resuming and placing edits keep using `current_time`.
 pub fn State.heard_time(self) float
     if not self.is_playing or self.is_scrubbing
         return self.current_time
-    heard_time_at(
-        self.current_time,
-        self.output_delay,
-        self.manual_offset,
-        self.rate,
-        self.heard_floor,
-    )
+    heard_time_at(self.current_time, self.manual_offset, self.rate, self.heard_floor)
 
 ## The take that is audibly playing right now (none when paused or stopped).
 pub fn State.playing(self) str?
@@ -226,6 +219,9 @@ struct Deck
     ## The device's last count and when it changed (for a smooth clock).
     last_played int = 0
     last_change_ns int = 0
+    ## Sound was just started (play, seek, resume) and none of it has been heard yet:
+    ## the clock waits for the output's delay instead of running ahead of the sound.
+    starting bool = false
     ## The clock the window sees, in frames since the last flush: it runs in real time
     ## and leans toward the device's count, so it never steps back or stalls when the
     ## device's counts come late or in bursts.
@@ -327,6 +323,7 @@ fn position(mut dev proc.Child, mut d Deck, p Player, t float)
     d.marks = [(0, at)]
     d.source_done = frame >= w.frames
     d.last_played = 0
+    d.starting = true
     d.last_change_ns = time.mono_ns()
     d.clock = 0.0
     d.clock_ns = d.last_change_ns
@@ -341,8 +338,10 @@ fn resume(mut dev proc.Child, mut d Deck, p Player)
         return
     if p.state.get().current_time >= w.duration() - 0.05
         position(mut dev, mut d, p, 0.0)
-    _ := device.stream_resume(mut dev) else return
+    st := device.stream_resume(mut dev) else return
     d.playing = true
+    d.last_played = st.played
+    d.starting = true
     d.last_change_ns = time.mono_ns()
     d.clock_ns = d.last_change_ns
     with p.state as mut s
@@ -407,7 +406,9 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
             # so write again from where the clock had got to.
             position(mut dev, mut d, p, p.state.get().current_time)
             st = device.stream_status(mut dev)?
-    ahead := w.rate * AHEAD_MS / 1000
+    # frames on their way to the ear (std.audio.41), already part of `buffered`
+    late := st.delay.max(0).min((MAX_DELAY * w.rate.to_float()).to_int())
+    ahead := w.rate * AHEAD_MS / 1000 + late
     while st.buffered < ahead and not d.source_done
         piece := next_piece(mut d, w) else err
             d.source_done = true
@@ -426,6 +427,7 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
     if st.played != d.last_played
         d.last_played = st.played
         d.last_change_ns = now
+        d.starting = false
     if d.source_done and st.buffered == 0
         # the take played to the end
         d.playing = false
@@ -435,8 +437,12 @@ fn tick(mut dev proc.Child, mut d Deck, p Player) ! device.DeviceError
         return
     hz := w.rate.to_float()
     # The device counts whole pieces; between counts its position runs on in real time.
-    target := d.last_played.to_float() + (now - d.last_change_ns).to_float() / 1000000000.0 * hz
-    d.clock = smooth(d.clock, (now - d.clock_ns).to_float() / 1000000000.0 * hz, target, hz)
+    since := (now - d.last_change_ns).to_float() / 1000000000.0 * hz
+    step := (now - d.clock_ns).to_float() / 1000000000.0 * hz
+    counted := d.last_played.to_float() + since
+    # nothing new heard yet: the first sound arrives `late` after the start
+    ran := if d.starting then d.clock.max(counted - late.to_float()) else smooth(d.clock, step, counted, hz)
+    d.clock = ran
         .min((st.played + st.buffered).to_float())
         .min(d.written.to_float())
     d.clock_ns = now
