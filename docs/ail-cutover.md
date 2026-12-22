@@ -33,7 +33,7 @@ From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and 
    list as in the Swift app).
 3. **Settings carry-over (done).** On its first start (no
    `~/Library/Application Support/Lyric Studio AIL/prefs` yet) the AIL app reads the Swift app's
-   settings file (`~/Library/Preferences/com.kksimp.lyricstudio.plist`, with `studio/src/plist`)
+   settings file (`~/Library/Preferences/com.kksimp.lyricstudio.plist`, with `std.plist`)
    and saves the library folder, engine folder, last song and songs opened from outside the
    library as its own prefs. Nothing is written back. Later changes in either app stay in that
    app. To import again, delete that prefs file.
