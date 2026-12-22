@@ -128,13 +128,17 @@ pub fn convert(c audio.Clip, rate int, channels int, float_mix bool = false) aud
 ## `file` at `rate` Hz in stereo as the 16-bit WAV `convert_file` writes reads back, without
 ## the WAV: one list per channel.
 pub fn stereo16(file str, rate int) dsp.Audio ! Fail
+    mut x := stereo(file, rate)?
+    x.to16()
+    x
+
+## `file` at `rate` Hz in stereo (`read_at` with 2 channels), one list per channel.
+pub fn stereo(file str, rate int) dsp.Audio ! Fail
     data := fs.read_bytes(source_of(file)) else err
         return Fail(msg: "can't read {file}: {err}")
     x, from := channels_of(data, path.base(file))?
     y := if x.channels() == 1 then x.scale(SQRT1_2).stereo() else dsp.Audio(ch: x.ch[..2])
-    mut out := swr_audio(y, from, rate)
-    out.to16()
-    out
+    swr_audio(y, from, rate)
 
 # The audio in `data` as one list per channel, and its rate; the usual WAV kinds are read
 # straight into them.
