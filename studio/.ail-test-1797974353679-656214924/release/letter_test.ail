@@ -1,0 +1,39 @@
+# Cover lettering against the engine's Pillow code (testdata/letter_pillow.png, written
+# by tools/parity/gen_letter.py with the Lora test font).
+
+use std.image
+use std.image.png
+
+fn picture(name str) image.Image ! str
+    data := fs.read_bytes("{DATA}/{name}") else return "no {name}"
+    png.decode(data) else return "bad {name}"
+
+fn lora() font.Font ! str
+    read_font("{DATA}/lora-ascii.ttf") else return "no font"
+
+## Mean absolute difference per channel, and how many pixels are off by more than 96 in
+## any channel (a glyph edge a whole pixel away).
+fn compare(a image.Image, b image.Image) (float, int)
+    mut sum := 0
+    mut far := 0
+    for p in 0..a.width * a.height
+        mut worst := 0
+        for c in 0..3
+            d := (a.pixels[p * 4 + c].to_int() - b.pixels[p * 4 + c].to_int()).abs()
+            sum += d
+            worst = worst.max(d)
+        if worst > 96
+            far += 1
+    (sum.to_float() / (a.width * a.height * 3).to_float(), far)
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,27 @@
+# Effect sounds from the app's synth (src/synth): `riser` (starts at `t` and
+# ends at `t + d`, building into the moment after), `impact`, `crash` and
+# `bassdrop` (start at `t`; `d` sets their length when given). `v` scales.
+# Settings: `pitch` (Hz, the sound's main tone) and `drive` pass through.
+
+use synth
+
+pub EFFECTS := ["riser", "impact", "crash", "bassdrop"]
+
+FX_LEVEL := {"riser": 0.5, "impact": 0.75, "crash": 0.4, "bassdrop": 0.8}
+FX_LENGTH := {"riser": 2.0, "impact": 1.5, "crash": 2.2, "bassdrop": 2.0}
+
+fn play_fx(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
+    for n in notes
+        if not EFFECTS.contains(n.name)
+            return Fail(msg: "The effect \"{n.name}\" isn't one the app has ({EFFECTS.join(", ")}).")
+        if n.t < 0.0 or n.v <= 0.0
+            continue
+        at := frame_of(n.t, rate)
+        if at >= bus.frames()
+            continue
+        length := if n.d > 0.0 then n.d.max(0.05) else FX_LENGTH.get(n.name) else 1.5
+        k := synth.Knobs(length: length, pitch: o.nums.get("pitch"), drive: o.nums.get("drive"))
+        x := synth.one(n.name, k, sr: rate) else err
+            return Fail(msg: "The {n.name} couldn't be made: {err}")
+        g := n.v.min(1.0) * (FX_LEVEL.get(n.name) else 0.5)
+        bus.add(at, x, g, g)

@@ -1,0 +1,314 @@
+# Tests for the lyric map on a small made-up take (120 bpm, 2 s bars, 0.125 s steps).
+use std.test
+use timing
+use tracks
+use score
+
+LYRICS := """
+    #title: test
+    #status: in-progress
+
+    [Intro]
+    yeah uh
+    [Chorus]
+    Boom boom go the drums tonight
+    we ride (we ride)
+    [Verse 1]
+    I bust a really U
+    """
+
+fn w(line int, index int, word str, start float, end float) timing.Word
+    timing.Word(line: line, index: index, word: word, start: start, end: end, matched: true)
+
+fn take() timing.WordTiming
+    mut ws := [
+        w(0, 0, "yeah", 0.5, 0.75),
+        w(0, 1, "uh", 1.0, 1.2),
+        w(1, 0, "Boom", 2.0, 2.2),
+        w(1, 1, "boom", 2.25, 2.45),
+        w(1, 2, "go", 2.5, 2.6),
+        w(1, 3, "the", 2.75, 2.8),
+        w(1, 4, "drums,", 3.0, 3.3),
+        w(1, 5, "tonight", 3.5, 3.95),
+        # sung a little before the bar line: belongs to the next bar's downbeat
+        w(2, 0, "we", 3.95, 4.1),
+        w(2, 1, "ride", 4.25, 4.5),
+        w(2, 2, "(we", 4.5, 4.6),
+        w(2, 3, "ride)", 4.75, 4.9),
+        w(3, 0, "I", 6.0, 6.2),
+        w(3, 1, "bust", 6.25, 6.45),
+        w(3, 2, "a", 6.5, 6.6),
+        w(3, 3, "really", 0.0, 0.0),
+        w(3, 4, "U", 6.75, 7.2),
+    ]
+    ws[10].adlib = true
+    ws[11].adlib = true
+    ws[15].skipped = true
+    timing.WordTiming(
+        words: ws,
+        lines: [
+            "yeah uh",
+            "Boom boom go the drums tonight",
+            "we ride (we ride)",
+            "I bust a really U",
+        ],
+        match_rate: 1.0,
+        duration: 9.0,
+        take: "/songs/test.wav",
+    )
+
+fn grid() score.Grid
+    make_grid(120.0, 0.0, 2.0, 4, "tracks")
+
+fn small_map() LyricMap
+    build(Input(take: "/songs/test.wav", timing: take(), lyrics: LYRICS, grid: grid()))
+
+fn cleans_words() !
+    assert_eq(clean("Kankakee,"), "kankakee")
+    assert_eq(clean("Don\u{2019}t"), "don't")
+    assert_eq(clean("thinkin',"), "thinkin'")
+    assert_eq(clean("(we"), "we")
+    assert_eq(clean("yo'"), "yo'")
+    assert_eq(clean("\"Shit\","), "shit")
+
+fn small_words_and_hits() !
+    assert(not is_stressed("the"))
+    assert(not is_stressed("yo'"))
+    assert(not is_stressed("o"))
+    assert(is_stressed("glock"))
+    assert(is_hit("boom", []))
+    assert(is_hit("boom-boom", []))
+    assert(is_hit("shots", []))
+    assert(not is_hit("banger", []))
+    assert(not is_hit("power", []))
+    assert(not is_hit("damn-damn-damn", []))
+    assert(is_hit("damn-damn-damn", ["damn"]))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+pub fn ail_run_cleans_words()
+    cleans_words() else err
+        assert_eq("{err}", "")
+
+pub fn ail_run_small_words_and_hits()
+    small_words_and_hits() else err
+        assert_eq("{err}", "")

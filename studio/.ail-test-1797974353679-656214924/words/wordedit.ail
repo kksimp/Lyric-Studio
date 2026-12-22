@@ -1,0 +1,170 @@
+# Word edits: stretch, shorten or move sung words, keeping the beat untouched.
+# Ported from engine/wordedit.py (claude/project-thread-iqdd3z at 8461078,
+# 2026-12-19).
+#
+# The app does the "ripple"; this only warps time: anchors old -> new at every
+# word start and end, each stretch of the vocal between anchors time-stretched
+# (a WSOLA stretch keeps the pitch, std.audio.pitch.stretch), and in each edited spot original mix - old
+# vocal + warped vocal, with the original take everywhere else.
+
+## Crossfade between warped pieces (s).
+pub JOIN := 0.012
+
+## old time -> new time.
+pub struct Anchor
+    pub old float
+    pub new float
+
+## A word's new time, from the app: [{"i": word, "start": s, "end": e}].
+pub struct WordEdit
+    pub i int
+    pub start float
+    pub end float
+
+## Anchors at every word boundary plus the song's edges, old times strictly
+## increasing and new times never decreasing. `edits` maps word i to its new
+## (start, end). Returns none when the edit pushes words past the song's end.
+pub fn edit_anchors(words List[Word], edits List[WordEdit], total float) List[Anchor]?
+    new := new_times(words, edits)
+    mut anch := [Anchor(old: 0.0, new: 0.0)]
+    for i, w in words.enumerate()
+        anch.push(Anchor(old: w.start, new: new[i].start))
+        anch.push(Anchor(old: w.end, new: new[i].end))
+    anch.push(Anchor(old: total, new: total))
+    anch.sort(by: |x| (x.old, x.new))
+    mut clean := List[Anchor]()
+    for x in anch
+        if clean.len() > 0 and x.old <= clean[clean.len() - 1].old + 1e-4
+            continue
+        n := if clean.len() > 0 then x.new.max(clean[clean.len() - 1].new) else x.new
+        clean.push(Anchor(old: x.old, new: n))
+    if (clean[clean.len() - 1].new - total).abs() > 0.02
+        return none
+    clean
+
+## Every word's new time: the edit's, or its own.
+pub fn new_times(words List[Word], edits List[WordEdit]) List[Span]
+    mut out := [Span(start: w.start, end: w.end) for w in words]
+    for e in edits
+        if e.i >= 0 and e.i < out.len()
+            out[e.i] = Span(start: e.start, end: e.end)
+    out
+
+## Words whose time changed by more than 1 ms.
+pub fn changed_words(words List[Word], new List[Span]) List[int]
+    [i for i in 0..words.len() if (new[i].start - words[i].start).abs() > 1e-3 or (new[i].end - words[i].end).abs() > 1e-3]
+
+## One small window per cluster of changed words (0.4 s margin; clusters
+## closer than 1 s join), clamped to the song: two edits far apart must not
+## turn everything between them into a re-mix.
+pub fn edit_windows(words List[Word], new List[Span], changed List[int], total float) List[Span]
+    mut spans := [Span(start: words[i].start.min(new[i].start) - 0.4, end: words[i].end.max(new[i].end) + 0.4) for i in changed]
+    spans.sort(by: |s| (s.start, s.end))
+    mut out := List[Span]()
+    for s in spans
+        if out.len() > 0 and s.start <= out[out.len() - 1].end + 1.0
+            out[out.len() - 1].end = out[out.len() - 1].end.max(s.end)
+        else
+            out.push(s)
+    [Span(start: (0.0).max(s.start), end: total.min(s.end)) for s in out]
+
+## How to stretch one piece: the samples of a channel and the length wanted.
+## `stretch` keeps the pitch in the command (std.audio.pitch.stretch); tests pass a stub.
+pub fn warp(vocals Track, sr int, anchors List[Anchor], stretch fn(List[List[float]], int) List[List[float]]) Track
+    nc := vocals.ch.len()
+    nv := vocals.frames()
+    k := (JOIN * sr.to_float()).to_int()
+    total := round_half_even(anchors[anchors.len() - 1].new * sr.to_float())
+    mut out := Track(ch: [[0.0 for _ in 0..total] for _ in 0..nc])
+    mut pending := false
+    for q in 0..anchors.len() - 1
+        a := round_half_even(anchors[q].old * sr.to_float()).min(nv)
+        b := round_half_even(anchors[q + 1].old * sr.to_float()).min(nv)
+        p0 := round_half_even(anchors[q].new * sr.to_float())
+        p1 := round_half_even(anchors[q + 1].new * sr.to_float())
+        want := p1 - p0
+        if want <= 0
+            continue
+        seg_len := (b - a).max(0)
+        mut piece := if seg_len == 0
+            [[0.0 for _ in 0..want] for _ in 0..nc]
+        elif seg_len == want
+            [vocals.ch[c][a..b] for c in 0..nc]
+        else
+            stretch([vocals.ch[c][a..b] for c in 0..nc], want)
+        for c in 0..nc
+            while piece[c].len() < want
+                piece[c].push(0.0)
+        fade_in := pending and want >= k
+        for c in 0..nc
+            for i in 0..want
+                f := if fade_in and i < k then fade_at(i, k) else 1.0
+                out.ch[c][p0 + i] += piece[c][i] * f
+        has_tail := seg_len > 0 and b + k <= nv and want >= k
+        if has_tail
+            for c in 0..nc
+                for i in 0..k.min(total - p1)
+                    out.ch[c][p1 + i] += vocals.ch[c][b + i] * (1.0 - fade_at(i, k))
+        pending = has_tail
+    out
+
+# np.linspace(0, 1, k)[i]
+fn fade_at(i int, k int) float
+    if k <= 1 then 0.0 else i.to_float() / (k - 1).to_float()
+
+## Makes the take the edited one: itself everywhere, and in each window orig - old
+## vocal + warped vocal with 60 ms crossfades at the window's edges.
+pub fn edit_mix(mut orig Track, vocals Track, warped Track, windows List[Span], sr int)
+    n := orig.frames().min(vocals.frames()).min(warped.frames())
+    nc := orig.ch.len()
+    xf := (0.06 * sr.to_float()).to_int()
+    for w in windows
+        a0 := (w.start * sr.to_float()).to_int()
+        a1 := (w.end * sr.to_float()).to_int().min(n)
+        if a1 - a0 < 2 * xf
+            continue
+        for c in 0..nc
+            vc := c.min(vocals.ch.len() - 1)
+            for i in a0..a1
+                remix := orig.ch[c][i] - vocals.ch[vc][i] + warped.ch[vc][i]
+                f := if i - a0 < xf
+                    fade_at(i - a0, xf)
+                elif a1 - 1 - i < xf
+                    fade_at(a1 - 1 - i, xf)
+                else
+                    1.0
+                orig.ch[c][i] = orig.ch[c][i] * (1.0 - f) + remix * f
+
+## A short piece or a ratio within 0.1%: linear resampling of channel 0 (as
+## wordedit._stretch does), copied to every channel.
+pub fn stretch_linear(seg List[List[float]], want int) List[List[float]]
+    src := seg[0]
+    m := src.len()
+    mut one := List[float]()
+    for i in 0..want
+        pos := if want == 1 then 0.0 else i.to_float() * (m - 1).to_float() / (want - 1).to_float()
+        lo := pos.floor().to_int().min(m - 1)
+        hi := (lo + 1).min(m - 1)
+        one.push(src[lo] + (src[hi] - src[lo]) * (pos - lo.to_float()))
+    [one for _ in seg]
+
+fn anchors_keep_order_and_reach_the_end() !
+    ws := [Word(line: 0, index: 0, word: "a", start: 1.0, end: 1.5), Word(line: 0, index: 1, word: "b", start: 2.0, end: 2.5)]
+    an := edit_anchors(ws, [WordEdit(i: 0, start: 1.0, end: 1.8)], 4.0) else return
+    assert_eq([(x.old, x.new) for x in an], [(0.0, 0.0), (1.0, 1.0), (1.5, 1.8), (2.0, 2.0), (2.5, 2.5), (4.0, 4.0)])
+
+fn unstretched_warp_is_the_source() !
+    v := Track(ch: [[i.to_float() / 1000.0 for i in 0..1000]])
+    an := [Anchor(old: 0.0, new: 0.0), Anchor(old: 0.5, new: 0.5), Anchor(old: 1.0, new: 1.0)]
+    w := warp(v, 1000, an, stretch_linear)
+    assert_eq(w.ch[0].len(), 1000)
+    for i in 0..1000
+        assert((w.ch[0][i] - v.ch[0][i]).abs() < 1e-9)
+
+pub fn ail_run_anchors_keep_order_and_reach_the_end()
+    anchors_keep_order_and_reach_the_end() else err
+        assert_eq("{err}", "")
+
+pub fn ail_run_unstretched_warp_is_the_source()
+    unstretched_warp_is_the_source() else err
+        assert_eq("{err}", "")

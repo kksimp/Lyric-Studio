@@ -1,0 +1,146 @@
+# Tests of the measures and of `keep` end to end on a tiny made-up take (2 s at 8 kHz).
+
+use std.fs
+use std.path
+use std.test
+use dsp
+use keepbeat.tone as tonem
+use mixing
+use tracks
+use score
+
+fn tone_wave(f float, n int, sr int, amp float) dsp.Audio
+    x := [amp * (float.TAU * f * i.to_float() / sr.to_float()).sin() for i in 0..n]
+    dsp.Audio(ch: [x, x])
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## A take of 2 s at 8 kHz: a drum track of clicks, a bass sine, music and vocal hums.
+fn make_take(dir str) str ! fs.IoError
+    sr := 8000
+    n := 16000
+    stems := path.join(dir, ".stems")
+    src := path.join(stems, "Take")
+    fs.make_dir(src)?
+    mut drums := dsp.silence(2, n)
+    hits := [
+        (0.25, "kick", 1.0),
+        (0.5, "hat", 0.7),
+        (0.75, "snare", 0.9),
+        (1.25, "kick", 0.8),
+        (1.5, "hat", 0.6),
+    ]
+    for h in hits
+        at := (h.0 * sr.to_float()).to_int()
+        for i in 0..400
+            v := h.2
+                * (-i.to_float() / 60.0).exp()
+                * (if h.1 == "kick" then (float.TAU * 60.0 * i.to_float() / 8000.0).sin() else (if i % 2 == 0 then 1.0 else -1.0))
+            drums.ch[0][at + i] += v
+            drums.ch[1][at + i] += v
+    fs.write_bytes(path.join(src, "drums.wav"), mixing.wav16(drums, sr))?
+    fs.write_bytes(path.join(src, "bass.wav"), mixing.wav16(tone_wave(55.0, n, sr, 0.5), sr))?
+    fs.write_bytes(path.join(src, "other.wav"), mixing.wav16(tone_wave(440.0, n, sr, 0.1), sr))?
+    fs.write_bytes(path.join(src, "vocals.wav"), mixing.wav16(tone_wave(330.0, n, sr, 0.1), sr))?
+    rows_hits := hits.map(|h| "\{\"t\": {h.0}, \"kind\": \"{h.1}\", \"level\": {h.2}}").join(", ")
+    fs.write_text(
+        path.join(src, "rows.json"),
+        "\{\"version\": 1, \"hop\": 0.02, \"env\": \{}, \"drums\": [{rows_hits}], \"bass\": [\{\"start\": 0.1, \"end\": 1.9, \"midi\": 33}], \"melody\": []}",
+    )?
+    take := path.join(dir, "Take.wav")
+    fs.write_text(
+        path.join(src, "tracks.json"),
+        "\{\"version\": 1, \"take\": \"{take}\", \"sample_rate\": 8000, \"duration\": 2.0, \"bpm\": 120, \"beat\": 0.5, \"beat_phase\": 0.25, \"bar_phase\": 0.25, \"beats_per_bar\": 4}",
+    )?
+    fs.write_text(path.join(dir, "Take.plan.json"), "\{\"keyscale\": \"A minor\"}")?
+    fs.write_text(path.join(dir, "Take.words.json"), "\{\"take\": \"{take}\", \"words\": []}")?
+    take
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

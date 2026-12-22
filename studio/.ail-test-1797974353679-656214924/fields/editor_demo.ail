@@ -1,0 +1,104 @@
+# A window with the lyric editor and the style chips, for looking at them
+# beside the Swift app (`./run.sh demo editor`; `AIL_APP_SHOT=FILE.png` makes
+# the host save a screenshot). Not part of the app's screens. The editor and
+# chips are std.kit's; the lyric marks are the lyrics screen's.
+use std.app
+use std.kit
+use std.kit.chips
+use std.kit.editor
+use std.kit.textedit
+use beat
+use lyrics
+use theme
+
+DEMO_LYRICS := "[Verse 1]\nRolled up to the light with the windows down\nEvery corner of this city know my sound\nI been working through the night, never sleeping\n\n[Chorus]\nWe don't stop, no we don't stop\nRunning it up till we reach the top\nAnd if they doubt, let 'em watch\n\n[Verse 2]\nCafé on the corner where it started 👀\nA very long line that keeps on going past the edge of the editor so it has to wrap onto a second row"
+
+pub struct EditorDemo
+    pub editor editor.Editor
+    ui kit.Ui
+    style str = ""
+    chips_w float = 600.0
+    flows List[chips.ChipFlow] = []
+    chip_ops List[app.Op] = []
+    miss List[app.Measure] = []
+
+pub fn editor_demo(dark bool) EditorDemo
+    ui := theme.new_ui(dark)
+    mut e := editor.new_editor("lyrics", DEMO_LYRICS, ui.p)
+    e.placeholder = "Paste lyrics here…"
+    e.set_gutter(42.0)
+    e.set_marks(lyrics.lyric_marks(DEMO_LYRICS, ui.p))
+    e.focused = true
+    e.doc.move_to(textedit.Pos(line: 2, col: 9), false)
+    mut d := EditorDemo(editor: e, ui: ui)
+    d.lay_chips()
+    d
+
+fn EditorDemo.lay_chips(mut self)
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.chips_w, 100.0, self.ui.p.window)
+    mut flows := List[chips.ChipFlow]()
+    mut y := 6.0
+    for gi, g in beat.CHIP_GROUPS.enumerate()
+        row := [chips.Chip(text: t, look: chips.Look.Toggle(on: beat.has_style(self.style, t))) for t in g.items]
+        f := chips.lay_out(mut c, self.ui, row, 60.0, y, self.chips_w - 70.0, 5.0)
+        self.ui.text(mut c, 8.0, y + 4.0, g.title, kit.CAPTION, self.ui.p.tertiary, 400)
+        f.draw(mut c, self.ui, "chip{gi}")
+        y += f.h + 6.0
+        flows.push(f)
+    self.flows = flows
+    self.chip_ops = c.ops
+    self.miss = self.ui.measures(c)
+
+impl app.App for EditorDemo
+    fn update(mut self, ev app.Event)
+        if ev.kind == app.EventKind.Appearance
+            self.ui.p = kit.Palette.for_appearance(ev.text)
+            self.editor.set_palette(self.ui.p)
+            self.editor.set_marks(lyrics.lyric_marks(self.editor.text(), self.ui.p))
+        elif ev.kind == app.EventKind.Resize
+            if ev.id == "chips"
+                self.chips_w = ev.dx
+            if ev.sans_line > 0.0
+                self.ui.sans_line = ev.sans_line
+        elif ev.kind == app.EventKind.Down and ev.id == "chips"
+            for f in self.flows
+                if i := f.hit(ev.x, ev.y)
+                    self.style = beat.toggle_style(self.style, f.chips[i].text)
+        if self.editor.handle(ev)
+            self.editor.set_marks(lyrics.lyric_marks(self.editor.text(), self.ui.p))
+        self.lay_chips()
+
+    fn view(self) app.Node
+        app.column([self.editor.node(0.0, 0.0), app.canvas("chips", 0.0, 100.0, self.chip_ops)])
+
+    fn title(self) str
+        "Lyric editor"
+
+    fn focus(self) str
+        "lyrics"
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 640, h: 520)
+
+    fn measures(self) List[app.Measure]
+        mut out := self.editor.wants()
+        out.extend(self.miss)
+        out
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.editor.measured(runs, widths)
+        self.ui.measured(runs, widths)
+        self.lay_chips()
+
+    fn lines(mut self) List[str]
+        self.editor.take_lines()
+
+    fn popup(self) app.Popup?
+        self.editor.popup()
+
+
+
+
+
+

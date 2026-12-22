@@ -1,0 +1,217 @@
+# The lyric map as the composer reads it (contract: <Take>.lyricmap.json, lane 4
+# writes it). Read tolerantly: a missing or odd field leaves that part out.
+
+pub struct Grid
+    pub bpm float
+    ## Bar b starts at bar0 + b * bar (seconds).
+    pub bar0 float
+    pub bar float
+    pub beats_per_bar int = 4
+    pub steps_per_bar int = 16
+
+pub fn Grid.step(self) float
+    self.bar / self.steps_per_bar.to_float()
+
+pub fn Grid.bar_start(self, b int) float
+    self.bar0 + b.to_float() * self.bar
+
+pub fn Grid.to_json(self) Json
+    Json.Obj([
+        m("bpm", Json.Num(self.bpm)),
+        m("bar0", Json.Num(self.bar0)),
+        m("bar", Json.Num(self.bar)),
+        m("beats_per_bar", Json.Num(self.beats_per_bar.to_float())),
+        m("steps_per_bar", Json.Num(self.steps_per_bar.to_float())),
+    ])
+
+pub fn grid_from(j Json) Grid ! Fail
+    bar := j.num("bar") else
+        bpm := j.num("bpm") else return Fail(msg: "The beat grid has no tempo.")
+        60.0 / bpm * (j.num("beats_per_bar") else 4.0)
+    if bar <= 0.0
+        return Fail(msg: "The beat grid's bar length isn't positive.")
+    Grid(
+        bpm: j.num("bpm") else (60.0 * (j.num("beats_per_bar") else 4.0) / bar),
+        bar0: j.num("bar0") else 0.0,
+        bar: bar,
+        beats_per_bar: j.int("beats_per_bar") else 4,
+        steps_per_bar: (j.int("steps_per_bar") else 16).max(1),
+    )
+
+pub struct MapWord
+    pub t float
+    ## Where the word ends (its start when the map doesn't say).
+    pub end float = 0.0
+    pub word str
+    pub stress bool
+    ## The last word of its line.
+    pub rhyme bool = false
+    pub hit bool
+
+pub struct MapBar
+    pub bar int
+    pub t float
+    pub section str
+    pub density int
+    pub stress_steps List[int]
+    pub starts_section bool
+
+pub struct Gap
+    pub start float
+    pub end float
+
+## How the words ride the beat (written by the lyric map lane when it can):
+## `label` straight, triplet, double-time or laid-back; `triplet_fit` and
+## `double_time` 0-1; `lag` seconds the words sit behind the beat (ahead: < 0).
+pub struct Flow
+    pub label str = ""
+    pub triplet_fit float = 0.0
+    pub double_time float = 0.0
+    pub lag float = 0.0
+
+## A sound brief for a section, from the app's model or a measured fallback.
+## The option names are the recipe palette's ("808", "drums", "music",
+## "brightness"); `mood` is free text, `energy` 0-1.
+pub struct Brief
+    pub mood str = ""
+    pub energy float? = none
+    pub picks Map[str, str] = {}
+
+pub struct MapSection
+    pub name str
+    pub bar int
+    pub bars int
+    pub mood str = ""
+    pub energy float? = none
+    pub flow Flow? = none
+    pub brief Brief? = none
+
+pub struct LyricMap
+    pub grid Grid
+    pub words List[MapWord]
+    pub gaps List[Gap]
+    pub bars List[MapBar]
+    pub sections List[MapSection]
+    ## The song's flow, and the brief's intro pick and where the brief came from.
+    pub flow Flow? = none
+    pub intro str = ""
+    pub brief_source str = ""
+    ## Hit words the language model added (the map's `model.hit_words`).
+    pub hit_words List[str] = []
+    ## On a map with refits laid over it (refit.ail): the words the song was read
+    ## from when the beat was written, so its sounds and styles stay the ones picked then.
+    pub read_from ReadFrom? = none
+
+## The facts `read_song` reads, when they aren't the map's own.
+pub struct ReadFrom
+    pub words List[MapWord]
+    pub gaps List[Gap]
+    pub bars List[MapBar]
+
+fn flow_of(j Json?) Flow?
+    f := j?
+    if f.as_obj() == none
+        return none
+    Flow(
+        label: f.text("label", ""),
+        triplet_fit: f.num("triplet_fit") else 0.0,
+        double_time: f.num("double_time") else 0.0,
+        lag: f.num("lag") else 0.0,
+    )
+
+## The palette parts a brief may pick, under these keys.
+pub BRIEF_PARTS := ["808", "808 sound", "drums", "music", "brightness"]
+
+## `measured`: the map wrote the brief from its own measured numbers, so its
+## mood is only the energy in words: left out.
+fn brief_of(j Json?, measured bool) Brief?
+    b := j?
+    if b.as_obj() == none
+        return none
+    mut picks := Map[str, str]()
+    for part in BRIEF_PARTS
+        if v := b.str(part)
+            picks[part] = v
+    Brief(mood: if measured then "" else b.text("mood", ""), energy: b.num("energy"), picks: picks)
+
+pub fn map_from(j Json) LyricMap ! Fail
+    g := grid_from(j.get("grid") else return Fail(msg: "The lyric map has no beat grid."))?
+    mut words := List[MapWord]()
+    for w in j.arr("words") else []
+        t := w.num("t") else continue
+        words.push(MapWord(
+            t: t,
+            end: w.num("end") else t,
+            word: w.text("word", ""),
+            stress: w.flag("stress", false),
+            rhyme: w.flag("rhyme", false),
+            hit: w.flag("hit", false),
+        ))
+    mut gaps := List[Gap]()
+    for x in j.arr("gaps") else []
+        a := x.num("start") else continue
+        b := x.num("end") else continue
+        if b > a
+            gaps.push(Gap(start: a, end: b))
+    mut bars := List[MapBar]()
+    for b in j.arr("bars") else []
+        n := b.int("bar") else continue
+        given := b.arr("stress_steps") else []
+        steps := [s.as_int() else -1 for s in given]
+        bars.push(MapBar(
+            bar: n,
+            t: b.num("t") else g.bar_start(n),
+            section: b.text("section", "verse"),
+            density: b.int("density") else 0,
+            stress_steps: [s for s in steps if s >= 0 and s < g.steps_per_bar].sorted(),
+            starts_section: b.flag("starts_section", false),
+        ))
+    bars.sort(by: |b| b.bar)
+    mut secs := List[MapSection]()
+    brief_j := j.get("brief") else Json.Null
+    briefs := brief_j.arr("sections") else []
+    brief_measured := brief_j.text("source", "") == "measured"
+    for s in j.arr("sections") else []
+        bar := s.int("bar") else 0
+        # the brief: inside the section, or in brief.sections by bar
+        mut br := brief_of(s.get("brief"), brief_measured)
+        if br == none
+            for x in briefs
+                if (x.int("bar") else -1) == bar
+                    br = brief_of(x, brief_measured)
+        secs.push(MapSection(
+                name: s.text("name", "verse"),
+                bar: bar,
+                bars: s.int("bars") else 0,
+                # a mood the map measured from the energy alone ("steady", "intense")
+                # says nothing about the feeling: read it as no mood
+                mood: if s.text("mood_from", "") == "measured" then "" else s.text("mood", ""),
+                energy: s.num("energy"),
+                flow: flow_of(s.get("flow")),
+                brief: br,
+            ))
+    if bars.is_empty()
+        return Fail(msg: "The lyric map has no bars.")
+    mut song_flow := flow_of(j.get("flow"))
+    if song_flow == none
+        song_flow = flow_of((j.get("song") else Json.Null).get("flow"))
+    LyricMap(
+        grid: g,
+        words: words,
+        gaps: gaps,
+        bars: bars,
+        sections: secs,
+        # the song's flow: top-level `flow`, or the lyric map lane's `song.flow`
+        flow: song_flow,
+        intro: brief_j.text("intro", ""),
+        brief_source: brief_j.text("source", ""),
+        hit_words: (j.get("model") else Json.Null).strs("hit_words") else [],
+    )
+
+pub fn read_map(p str) LyricMap ! Fail
+    text := fs.read_text(p) else return Fail(msg: "Couldn't read the lyric map {p}.")
+    j := parse_json(text) else return Fail(msg: "The lyric map {p} isn't valid JSON.")
+    map_from(j)?
+
+fn m(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)

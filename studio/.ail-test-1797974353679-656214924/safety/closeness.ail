@@ -1,0 +1,541 @@
+# "Is this song too close to a song in my catalog?" Ported from the app's
+# engine/closeness.py (claude/project-thread-iqdd3z, 8461078, 2026-12-19).
+#
+# The rule is "build the vibe, never copy". Sharing a tempo, a key, a mood or a
+# common chord loop with a song you like is the vibe. Copying is a tune or a
+# recording that is recognisably the same. So this checks two things against
+# every song in <library>/My Catalog:
+#
+#   melody     the sung tune (pitch of the vocal over time), compared in any key
+#              and at slightly different speeds: the longest stretch where the
+#              two tunes move the same way
+#   recording  whether a stretch of the mix is the same audio (a lifted sample)
+#
+# and gives a verdict per song: clear, look (listen side by side) or too_close.
+# Only numbers about each catalog song are cached (<library>/Safety/
+# catalog-cache, JSON here where the Python engine kept .npz), never audio.
+#
+# Measured on Kaleb's 10 catalog songs (2026-12-18): different songs score at
+# most 0.70 on melody, a sung song moved 2 semitones and 5% faster scores
+# 0.81-0.88. A copied rap flow is NOT caught (no steady tune), nor a sample that
+# was pitched or sped up. The thresholds below sit between those.
+#
+# Splitting the vocal (Demucs on ail-llm) and tracking its pitch (WORLD) are
+# `ail_ears` (ears.ail); `python_ears` still runs the engine's own Python for
+# side-by-side checks.
+
+use listen
+use std.audio.fft
+
+FPS := 10
+WIN := 10.0
+HOP := 2.0
+pub MELODY_LOOK := 0.74
+pub MELODY_CLOSE := 0.80
+pub AUDIO_LOOK := 0.955
+pub AUDIO_CLOSE := 0.985
+MIN_VOICED := 0.3
+CHROMA_FPS := 2
+TOL := 0.6
+VERSION := 3
+CHROMA_SR := 22050
+
+## A song's numbers: chroma (frames x 12 at CHROMA_FPS), the sung tune (MIDI
+## per 1/FPS s, NaN where nothing is sung) and its tempo (0 = unknown).
+pub struct Features
+    pub chroma List[List[float]]
+    pub contour List[float]
+    pub bpm float
+
+## The best-matching stretch: its score, where it is in this song (`at`) and in
+## the other (`there`), and the other song's speed-up.
+pub struct Match
+    pub score float = 0.0
+    pub at float = 0.0
+    pub there float = 0.0
+    pub ratio float = 1.0
+
+pub enum Verdict
+    Clear
+    Look
+    TooClose
+
+pub fn verdict_name(v Verdict) str
+    match v
+        Clear => "clear"
+        Look => "look"
+        TooClose => "too_close"
+
+fn rank(v Verdict) int
+    match v
+        Clear => 0
+        Look => 1
+        TooClose => 2
+
+fn worse(a Verdict, b Verdict) Verdict
+    if rank(b) > rank(a) then b else a
+
+## One catalog song compared with the take.
+pub struct SongResult
+    pub song str
+    pub melody Match
+    pub recording Match
+    pub melody_verdict Verdict
+    pub recording_verdict Verdict
+    pub verdict Verdict
+
+## The whole check.
+pub struct Report
+    pub verdict Verdict
+    pub songs int
+    pub results List[SongResult]
+    pub message str
+
+# ------------------------------------------------------------------ features
+
+## 12 pitch-class energies per 1/CHROMA_FPS s of a mono signal at 22050 Hz, each
+## frame scaled to length 1.
+pub fn chroma(x List[float]) List[List[float]]
+    nfft := 4096
+    hop := 2205
+    if x.len() < nfft
+        return []
+    freqs := fft.rfftfreq(nfft, 1.0 / CHROMA_SR.to_float())
+    mut bins := List[int]()
+    mut pcs := List[int]()
+    for k in 0..freqs.len()
+        f := freqs[k]
+        if f > 60.0 and f < 3000.0
+            bins.push(k)
+            q := listen.round_even(12.0 * (f / 440.0).log2()) + 9
+            pcs.push(((q % 12) + 12) % 12)
+    st := fft.stft_mag(x, fft.hanning(nfft), hop, fft.Pad.Off)
+    frames := [fold_classes(st, f, bins, pcs) for f in 0..st.frames]
+    # ~10 fps -> CHROMA_FPS
+    per := listen.round_even(CHROMA_SR.to_float() / hop.to_float() / CHROMA_FPS.to_float()).max(1)
+    k := frames.len() / per
+    mut out := List[List[float]]()
+    for f in 0..k
+        mut row := [0.0 for _ in 0..12]
+        for p in 0..per
+            for c in 0..12
+                row[c] += frames[f * per + p][c]
+        logs := [(1000.0 * (v / per.to_float())).log1p() for v in row]
+        m := logs.sum() / 12.0
+        centred := [v - m for v in logs]
+        nrm := centred.fold(0.0, |s, v| s + v * v).sqrt()
+        out.push([v / nrm.max(1e-6) for v in centred])
+    out
+
+## A frame's power folded into the 12 pitch classes.
+fn fold_classes(st fft.Stft, f int, bins List[int], pcs List[int]) List[float]
+    mut out := [0.0 for _ in 0..12]
+    at := f * st.bins
+    for i in 0..bins.len()
+        m := st.re[at + bins[i]]
+        out[pcs[i]] += m * m
+    out
+
+## The sung tune from a pitch track (Hz per frame, 0 = unvoiced, frames `hop_s`
+## apart): the median MIDI note per 1/FPS s, NaN where nothing clear is sung.
+pub fn contour(f0 List[float], hop_s float) List[float]
+    per := listen.round_even(1.0 / FPS.to_float() / hop_s).max(1)
+    k := f0.len() / per
+    mut out := List[float]()
+    for b in 0..k
+        mut notes := List[float]()
+        for i in (b * per)..((b + 1) * per)
+            if f0[i] > 0.0
+                notes.push(69.0 + 12.0 * (f0[i] / 440.0).log2())
+        out.push(if notes.len() >= (per / 2).max(2) then listen.median(notes) else float.NAN)
+    out
+
+# ------------------------------------------------------------------ comparing
+
+## `seq` played `ratio` times faster (nearest frame), as numpy rounds.
+pub fn rescale[T](seq List[T], ratio float) List[T]
+    if (ratio - 1.0).abs() < 1e-3 or seq.len() < 2
+        return seq
+    stop := (seq.len() - 1).to_float()
+    n := (stop / ratio).ceil().to_int()
+    [seq[listen.round_even(i.to_float() * ratio)] for i in 0..n]
+
+## Speed-ups of song B worth trying so it lines up with song A (always 1).
+pub fn tempo_ratios(bpm_a float, bpm_b float) List[float]
+    mut out := [1.0, 0.94, 1.06]
+    if bpm_a != 0.0 and bpm_b != 0.0
+        for r in [bpm_a / bpm_b, 2.0 * bpm_a / bpm_b, bpm_a / (2.0 * bpm_b)]
+            if r >= 0.75 and r <= 1.33 and out.all(|o| (r - o).abs() > 0.015)
+                out.push(r)
+    out
+
+struct Window
+    at int
+    notes List[float]
+    voiced int
+
+## The stretches of a tune worth comparing: enough singing, more than one note.
+fn tune_windows(a List[float]) List[Window]
+    l := (WIN * FPS.to_float()).to_int()
+    hop := (HOP * FPS.to_float()).to_int()
+    mut out := List[Window]()
+    mut i := 0
+    while i + l <= a.len()
+        w := a.slice(i, i + l)
+        ok := [v for v in w if not v.is_nan()]
+        # mostly silence, or rapped / one note: no tune to copy
+        if ok.len().to_float() >= MIN_VOICED * l.to_float() and listen.percentile(ok, 90.0) - listen.percentile(ok, 10.0) >= 3.0
+            out.push(Window(at: i, notes: w, voiced: ok.len()))
+        i += hop
+    out
+
+## How many stretches of a tune can be compared.
+pub fn usable_windows(c List[float]) int
+    tune_windows(c).len()
+
+## The best row of `bb` for one window: (share sung on the same notes, row).
+fn best_row(w Window, bb List[float]) (float, int)
+    l := w.notes.len()
+    need := 0.6 * w.voiced.to_float()
+    mut best := -1.0
+    mut best_j := -1
+    mut d := List[float]()
+    d.reserve(l)
+    for j in 0..(bb.len() - l + 1)
+        d.clear()
+        for t in 0..l
+            v := bb[j + t] - w.notes[t]
+            if not v.is_nan()
+                d.push(v)
+        if d.len().to_float() < need
+            continue
+        shift := listen.median(d)
+        mut same := 0
+        for v in d
+            if (v - shift).abs() <= TOL
+                same += 1
+        s := same.to_float() / w.voiced.to_float()
+        if s > best
+            best = s
+            best_j = j
+    (best, best_j)
+
+## The longest-agreeing stretch between two tunes: the share of a WIN-second
+## stretch of `a` sung on the same notes as some stretch of `b`, in any key.
+pub fn melody_match(a List[float], b List[float], ratios List[float]) Match
+    l := (WIN * FPS.to_float()).to_int()
+    mut best := Match()
+    if a.len() < l or b.len() < l
+        return best
+    wins := tune_windows(a)
+    if wins.is_empty()
+        return best
+    for r in ratios
+        bb := rescale(b, r)
+        if bb.len() < l
+            continue
+        rows := [best_row(w, bb) par for w in wins]
+        for k, w in wins.enumerate()
+            s, j := rows[k]
+            if j >= 0 and s > best.score
+                best = Match(
+                    score: listen.round_to(s, 3),
+                    at: listen.round_to(w.at.to_float() / FPS.to_float(), 1),
+                    there: listen.round_to(j.to_float() * r / FPS.to_float(), 1),
+                    ratio: listen.round_to(r, 3),
+                )
+    best
+
+fn dot(a List[float], b List[float]) float
+    mut s := 0.0
+    for i in 0..a.len()
+        s += a[i] * b[i]
+    s
+
+## How alike the most similar `seconds`-long stretches of two mixes are (1 = the
+## same audio). Same key and speed only: a lifted recording, not a similar loop.
+pub fn audio_match(a List[List[float]], b List[List[float]], seconds float) Match
+    l := (seconds * CHROMA_FPS.to_float()).to_int()
+    mut best := Match()
+    n := a.len()
+    m := b.len()
+    if n < l or m < l
+        return best
+    s := [[dot(a[i], b[j]) for j in 0..m] par for i in 0..n]
+    mut off := -(n - l)
+    while off <= m - l
+        # the diagonal S[i, i + off]
+        i0 := if off >= 0 then 0 else -off
+        j0 := if off >= 0 then off else 0
+        len := (n - i0).min(m - j0)
+        if len >= l
+            mut cs := [0.0]
+            for k in 0..len
+                cs.push(cs[k] + s[i0 + k][j0 + k])
+            mut kb := 0
+            mut rb := -1.0e300
+            for k in 0..(len - l + 1)
+                run := (cs[k + l] - cs[k]) / l.to_float()
+                if run > rb
+                    rb = run
+                    kb = k
+            if rb > best.score
+                best = Match(
+                    score: listen.round_to(rb, 3),
+                    at: listen.round_to((i0 + kb).to_float() / CHROMA_FPS.to_float(), 1),
+                    there: listen.round_to((j0 + kb).to_float() / CHROMA_FPS.to_float(), 1),
+                )
+        off += 1
+    best
+
+fn level(score float, look float, close float) Verdict
+    if score >= close then TooClose elif score >= look then Look else Clear
+
+## Results per catalog song (named by file) plus the overall verdict.
+pub fn compare(take Features, cat List[(str, Features)]) (Verdict, List[SongResult])
+    mut results := List[SongResult]()
+    mut verdict := Verdict.Clear
+    for name, ft in cat
+        mel := melody_match(take.contour, ft.contour, tempo_ratios(take.bpm, ft.bpm))
+        aud := audio_match(take.chroma, ft.chroma, 10.0)
+        lm := level(mel.score, MELODY_LOOK, MELODY_CLOSE)
+        la := level(aud.score, AUDIO_LOOK, AUDIO_CLOSE)
+        v := worse(lm, la)
+        verdict = worse(verdict, v)
+        results.push(SongResult(song: path.stem(name), melody: mel, recording: aud, melody_verdict: lm, recording_verdict: la, verdict: v))
+    (verdict, results)
+
+fn clock(t float) str
+    s := t.to_int()
+    "{s / 60}:{s % 60:02}"
+
+fn pct(x float) int
+    (x * 100.0).to_int()
+
+## One plain sentence for the release checklist.
+pub fn explain(verdict Verdict, results List[SongResult]) str
+    if results.is_empty()
+        return "No catalog songs to compare with yet (put songs in “My Catalog” to turn this check on)."
+    if verdict == Clear
+        mut top := results[0]
+        for r in results
+            if r.melody.score > top.melody.score
+                top = r
+        return "Not close to any of your {results.len()} catalog songs. Closest tune: “{top.song}”, {pct(top.melody.score)}% alike over its most similar {WIN.to_int()} seconds (under {pct(MELODY_LOOK)}% is fine)."
+    mut parts := List[str]()
+    for r in results.filter(|r| r.verdict == verdict).take(3)
+        if r.melody_verdict == verdict
+            parts.push("the tune at {clock(r.melody.at)} is {pct(r.melody.score)}% like “{r.song}” at {clock(r.melody.there)}")
+        if r.recording_verdict == verdict
+            parts.push("the sound at {clock(r.recording.at)} is nearly the same audio as “{r.song}” at {clock(r.recording.there)}")
+    lead := if verdict == TooClose then "Too close: " else "Worth a listen: "
+    tail := if verdict == TooClose then " Change that part before releasing." else " Listen to both; if they don't sound alike to you, it's fine."
+    "{lead}{parts.join("; ")}.{tail}"
+
+## The results in the order the app shows them: the closest first.
+pub fn by_closeness(results List[SongResult]) List[SongResult]
+    results.sorted(by: |r| -r.melody.score.max(r.recording.score - 0.2))
+
+# ------------------------------------------------------------------ the ears
+
+## A pitch track: Hz per frame (0 = unvoiced), frames `hop_s` apart.
+pub struct Pitch
+    pub f0 List[float]
+    pub hop_s float
+
+## What the check needs from the other lanes: the vocal stem of a song (made
+## inside a work folder) and the pitch track of a vocal file.
+pub struct Ears
+    pub vocals fn(str, str) str ! Fail
+    pub pitch fn(str) Pitch ! Fail
+
+## Ears that run the engine's Python (Demucs and WORLD) as programs.
+pub fn python_ears(engine str, python str) Ears
+    Ears(vocals: |song, work| py_vocals(engine, python, song, work), pitch: |file| py_pitch(engine, python, file))
+
+fn last_line(out str) str
+    lines := [l for l in out.split("\n") if l.trim() != ""]
+    lines.last() else ""
+
+fn run_py(engine str, python str, code str, args List[str]) str ! Fail
+    mut all := ["-c", code]
+    all.extend(args)
+    r := proc.run(python, all, none, none) else err
+        return Fail(msg: "couldn't run the engine: {err}")
+    if r.status != 0
+        return Fail(msg: last_line(r.err))
+    last_line(r.out)
+
+fn py_vocals(engine str, python str, song str, work str) str ! Fail
+    code := """
+        import os, sys
+        sys.path.insert(0, sys.argv[1])
+        import align
+        from common import _ff
+        clip = os.path.join(sys.argv[3], "song.wav")
+        _ff("-i", sys.argv[2], "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", clip)
+        print(align.separate(clip, os.path.join(sys.argv[3], "stems"))["vocals"])
+        """
+    run_py(engine, python, code, [engine, song, work])?
+
+fn py_pitch(engine str, python str, file str) Pitch ! Fail
+    code := """
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        import closeness
+        from common import _wav_read
+        v, sr = _wav_read(sys.argv[2])
+        f0, hop = closeness._f0(v, sr)
+        print(json.dumps(\{"f0": [float(x) for x in f0], "hop": float(hop)}))
+        """
+    j := parse_json(run_py(engine, python, code, [engine, file])?) else return Fail(msg: "the pitch tracker said nothing useful")
+    f0 := [v.as_num() else 0.0 for v in (j.arr("f0") else List[Json]())]
+    Pitch(f0: f0, hop_s: j.num("hop") else 0.02)
+
+## The numbers of a song file. `vocals`: its vocal stem if already split.
+pub fn features(file str, vocals str?, ears Ears) Features ! str
+    x := listen.decode_mono(file, CHROMA_SR, 0.0, 0.0)?
+    mut voc := vocals else ""
+    mut work := ""
+    if voc == "" or not fs.exists(voc)
+        work = path.join(fs.temp_dir(), "close-{proc.pid()}-{time.mono_ns()}")
+        fs.make_dir(work) else return "can't make a work folder"
+        split := ears.vocals
+        voc = split(file, work) else err
+            return err.msg
+    track := ears.pitch
+    pt := track(voc) else err
+        if work != ""
+            listen.remove_tree(work)
+        return err.msg
+    if work != ""
+        listen.remove_tree(work)
+    c := contour(pt.f0, pt.hop_s)
+    bpm := if x.len() > CHROMA_SR * 5 then (if t := listen.tempo(x.slice(0, x.len().min(CHROMA_SR * 120))) then t.bpm.to_float() else 0.0) else 0.0
+    Features(chroma: chroma(x), contour: c, bpm: bpm)
+
+fn nums(xs List[float]) Json
+    Json.Arr([if v.is_nan() then Json.Null else Json.Num(v) for v in xs])
+
+fn from_nums(j Json?) List[float]
+    arr := (j else Json.Null).as_arr() else return []
+    [v.as_num() else float.NAN for v in arr]
+
+pub fn features_json(f Features) Json
+    mut j := Json.Obj([])
+    j.set("chroma", Json.Arr([nums(row) for row in f.chroma]))
+    j.set("contour", nums(f.contour))
+    j.set("bpm", Json.Num(f.bpm))
+    j
+
+pub fn features_from_json(j Json) Features
+    rows := j.arr("chroma") else List[Json]()
+    Features(chroma: [from_nums(r) for r in rows], contour: from_nums(j.get("contour")), bpm: j.num("bpm") else 0.0)
+
+## Every song of the catalog folder with its numbers, cached by name, size and
+## date. `progress(i, n)` is called before each song that must be listened to.
+pub fn catalog_features(folder str, ears Ears, progress fn(int, int)) List[(str, Features)]
+    cache := path.join(path.join(home(), "Safety"), "catalog-cache")
+    fs.make_dir(cache) else err
+        _ := err
+    files := audio_files(folder)
+    mut out := List[(str, Features)]()
+    mut keep := Set[str]()
+    for i, f in files.enumerate()
+        p := path.join(folder, f)
+        meta := fs.metadata(p) else continue
+        key := "{hash.sha256("{VERSION}|{f}|{meta.size}|{meta.modified_ms / 1000}").slice(0, 20)}.json"
+        keep.add(key)
+        cp := path.join(cache, key)
+        text := fs.read_text(cp) else ""
+        if j := parse_json(text)
+            out.push((f, features_from_json(j)))
+            continue
+        else
+            progress(i, files.len())
+        # one unreadable song must not stop the check
+        ft := features(p, none, ears) else continue
+        fs.write_text(cp, features_json(ft).to_text()) else err
+            _ := err
+        out.push((f, ft))
+    # songs removed from the catalog
+    for old in fs.list_dir(cache) else List[str]()
+        if old.ends_with(".json") and not keep.contains(old)
+            fs.remove(path.join(cache, old)) else err
+                _ := err
+    out
+
+## Runs the whole check of `take` against the catalog folder.
+pub fn check(take str, catalog str?, vocals str?, bpm float?, ears Ears, progress fn(float, str)) Report ! str
+    folder := catalog else catalog_dir()
+    dir := fs.metadata(folder) else return Report(verdict: Clear, songs: 0, results: [], message: explain(Clear, []))
+    if not dir.is_dir
+        return Report(verdict: Clear, songs: 0, results: [], message: explain(Clear, []))
+    progress(0.05, "Listening to your catalog songs (first time only)")
+    all := catalog_features(folder, ears, |i, n| progress(0.05 + 0.6 * i.to_float() / n.max(1).to_float(), "Listening to catalog song {i + 1} of {n} (first time only)"))
+    # a take that is itself in the catalog folder isn't compared with itself
+    cat := all.filter(|e| path.abs(path.join(folder, e.0)) != path.abs(take))
+    progress(0.7, "Listening to this song")
+    mut ft := features(take, vocals, ears)?
+    if b := bpm
+        ft.bpm = b
+    progress(0.85, "Comparing tunes")
+    verdict, results := compare(ft, cat)
+    sorted := by_closeness(results)
+    Report(verdict: verdict, songs: cat.len(), results: sorted, message: explain(verdict, sorted))
+
+## The take's vocal stem if the word finder already made one (and it is newer
+## than the take).
+pub fn take_vocals(take str) str?
+    t := "{take.slice(0, take.len() - path.ext(take).len() - (if path.ext(take) == "" then 0 else 1))}.words.json"
+    j := parse_json(fs.read_text(t) else return none) else return none
+    v := j.get("stems")?.str("vocals") else return none
+    vm := fs.metadata(v) else return none
+    tm := fs.metadata(take) else return none
+    if vm.modified_ms >= tm.modified_ms then v else none
+
+## The take's tempo from its plan (a " + "-joined edit name walks back to the
+## take it came from).
+pub fn take_bpm(take str) float?
+    ext := path.ext(take)
+    mut name := if ext == "" then take else take.slice(0, take.len() - ext.len() - 1)
+    for _ in 0..8
+        p := "{name}.plan.json"
+        if fs.exists(p)
+            j := parse_json(fs.read_text(p) else return none) else return none
+            b := j.num("bpm") else 0.0
+            return if b == 0.0 then none else b
+        if not path.base(name).contains(" + ")
+            break
+        cut := name.rfind(" + ") else break
+        name = name.slice(0, cut)
+    none
+
+## The result as the app reads it (one JSON line, like `engine.py safety close`).
+pub fn report_json(r Report) Json
+    mut j := Json.Obj([])
+    j.set("event", Json.Str("done"))
+    j.set("verdict", Json.Str(verdict_name(r.verdict)))
+    j.set("songs", Json.Num(r.songs.to_float()))
+    mut rs := List[Json]()
+    for x in r.results
+        mut o := Json.Obj([])
+        o.set("song", Json.Str(x.song))
+        o.set("melody", match_json(x.melody, true))
+        o.set("recording", match_json(x.recording, false))
+        o.set("melody_verdict", Json.Str(verdict_name(x.melody_verdict)))
+        o.set("recording_verdict", Json.Str(verdict_name(x.recording_verdict)))
+        o.set("verdict", Json.Str(verdict_name(x.verdict)))
+        rs.push(o)
+    j.set("results", Json.Arr(rs))
+    j.set("message", Json.Str(r.message))
+    j
+
+fn match_json(m Match, with_ratio bool) Json
+    mut o := Json.Obj([])
+    o.set("score", Json.Num(m.score))
+    o.set("at", Json.Num(m.at))
+    o.set("there", Json.Num(m.there))
+    if with_ratio
+        o.set("ratio", Json.Num(m.ratio))
+    o

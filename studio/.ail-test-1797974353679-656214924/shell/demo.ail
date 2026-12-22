@@ -1,0 +1,51 @@
+# Demo states of the window frame, for look checks against the Swift app's
+# screenshots (`studio --window --demo NAME`, with the host's AIL_APP_SHOT).
+# Each builds a library of sample songs in a temporary folder; nothing touches
+# the real library.
+
+use std.fs
+use std.path
+use library
+use disk
+
+## The settings file: next to the Swift app's data, never inside its UserDefaults.
+pub fn prefs_file(home str) str
+    if library.sandboxed()
+        return path.join(library.data_home(), "AIL prefs")
+    path.join(home, "Library/Application Support/Lyric Studio AIL/prefs")
+
+SAMPLES := [
+    ("Christmas in hollywood.lyric", "#title: Christmas in hollywood\n#status: in-progress\n\n[Intro]\nsnow on the palms\n\n[Verse 1]\nline one\nline two\n\n[Chorus]\nhollywood lights\n"),
+    ("Rising (test).lyric", "#title: Rising (test)\n\n[Verse]\nup\nup again\n\n[Hook]\nrise\nrise\n"),
+    ("von test.lyric", "#title: von test\n\n[Verse 1]\nVon, Von, uh\nHuh? What?\n"),
+    ("Old Single.lyric", "#title: Old Single\n#status: released\n\n[Chorus]\ndone and out\n"),
+]
+
+## The window in a demo state, or none for an unknown name.
+pub fn demo_shell(name str, jobs Channel[str]) Shell?
+    if name != "empty" and name != "library" and name != "disk"
+        return none
+    root := fs.make_temp_dir("lyric-studio-demo") else return none
+    folder := path.join(root, "Songs")
+    fs.make_dir(folder) else return none
+    if name != "empty"
+        for s in SAMPLES
+            fs.write_text(path.join(folder, s.0), s.1) else return none
+        renders := path.join(root, "Renders/Christmas in hollywood")
+        fs.make_dir(renders) else return none
+        fs.write_text(path.join(renders, "Final 2026-10-18 13.41.12.mp3"), "demo") else return none
+    mut lib := library.open_library(library.Prefs(library_folder: folder))
+    if name == "library"
+        lib.select(path.join(folder, "Christmas in hollywood.lyric"))
+    engine := path.join(root, "engine")
+    mut s := Shell.new(lib, engine, path.join(root, "home"), jobs, true)
+    if name == "disk"
+        for m in ["models/gguf/vae-BF16.gguf", "models/gguf/Qwen3-Embedding-0.6B-Q8_0.gguf", ".venv-llm/bin/python"]
+            p := path.join(engine, m)
+            fs.make_dir(path.dir(p)) else return none
+            fs.write_text(p, "demo") else return none
+        s.show_disk = true
+        s.disk_items = disk.scan(engine, lib.app_data(), path.join(root, "home"))
+        s.free = disk.free_space(root)
+    s.render()
+    s

@@ -1,0 +1,229 @@
+# The lyric builder's "Sections" side: the AI's section suggestions, tap to accept,
+# with Undo. Ported from LyricBuilderView.swift and SectionSuggestion in Engine.swift
+# (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+
+use song
+
+## One suggestion from `engine.py suggest`: put `[section]` above lyric line `start`
+## (lines are indexes into the lyric lines, from 0).
+pub struct Suggestion
+    pub start int
+    pub end int
+    pub section str
+    pub reason str
+    pub first_line str
+    pub last_line str
+
+impl FromJson for Suggestion
+
+## "Make lines 4–11 the chorus?"
+pub fn question(s Suggestion) str
+    lines := if s.start == s.end then "line {s.start + 1}" else "lines {s.start + 1}–{s.end + 1}"
+    "Make {lines} the {s.section.to_lower()}?"
+
+## The lyrics before an Accept and what the Accept made, so it can be taken back.
+pub struct Undo
+    pub before str
+    pub after str
+
+## The Sections side's state.
+pub struct Builder
+    pub suggestions List[Suggestion] = []
+    ## Where the last suggestions came from ("ai", "repeats", ...).
+    pub source str = ""
+    ## The AI pass is running.
+    pub thinking bool = false
+    ## One line under the title: what just happened.
+    pub note str? = none
+    ## "[x2]" markers are written out as you type; Undo brings the marker back and stops that.
+    pub auto_expand bool = true
+    pub before_expand str? = none
+    pub accept_undo Undo? = none
+    ## The lyrics the last suggestions were asked for.
+    pub last_suggested str = ""
+    ## Bumped to cancel a scheduled or running pass; a reply for an older one is dropped.
+    pub generation int = 0
+    ## The pending pass was asked for with "Suggest again".
+    pub force bool = false
+    ## The lyrics the pending pass reads.
+    pub text str = ""
+
+## Lyric-line index to the tag directly above it, for lines that start a tagged section.
+pub fn tags_above(lyrics str) Map[int, str]
+    mut out := Map[int, str]()
+    mut idx := -1
+    mut pending := ""
+    mut has := false
+    for line in lyrics.split("\n")
+        if line.trim() == ""
+            continue
+        if song.is_tag(line)
+            t := line.trim()
+            pending = t.slice(1, t.len() - 1)
+            has = true
+            continue
+        idx += 1
+        if has
+            out[idx] = pending
+            has = false
+    out
+
+## Sections the user already tagged are theirs: never suggest retagging a line
+## that has a tag, or a span that runs across one.
+pub fn filter_tagged(items List[Suggestion], lyrics str) List[Suggestion]
+    tagged := tags_above(lyrics)
+    mut out := List[Suggestion]()
+    for s in items
+        mut clear := true
+        for i in s.start..=s.end
+            if tagged.contains(i)
+                clear = false
+                break
+        if clear
+            out.push(s)
+    out
+
+## Tagged from the first line on: nothing left to suggest unless asked.
+pub fn fully_tagged(lyrics str) bool
+    tags_above(lyrics).contains(0)
+
+## The suggestions in an engine answer, or none when it isn't one.
+pub fn suggestions_of(j Json) List[Suggestion]?
+    mut out := List[Suggestion]()
+    for item in j.arr("suggestions") else return none
+        out.push(Suggestion.from_json(item) else return none)
+    out
+
+## What the empty Sections list says, and its SF Symbol.
+pub fn empty_state(s Screen)(str, str)
+    if song.lyric_lines(s.file).len() < 4
+        return ("Paste your lyrics and I'll suggest where the chorus and verses are.", "text.append")
+    if fully_tagged(s.file.lyrics)
+        return ("Every line already has a section.", "checkmark.seal")
+    ("No suggestions right now.", "checkmark.seal")
+
+## Which Undo the note offers: the repeat expansion's, else the last Accept's
+## while the lyrics are still what it made.
+pub enum NoteUndo
+    NoUndo
+    Expand
+    Accepted
+
+pub fn note_undo(s Screen) NoteUndo
+    if s.builder.before_expand != none
+        return Expand
+    if u := s.builder.accept_undo
+        if u.after == s.file.lyrics
+            return Accepted
+    NoUndo
+
+fn Screen.accept(mut self, s Suggestion, remember bool) bool
+    lines := song.lyric_lines(self.file)
+    # Lines may have moved since the suggestion was made: only apply if it still matches.
+    if s.start >= lines.len() or lines[s.start] != s.first_line
+        self.builder.note = "Your lyrics changed since that suggestion, so I skipped it."
+        self.drop_suggestion(s)
+        return false
+    before := self.file.lyrics
+    song.apply_section(mut self.file, s.section, s.start)
+    self.drop_suggestion(s)
+    # Our own edit shouldn't trigger new suggestions.
+    self.builder.last_suggested = self.file.lyrics
+    if remember
+        self.builder.accept_undo = Undo(before: before, after: self.file.lyrics)
+        self.builder.note = "Added [{s.section}]."
+    true
+
+fn Screen.drop_suggestion(mut self, s Suggestion)
+    self.builder.suggestions = [x for x in self.builder.suggestions if x != s]
+
+## Every suggestion at once, as one step to undo. The note counts the tags that
+## were added (the Swift app counted every card, skipped ones too).
+fn Screen.accept_all(mut self)
+    before := self.file.lyrics
+    all := self.builder.suggestions
+    mut added := 0
+    for s in all
+        if self.accept(s, false)
+            added += 1
+    if self.file.lyrics != before
+        self.builder.accept_undo = Undo(before: before, after: self.file.lyrics)
+        self.builder.note = if added
+            == 1 then "Added 1 section tag." else "Added {added} section tags."
+
+fn Screen.undo_expand(mut self)
+    before := self.builder.before_expand else return
+    self.builder.auto_expand = false
+    self.file.lyrics = before
+    self.builder.before_expand = none
+    self.builder.note = "Kept the marker as you typed it (the AI still repeats it when it sings)."
+
+fn Screen.undo_accept(mut self)
+    u := self.builder.accept_undo else return
+    if u.after != self.file.lyrics
+        return
+    self.file.lyrics = u.before
+    self.builder.accept_undo = none
+    self.builder.note = "Took that back."
+
+## Schedules a suggestion pass after `ms`, unless these lyrics were already read
+## (`force`: "Suggest again").
+fn Screen.run_suggestions(mut self, force bool, ms int, mut fx List[Effect])
+    text := self.file.lyrics
+    if not force and text == self.builder.last_suggested
+        return
+    self.builder.generation += 1
+    if song.lyric_lines(self.file).len() < 4
+        self.builder.suggestions = []
+        self.builder.thinking = false
+        return
+    self.builder.force = force
+    self.builder.text = text
+    fx.push(Wait(job: SuggestFast, generation: self.builder.generation, ms: ms))
+
+fn suggest_request(lyrics str, fast bool) Request
+    args := if fast then ["suggest", "-", "--fast"] else ["suggest", "-"]
+    Request(args: args, input: lyrics, heavy: not fast, last_line: false)
+
+fn Screen.suggest_due(mut self, g int, mut fx List[Effect])
+    if g != self.builder.generation
+        return
+    # An older, cancelled pass may have left this on.
+    self.builder.thinking = false
+    self.builder.last_suggested = self.builder.text
+    self.builder.note = none
+    # The instant pass first; the AI pass refines it.
+    fx.push(Run(SuggestFast, g, suggest_request(self.builder.text, true)))
+
+fn Screen.fast_done(mut self, g int, o Outcome, mut fx List[Effect])
+    if g != self.builder.generation
+        return
+    if a := ok_json(o)
+        if items := suggestions_of(a)
+            self.builder.suggestions = filter_tagged(items, self.file.lyrics)
+    # The AI pass loads a ~3 GB model; skip it when the song is already fully tagged.
+    if not self.builder.force and fully_tagged(self.file.lyrics)
+        return
+    self.builder.thinking = true
+    fx.push(Run(SuggestAi, g, suggest_request(self.builder.text, false)))
+
+fn Screen.ai_done(mut self, g int, o Outcome)
+    if g != self.builder.generation
+        return
+    self.builder.thinking = false
+    match o
+        Ok(a, _) =>
+            if self.file.lyrics != self.builder.text
+                return
+            items := suggestions_of(a) else
+                self.builder.note = "The AI couldn't run, so these come from the repeat finder only."
+                return
+            self.builder.suggestions = filter_tagged(items, self.file.lyrics)
+            self.builder.source = a.text("source", "")
+        Busy => self.builder.note = "The AI is waiting for a render to finish, so these come from the repeat finder."
+        Failed(_) => self.builder.note = "The AI couldn't run, so these come from the repeat finder only."
+
+fn ok_json(o Outcome) Json?
+    match o
+        Ok(a, _) => a
+        Busy | Failed => none
