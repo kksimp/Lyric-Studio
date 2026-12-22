@@ -1,0 +1,310 @@
+# Tests for refit.ail on a synthetic song (made-up words, no audio): 12 bars of 2.0 s at
+# 120 bpm, one line a bar from bar 1 to bar 10. In the "re-sung" timing, bars 5 and 6 land
+# elsewhere in the bar.
+
+use lyricmap
+use score
+use timing
+
+SHEET := "[Verse]\nl1\nl2\nl3\nl4\n[Chorus]\nl5\nl6\nl7\nl8\nl9\nl10"
+
+## `late`: per bar, how many steps later its words are sung.
+fn sung(late Map[int, float]) timing.WordTiming
+    mut ws := List[timing.Word]()
+    for b in 1..11
+        off := (late.get(b) else 0.0) * 0.125
+        for k in 0..5
+            a := 0.5 + 2.0 * b.to_float() + [0.0, 0.25, 0.75, 1.0, 1.375][k] + off
+            ws.push(timing.Word(
+                line: b - 1,
+                index: ws.len(),
+                word: ["running", "late", "tonight", "again", "babe"][k],
+                start: a,
+                end: a + 0.2,
+                matched: true,
+            ))
+    timing.WordTiming(
+        words: ws,
+        lines: ["l{b}" for b in 1..11],
+        match_rate: 1.0,
+        duration: 24.5,
+        take: "/r/a.wav",
+    )
+
+fn sung_first() timing.WordTiming
+    sung(Map[int, float]())
+
+fn sung_again() timing.WordTiming
+    sung({5: 1.0, 6: 3.0})
+
+fn grid120() score.Grid
+    score.Grid(bpm: 120.0, bar0: 0.5, bar: 2.0)
+
+fn read_words(t timing.WordTiming) LyricMap
+    built := lyricmap.build(lyricmap.Input(
+        take: t.take,
+        timing: t,
+        lyrics: SHEET,
+        grid: grid120(),
+        duration: 24.5,
+    ))
+    map_from(built.to_json()) else err
+        unreachable("map: {err}")
+
+fn written_beat(seed int, force Map[str, str]) score.Score
+    m := read_words(sung_first())
+    p := Plan(seed: seed, key: dminor(), force: force)
+    written_score(
+        Written(
+            source_take: "/r/a.wav",
+            duration: 24.5,
+            grid: m.grid,
+            key: KeyChoice(key: dminor(), how: "kept", fit: 1.0, asked_fit: 1.0),
+            asked_key: "D minor",
+            sections: m.sections,
+            recipe: builtin().name,
+            plan: p,
+        ),
+        builtin(),
+        compose(m, builtin(), p),
+    )
+
+fn do_refit(s score.Score, a int, b int) Refitted
+    m := read_words(sung_first())
+    now := words_now(sung_again(), s, m) else err
+        unreachable("now: {err}")
+    refit(s, m, builtin(), now, a, b) else err
+        unreachable("refit: {err}")
+
+## Is `t` in bars a-b (half a step early counts, as the refit counts it)?
+fn within(t float, a int, b int) bool
+    t >= 0.5 + 2.0 * a.to_float() - 0.06125 and t < 0.5 + 2.0 * (b + 1).to_float() - 0.06125
+
+fn only_inside(before score.Score, after score.Score, a int, b int)
+    assert_eq(before.tracks.len(), after.tracks.len())
+    for i, t in before.tracks.enumerate()
+        u := after.tracks[i]
+        assert_eq(
+            [n for n in u.notes if not within(n.t, a, b)],
+            [n for n in t.notes if not within(n.t, a, b)],
+        )
+        assert_eq(u.gain_db, t.gain_db)
+        assert(u.instrument == t.instrument)
+
+## `s` with track `id`'s notes replaced (built new, see kksimp/ail#2886).
+fn with_notes(s score.Score, id str, ns List[score.Note]) score.Score
+    score.Score(
+        version: s.version,
+        source_take: s.source_take,
+        mode: s.mode,
+        sample_rate: s.sample_rate,
+        duration: s.duration,
+        grid: s.grid,
+        key: s.key,
+        sections: s.sections,
+        recipe: s.recipe,
+        seed: s.seed,
+        lyric_aware: s.lyric_aware,
+        tracks: [
+            if t.id != id then t else score.Track(
+                id: t.id,
+                name: t.name,
+                kind: t.kind,
+                gain_db: t.gain_db,
+                mute: t.mute,
+                instrument: t.instrument,
+                notes: ns.sorted(by: |n| n.t),
+                file: t.file,
+                rest: t.rest,
+            )
+            for t in s.tracks
+        ],
+        rest: s.rest,
+    )
+
+fn notes_in(s score.Score, id str, a int, b int) List[score.Note]
+    t := s.track(id) else return []
+    [n for n in t.notes if within(n.t, a, b)]
+
+@test fn the_bars_whose_words_moved_are_found()
+    s := written_beat(3, Map[str, str]())
+    m := read_words(sung_first())
+    same := words_now(sung_first(), s, m) else unreachable("same")
+    assert(stale_bars(map_for(s, m), same).is_empty())
+    now := words_now(sung_again(), s, m) else unreachable("now")
+    spots := stale_bars(map_for(s, m), now)
+    assert_eq(spots.len(), 1)
+    assert(spots[0].0 >= 4 and spots[0].0 <= 5, "{spots}")
+    assert(spots[0].1 >= 6 and spots[0].1 <= 7, "{spots}")
+
+@test fn a_refit_changes_only_its_bars_and_follows_the_words()
+    for seed in 1..5
+        s := written_beat(seed, Map[str, str]())
+        keep := s.to_json().to_text()
+        did := do_refit(s, 5, 6)
+        assert_eq(s.to_json().to_text(), keep)
+        assert(not did.changed.is_empty(), "seed {seed}")
+        assert_eq(did.kept, 0)
+        only_inside(s, did.score, 5, 6)
+        assert(score.validate(did.score).is_empty())
+        # it is the beat the composer writes for the new words
+        kicks := [n.t for n in notes_in(did.score, "drums", 5, 6) if n.name == "kick"]
+        old := [n.t for n in notes_in(s, "drums", 5, 6) if n.name == "kick"]
+        assert(kicks != old, "seed {seed}")
+
+@test fn after_a_refit_the_bars_fit_and_a_second_one_changes_nothing()
+    s := written_beat(3, Map[str, str]())
+    m := read_words(sung_first())
+    now := words_now(sung_again(), s, m) else unreachable("now")
+    spot := stale_bars(map_for(s, m), now)[0]
+    one := do_refit(s, spot.0, spot.1)
+    assert(stale_bars(map_for(one.score, m), now).is_empty())
+    two := do_refit(one.score, spot.0, spot.1)
+    assert(two.changed.is_empty(), "{two.changed}")
+    assert_eq(two.kept, 0)
+    # the record holds one refit, and reads back the same from the file
+    assert_eq(refits_of(two.score).len(), 1)
+    back := score.parse_score(two.score.to_json().to_text()) else err
+        unreachable("{err}")
+    assert(refits_of(back) == refits_of(two.score))
+    # and refitting to the first words again brings the first beat back
+    first := words_now(sung_first(), s, m) else unreachable("first")
+    undone := refit(two.score, m, builtin(), first, spot.0, spot.1) else err
+        unreachable("{err}")
+    for i, t in s.tracks.enumerate()
+        assert_eq(undone.score.tracks[i].notes, t.notes)
+
+@test fn hand_edits_in_the_bars_stay()
+    s := written_beat(3, Map[str, str]())
+    drums := s.track("drums") else unreachable("drums")
+    spot := [n for n in drums.notes if within(n.t, 5, 6) and n.name == "snare"][0]
+    # one added cowbell, one snare made quiet
+    mut ns := [n for n in drums.notes if n != spot]
+    ns.push(score.hit(spot.t, 0.0, "snare", 0.11))
+    ns.push(score.hit(11.17, 0.0, "cowbell", 0.77))
+    edited := with_notes(s, "drums", ns)
+    did := do_refit(edited, 5, 6)
+    only_inside(edited, did.score, 5, 6)
+    got := notes_in(did.score, "drums", 5, 6)
+    assert_eq([n.t for n in got if n.name == "cowbell"], [11.17])
+    assert_eq([n.v for n in got if n.name == "snare" and (n.t - spot.t).abs() < 0.05], [0.11])
+    assert_eq(did.kept, 2)
+    # and they stay through a second refit, back to the first words
+    m := read_words(sung_first())
+    first := words_now(sung_first(), s, m) else unreachable("first")
+    back := refit(did.score, m, builtin(), first, 5, 6) else err
+        unreachable("{err}")
+    again := notes_in(back.score, "drums", 5, 6)
+    assert_eq([n.t for n in again if n.name == "cowbell"], [11.17])
+    assert_eq([n.v for n in again if n.name == "snare" and (n.t - spot.t).abs() < 0.05], [0.11])
+
+@test fn a_deleted_note_stays_deleted()
+    s := written_beat(3, Map[str, str]())
+    drums := s.track("drums") else unreachable("drums")
+    kicks := [n for n in drums.notes if within(n.t, 5, 6) and n.name == "kick"]
+    assert(not kicks.is_empty())
+    edited := with_notes(s, "drums", [n for n in drums.notes if not kicks.contains(n)])
+    did := do_refit(edited, 5, 6)
+    whole := do_refit(s, 5, 6)
+    left := [n for n in notes_in(did.score, "drums", 5, 6) if n.name == "kick"]
+    all := [n for n in notes_in(whole.score, "drums", 5, 6) if n.name == "kick"]
+    assert(left.len() < all.len(), "{left.len()} of {all.len()}")
+    # none is back where one was taken away
+    for k in kicks
+        assert(not left.any(|n| (n.t - k.t).abs() < 0.05))
+
+@test fn a_track_you_removed_and_levels_you_set_stay()
+    s := written_beat(3, Map[str, str]())
+    mut edited := with_notes(s, "", [])
+    edited.tracks[0].gain_db = -4.5
+    edited.tracks.remove_at(edited.tracks.len() - 1)
+    did := do_refit(edited, 5, 6)
+    assert_eq([t.id for t in did.score.tracks], [t.id for t in edited.tracks])
+    assert_eq(did.score.tracks[0].gain_db, -4.5)
+
+@test fn a_rewrite_before_and_after_a_refit_is_kept()
+    s := written_beat(3, Map[str, str]())
+    m := read_words(sung_first())
+    o := Override(track: "drums", from_bar: 3, to_bar: 6, seed: 3003)
+    p := Plan(seed: 3, key: dminor(), overrides: [o])
+    fresh := compose(m, builtin(), p).tracks["drums"]
+    re := swap_notes(s, "drums", 6.5, 14.5, fresh, o) else err
+        unreachable("{err}")
+    did := do_refit(re, 5, 6)
+    assert_eq(did.kept, 0)
+    only_inside(re, did.score, 5, 6)
+    # a rewrite of other bars, then of the refitted ones, still knows its own notes
+    o2 := Override(track: "drums", from_bar: 6, to_bar: 7, seed: 9009)
+    p2 := Plan(seed: 3, key: dminor(), overrides: [o, o2])
+    fresh2 := compose(map_for(did.score, m), builtin(), p2).tracks["drums"]
+    re2 := swap_notes(did.score, "drums", 12.5, 16.5, fresh2, o2) else err
+        unreachable("{err}")
+    did2 := do_refit(re2, 5, 6)
+    assert_eq(did2.kept, 0)
+    assert(did2.changed.is_empty(), "{did2.changed}")
+
+fn refused(s score.Score, m LyricMap, now LyricMap, a int, b int) bool
+    _ := refit(s, m, builtin(), now, a, b) else return true
+    false
+
+@test fn beats_with_nothing_to_refit_say_so()
+    s := written_beat(3, Map[str, str]())
+    m := read_words(sung_first())
+    now := words_now(sung_again(), s, m) else unreachable("now")
+    mut kept := with_notes(s, "", [])
+    kept.mode = "kept"
+    mut blind := with_notes(s, "", [])
+    blind.lyric_aware = false
+    assert(not can_refit(kept) and not can_refit(blind) and can_refit(s))
+    for x in [kept, blind]
+        assert(refused(x, m, now, 5, 6))
+    # notes the composer never wrote everywhere: it can't tell yours from its own
+    mut other := with_notes(s, "", [])
+    other.seed = 4711
+    for t in 0..other.tracks.len()
+        for i in 0..other.tracks[t].notes.len()
+            other.tracks[t].notes[i].v = 0.123
+    assert(refused(other, m, now, 5, 6))
+    assert(refused(s, m, now, 90, 91))
+
+@needs(fs) @test fn the_refit_command_reads_the_takes_words_and_saves()
+    dir := path.join(test.temp_dir(), "Songs/S/Renders/S")
+    fs.make_dir(path.join(dir, ".stems/a"))?
+    fs.write_text(path.join(dir, ".stems/a/vocals.wav"), "not really audio")?
+    fs.write_text(path.join(dir, "a.words.json"), timing.to_json(sung_first()).to_text())?
+    built := lyricmap.build(lyricmap.Input(
+        take: "/r/a.wav",
+        timing: sung_first(),
+        lyrics: SHEET,
+        grid: grid120(),
+        duration: 24.5,
+    ))
+    fs.write_text(path.join(dir, "a.lyricmap.json"), built.to_json().to_text())?
+    assert_eq(
+        score_cli([
+            "write",
+            path.join(dir, "a.wav"),
+            "--lyricmap",
+            path.join(dir, "a.lyricmap.json"),
+            "--no-render",
+        ]),
+        0,
+    )
+    sp := path.join(dir, "a (new beat 1).score.json")
+    before := score.load_score(sp)?
+    # the words didn't move: nothing to change
+    assert_eq(score_cli(["refit", sp, "--bars", "5-6", "--no-render"]), 0)
+    same := score.load_score(sp)?
+    assert(same.tracks == before.tracks)
+    fs.write_text(
+        path.join(dir, "a (new beat 1).words.json"),
+        timing.to_json(sung_again()).to_text(),
+    )?
+    assert_eq(score_cli(["refit", sp, "--bars", "5-6", "--no-render"]), 0)
+    after := score.load_score(sp)?
+    only_inside(before, after, 5, 6)
+    assert(after.tracks != before.tracks)
+    # a rewrite afterwards reads the refitted words
+    assert_eq(score_cli(["rewrite", sp, "--track", "bass", "--bars", "2-3", "--no-render"]), 0)
+    assert_eq(refits_of(score.load_score(sp)?), refits_of(after))
+    assert_eq(score_cli(["refit", sp]), 2)
