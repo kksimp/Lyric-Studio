@@ -402,6 +402,7 @@ pub fn features(file str, vocals str?, ears Ears) Features ! str
         fs.make_dir(work) else return "can't make a work folder"
         split := ears.vocals
         voc = split(file, work) else err
+            listen.remove_tree(work)
             return err.msg
     track := ears.pitch
     pt := track(voc) else err
@@ -433,13 +434,15 @@ pub fn features_from_json(j Json) Features
     Features(chroma: [from_nums(r) for r in rows], contour: from_nums(j.get("contour")), bpm: j.num("bpm") else 0.0)
 
 ## Every song of the catalog folder with its numbers, cached by name, size and
-## date. `progress(i, n)` is called before each song that must be listened to.
-pub fn catalog_features(folder str, ears Ears, progress fn(int, int)) List[(str, Features)]
+## date, and the names of the ones that couldn't be read. `progress(i, n)` is
+## called before each song that must be listened to.
+pub fn catalog_features(folder str, ears Ears, progress fn(int, int)) (List[(str, Features)], List[str])
     cache := path.join(path.join(home(), "Safety"), "catalog-cache")
     fs.make_dir(cache) else err
         _ := err
     files := audio_files(folder)
     mut out := List[(str, Features)]()
+    mut missed := List[str]()
     mut keep := Set[str]()
     for i, f in files.enumerate()
         p := path.join(folder, f)
@@ -453,8 +456,10 @@ pub fn catalog_features(folder str, ears Ears, progress fn(int, int)) List[(str,
             continue
         else
             progress(i, files.len())
-        # one unreadable song must not stop the check
-        ft := features(p, none, ears) else continue
+        # one unreadable song must not stop the check, but it wasn't compared: `check` says so
+        ft := features(p, none, ears) else
+            missed.push(f)
+            continue
         fs.write_text(cp, features_json(ft).to_text()) else err
             _ := err
         out.push((f, ft))
@@ -463,7 +468,13 @@ pub fn catalog_features(folder str, ears Ears, progress fn(int, int)) List[(str,
         if old.ends_with(".json") and not keep.contains(old)
             fs.remove(path.join(cache, old)) else err
                 _ := err
-    out
+    (out, missed)
+
+## What the check adds when it couldn't read some catalog songs.
+fn missed_text(missed List[str]) str
+    names := missed.take(3).map(|m| "“{m}”").join(", ")
+    more := if missed.len() > 3 then " and {missed.len() - 3} more" else ""
+    "Couldn't listen to {names}{more} in “My Catalog”, so this song wasn't compared with {if missed.len() == 1 then "it" else "them"}. Try again, or put in a new copy."
 
 ## Runs the whole check of `take` against the catalog folder.
 pub fn check(take str, catalog str?, vocals str?, bpm float?, ears Ears, progress fn(float, str)) Report ! str
@@ -472,7 +483,7 @@ pub fn check(take str, catalog str?, vocals str?, bpm float?, ears Ears, progres
     if not dir.is_dir
         return Report(verdict: Clear, songs: 0, results: [], message: explain(Clear, []))
     progress(0.05, "Listening to your catalog songs (first time only)")
-    all := catalog_features(folder, ears, |i, n| progress(0.05 + 0.6 * i.to_float() / n.max(1).to_float(), "Listening to catalog song {i + 1} of {n} (first time only)"))
+    all, unread := catalog_features(folder, ears, |i, n| progress(0.05 + 0.6 * i.to_float() / n.max(1).to_float(), "Listening to catalog song {i + 1} of {n} (first time only)"))
     # a take that is itself in the catalog folder isn't compared with itself
     cat := all.filter(|e| path.abs(path.join(folder, e.0)) != path.abs(take))
     progress(0.7, "Listening to this song")
@@ -482,7 +493,11 @@ pub fn check(take str, catalog str?, vocals str?, bpm float?, ears Ears, progres
     progress(0.85, "Comparing tunes")
     verdict, results := compare(ft, cat)
     sorted := by_closeness(results)
-    Report(verdict: verdict, songs: cat.len(), results: sorted, message: explain(verdict, sorted))
+    missed := unread.filter(|f| path.abs(path.join(folder, f)) != path.abs(take))
+    if missed.is_empty()
+        return Report(verdict: verdict, songs: cat.len(), results: sorted, message: explain(verdict, sorted))
+    said := if sorted.is_empty() then "" else "{explain(verdict, sorted)} "
+    Report(verdict: if verdict == Clear then Look else verdict, songs: cat.len(), results: sorted, message: "{said}{missed_text(missed)}")
 
 ## The take's vocal stem if the word finder already made one (and it is newer
 ## than the take).

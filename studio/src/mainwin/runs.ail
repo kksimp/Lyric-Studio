@@ -229,7 +229,8 @@ pub fn Main.take_of(self, file str) beat.Take
     rating := if r == taste.Signal.Liked then 1 elif r == taste.Signal.Disliked then -1 else 0
     ps := if have := self.peaks.get(file) then bars_of(have) else []
     dur := playback.header_seconds(file)
-    beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur)
+    beat.Take(path: file, name: stem, created: library.mtime(file), plan: plan, rating: rating, peaks: ps, duration: dur,
+        heard: beat.heard_of(plan_text, stem))
 
 ## The local zone's offset from UTC in minutes at `now_ms`: take dates and the
 ## queue's start time are shown in local time, as the Swift app.
@@ -346,7 +347,10 @@ pub fn Main.start_render(mut self, song_path str, style str, mode beat.RenderMod
     self.render_queue_id = queue_id
     self.rendering = true
     self.sh.rendering = true
-    args := ["render", song_path, "--mode", engine.mode_name(j.mode), "--out", out, "--style", style]
+    mut args := ["render", song_path, "--mode", engine.mode_name(j.mode), "--out", out, "--style", style]
+    if e := self.sh.lib.song_at(song_path)
+        if p := self.profile_file(e.file)
+            args.extend(["--profile", p])
     run := JobRun(job: self.render, args: args, cfg: self.eng.cfg)
     if self.worker then self.job_runs.send(run) else self.queued_runs.push(run)
     self.show_render()

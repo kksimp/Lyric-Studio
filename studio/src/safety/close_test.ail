@@ -1,7 +1,9 @@
 # The too-close check against the app's engine/closeness.py
 # (testdata/close.json, written by tools/parity/gen_close.py from the same tunes).
 
+use std.audio
 use listen
+use afile
 
 ## The generator of gen_close.py: x = (x * 1103515245 + 12345) mod 2^31.
 struct Lcg
@@ -138,3 +140,24 @@ fn plus3(xs List[float]) List[float]
     dir := test.temp_files({"Song.plan.json": "\{\"bpm\": 94}", "Song.wav": ""})
     assert_eq(take_bpm(path.join(dir, "Song + edit 1 + edit 2.wav")), 94.0)
     assert_eq(take_bpm(path.join(dir, "Other.wav")), none)
+
+fn no_step(f float, m str)
+    _ := m
+
+# A catalog song that can't be read was not compared, so the check can't call the take clear.
+@test @needs(fs) fn an_unreadable_catalog_song_is_named_not_passed_over() !
+    dir := test.temp_dir()
+    test.env({"LYRIC_STUDIO_HOME": dir})
+    cat := path.join(dir, "My Catalog")
+    fs.make_dir(cat)?
+    fs.write_text(path.join(cat, "Old Hit.mp3"), "not sound")?
+    take := path.join(dir, "Take.wav")
+    s := [0.3 * (i.to_float() * 0.05).sin() for i in 0..44100]
+    afile.write16(take, audio.Clip(rate: 22050, channels: 1, samples: s))?
+    ears := Ears(vocals: |song, work| song, pitch: |file| Pitch(f0: [220.0 for _ in 0..200], hop_s: 0.02))
+    r := check(take, cat, none, none, ears, |f, m| no_step(f, m)) else err
+        assert_eq(err, "")
+        return
+    assert_eq(r.verdict, Look)
+    assert(r.message.contains("Old Hit.mp3"))
+    assert(not r.message.contains("No catalog songs"))

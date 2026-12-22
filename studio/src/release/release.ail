@@ -28,6 +28,7 @@ use glue.common
 use listen
 use safety
 use song
+use safefile
 
 pub SR := 44100
 
@@ -607,7 +608,7 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
     if lyric_text != none or timing != none
         # what was actually sung (with your per-word picks), else the lyric sheet
         text := if t := timing then lyrics_sung(t, lyric_text) else lyrics_plain(lyric_text else "")
-        fs.write_text(path.join(out_dir, "Lyrics.txt"), text) else err
+        safefile.write_text(path.join(out_dir, "Lyrics.txt"), text) else err
             return Fail(msg: "can't write Lyrics.txt: {err}")
         files.push(("lyrics", "Lyrics.txt"))
         checks.push(Check(name: "Lyrics", ok: true, detail: "Lyrics.txt: the words as sung, for Musixmatch (Amuse doesn't take lyrics; Spotify/Apple get them from Musixmatch)", todo: true))
@@ -635,9 +636,9 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
         performer: if m.performer == "" then artist else m.performer, label: m.label, release_date: m.release_date, isrc: m.isrc,
         files: files,
     )
-    fs.write_text(path.join(out_dir, "release.json"), release_json(info, main).pretty(2)) else err
+    safefile.write_text(path.join(out_dir, "release.json"), release_json(info, main).pretty(2)) else err
         return Fail(msg: "can't write release.json: {err}")
-    fs.write_text(path.join(out_dir, "Release info.txt"), release_text(info, checks)) else err
+    safefile.write_text(path.join(out_dir, "Release info.txt"), release_text(info, checks)) else err
         return Fail(msg: "can't write Release info.txt: {err}")
     progress(1.0, "Release folder ready")
     Release(folder: out_dir, checks: checks, files: files, explicit: ex)

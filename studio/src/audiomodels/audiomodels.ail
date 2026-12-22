@@ -132,7 +132,7 @@ fn tail(s str, n int) str
 
 fn run(what str, args List[str]) str ! ModelFailed
     exe := ail_llm() else return ModelFailed(msg: "{what} needs ail-llm. Build it (kksimp/Ail-LLM: ./run.sh build) or set AIL_LLM to it, then try again.")
-    r := proc.run(exe, args) else err
+    r := common.run_child(exe, args) else err
         return ModelFailed(msg: "{what} couldn't start ail-llm ({err}).")
     if r.status != 0
         return ModelFailed(msg: "{what} failed (exit {r.status}): {tail(r.err, 3)}")
@@ -203,6 +203,7 @@ fn separate_with(take str, out_dir str, split fn(str, str) ! ModelFailed) Map[st
     if stale
         fs.make_dir(out_dir) else err
             return ModelFailed(msg: "couldn't make {out_dir}: {err}")
+        common.sweep(out_dir)
         work := work_dir(out_dir, ".sep-")?
         defer remove_tree(work)
         made := path.join(work, path.stem(take))

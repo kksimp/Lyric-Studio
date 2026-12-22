@@ -415,6 +415,114 @@ pub fn run_guarded_split(cmd str, args List[str], vars Map[str, str], limit int,
         io.eprint("memory guard: {err}")
     Run(status: status, killed_for_memory: killed.load(), peak: peak.load())
 
+## Runs `cmd args` to its end, as `proc.run` does, and stops it when the app
+## cancels the engine (SIGTERM), then exits with 130.
+pub fn run_child(cmd str, args List[str]) proc.Output ! proc.ProcError
+    run_child_until(cmd, args, os.signals(["TERM"]), |code| io.exit(code))?
+
+# `run_child` with the channel a cancel comes through and what ends the program (tests pass their own).
+fn run_child_until(cmd str, args List[str], stop Channel[str], quit fn(int)) proc.Output ! proc.ProcError
+    defer stop.close()
+    c := proc.start_with(cmd, args, proc.options())?
+    c.stdin.close()
+    pid := c.pid
+    cancelled := Atomic(false)
+    w := spawn stop_child(pid, stop, cancelled)
+    mut out := List[str]()
+    mut errs := List[str]()
+    while i := task.select([c.out, c.err])
+        if i == 0
+            if line := c.out.recv()
+                out.push(line)
+        elif line := c.err.recv()
+            errs.push(line)
+    status := proc.wait(move c) else 1
+    w.cancel()
+    _ := w.wait() else false
+    if cancelled.load()
+        quit(130)
+    proc.Output(status: status, out: out.join("\n"), err: errs.join("\n"))
+
+# Waits for a cancel, then asks the child to stop and ends it 5 s later if it still runs.
+fn stop_child(pid int, stop Channel[str], cancelled Atomic[bool]) bool
+    while not task.cancelled()
+        if _ := stop.try_recv()
+            cancelled.store(true)
+            signal_term(pid)
+            for _ in 0..50
+                if task.cancelled()
+                    return true
+                time.sleep_ms(100)
+            signal_kill(pid)
+            return true
+        time.sleep_ms(50)
+    false
+
+@test @needs(proc) @needs(fs) fn a_cancel_stops_the_model_too() !
+    dir := test.temp_dir()
+    pid_file := path.join(dir, "pid")
+    stop := Channel[str](1)
+    codes := Channel[int](1)
+    t := spawn run_child_until("sh", ["-c", "echo $$ > \"$0\"; exec sleep 4", pid_file], stop, |c| codes.send(c))
+    mut pid := 0
+    for _ in 0..200
+        if s := fs.read_text(pid_file)
+            pid = s.trim().to_int() else 0
+        else
+            pid = 0
+        if pid > 0
+            break
+        time.sleep_ms(10)
+    t0 := time.mono_ns()
+    stop.send("TERM")
+    r := t.wait()?
+    assert(r.status != 0)
+    assert(time.since_ms(t0) < 3000)
+    assert(not proc.alive(pid))
+    assert_eq(codes.try_recv(), 130)
+
+@test @needs(proc) fn a_model_that_ends_by_itself_gives_what_it_said() !
+    r := run_child_until("sh", ["-c", "echo one; echo two; echo oops >&2; exit 3"], Channel[str](1), |_c| print("quit"))?
+    assert_eq((r.status, r.out.trim(), r.err.trim()), (3, "one\ntwo", "oops"))
+
+## Removes the work folders that cancelled or crashed jobs left in `dir`
+## (`resing-PID-TIME` and the like: a stopped program can't tidy up after
+## itself). A folder whose program still runs is left alone, and a failed
+## render's for a day, because the app shows the log in it.
+pub fn sweep(dir str)
+    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render)-(\d+)-\d+$") else return
+    for name in fs.list_dir(dir) else []
+        m := work.captures(name) else continue
+        pid := (m.groups[2] else "").to_int() else continue
+        p := path.join(dir, name)
+        meta := fs.metadata(p) else continue
+        fresh := time.now_ms() - meta.modified_ms < 86400000
+        if not meta.is_dir or proc.alive(pid) or ((m.groups[1] else "") == "render" and fresh)
+            continue
+        remove_tree(p)
+
+# A folder and everything in it (best effort); a link in it is removed, not followed.
+fn remove_tree(p str)
+    link := if _ := fs.read_link(p) then true else false
+    meta := fs.metadata(p) else fs.Metadata(size: 0, modified_ms: 0, is_dir: false)
+    if meta.is_dir and not link
+        for name in fs.list_dir(p) else []
+            remove_tree(path.join(p, name))
+    fs.remove(p) else return
+
+@test @needs(fs) @needs(proc) fn leftover_work_folders_are_swept() !
+    dir := test.temp_dir()
+    dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
+    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "voice-memo-{dead}", "Take 1"]
+        fs.make_dir(path.join(dir, name))?
+        fs.write_text(path.join(dir, "{name}/x.wav"), "x")?
+    fs.write_text(path.join(dir, "blend-{dead}-1"), "a file")?
+    sweep(dir)
+    assert_eq((fs.list_dir(dir)?).sorted(), ["Take 1", "bake-{proc.pid()}-1", "blend-{dead}-1", "render-{dead}-1", "voice-memo-{dead}"].sorted())
+    fs.set_modified(path.join(dir, "render-{dead}-1"), 1000)?
+    sweep(dir)
+    assert(not fs.exists(path.join(dir, "render-{dead}-1")))
+
 fn strip_newlines(s str) str
     mut cs := s.chars()
     while cs.len() > 0 and cs[cs.len() - 1] == '\n'
