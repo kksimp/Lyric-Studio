@@ -158,7 +158,7 @@ pub fn render(a Args) int
     w := common.weights(m)
     exe := common.ail_llm() else
         return common.fail("The music engine isn't built yet (missing ail-llm). Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.", none, "missing")
-    mac := common.on_mac()
+    gpu := common.synth_gpu(exe)
     fs.make_dir(a.out) else err
         return common.fail("Couldn't make the output folder: {err}", none, "input")
     work := path.join(a.out, "render-{proc.pid()}-{time.now_ms()}")
@@ -220,7 +220,7 @@ pub fn render(a Args) int
                 return common.fail("Couldn't write the request: {err}", none, "crash")
             pr.emit("plan", 0.0, "Planning the song again (lighter)")
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(exe, common.ace_args("ace-lm", ["--models", common.models_dir(), "--request", req_path, "--device", "MTL0", "--max-seq", "4096"], mac),
+        t := spawn common.run_guarded(exe, common.ace_args("ace-lm", ["--models", common.models_dir(), "--request", req_path, "--device", "MTL0", "--max-seq", "4096"], gpu),
             Map[str, str](), none, limit, log, lines)
         for line in lines
             if p := planner_progress(line, codes_total)
@@ -262,7 +262,7 @@ pub fn render(a Args) int
         mut args := ["--models", common.models_dir(), "--request", plan_path]
         args.extend(s.vae)
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", args, mac), Map[str, str](), none, limit, log, lines)
+        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", args, gpu), Map[str, str](), none, limit, log, lines)
         # the decoder doesn't report per tile: estimate from the measured speed, every 2 s
         mut decode_start := -1.0
         mut tiles := 1

@@ -108,7 +108,7 @@ at the top of each file.
 - Pictures are AIL (`release/picture.ail` on std.image: size, format, Lanczos scaling, JPEG 92), not sips.
 - The models run on ail-llm (kksimp/Ail-LLM, found by `glue/common.ail_llm`): the lyric
   assistant (Qwen3.5 4B, `common.generate`), the planner and music model (`ail-llm ace-lm`,
-  `ace-synth`; on a Mac the music model runs on the CPU, `LYRIC_STUDIO_SYNTH_GPU=1` puts it on the GPU), the image model and Real-ESRGAN (`release.art`), Whisper (`words/whisper.ail`)
+  `ace-synth`; on a Mac the music model runs on the GPU when `ail-llm features` lists `ace-synth-gpu`, else on the CPU), the image model and Real-ESRGAN (`release.art`), Whisper (`words/whisper.ail`)
   the wav2vec2 word aligner (`words/fa_model.ail`) and the audio models (`audiomodels`:
   htdemucs, CLAP, dereverb). The "too close" check's vocal split and pitch
   are AIL (`safety.ail_ears`); `safety.python_ears` stays for side-by-side checks.
