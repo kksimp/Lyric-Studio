@@ -79,6 +79,7 @@ pub struct Main
     pub sent List[Quick] = []
     pub queued_runs List[JobRun] = []
     pub lyric_runs List[LyricRun] = []
+    pub measure_runs List[MeasureRun] = []
     pub timers List[Timer] = []
     next_id int = 0
     ## The one render at a time: its job, its song and its queue item ("" from the beat step).
@@ -262,6 +263,8 @@ fn Main.open_profiles(mut self)
     learned := taste.open(lib.app_data()).profile()
     mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
     p.ui.widths = self.sh.ui.widths
+    p.busy = not self.measure_runs.is_empty()
+    p.refresh()
     self.pr = p
 
 ## Tells the pane its size (the content area) as a host `resize` would.
@@ -376,7 +379,11 @@ fn Main.after_pane(mut self)
             for a in self.bt.actions()
                 self.beat_action(a)
         Edit => self.edit_effects()
-        Nothing | Voice | Profiles => return
+        Profiles =>
+            for a in self.pr.actions()
+                self.profile_action(a)
+            return
+        Nothing | Voice => return
     self.sync_song()
     self.sync_nav()
 

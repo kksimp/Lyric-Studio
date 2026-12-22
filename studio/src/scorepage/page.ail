@@ -28,6 +28,9 @@ pub enum Request
     Rewrite(track str, bars str)
     ## A hand edit: write the score, re-render the track, one undo step.
     Change(c Change)
+    ## Fit these stretches of bars (first and last bar, both included) to the words as they
+    ## are sung now ("Refit the beat here").
+    Refit(bars List[(int, int)])
     ## Move the playhead.
     Seek(t float)
 
@@ -45,11 +48,16 @@ pub struct Frame
     ## The playhead.
     pub time float? = none
     pub duration float = 0.0
+    ## The stretches of bars (first, last) whose words changed since the beat there was
+    ## written: a line sung again, words moved or relearned.
+    pub stale List[(int, int)] = []
 
 pub HEAD_W := 176.0
 pub TOP_H := 64.0
 pub RULER_H := 20.0
 pub SEL_BAR_H := 34.0
+## The "the words changed here" strip under the header.
+pub STALE_H := 34.0
 ROW_GAP := 6.0
 pub MIN_PPS := 8.0
 pub MAX_PPS := 400.0
@@ -73,6 +81,8 @@ pub struct ScorePage
     pub sel Sel? = none
     pub why_open bool = false
     pub draw_mode bool = false
+    ## Which of the changed stretches the strip is about.
+    pub stale_at int = 0
     ## The left edge of the rows, seconds, and points per second.
     pub x0 float = 0.0
     pub pps float = 60.0
@@ -112,9 +122,12 @@ fn ScorePage.why_h(self, s score.Score?) float
         n += 1 + g.lines.len()
     if n == 0 then 0.0 else n.to_float() * 15.0 + 16.0
 
-## Where the rows start (below the header, the why panel and the ruler).
+fn ScorePage.stale_h(self, f Frame) float
+    if f.score == none or f.stale.is_empty() then 0.0 else STALE_H
+
+## Where the rows start (below the header, the changed-words strip, the why panel and the ruler).
 pub fn ScorePage.rows_top(self, f Frame) float
-    TOP_H + self.why_h(self.shown(f)) + RULER_H
+    TOP_H + self.stale_h(f) + self.why_h(self.shown(f)) + RULER_H
 
 fn ScorePage.rows_bottom(self) float
     self.view_h - (if self.sel != none then SEL_BAR_H else 0.0)
@@ -149,6 +162,9 @@ pub fn ScorePage.draw(self, f Frame, ui kit.Ui) kit.Canvas
     self.header(mut c, f, s, ui)
     mut y := TOP_H
     if sc := s
+        if self.stale_h(f) > 0.0
+            self.stale_strip(mut c, f, ui, y)
+            y += STALE_H
         wh := self.why_h(s)
         if wh > 0.0
             why_panel(mut c, ui, why(sc), 0.0, y, self.view_w, wh)
@@ -202,6 +218,46 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
         ui.text(mut c, x + 4.0, ui.text_top(by, 22.0, kit.CAPTION), status, kit.CAPTION, p.secondary, 400)
         c.unclip()
 
+## The stretch the strip is about.
+fn ScorePage.stale_now(self, f Frame) (int, int)
+    f.stale[self.stale_at.min(f.stale.len() - 1).max(0)]
+
+## "bars 12 to 13", counted from 1 as the ruler does.
+pub fn bars_text(a int, b int) str
+    if a == b then "bar {a + 1}" else "bars {a + 1} to {b + 1}"
+
+fn ScorePage.stale_strip(self, mut c kit.Canvas, f Frame, ui kit.Ui, y float)
+    p := ui.p
+    size := kit.ControlSize.Small
+    h := STALE_H - 6.0
+    c.round(0.0, y, self.view_w, h, 6.0, kit.blend(p.orange, p.card, 0.16))
+    c.fill(0.0, y + 4.0, 3.0, h - 8.0, p.orange)
+    n := f.stale.len()
+    now := self.stale_now(f)
+    idle := f.busy == none
+    mut x := 12.0
+    text := "The words changed in {bars_text(now.0, now.1)}. The beat there still follows the old ones."
+    c.clip(x, y, (self.view_w - x).max(0.0), h)
+    ui.text(mut c, x, ui.text_top(y, h, kit.CALLOUT), text, kit.CALLOUT, p.text, 400)
+    c.unclip()
+    x += ui.text_w(mut c, text, kit.CALLOUT, 400) + 14.0
+    go := controls.button(mut c, ui, size, "sp:refit", x, y + 4.0, "Refit the beat here", controls.Look.Prominent,
+        icon: "sparkles", enabled: idle)
+    x = go.right() + 8.0
+    show := controls.button(mut c, ui, size, "sp:stale-show", x, y + 4.0, "Show it", controls.Look.Bordered)
+    x = show.right() + 8.0
+    if n > 1
+        next := controls.button(mut c, ui, size, "sp:stale-next", x, y + 4.0, "Next of {n}", controls.Look.Bordered)
+        x = next.right() + 8.0
+        _ := controls.button(mut c, ui, size, "sp:refit-all", x, y + 4.0, "Refit all {n}", controls.Look.Bordered, enabled: idle)
+
+## Scrolls the rows to the stretch the strip is about, a bar of room before it.
+fn ScorePage.show_stale(mut self, f Frame)
+    s := f.score else return
+    if f.stale.is_empty()
+        return
+    self.x0 = (s.grid.bar_start(self.stale_now(f).0) - s.grid.bar).max(0.0)
+
 fn status_line(f Frame, s score.Score?) str
     if b := f.busy
         return b
@@ -244,6 +300,11 @@ fn ScorePage.ruler(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui, y 
             c.fill(x, y + 10.0, 1.0, 10.0, p.tertiary)
             ui.text(mut c, x + 3.0, y + 2.0, "{b + 1}", 10.0, p.secondary, 400)
         b += 1
+    for r in f.stale
+        x := self.x_of(g.bar_start(r.0)).max(HEAD_W)
+        e := self.x_of(g.bar_start(r.1 + 1)).min(self.view_w)
+        if e > x
+            c.fill(x, y + RULER_H - 3.0, e - x, 3.0, p.orange)
     for sec in s.sections
         x := self.x_of(g.bar_start(sec.bar))
         if x >= HEAD_W - 1.0 and x < self.view_w
@@ -266,6 +327,13 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
         self.row_head(mut c, r, ui, y, h, top, bottom)
         lane_x := HEAD_W
         c.round(lane_x, y, self.lane_w(), h, 4.0, p.card)
+        # the bars whose words changed
+        if not r.is_audio()
+            for q in f.stale
+                sx := self.x_of(g.bar_start(q.0)).max(lane_x)
+                se := self.x_of(g.bar_start(q.1 + 1)).min(self.view_w)
+                if se > sx
+                    c.fill(sx, y, se - sx, h, kit.blend(p.orange, p.card, 0.1))
         # beat lines
         if g.bar > 0.0
             beat := g.bar / g.beats_per_bar.max(1).to_float()
@@ -301,9 +369,14 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
             nw := if held then (n.d * self.pps).max(3.0) else 5.0
             on := sel.contains(i)
             fill := if on then ui.accent else col
-            c.round_a(nx, y + ny, nw, nh, 2.0, fill, alpha * (0.35 + 0.65 * n.v.max(0.0).min(1.0)))
+            # a note that starts left of the view isn't drawn over the track's name and level
+            vx := nx.max(HEAD_W)
+            vw := nx + nw - vx
+            if vw <= 0.0
+                continue
+            c.round_a(vx, y + ny, vw, nh, 2.0, fill, alpha * (0.35 + 0.65 * n.v.max(0.0).min(1.0)))
             if on
-                c.outline(nx, y + ny, nw, nh, 2.0, ui.accent)
+                c.outline(vx, y + ny, vw, nh, 2.0, ui.accent)
             c.hit_in("sp:note:{r.track}:{i}", nx, y + ny, nw.max(6.0), nh, HEAD_W, top, self.lane_w(), bottom - top)
             if held and nw >= 10.0
                 c.hit_in("sp:edge:{r.track}:{i}", nx + nw - 4.0, y + ny, 5.0, nh, HEAD_W, top, self.lane_w(), bottom - top)
@@ -478,6 +551,15 @@ pub fn ScorePage.act(mut self, f Frame, a kit.Act) List[Request]
                 "sp:write" => [Request.Write]
                 "sp:again" => [Request.TryAnother]
                 "sp:delete" => self.delete(f)
+                "sp:refit" => if f.stale.is_empty() then [] else [Request.Refit([self.stale_now(f)])]
+                "sp:refit-all" => if f.stale.is_empty() then [] else [Request.Refit(f.stale)]
+                "sp:stale-show" =>
+                    self.show_stale(f)
+                    []
+                "sp:stale-next" =>
+                    self.stale_at = (self.stale_at + 1) % f.stale.len().max(1)
+                    self.show_stale(f)
+                    []
                 "sp:rewrite" =>
                     sc := s else return []
                     sel := self.sel else return []
@@ -558,16 +640,17 @@ fn ScorePage.nudge(mut self, s score.Score, sel Sel, by float)(bool, List[Reques
     self.sel = ch.sel
     (true, [Request.Change(ch)])
 
-## The wheel: sideways (or with Shift) scrolls time, otherwise the rows.
+## The wheel: sideways (or with Shift) scrolls time, otherwise the rows; positive amounts
+## move toward the end (std.app.8).
 pub fn ScorePage.scrolled(mut self, f Frame, dx float, dy float)
     s := f.score else return
     _, _, content := placed(s)
     room := (self.rows_bottom() - self.rows_top(f)).max(0.0)
     if dx.abs() > dy.abs() or content <= room
         d := if dx.abs() > dy.abs() then dx else dy
-        self.x0 = (self.x0 - d / self.pps).max(0.0).min(f.duration.max(1.0))
+        self.x0 = (self.x0 + d / self.pps).max(0.0).min(f.duration.max(1.0))
     else
-        self.scroll_y = (self.scroll_y - dy).max(0.0).min((content - room).max(0.0))
+        self.scroll_y = (self.scroll_y + dy).max(0.0).min((content - room).max(0.0))
 
 ## While playing, keep the playhead in view (jump a page when it leaves).
 pub fn ScorePage.follow(mut self, f Frame, playing bool)
@@ -586,3 +669,4 @@ pub fn ScorePage.reset(mut self)
     self.loud_base = none
     self.x0 = 0.0
     self.scroll_y = 0.0
+    self.stale_at = 0
