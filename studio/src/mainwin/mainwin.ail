@@ -136,8 +136,6 @@ pub struct Main
     ## Whether the pointer is over the pane (the shell is told when it leaves).
     in_pane bool = false
     ## Where the pointer last was: the hosts send a scroll with no position.
-    mouse_x float = 0.0
-    mouse_y float = 0.0
     ## The player's last problem, shown once.
     player_problem str? = none
 
@@ -315,6 +313,7 @@ fn Main.open_profiles(mut self)
 ## Tells the pane its size (the content area) as a host `resize` would.
 fn Main.resize_pane(mut self)
     _, _, w, h := self.sh.content()
+    self.vc.w = w.min(voice.WIDTH)
     mut r := app.event(app.EventKind.Resize)
     r.id = self.pane_id()
     r.dx = w
@@ -335,7 +334,7 @@ fn Main.pane_id(self) str
 pub fn Main.origin(self) (float, float)
     x, y, w, _ := self.sh.content()
     if self.pane == Pane.Voice
-        return (x + ((w - voice.WIDTH) / 2.0).max(0.0), y - self.voice_scroll)
+        return (x + ((w - self.vc.w) / 2.0).max(0.0), y - self.voice_scroll)
     (x, y)
 
 fn Main.inside(self, ev app.Event) bool
@@ -551,29 +550,17 @@ fn Main.raw_popup(self) app.Popup?
         return p
     self.pane_popup()
 
-## The event with the pointer's position on a scroll, which the hosts leave
-## out (the scroll goes to what is under the pointer, as on macOS), and a
-## menu's answer with the id of the screen's menu (see `popup`).
-fn Main.pointed(mut self, ev app.Event) app.Event
-    match ev.kind
-        Popup =>
-            mut e := ev
-            if p := self.raw_popup()
-                e.id = p.id
-            return e
-        Down | Click | Up | Move =>
-            self.mouse_x = ev.x
-            self.mouse_y = ev.y
-            return ev
-        Scroll =>
-            mut e := ev
-            e.x = self.mouse_x
-            e.y = self.mouse_y
-            return e
-        _ => return ev
+## The event, with the id of the screen's own menu on a menu's answer (see `popup`).
+fn Main.menu_answer(self, ev app.Event) app.Event
+    if ev.kind != app.EventKind.Popup
+        return ev
+    mut e := ev
+    if p := self.raw_popup()
+        e.id = p.id
+    e
 
 @allow("expr.match.3") fn Main.handle(mut self, input app.Event)
-    ev := self.pointed(input)
+    ev := self.menu_answer(input)
     if self.ask != none
         match ev.kind
             Click =>
@@ -799,9 +786,9 @@ impl app.App for Main
             Voice => self.vc.measured(runs, widths)
             Profiles => self.pr.measured(runs, widths)
 
-    ## The hosts show a menu over a canvas named by the popup's id, and the
-    ## window has one canvas, "main"; the screens name theirs by widget ("key",
-    ## "song"), so the id is swapped here and back in `Main.pointed`.
+    ## The hosts show a menu over the canvas its id names (std.app.18), and the
+    ## window has one canvas, "main"; the screens name their own ("edit", "beat")
+    ## or a widget ("song"), so the id is swapped here and back in `Main.menu_answer`.
     fn popup(self) app.Popup?
         mut p := self.raw_popup() else return none
         p.id = "main"

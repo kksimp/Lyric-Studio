@@ -71,7 +71,7 @@ fn local_zone() str
 ## Lists the copies again (Swift: `reload`).
 pub fn View.reload(mut self)
     self.versions = self.backups.list()
-    self.cv = self.render()
+    self.cv = theme.lit(self.render(), self.ui)
 
 pub fn View.actions(mut self) List[Action]
     a := self.out
@@ -232,7 +232,7 @@ fn View.draw_list(mut self, mut c kit.Canvas, x float, y float, w float, h float
         color := if v.line_count == 0 then p.secondary else u.accent
         bw, bh := panels.badge_size(u, mut c, label, "")
         bx := rb_x - 10.0 - bw
-        panels.badge(mut c, u, bx, r.y + ((r.h - bh) / 2.0).round(), label, if sel then fg else color)
+        panels.badge(mut c, u, bx, r.y + ((r.h - bh) / 2.0).round(), label, if sel then fg else theme.label_ink(u.p, color))
         # The date and the first line.
         tw := bx - 10.0 - rx
         top := r.y + ((r.h - u.line(kit.CALLOUT) - 3.0 - u.line(kit.CAPTION)) / 2.0).round()
@@ -311,7 +311,7 @@ pub fn View.key(mut self, k str, now float)
         match a
             Press(id) => self.press(id)
             _ => continue
-    self.cv = self.render()
+    self.cv = theme.lit(self.render(), self.ui)
 
 # ---- Its own window (demos; `studio sheet-demo history NAME`) ------------------
 
@@ -335,7 +335,7 @@ impl app.App for View
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn hover(self) bool
         true
