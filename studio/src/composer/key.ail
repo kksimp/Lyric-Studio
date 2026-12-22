@@ -47,6 +47,19 @@ pub fn parse_key(text str) Key?
     minor := rest.starts_with("min") or rest == "m" or rest.starts_with("m ") or rest == "-"
     Key(tonic: pc % 12, minor: minor)
 
+## The seventh above a chord's root, from the key's own scale, placed above the
+## chord's lowest note (`notes` as chord_notes gives them).
+fn seventh(k Key, c Chord, notes List[int]) int
+    root := k.tonic + c.offset
+    step := if k.scale().contains((root + 11) % 12) then 11 else 10
+    lo := notes.min() else 60
+    mut p := lo + ((root + step - lo) % 12 + 12) % 12
+    # not a half step from the chord's top: that rubs
+    top := notes.max() else p
+    if (p - top).abs() == 1 or notes.any(|n| (p - n).abs() == 1)
+        p += 12
+    p
+
 ## A key choice with its reason.
 pub struct KeyChoice
     pub key Key

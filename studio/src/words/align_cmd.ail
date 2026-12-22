@@ -280,7 +280,14 @@ fn fine(mut t Timing, mono Mono) !
 # `fine` with the aligner's program and arguments given (tests pass a stub).
 fn fine_with(mut t Timing, mono Mono, exe str, args List[str]) !
     mut child := proc.start(exe, args, none)?
-    ready := child.out.recv() else
+    mut first := child.out.recv()
+    if first == none and args.contains("--gpu")
+        # the GPU wouldn't open: once more on the CPU
+        child.stdin.close()
+        _ := proc.wait(move child)?
+        child = proc.start(exe, [a for a in args if a != "--gpu"], none)?
+        first = child.out.recv()
+    ready := first else
         child.stdin.close()
         _ := proc.wait(move child)?
         return Fail(msg: "the aligner didn't start")

@@ -119,11 +119,44 @@ pub fn demo_tracks(bars int, preset str = "punchy") List[(str, Opts, List[Note])
     [
         ("drums", Opts(kind: "sampler", texts: {"kit": "synth:default"}), drums),
         ("808", Opts(kind: "808", texts: {"preset": preset}), bass),
-        ("pluck", Opts(kind: "synth", texts: {"patch": "pluck"}), pluck),
-        ("pad", Opts(kind: "synth", texts: {"patch": "pad"}), pad),
-        ("bell", Opts(kind: "synth", texts: {"patch": "bell"}), bell),
+        ("pluck", Opts(kind: "synth", nums: {"voices": VOICES.to_float()}, texts: {"patch": "pluck"}), pluck),
+        ("pad", Opts(kind: "synth", nums: {"voices": VOICES.to_float()}, texts: {"patch": "pad"}), pad),
+        ("bell", Opts(kind: "synth", nums: {"voices": VOICES.to_float()}, texts: {"patch": "bell"}), bell),
         ("fx", Opts(kind: "fx"), fx),
     ]
+
+## A phrase for each melodic sound that suits it: broken chords for what is
+## plucked or struck, held chords for what is bowed or sung, power chords for
+## the distorted guitar. Four bars at 140 BPM in D minor.
+pub fn sound_phrase(patch str) List[Note]
+    s := step_s(140.0)
+    chords := [[62.0, 65.0, 69.0], [58.0, 62.0, 65.0], [60.0, 65.0, 69.0], [62.0, 67.0, 70.0]]
+    lows := [38.0, 46.0, 41.0, 43.0]
+    mut out := List[Note]()
+    for b in 0..4
+        t0 := b.to_float() * 16.0 * s
+        ch := chords[b]
+        if ["pad", "choir", "strings"].contains(patch)
+            for p in ch
+                out.push(Note(t: t0, d: 15.6 * s, pitch: p, v: 0.55))
+        elif patch == "distorted"
+            for st, len in [(0, 5.0), (6, 1.5), (8, 7.5)]
+                for up in [0.0, 7.0, 12.0]
+                    out.push(Note(
+                        t: t0 + st.to_float() * s,
+                        d: len * s,
+                        pitch: lows[b] + up,
+                        v: 0.85,
+                    ))
+        else
+            for j, k in [0, 1, 2, 1, 0, 2, 1, 2].enumerate()
+                out.push(Note(
+                    t: t0 + (2 * j).to_float() * s,
+                    d: 3.5 * s,
+                    pitch: ch[k] + (if patch == "bell" then 12.0 else 0.0),
+                    v: [0.8, 0.5, 0.6, 0.5, 0.7, 0.55, 0.5, 0.6][j],
+                ))
+    out
 
 ## The demo's length in frames for `bars` bars at `rate`, plus 2 s of tail.
 pub fn demo_frames(bars int, rate int) int
@@ -136,11 +169,40 @@ fn write_wav(file str, x dsp.Audio, rate int) ! Fail
 # How loud each demo track sits in the demo mix (the 808 leads).
 DEMO_GAIN := {"drums": 2.6, "808": 1.0, "pluck": 2.2, "pad": 1.4, "bell": 1.8, "fx": 0.6}
 
-## `studio instruments demo OUT_DIR [--rate N] [--bars N] [--preset NAME]`: exit code.
+## Writes sound-PATCH.wav for every melodic sound, each on its own phrase.
+fn write_sounds(out str, rate int) ! Fail
+    for patch in PATCHES
+        a := play(
+            Opts(kind: "synth", nums: {"voices": VOICES.to_float()}, texts: {"patch": patch}),
+            sound_phrase(patch),
+            rate,
+            demo_frames(4, rate),
+        )?
+        write_wav(path.join(out, "sound-{patch}.wav"), a, rate)?
+        print("\{\"event\": \"sound\", \"patch\": \"{patch}\", \"peak\": {peak_of(a)}}")
+
+## Plays one score track (its JSON: `instrument` and `notes`) into a WAV, 2 s past its last note.
+fn play_file(file str, out str, rate int) ! Fail
+    text := fs.read_text(file) else return Fail(msg: "can't read {file}")
+    track := parse_json(text) else return Fail(msg: "{file} isn't JSON")
+    end := notes_of(track).fold(0.0, |m, n| m.max(n.t + n.d))
+    a := play_track(track, rate, ((end + 2.0) * rate.to_float()).to_int())?
+    write_wav(out, a, rate)?
+
+## `studio instruments demo OUT_DIR [--rate N] [--bars N] [--preset NAME]`, or
+## `studio instruments sounds OUT_DIR [--rate N]`: exit code.
 pub fn cli(args List[str]) int
-    if args.len() < 2 or args[0] != "demo"
-        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset punchy|long|warm]")
+    if args.len() < 2 or not ["demo", "sounds", "play"].contains(args[0])
+        io.eprint("usage: studio instruments demo OUT_DIR [--rate 44100] [--bars 8] [--preset punchy|long|warm]\n       studio instruments sounds OUT_DIR [--rate 44100]")
         return 2
+    if args[0] == "play"
+        if args.len() < 3
+            io.eprint("usage: studio instruments play TRACK.json OUT.wav")
+            return 2
+        play_file(args[1], args[2], 44100) else err
+            io.eprint(err.msg)
+            return 1
+        return 0
     out := args[1]
     mut rate := 44100
     mut bars := 8
@@ -155,6 +217,11 @@ pub fn cli(args List[str]) int
     fs.make_dir(out) else err
         io.eprint("can't make {out}: {err}")
         return 1
+    if args[0] == "sounds"
+        write_sounds(out, rate) else err
+            io.eprint(err.msg)
+            return 1
+        return 0
     frames := demo_frames(bars, rate)
     mut mix_l := [0.0 for _ in 0..frames]
     mut mix_r := [0.0 for _ in 0..frames]

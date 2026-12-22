@@ -51,6 +51,8 @@ fn proto() Map[str, str]
         "brightness": "medium",
         "intro": "music-alone",
         "progression": "i i VI V",
+        "chords": "plain",
+        "guitar": "none",
     }
 
 fn plan(seed int) Plan
@@ -84,7 +86,7 @@ fn near(a float, b float) bool
     r := builtin()
     assert_eq(r.name, "hard-808-rap")
     assert(r.minor.len() >= 3)
-    assert_eq([t.id for t in r.tracks], ["drums", "bass", "keys", "pad", "lead", "fx"])
+    assert_eq([t.id for t in r.tracks], ["drums", "bass", "keys", "pad", "lead", "guitar", "fx"])
 
 @test fn same_input_same_beat()
     assert(beat(1, true) == beat(1, true))
@@ -365,6 +367,12 @@ fn near(a float, b float) bool
     assert_eq(rewrite_cmd([sp, "--track", "vocals", "--bars", "2-3", "--no-render"]), 1)
     assert_eq(write_cmd([take, "--lyricmap", mp, "--no-render"]), 0)
     assert(fs.exists(path.join(dir, "Take (new beat 2).score.json")))
+    # a beat that can't be played (this vocal isn't audio) is an error and leaves nothing behind
+    files := fs.list_dir(dir)?
+    folders := fs.list_dir(path.join(dir, ".stems"))?
+    assert_eq(write_cmd([take, "--lyricmap", mp]), 1)
+    assert_eq(fs.list_dir(dir)?, files)
+    assert_eq(fs.list_dir(path.join(dir, ".stems"))?, folders)
 
 fn rhymed_map() LyricMap
     mut m := tiny_map()
@@ -436,7 +444,8 @@ fn long_plan() Plan
     assert(near(v[1].t, 4.5 + 6.0 * 0.125) or near(v[1].t, 4.5 + 9.0 * 0.125))
     # sustained pads in the verse, no keys
     pads := [n for n in b.tracks["pad"] if n.t >= 4.5 and n.t < 6.5]
-    assert_eq(pads.len(), 3)
+    # three-note chords, or four with the seventh
+    assert(pads.len() == 3 or pads.len() == 4)
     assert(pads.all(|n| near(n.t, 4.5) and n.d > 1.9))
     assert([n for n in b.tracks["keys"] if n.t >= 4.5 and n.t < 6.5].is_empty())
 
@@ -660,3 +669,70 @@ fn two_feels() LyricMap
         overrides: [o],
     ))
     assert(again.tracks["drums"] == b.tracks["drums"])
+
+fn with_picks(more Map[str, str]) Beat
+    mut f := proto()
+    for k, v in more
+        f[k] = v
+    compose(tiny_map(), builtin(), Plan(seed: 1, key: dminor(), force: f))
+
+@test fn the_seventh_comes_from_the_key()
+    k := dminor()
+    # i: D F A + C; VI: Bb D F + A; V: A C# E + G; VII: C E G + Bb
+    for off, q, want in [(0, "min", 0), (8, "maj", 9), (7, "maj", 7), (10, "maj", 10)]
+        c := Chord(offset: off, quality: q)
+        ns := chord_notes(k, c, 57)
+        s := seventh(k, c, ns)
+        assert_eq(s % 12, want)
+        assert(ns.all(|n| (n - s).abs() > 1), "{off}: {ns} {s}")
+
+@test fn sevenths_only_add_to_the_pad()
+    a := with_picks({"music": "pad"})
+    b := with_picks({"music": "pad", "chords": "sevenths"})
+    assert_eq(b.tracks["pad"].len() * 3, a.tracks["pad"].len() * 4)
+    for id in ["drums", "bass", "keys", "lead", "fx"]
+        assert(a.tracks[id] == b.tracks[id], id)
+
+@test fn a_guitar_plays_power_chords_only_over_the_beat()
+    for style in ["stabs", "chugs", "ring"]
+        g := with_picks({"guitar": style}).tracks["guitar"]
+        assert(not g.is_empty(), style)
+        # nothing in the intro (bars 0-1)
+        assert(g.all(|n| n.t >= 4.5), style)
+        assert(g.all(|n| n.p >= 40.0 and n.p < 64.0), style)
+        for n in g
+            chord := [x.p for x in g if near(x.t, n.t)].sorted()
+            assert_eq(chord.len(), 3)
+            assert(chord[1] - chord[0] == 7.0 and chord[2] - chord[0] == 12.0, style)
+    assert(with_picks({}).tracks["guitar"].is_empty())
+    assert(with_picks({"guitar": "ring", "music": "none"}).tracks["guitar"].is_empty())
+
+@test fn the_melodic_sounds_follow_the_words()
+    r := builtin()
+    fits := |part str, tags List[str]| fitting(r.options(part), weights(tags))[0].name
+    assert_eq(fits("keys sound", ["sad", "slow", "drawn"]), "felt piano")
+    assert_eq(fits("keys sound", ["aggressive", "heavy", "dense"]), "cold pluck")
+    assert_eq(fits("keys sound", ["laid-back", "bright"]), "electric piano")
+    assert_eq(fits("pad sound", ["sad", "drawn"]), "strings")
+    assert_eq(fits("pad sound", ["dark", "aggressive"]), "choir")
+    assert_eq(fits("bell sound", ["sad", "slow"]), "music box")
+    # a hook with weight gets a guitar; verses and soft songs don't
+    assert_eq(fits("guitar", ["chorus", "aggressive", "fast"]), "stabs")
+    assert_eq(fits("guitar", ["verse", "aggressive", "fast"]), "none")
+    assert_eq(fits("guitar", ["chorus", "bright", "medium"]), "none")
+
+@test fn a_picked_sound_is_the_tracks_whole_sound()
+    b := with_picks({"keys sound": "clean guitar"})
+    r := builtin()
+    spec := r.tracks.find(|t| t.id == "keys") else unreachable("keys")
+    ins := instrument_of(spec.instrument, sound_for(spec, b.reading))
+    assert_eq(ins.text("patch", ""), "guitar")
+    # and the version of the sounds it was written with, so it never changes later
+    assert(ins.settings.any(|m| m.key == "voices" and near(m.value.as_num() else 0.0, 2.0)))
+    # an echo of three 16ths at 120 BPM (0.125 s each)
+    assert(ins.settings.any(|m| m.key == "echo_time" and near(m.value.as_num() else 0.0, 0.375)))
+    assert(not ins.settings.any(|m| m.key == "level_db" or m.key == "echo_steps"))
+    # a sound for a track that plays nothing isn't listed as a choice
+    quiet := with_picks({"music": "none", "guitar": "none"})
+    assert(quiet.tracks["keys"].is_empty())
+    assert(not quiet.reading.picks.any(|x| x.part == "keys sound"))
