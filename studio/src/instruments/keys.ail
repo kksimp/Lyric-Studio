@@ -30,27 +30,30 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
     width := clampf(o.num("width", 1.0), 0.0, 1.0)
     sh := shape_of(o, patch)
-    for n in notes
-        if n.t < 0.0 or n.v <= 0.0
-            continue
-        at := frame_of(n.t, rate)
-        if at >= bus.frames()
-            continue
-        l, r := match patch
-            "pluck" => pluck(n, rate, sh)
-            "bell" => bell(n, rate, sh)
-            _ => pad(n, rate, sh)
-        # width: pull both sides toward their middle
-        if width < 1.0
-            mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
-            bus.add2(
-                at,
-                [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()],
-                [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()],
-                1.0,
-            )
-        else
-            bus.add2(at, l, r, 1.0)
+    live := notes.filter(|n| n.t >= 0.0 and n.v > 0.0 and frame_of(n.t, rate) < bus.frames())
+    mut from := 0
+    while from < live.len()
+        some := live.slice(from, live.len().min(from + BATCH))
+        voices := [voice(n, patch, rate, sh, width) par for n in some]
+        for i in 0..some.len()
+            bus.add2(frame_of(some[i].t, rate), voices[i].l, voices[i].r, 1.0)
+        from += BATCH
+
+# One note as it sounds, a side each.
+struct Voice
+    l List[float]
+    r List[float]
+
+fn voice(n Note, patch str, rate int, sh Shape, width float) Voice
+    l, r := match patch
+        "pluck" => pluck(n, rate, sh)
+        "bell" => bell(n, rate, sh)
+        _ => pad(n, rate, sh)
+    if width >= 1.0
+        return Voice(l: l, r: r)
+    # width: pull both sides toward their middle
+    mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
+    Voice(l: [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()], r: [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()])
 
 ## How a patch speaks: brightness and its level over time.
 struct Shape

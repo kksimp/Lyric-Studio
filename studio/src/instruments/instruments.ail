@@ -134,25 +134,20 @@ fn Bus.frames(self) int
 
 ## Adds mono `x` from frame `at` with left and right gains.
 fn Bus.add(mut self, at int, x List[float], gl float, gr float)
-    n := self.l.len()
-    for i in 0..x.len()
-        j := at + i
-        if j >= n
-            break
-        if j >= 0
-            self.l[j] += x[i] * gl
-            self.r[j] += x[i] * gr
+    add_at(mut self.l, at, x, gl)
+    add_at(mut self.r, at, x, gr)
 
 ## Adds stereo `xl`/`xr` from frame `at`, times `g`.
 fn Bus.add2(mut self, at int, xl List[float], xr List[float], g float)
-    n := self.l.len()
-    for i in 0..xl.len()
-        j := at + i
-        if j >= n
-            break
-        if j >= 0
-            self.l[j] += xl[i] * g
-            self.r[j] += xr[i] * g
+    add_at(mut self.l, at, xl, g)
+    add_at(mut self.r, at, xr, g)
+
+fn add_at(mut y List[float], at int, x List[float], g float)
+    for i in 0.max(-at)..x.len().min(y.len() - at)
+        y[at + i] = y[at + i] + x[i] * g
+
+## Voices are made this many at a time, on all cores, then added in the notes' order.
+BATCH := 64
 
 ## A note cut by the end of the take still ends on a fade (5 ms).
 fn Bus.end_fade(mut self, rate int)

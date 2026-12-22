@@ -62,22 +62,12 @@ fn read_any(p str) (dsp.Audio, int) ! Fail
 pub fn duration(p str) float
     afile.seconds(p)
 
-## A file in stereo at `sr` Hz: a WAV at that rate as it is, anything else converted (as the
-## 16-bit copy the engine made of it reads).
-fn read_at(p str, sr int) dsp.Audio ! Fail
-    b := fs.read_bytes(p) else err
-        return Fail(msg: "{err}")
-    if afile.kind_of(b) == "wav" and afile.info_of(b).sample_rate == sr
-        x, _ := mixing.read_take(b) else return afile.stereo16(p, sr)?
-        return x
-    afile.stereo16(p, sr)?
-
 ## The rate every mix is built at.
 MIX_SR := 48000
 
 ## mix + gain * the layer file placed at offset_s (common._mix_add).
 fn mix_in(mut mix dsp.Audio, layer str, offset_s float, gain_db float) ! Fail
-    mixing.add_layer(mut mix, read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
+    mixing.add_layer(mut mix, fxcmd.read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
 
 # mix + the vocal effects' sound, which is at `sr`. Each stretch of it goes in on its own, as
 # one full-length 16-bit track of them all would: cut where both rates have a sample, with room
@@ -443,7 +433,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                     voc = afile.swr_audio(voc, vocal_sr, msr)
                     voc.to16()
             else
-                voc = read_at(vocal_stem, msr)?
+                voc = fxcmd.read_at(vocal_stem, msr)?
             voc = dsp.Audio(ch: [fitted(c, mix.frames()) for c in voc.ch])
         vocal = dsp.Audio(ch: [])
         changes := songfx.parts_of(mix, voc, msr, song_list) else err
