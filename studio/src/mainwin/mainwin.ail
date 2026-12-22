@@ -111,6 +111,9 @@ pub struct Main
     ## Settings, a window of its own (`serve_settings`).
     pub settings_asks Channel[str]
     settings_open bool = false
+    ## Whether the host can post notifications (`start`), and lines waiting to go to it.
+    pub can_notify bool = false
+    notes List[str] = []
     ## The song's History sheet, while `Shell.show_history` is set.
     pub hist history.View
     pub hist_open bool = false
@@ -547,6 +550,8 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                 self.answered(ev.text)
             elif ev.id == "settings"
                 self.settings_closed(ev.text)
+            elif ev.id == "ask-notify"
+                self.notes.push(app.notify_ask())
             elif ev.id == "peaks"
                 self.peaks_read(ev.text)
             else
@@ -586,6 +591,10 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                 self.after_pane()
         Down | Click | Up | Move | Leave | Scroll => self.pointer(ev)
         Open => self.to_shell(ev)
+        Start =>
+            self.can_notify = ev.notify
+            self.to_shell(ev)
+            self.feed(self.to_pane(ev))
         _ =>
             self.to_shell(ev)
             self.feed(self.to_pane(ev))
@@ -711,6 +720,8 @@ impl app.App for Main
 
     fn lines(mut self) List[str]
         mut out := self.sh.lines()
+        out.extend(self.notes)
+        self.notes = []
         match self.pane
             Nothing => return out
             Lyrics => out.extend(self.lyr.lines())

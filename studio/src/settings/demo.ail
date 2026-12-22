@@ -70,8 +70,11 @@ pub fn demo(name str, dark bool) View?
         Action.OpenUrl(url: NOTIFY_URL),
         Action.AskNotifications,
     ])
-    # Without notifications in the host, Allow Notifications is disabled.
+    # Allow Notifications is only live when the app's window can notify.
     assert_eq(v.cv.rect_of("notify-allow"), none)
+    v.can_notify = true
+    v.cv = v.render()
+    assert(v.cv.rect_of("notify-allow") != none)
 
 @needs(fs) @test fn prefs_save_the_chosen_folders()
     dir := fs.make_temp_dir("lyric-settings") else unreachable("temp dir")

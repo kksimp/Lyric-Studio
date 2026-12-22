@@ -205,6 +205,50 @@ fn meta_key(k str) app.Event
     assert(m.rendering)
     assert(m.render_queue_id != first)
     assert(fs.exists(path.join(m.sh.lib.app_data(), "Queue.json")))
+    # it says so once, when the last one ends
+    assert_eq(m.lines(), [])
+    with m.render as mut j
+        j.is_running = false
+        j.finished_file = "/r/Final.wav"
+    m.render_changed()
+    assert(not m.rendering)
+    title := m.sh.lib.song_at(m.song_path) else unreachable("no song")
+    want := "1 take ready: {title.file.title}. 1 didn't finish: {title.file.title}."
+    assert_eq(m.lines(), [app.notify("Render queue done", want)])
+    m.run_queue()
+    assert_eq(m.lines(), [])
+
+@needs(fs) @test fn a_stopped_queue_says_nothing()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    m.queue.add(m.song_path, m.bt.file, "rap", beat.RenderMode.Draft, 2, time.now_ms())
+    m.queue.start(none, time.now_ms())
+    m.run_queue()
+    m.bt.queue = m.queue
+    m.beat_action(beat.Action.QueueStop)
+    with m.render as mut j
+        j.is_running = false
+        j.error_text = "Cancelled."
+        j.error_kind = "cancelled"
+    m.render_changed()
+    assert(not m.rendering)
+    assert_eq(m.queue.waiting().len(), 1)
+    assert_eq(m.lines(), [])
+
+@needs(fs) @test fn queueing_and_settings_ask_for_notifications()
+    mut m := demo_main("library")
+    m.beat_action(beat.Action.AskNotify)
+    assert_eq(m.lines(), [app.notify_ask()])
+    m.update(app.external("ask-notify", ""))
+    assert_eq(m.lines(), [app.notify_ask()])
+    # Settings' button is live only when the window's host can notify
+    m.worker = true
+    mut start := app.event(app.EventKind.Start)
+    start.notify = true
+    m.update(start)
+    m.open_settings()
+    asked := m.settings_asks.recv() else ""
+    assert(asked.ends_with(" notify"), asked)
 
 @needs(fs) @test fn thumbs_and_trash_on_a_take()
     mut m := demo_main("library")
