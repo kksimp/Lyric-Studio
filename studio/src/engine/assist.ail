@@ -65,7 +65,9 @@ pub fn asks_model(args List[str]) bool
 pub fn is_light(args List[str]) bool
     cmd := args.first() else ""
     match cmd
-        "chat" | "polish" | "suggest" | "check" | "wordedit" | "words-lock" | "beatgrid" | "bassnote" | "safety" => true
+        "chat" | "polish" | "suggest" | "check" | "wordedit" | "words-lock" | "beatgrid" | "bassnote" => true
+        # `safety close` listens with a model
+        "safety" => ["names", "allow"].contains(args.get(1) else "")
         "score" => ["render", "edit", "why", "carry"].contains(args.get(1) else "")
         "tracks" => (args.get(1) else "") == "rows"
         _ => false
@@ -117,7 +119,8 @@ fn Assist.turn(self, c Call, idle_ms int) Call?
             gone.send(0)
             none
         Say(a, to) =>
-            if holds.load() == 0
+            # an ask that waited while a job took the memory, or the app quit, gets none
+            if open()
                 return keep(a, to, idle_ms)
             to.send(No)
             none
