@@ -22,6 +22,8 @@ pub enum JobKind
     Relearn(a float?, b float?)
     ## `engine.py resing`: sing line `line` again.
     Resing(line int)
+    ## `studio engine resing --word`: sing one word of a line again.
+    SingWord(word int, line int, text str)
     ## `engine.py resing --text`: sing the word's line with that word changed.
     Reword(swap WordSwap)
     ## Re-time just the re-sung line on the new take.
@@ -219,13 +221,13 @@ pub fn Screen.take_loaded(
 
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | Harmonize(_, _) => true
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
         Beat(b) => b.quiet()
-        FindWords | Relearn | Resing | Reword | Retime | Save | Bake | Harmonize | PickLineTake => false
+        FindWords | Relearn | Resing | Reword | SingWord | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
     self.emit(Effect.RunEngine(kind: kind, args: args, stdin: stdin))
@@ -499,6 +501,20 @@ pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
         [],
     )
 
+## The panel's "Sing this word again": word `i` alone is swapped, the rest of its line kept.
+pub fn Screen.sing_word(mut self, i int, files List[str], stems List[str])
+    t := self.model.word_timing else return
+    if not self.idle() or i < 0 or i >= t.words.len()
+        return
+    w := t.words[i]
+    self.sing_line(
+        JobKind.SingWord(word: i, line: w.line, text: w.word),
+        w.line,
+        free_name("{self.take_name()} + word in line {w.line + 1} re-sung", files, stems),
+        "Singing “{w.word}” in line {w.line + 1} again. The rest of the line and the beat stay.",
+        ["--word", "{i}"],
+    )
+
 ## The panel's "Change this word": the line of word `i` is sung again with `typed` in its place.
 ## The lyric sheet follows once a try sings it. Says why in the note when it can't be done.
 pub fn Screen.reword(mut self, i int, typed str, files List[str], stems List[str])
@@ -625,8 +641,9 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
                 for r in (result.arr("regions") else [])
             ]
             self.new_take(take_of(file), name, true, regions)
-        Resing(line) => self.resing_done(line, none, result, file, error_kind)
-        Reword(s) => self.resing_done(s.line, s, result, file, error_kind)
+        Resing(line) => self.resing_done(line, none, none, result, file, error_kind)
+        Reword(s) => self.resing_done(s.line, s, none, result, file, error_kind)
+        SingWord(_, line, text) => self.resing_done(line, none, text, result, file, error_kind)
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
@@ -706,7 +723,7 @@ fn Screen.add_render(mut self, take str)
     if not self.renders.contains(take)
         self.renders.insert(0, take)
 
-fn Screen.resing_done(mut self, line int, swap WordSwap?, result Json, file str, error_kind str)
+fn Screen.resing_done(mut self, line int, swap WordSwap?, one str?, result Json, file str, error_kind str)
     if file == ""
         self.model.busy = none
         if error_kind == "cancelled"
@@ -722,12 +739,12 @@ fn Screen.resing_done(mut self, line int, swap WordSwap?, result Json, file str,
     )
     if r.kept_original # never worse: nothing changed
         self.model.busy = none
-        self.model.note = if s := swap then reword_kept_note(s, r) else resing_kept_note(line, r)
+        self.model.note = if s := swap then reword_kept_note(s, r) else if w := one then word_kept_note(w, line, r) else resing_kept_note(line, r)
         return
     take := take_of(file)
     region := [x.as_num() else 0.0 for x in (result.arr("region") else [])]
     layered := self.model.stack.has_active_changes()
-    mut summary := resing_note(line, r, layered)
+    mut summary := if w := one then word_note(w, line, r, layered) else resing_note(line, r, layered)
     t0 := self.model.word_timing else return
     # the new take starts with the old word timing; the re-sung line is then listened to again
     mut t := t0
@@ -754,7 +771,7 @@ fn Screen.resing_done(mut self, line int, swap WordSwap?, result Json, file str,
         self.pick(take)
         return
     self.model.busy = "words"
-    self.model.note = "Listening to the new line…"
+    self.model.note = if one != none then "Listening to the new word…" else "Listening to the new line…"
     self.run(
         JobKind.Retime(line: line, take: take, summary: summary),
         [

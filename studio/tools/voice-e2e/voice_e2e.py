@@ -357,6 +357,17 @@ def main():
           and asked and all("through the storm" in a and "night" not in a for a in asked), f"resing, a changed word: {d}")
     d, _ = run("ail", reword, env=dict(env_for("ail"), STANDIN_HEARS="through the night"))
     check(d.get("event") == "done" and d.get("kept_original") is True and d.get("tries") == 3, f"resing, the changed word never sung: {d}")
+    # one word again (AIL only): "the", word 5 (6.0 to 6.4 s) with its neighbours 0.1 s away; every sample outside it is kept
+    one = ["resing", "@/songs/take.wav", "--word", "5", "--timing", "@/songs/take.words.json", "--out", "@/rw", "--name", "w",
+           "--plan", "@/songs/take.plan.json", "--seed", "5"]
+    d, _ = run("ail", one, env=dict(env_for("ail"), STANDIN_HEARS="through the night"))
+    check(d.get("event") == "done" and d.get("wav") == "@/rw/w.wav" and d.get("line") == 1, f"resing, one word: {d}")
+    if d.get("wav"):
+        x, sr = read(os.path.join(DATA, "ail/songs/take.wav")); y, _ = read(os.path.join(DATA, "ail/rw/w.wav"))
+        a0, b0 = (round(v * sr) for v in d["region"])
+        moved = np.abs(x - y).max(axis=1) > 1e-4
+        check(d["region"] == [5.95, 6.45] and moved[a0:b0].any() and not moved[:a0].any() and not moved[b0:].any(),
+              "resing, one word: only the word's samples change")
     # the ail-llm route: same jobs, through `ail-llm seedvc run`, `seedvc sim` and `dereverb`
     e = dict(env_for("ail"), STANDIN_ROUTE="1")
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)
