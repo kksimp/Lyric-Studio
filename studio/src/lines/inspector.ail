@@ -3,8 +3,9 @@
 # LineInspector.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
 #
 # Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "confirm",
-# "shift:-1" / "shift:1" (10 ms earlier or later), "sing_word", "word_effect", "pick:TAKE ID".
+# "shift:-1" / "shift:1" (10 ms earlier or later), "reword", "reword_go", "reword_cancel", "sing_word", "word_effect", "pick:TAKE ID".
 use std.kit
+use std.kit.field
 use theme
 use tracks
 
@@ -19,6 +20,8 @@ pub struct WordInfo
     pub confirmed bool
     pub locked bool
     pub changed bool
+    ## One of the line's own words, so "Change this word" can swap it.
+    pub own bool = true
 
 ## What the panel shows.
 pub struct InspectorState
@@ -29,6 +32,10 @@ pub struct InspectorState
     pub grid tracks.BeatGrid?
     ## A timing save or a take switch is running.
     pub busy bool = false
+    ## The AI can start a job now ("Change this word", "Sing this word again").
+    pub idle bool = true
+    ## The box to type a new word in, while "Change this word" is open for the selected word.
+    pub reword field.Field? = none
 
 ## "a sixteenth note" or "10 ms": what one nudge moves a word by.
 pub fn step_name(grid tracks.BeatGrid?) str
@@ -54,6 +61,7 @@ pub fn word_info(inp PageInput, selected int?) WordInfo?
         confirmed: w.is_confirmed(),
         locked: w.is_locked(),
         changed: inp.edits.is_changed(i),
+        own: not w.is_adlib() and not w.is_extra(),
     )
 
 PAD := 14.0
@@ -129,10 +137,40 @@ fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y floa
             cy += lh(ui, CAPTION_SIZE)
         cy += 10.0
     cy = self.timing_status(st, word, x, cy, w)
-    _ := self.button("sing_word", x, cy, "Sing this word again", false, w, true)
+    if f := st.reword
+        cy = self.reword_box(st, f, x, cy, w)
+    else
+        _ := self.button("reword", x, cy, "Change this word…", false, w, word.own and st.idle)
+        cy += regular_h() + 10.0
+    _ := self.button("sing_word", x, cy, "Sing this word again", false, w, st.idle)
     cy += regular_h() + 10.0
     _ := self.button("word_effect", x, cy, "Add an effect to this word", false, w, true)
     cy + regular_h()
+
+## The open "Change this word": what to sing instead, Sing it and Cancel, and what happens.
+fn Draw.reword_box(mut self, st InspectorState, f field.Field, x float, y float, w float) float
+    ui := self.ui
+    p := self.p
+    mut cy := y
+    self.text(x, cy, "Sing this instead", CALLOUT, p.secondary, 400)
+    cy += lh(ui, CALLOUT) + 5.0
+    r := field.text_field(mut self.c, ui, f, x, cy, w)
+    cy = r.bottom() + 8.0
+    half := (w - 8.0) / 2.0
+    _ := self.button("reword_go", x, cy, "Sing it", false, half, st.idle and f.text().trim() != "")
+    _ := self.button("reword_cancel", x + half + 8.0, cy, "Cancel", false, half, true)
+    cy += regular_h() + 6.0
+    for l in wrap(
+        ui,
+        "Only this line is sung again. Up to 3 tries of about 3 minutes each, saved as a new take.",
+        CAPTION_SIZE,
+        400,
+        w,
+        4,
+    )
+        self.text(x, cy, l, CAPTION_SIZE, p.secondary, 400)
+        cy += lh(ui, CAPTION_SIZE)
+    cy + 10.0
 
 ## "Starts   [-]  bar 12 · 2.75  [+]"
 fn Draw.step_row(mut self, id str, title str, value str, x float, y float, w float)
@@ -269,6 +307,7 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         "confirm",
         "shift:-1",
         "shift:1",
+        "reword",
         "sing_word",
         "word_effect",
         "pick:original",
@@ -303,3 +342,28 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
     assert(not ids.contains("shift:1"))
     assert(not ids.contains("pick:original"))
     assert(ids.contains("sing_word"))
+
+@test fn change_this_word_opens_a_box_with_what_to_sing()
+    word := WordInfo(
+        index: 0,
+        text: "plans",
+        line: 1,
+        start: 1.0,
+        end: 1.4,
+        note: none,
+        confirmed: true,
+        locked: true,
+        changed: false,
+    )
+    mut st := InspectorState(word: word, line: 1, entry: none, grid: none, reword: field.new_field("reword-box", "plans", 1))
+    mut d := new_draw(theme.new_ui(true))
+    _ := d.inspector(st, 0.0, 0.0, 280.0, 900.0, 0.0)
+    ids := [hh.id for hh in d.c.hits]
+    assert(ids.contains("reword-box") and ids.contains("reword_go") and ids.contains("reword_cancel"))
+    assert(not ids.contains("reword"))
+    # while the AI works there is nothing to start
+    st.idle = false
+    st.reword = none
+    mut d2 := new_draw(theme.new_ui(true))
+    _ := d2.inspector(st, 0.0, 0.0, 280.0, 900.0, 0.0)
+    assert(not d2.c.hits.any(|hh| hh.id == "reword" or hh.id == "sing_word"))

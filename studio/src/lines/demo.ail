@@ -162,7 +162,7 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
         time: time,
         playing: playing,
         bar: bar,
-        panel: InspectorState(word: word, line: line, entry: entry, grid: inp.grid),
+        panel: InspectorState(word: word, line: line, entry: entry, grid: inp.grid, reword: page.open_box(selected)),
     )
 
 @test fn the_demo_page_lays_out_and_draws()
@@ -265,3 +265,23 @@ pub fn demo_frame(page LinePage, inp PageInput, selected int?, time float?, play
     reqs := page.act(f, kit.Act.Press(h.id))
     assert_eq(reqs.len(), 1)
     assert_eq(reqs[0], Request.NudgeStart(d: nudge_step(demo_grid())))
+
+@test fn changing_a_word_asks_for_its_line_with_the_new_word()
+    inp := demo_input()
+    mut page := new_page("")
+    page.view_w = 1100.0
+    page.view_h = 900.0
+    mut f := demo_frame(page, inp, 4, none, false)
+    assert_eq(page.act(f, kit.Act.Press("reword")), [])
+    assert_eq(page.box.text(), inp.timing.words[4].word)
+    f = demo_frame(page, inp, 4, none, false)
+    assert(page.draw(f, theme.new_ui(true)).c.hits.any(|h| h.id == "reword-box"))
+    page.box.set_text(" ")
+    assert_eq(page.act(f, kit.Act.Press("reword_go")), []) # nothing typed: it stays open
+    page.box.set_text("without")
+    assert_eq(page.act(f, kit.Act.Press("reword_go")), [Request.Reword(word: 4, text: "without")])
+    assert(page.rewording == none)
+    # another word closes it
+    _ := page.act(f, kit.Act.Press("reword"))
+    _ := page.select(f, 5)
+    assert(page.open_box(5) == none)

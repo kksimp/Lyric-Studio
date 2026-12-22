@@ -161,6 +161,97 @@ pub fn stutter_prefixes(refs List[LyricWord]) Set[str]
             _ := out.add(a)
     out
 
+# `t` as characters with every `open ... close` span turned to spaces, the length kept
+# (cut_spans keeps the words, this keeps their places).
+fn blank_spans(cs0 List[char], open char, close char) List[char]
+    mut cs := cs0
+    mut i := 0
+    while i < cs.len()
+        if cs[i] == open
+            mut j := i + 1
+            while j < cs.len() and cs[j] != close
+                j += 1
+            if j < cs.len()
+                for k in i..j + 1
+                    cs[k] = ' '
+                i = j + 1
+                continue
+        i += 1
+    cs
+
+## Where the sung words of one lyric line are written: for each word of `lyric_words` (in
+## order, a written stutter's parts all at the stutter) its first character and the one after
+## its last.
+pub fn word_places(line str) List[(int, int)]
+    cs := line.chars()
+    seen := blank_spans(blank_spans(cs, '(', ')'), '[', ']')
+    mut out := List[(int, int)]()
+    mut i := 0
+    while i < seen.len()
+        if seen[i].is_space()
+            i += 1
+            continue
+        mut j := i
+        while j < seen.len() and not seen[j].is_space()
+            j += 1
+        w := cs[i..j].join("")
+        # a bare repeat mark ("x2") is no word
+        if norm(cut_repeat_marks(w)) != ""
+            for _ in stutter_parts(w)
+                out.push((i, j))
+        i = j
+    out
+
+## What someone typed for a word, ready to go in a lyric line: one space between words, and
+## none of the marks that mean something in a lyric (tags and ad-libs). "" when no word is left.
+pub fn clean_word(text str) str
+    kept := text.chars().map(|c| if c == '(' or c == ')' or c == '[' or c == ']' then ' ' else c)
+    t := kept.join("").words().join(" ")
+    if norm(t) == "" then "" else t
+
+## `line` with its sung word `index` (counted as `lyric_words` counts) written as `new`;
+## none when the line has no such word or its words can't be told apart.
+pub fn replace_word(line str, index int, new str) str?
+    places := word_places(line)
+    refs, _ := lyric_words(line)
+    if index < 0 or index >= places.len() or places.len() != refs.len()
+        return none
+    a, b := places[index]
+    cs := line.chars()
+    "{cs[..a].join("")}{new}{cs[b..].join("")}"
+
+## `lyrics` with its sung line `line` (counted as `lyric_words` counts) written as `new`, the
+## rest untouched; none when that line doesn't read `old` (the sheet was changed since).
+pub fn replace_line(lyrics str, line int, old str, new str) str?
+    mut rows := lyrics.split("\n")
+    mut n := -1
+    for i, raw in rows.enumerate()
+        t := raw.trim()
+        if t == "" or (t.starts_with("[") and t.ends_with("]"))
+            continue
+        n += 1
+        if n == line
+            if t != old.trim()
+                return none
+            rows[i] = new
+            return rows.join("\n")
+    none
+
+@test fn a_word_is_replaced_where_it_is_written()
+    line := "Took her  to the O (I took her) J-J-Just go x2"
+    assert_eq(replace_word(line, 4, "club,"), "Took her  to the club, (I took her) J-J-Just go x2")
+    assert_eq(replace_word(line, 6, "only"), "Took her  to the O (I took her) only go x2")
+    assert_eq(replace_word(line, 8, "went home"), "Took her  to the O (I took her) J-J-Just went home x2")
+    assert(replace_word(line, 9, "x") == none)
+    assert_eq(clean_word("  (going)  to [x] "), "going to x")
+    assert_eq(clean_word("()!"), "")
+
+@test fn the_sheets_line_is_replaced_only_when_it_still_reads_the_same()
+    s := "[Verse]\none line\n\n[Hook]\n  two lines \nthree"
+    assert_eq(replace_line(s, 1, "two lines", "two words"), "[Verse]\none line\n\n[Hook]\ntwo words\nthree")
+    assert(replace_line(s, 1, "too lines", "x") == none)
+    assert(replace_line(s, 7, "three", "x") == none)
+
 @test fn norm_keeps_letters_and_digits()
     assert_eq(norm("Don’t!"), "dont")
     assert_eq(norm("808s"), "808s")
