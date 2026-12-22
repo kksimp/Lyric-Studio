@@ -29,6 +29,7 @@ use words
 use synth
 use fxcmd
 use afile
+use score.render as scorerender
 
 
 ## A changed stretch of the song, in seconds. fx: an audio effect, which already sounds
@@ -280,9 +281,44 @@ fn fitted(x List[float], n int) List[float]
     out.extend(dsp.zeros(n - out.len()))
     out
 
+## The word timing at `p` again in `work`, for `take`, with `vocals` as its vocal track. (A new
+## beat's timing file is its source take's, so it may still name that one.)
+fn timing_with_vocal(p str, take str, vocals str, work str) str ! Fail
+    mut t := read_json_file(p) else return Fail(msg: "can't read the word timing {p}")
+    t.set("take", Json.Str(take))
+    t.set("stems", Json.Obj([JsonMember("vocals", Json.Str(vocals))]))
+    out := path.join(work, "timing.json")
+    fs.write_text(out, t.to_text()) else err
+        return Fail(msg: "{err}")
+    out
+
+## b - a, over a's length.
+fn minus(b dsp.Audio, a dsp.Audio) dsp.Audio
+    mut out := dsp.Audio(ch: b.ch[..2])
+    out.add_at(dsp.Audio(ch: a.ch[..2]).scale(-1.0), 0)
+    out
+
+## Where a new take's parts go (score.render's carry reads them there).
+fn parts_dir(out_wav str) str ! Fail
+    d := path.join(path.dir(out_wav), ".stems/{path.stem(out_wav)}")
+    fs.make_dir(d) else err
+        return Fail(msg: "{err}")
+    d
+
+## The word edits on `timing`; with `vocals` set, that is the take's vocal track (see above).
+fn word_edits(timing str, take str, vocals str, asked List[words.WordEdit]) words.Edited ! Fail
+    if vocals == ""
+        return words.edit_in_memory(timing, asked, common.engine_dir())
+    work := new_dir(temp_root(), "compose-")?
+    defer render.remove_tree(work)
+    words.edit_in_memory(timing_with_vocal(timing, take, vocals, work)?, asked, common.engine_dir())
+
 ## Renders a take and its layers into out_wav; returns the changed regions (compose._compose).
+## `parts` (the new take's path, "" = none): for a take with a score, also what changed, apart:
+## the mix with its words moved, and what was added on top; or, when effects work on the
+## whole mix, a note that the new take is audio only.
 ## spec: {"take", "timing"?, "words": [{i, start, end}], "vocal_fx", "song_fx", "sounds"}.
-pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
+pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     mut spec := read_json_file(spec_path) else return Fail(msg: "can't read the layers file {spec_path}")
     take := spec.str("take") else return Fail(msg: "the layers file names no take")
     # everything stays in memory (the engine wrote a 16-bit file after every layer; the same
@@ -302,12 +338,17 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     # the vocal of an edited take, once there is one
     mut vocal := dsp.Audio(ch: [])
     mut vocal_sr := 0
+    # a score take's vocal, as loud as its mix has it
+    from_score := scorerender.score_beside(take)
+    if f := from_score
+        vocal_stem = scorerender.vocal_in_mix(f) else err
+            return Fail(msg: err.msg)
 
     # 1. word edits
     edits := list_of(spec, "words")
     if not edits.is_empty() and timing_path != ""
         asked := [words.WordEdit(i: e.int("i") else -1, start: num_or(e, "start", 0.0), end: num_or(e, "end", 0.0)) for e in edits]
-        e := words.edit_in_memory(timing_path, asked, common.engine_dir())?
+        e := word_edits(timing_path, take, if from_score != none then vocal_stem else "", asked)?
         take2 := dsp.Audio(ch: e.take.ch)
         mix = afile.swr_audio(if take2.channels() == 1 then take2.scale(0.5.sqrt()).stereo() else dsp.Audio(ch: take2.ch[..2]), e.sr, MIX_SR)
         mix.to16()
@@ -320,6 +361,9 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
     edited := vocal_sr != 0
 
     fx_defaults(mut spec)?
+    song_list := list_of(spec, "song_fx")
+    keep := parts != "" and from_score != none and song_list.is_empty()
+    worded := if keep then mix else dsp.silence(2, 0)
 
     # 2. vocal effects and AI harmony stems
     fx_list := list_of(spec, "vocal_fx")
@@ -350,9 +394,9 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            parts := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
+            pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
                 return Fail(msg: err)
-            wet.extend(parts)
+            wet.extend(pieces)
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()
@@ -372,8 +416,17 @@ pub fn compose(spec_path str, out_wav str) List[Region] ! Fail
         mixing.add_layer(mut mix, sound, start, num_or(snd, "gain", 0.0), MIX_SR)
         regions.push(Region(start: start, end: start + length, fx: false))
 
+    if keep
+        d := parts_dir(parts)?
+        if not edits.is_empty()
+            write_take(path.join(d, scorerender.WORDS_PART), worded, MIX_SR)?
+        if not fx_list.is_empty() or not list_of(spec, "sounds").is_empty()
+            write_take(path.join(d, scorerender.LAYERS_PART), minus(mix, worded), MIX_SR)?
+    elif parts != "" and from_score != none
+        scorerender.mark_audio_only(parts, take, "song-effects") else err
+            return Fail(msg: err.msg)
+
     # 4. song effects (beat drop-outs, filter build-ups, tape stops, fades) on the finished mix
-    song_list := list_of(spec, "song_fx")
     if not song_list.is_empty()
         if vocal_sr == 0 and vocal_stem == ""
             vocal_stem = split_vocals(spec, take)?
@@ -421,9 +474,9 @@ fn error_event(message str) int
     common.emit([py.kv("event", py.str_("error")), py.kv("message", py.str_(message))])
     1
 
-## `engine compose SPEC --out OUT.wav`.
-pub fn compose_cmd(spec_path str, out_wav str) int
-    regions := compose(spec_path, out_wav) else err
+## `engine compose SPEC --out OUT.wav [--parts]` (--parts: OUT is a new take, see `compose`).
+pub fn compose_cmd(spec_path str, out_wav str, parts bool = false) int
+    regions := compose(spec_path, out_wav, parts: if parts then out_wav else "") else err
         return error_event("Couldn't build the mix: {err.msg}")
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)),
         py.kv("regions", py.arr([py.arr([py.num(render.round_to(r.start, 3)), py.num(render.round_to(r.end, 3))]) for r in regions]))])
@@ -457,7 +510,8 @@ pub fn bake_cmd(a BakeArgs) int
     work := new_dir(a.out, "bake-") else err
         return error_event(err.msg)
     mut cur := path.join(work, "mix.wav")
-    all := compose(a.spec, cur) else err
+    out_wav := path.join(a.out, "{a.name}.wav")
+    all := compose(a.spec, cur, parts: out_wav) else err
         return error_event("Couldn't build the mix: {err.msg}")
     regions := merge_regions([(r.start, r.end) for r in all if not r.fx], 2.0 * blend.BLEND_PAD)
     plan_path := spec.str("plan") else ""
@@ -476,7 +530,17 @@ pub fn bake_cmd(a BakeArgs) int
             return error_event(err.msg)
         peak = peak.max(b.peak)
         cur = nxt
-    out_wav := path.join(a.out, "{a.name}.wav")
+    if not regions.is_empty()
+        # the AI played these spots again, beat and all: the notes no longer are what sounds
+        take := spec.str("take") else ""
+        if scorerender.score_beside(take) != none
+            for f in [scorerender.WORDS_PART, scorerender.LAYERS_PART]
+                part := path.join(a.out, ".stems/{a.name}/{f}")
+                if fs.exists(part)
+                    fs.remove(part) else err
+                        return error_event("{err}")
+            scorerender.mark_audio_only(out_wav, take, "bake") else err
+                return error_event(err.msg)
     move_file(cur, out_wav) else err
         return error_event(err.msg)
     mp3 := path.join(a.out, "{a.name}.mp3")

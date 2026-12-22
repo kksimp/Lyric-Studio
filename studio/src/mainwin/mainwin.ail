@@ -29,6 +29,7 @@ use editstep
 use voice
 use profiles
 use taste
+use soundprint
 use export
 use sounds
 use fxedit
@@ -80,6 +81,7 @@ pub struct Main
     pub queued_runs List[JobRun] = []
     pub lyric_runs List[LyricRun] = []
     pub measure_runs List[MeasureRun] = []
+    pub match_run MatchRun? = none
     pub timers List[Timer] = []
     next_id int = 0
     ## The one render at a time: its job, its song and its queue item ("" from the beat step).
@@ -232,6 +234,7 @@ fn Main.open_beat(mut self)
     self.bt = b
     self.reload_takes()
     self.show_render()
+    self.show_match()
     self.show_player()
 
 fn Main.open_edit(mut self)
@@ -264,6 +267,7 @@ fn Main.open_profiles(mut self)
     mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
     p.ui.widths = self.sh.ui.widths
     p.busy = not self.measure_runs.is_empty()
+    p.catalog = soundprint.catalog_songs(path.join(lib.app_data(), "My Catalog"))
     p.refresh()
     self.pr = p
 
@@ -404,7 +408,7 @@ fn Main.feed(mut self, ev app.Event)
         Nothing => return
         Lyrics => self.lyr.update(ev)
         Beat => self.bt.update(ev)
-        Edit => self.ed.update(ev)
+        Edit => self.ed.take(ev)
         Voice => self.vc.update(ev)
         Profiles => self.pr.update(ev)
 
@@ -664,6 +668,9 @@ fn Main.pane_popup(self) app.Popup?
 impl app.App for Main
     fn update(mut self, ev app.Event)
         self.handle(ev)
+        # drawn once, after everything the event changed
+        if self.pane == Pane.Edit
+            self.ed.refresh()
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.ops())

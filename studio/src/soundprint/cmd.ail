@@ -1,0 +1,132 @@
+# `studio engine tone ...`: sound prints and matching a take's mix to a sound profile.
+#   tone read FILE                         the numbers of a song or take
+#   tone compare TAKE --profile P.json     how far the take's mix is from the profile's sound
+#   tone match TAKE --profile P.json [--strength 0.7] [--out DIR] [--name NAME]
+#       writes a new take, "<Take> + mix like <profile>": the original stays as it is
+use std.audio
+use afile
+use glue.common
+use pipeout
+
+fn say(fields List[JsonMember])
+    pipeout.line(Json.Obj(fields).to_text())
+
+fn kv(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
+
+fn progress(f float, msg str)
+    say([kv("event", Json.Str("progress")), kv("overall", Json.Num(f)), kv("message", Json.Str(msg))])
+
+struct Asked
+    file str
+    profile str = ""
+    strength float = 0.7
+    out str = ""
+    name str = ""
+
+fn asked(args List[str]) Asked?
+    mut a := Asked(file: args.first()?)
+    mut i := 1
+    while i + 1 < args.len()
+        v := args[i + 1]
+        match args[i]
+            "--profile" => a.profile = v
+            "--strength" => a.strength = (v.to_float() else STRENGTH).max(0.0).min(1.0)
+            "--out" => a.out = v
+            "--name" => a.name = v
+            _ => return none
+        i += 2
+    a
+
+pub fn tone_cmd(args List[str]) int
+    usage := "tone read FILE | compare TAKE --profile P.json | match TAKE --profile P.json [--strength 0.7] [--out DIR] [--name NAME]"
+    if args.len() < 2
+        return common.fail(usage, none, "input")
+    a := asked(args[1..]) else return common.fail(usage, none, "input")
+    fields := run(args[0], a) else err
+        return common.fail(err.msg, none, "input")
+    say([kv("event", Json.Str("done"))].concat(fields))
+    0
+
+fn run(what str, a Asked) List[JsonMember] ! Fail
+    match what
+        "read" =>
+            p := measure(afile.read(a.file)?) else return Fail(msg: "That's too short or too quiet to measure.")
+            [kv("print", p.to_json())]
+        "compare" =>
+            aim := aim_of(a.profile, |s| progress(0.1, "Getting to know “{s}”"))?
+            p := measure(afile.read(a.file)?) else return Fail(msg: "That take is too short or too quiet to measure.")
+            [
+                kv("tone_gap", Json.Num(tone_gap(p, aim.print))),
+                kv("loudness_gap", Json.Num(r2(aim.print.lufs - p.lufs))),
+                kv("print", p.to_json()),
+                kv("aim", aim.print.to_json()),
+                kv("missing", Json.Arr([Json.Str(m) for m in aim.missing])),
+            ]
+        "match" => matched(a)?
+        _ => Fail(msg: "tone: unknown command {what}")
+
+fn matched(a Asked) List[JsonMember] ! Fail
+    aim := aim_of(a.profile, |s| progress(0.1, "Getting to know “{s}”"))?
+    progress(0.4, "Listening to the take")
+    c := afile.read(a.file)?
+    before := measure(c) else return Fail(msg: "That take is too short or too quiet to measure.")
+    t := curve(before, aim.print, strength: a.strength)
+    lufs := level_for(before, aim.print, strength: a.strength)
+    progress(0.5, "Shaping the mix")
+    made := apply(c, t, lufs)
+    after := measure(made) else before
+    g0 := tone_gap(before, aim.print)
+    g1 := tone_gap(after, aim.print)
+    if g1 >= g0 and (after.lufs - aim.print.lufs).abs() >= (before.lufs - aim.print.lufs).abs()
+        return Fail(msg: "This take's mix is already as close to “{aim.profile}” as this gets, so nothing was changed.")
+    progress(0.8, "Saving")
+    dir := if a.out == "" then path.dir(a.file) else a.out
+    stem := path.stem(a.file)
+    name := free_name(dir, if a.name != "" then a.name else "{stem} + mix like {aim.profile.replace("/", "-").replace(":", "-")}")
+    wav := path.join(dir, "{name}.wav")
+    afile.write16(wav, made)?
+    mp3 := path.join(dir, "{name}.mp3")
+    afile.mp3_file(wav, mp3, 320)?
+    changed := in_words(t, after.lufs - before.lufs)
+    keep_facts(a.file, dir, name, wav, Json.Obj([
+        kv("profile", Json.Str(aim.profile)),
+        kv("from", Json.Str(stem)),
+        kv("changed", Json.Str(changed)),
+        kv("tone", t.to_json()),
+        kv("tone_gap_before", Json.Num(g0)),
+        kv("tone_gap_after", Json.Num(g1)),
+    ]))?
+    [
+        kv("wav", Json.Str(wav)),
+        kv("mp3", Json.Str(mp3)),
+        kv("changed", Json.Str(changed)),
+        kv("tone_gap_before", Json.Num(g0)),
+        kv("tone_gap_after", Json.Num(g1)),
+        kv("lufs_before", Json.Num(before.lufs)),
+        kv("lufs_after", Json.Num(after.lufs)),
+        kv("missing", Json.Arr([Json.Str(m) for m in aim.missing])),
+    ]
+
+fn free_name(dir str, name str) str
+    mut n := name
+    mut k := 2
+    while fs.exists(path.join(dir, "{n}.wav")) or fs.exists(path.join(dir, "{n}.mp3"))
+        n = "{name} {k}"
+        k += 1
+    n
+
+## The new take's plan (with what was matched) and its word times: the same words at the same
+## times. Its tracks are split again when the Edit step needs them.
+fn keep_facts(take str, dir str, name str, wav str, matched Json) ! Fail
+    base := path.join(path.dir(take), path.stem(take))
+    mut plan := parse_json(fs.read_text("{base}.plan.json") else "") else Json.Obj([])
+    plan.set("mix_match", matched)
+    fs.write_text(path.join(dir, "{name}.plan.json"), plan.pretty(1)) else err
+        return Fail(msg: "Couldn't write the new take's plan: {err}")
+    words := fs.read_text("{base}.words.json") else return
+    j := parse_json(words) else return
+    mut w := Json.Obj([m for m in (j.as_obj() else []) if m.key != "stems"])
+    w.set("take", Json.Str(wav))
+    fs.write_text(path.join(dir, "{name}.words.json"), w.pretty(1)) else err
+        return Fail(msg: "Couldn't write the new take's word times: {err}")

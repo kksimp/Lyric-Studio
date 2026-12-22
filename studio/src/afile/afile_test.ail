@@ -126,6 +126,35 @@ fn swr_input() audio.Clip
     assert_eq(audio.frames(read("src/afile/testdata/tone.m4a")?), 22050)
     assert_eq(artists("src/afile/testdata/tone.m4a"), ["Test Singer", "Test Band"])
 
+# A WAV header (one channel, 8 kHz) of `bits` per sample, with `n` bytes of data.
+fn header_only(channels int, bits int, n int) bytes
+    mut b := List[u8]()
+    b.push_bytes(b"RIFF")
+    b.push_u32_le(36 + n)
+    b.push_bytes(b"WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(17)
+    b.push_u16_le(channels)
+    b.push_u32_le(8000)
+    b.push_u32_le(4000)
+    b.push_u16_le(1)
+    b.push_u16_le(bits)
+    b.push_bytes(b"data")
+    b.push_u32_le(n)
+    for _ in 0..n
+        b.push_bytes(b"x")
+    bytes.from_list(b)
+
+@test fn a_4_bit_wav_is_unknown_not_a_crash()
+    assert_eq(info_of(header_only(1, 4, 64)).seconds, 0.0)
+
+@test @needs(fs) fn a_damaged_wav_beside_a_good_mp3_is_passed_over() !
+    dir := test.temp_dir()
+    mp3 := path.join(dir, "Draft.mp3")
+    write(mp3, audio.Clip(rate: 44100, channels: 1, samples: [0.1 for _ in 0..44100]), 16)?
+    fs.write_bytes(path.join(dir, "Draft.wav"), b"RIFF")?
+    assert(audio.frames(read(mp3)?) > 40000)
+
 # What loudnorm did before it was made for whole songs: std.audio's gain,
 # limiter, true peak and loudness, one after another, each pass.
 fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
