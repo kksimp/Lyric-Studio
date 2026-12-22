@@ -1,11 +1,9 @@
 # Tests for the engine bridge: the Swift app's RenderJobTests and the engine
 # parts of OpusLaneTests, plus the gate and a fake engine run end to end.
 use std.test
+use glue.common
 
 @test fn exit_explanations()
-    traceback := ["Traceback (most recent call last):", "ModuleNotFoundError: No module named 'mlx_lm'"]
-    assert_eq(explain_exit(1, false, traceback).kind, "missing")
-    assert(explain_exit(1, false, ["ModuleNotFoundError: No module named 'mlx_lm'"]).message.contains("mlx_lm"))
     assert_eq(explain_exit(137, false, []).kind, "memory")
     assert_eq(explain_exit(1, false, ["GUARD: footprint 7.20G > limit 7.0G, killing"]).kind, "memory")
     assert_eq(explain_exit(143, true, []).message, "Cancelled.")
@@ -119,56 +117,36 @@ fn wait_turn(g Gate, order Channel[str])
     assert_eq(order.recv(), "released")
     assert_eq(order.recv(), "acquired")
 
-@test fn default_paths()
-    c := Config(folder: "/e", home: "/h", python_only: true)
-    assert_eq(c.python(), "/e/.venv-llm/bin/python")
-    assert_eq(c.script(), "/e/engine.py")
-    l := c.launch(["render", "x"])
-    assert_eq(l.cmd, "/e/.venv-llm/bin/python")
-    assert_eq(l.args, ["/e/engine.py", "render", "x"])
-    assert_eq(l.opts.cwd, "/e")
-    assert_eq(l.opts.env["PYTHONUNBUFFERED"], "1")
-    assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
-    assert_eq(l.opts.env["LYRIC_STUDIO_ENGINE"], "/e")
-    assert_eq(l.opts.env["LYRIC_ENGINE"], "/e")
-    assert(l.opts.env["PATH"].starts_with("/opt/homebrew/bin:"))
-
-@test fn ported_commands_run_in_studio()
+@test fn every_command_runs_in_studio()
     c := Config(folder: "/e", home: "/h", studio: "/b/studio")
-    for args in [["render", "s.lyric", "--mode", "draft", "--out", "/o"], ["suggest", "-", "--fast"], ["chat"], ["polish", "-"],
-            ["compose", "spec.json", "--out", "m.wav"], ["bake", "spec.json"], ["layer", "t.wav"], ["blend", "t.wav"],
-            ["harmonize", "t.wav"], ["release", "art"], ["safety", "names"], ["tiktok", "clip"], ["sound", "kick"],
-            ["beatgrid", "t.wav"], ["bassnote", "t.wav"], ["reference", "a.mp3"], ["words", "t.wav"], ["words-lock", "t.json"],
-            ["wordedit", "t.json"], ["tracks", "rows", "t.wav"], ["tracks", "split", "t.wav"],
-            ["reference", "a.mp3", "--deep"], ["master", "t.wav", "--out", "m.mp3"], ["voice", "prepare", "/v"],
-            ["resing", "t.wav"], ["lyricmap", "t.wav", "--out", "t.lyricmap.json"], ["check"]]
+    for args in [["render", "s.lyric", "--mode", "draft", "--out", "/o"], ["voice", "prepare", "/v"], ["reference", "a.mp3", "--deep"],
+            ["words", "t.wav"], ["check"]]
         l := c.launch(args)
         assert_eq(l.cmd, "/b/studio")
         assert_eq(l.args, ["engine"].concat(args))
         assert_eq(l.opts.cwd, "/e")
         assert_eq(l.opts.env["LYRIC_STUDIO_HOME"], "/h")
-    # the models not ported yet, and unknown commands, stay in Python
-    for args in [["clicktest", "t.json"], []]
-        l := c.launch(args)
-        assert_eq(l.cmd, "/e/.venv-llm/bin/python")
-        assert_eq(l.args, ["/e/engine.py"].concat(args))
-    # no studio program known, or the Python switch: engine.py
-    assert_eq(Config(folder: "/e", studio: "/b/studio", python_only: true).launch(["render"]).cmd, "/e/.venv-llm/bin/python")
-    assert(Config(folder: "/e", studio: "/b/studio").cant_start(["render"], "no such file").contains("/b/studio"))
+        assert_eq(l.opts.env["LYRIC_STUDIO_ENGINE"], "/e")
+        assert_eq(l.opts.env["LYRIC_ENGINE"], "/e")
+        assert_eq(l.opts.env["LYRIC_STUDIO_BIN"], "/b/studio")
+        assert(l.opts.env["PATH"].starts_with("/opt/homebrew/bin:"))
 
-## A fake engine folder: `python` is sh, and engine.py a shell script that
-## answers each command the way engine.py does.
-fn fake_engine() Config ! fs.IoError | proc.ProcError
+## An engine folder is judged by its models and ail-llm, not by Python.
+@test @needs(fs, proc) fn what_the_engine_lacks()
     dir := test.temp_dir()
-    fs.make_dir(path.join(dir, ".venv-llm/bin"))?
-    py := path.join(dir, ".venv-llm/bin/python")
-    fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
-    fs.set_mode(py, 493)?                          # rwxr-xr-x
-    fs.write_text(path.join(dir, "engine.py"), FAKE)?
-    Config(folder: dir, home: dir, python_only: true)
+    c := Config(folder: dir)
+    assert_eq(c.lacks(), Lack.Models)
+    fs.make_dir(path.join(dir, "models/gguf"))?
+    assert_eq(c.lacks(), Lack.Models)
+    fs.write_text(path.join(dir, "models/gguf/vae-BF16.gguf"), "")?
+    if common.ail_llm_for(dir) == none             # this machine has no ail-llm of its own
+        assert_eq(c.lacks(), Lack.AilLlm)
+    fs.make_dir(path.join(dir, "ail-llm/build"))?
+    fs.write_text(path.join(dir, "ail-llm/build/ail-llm"), "")?
+    assert_eq(c.lacks(), none)
 
 ## A fake studio program (a shell script) for `studio engine CMD`: it answers
-## like the ported commands and says what it was started with.
+## like the real ones and says what it was started with.
 fn fake_studio() Config ! fs.IoError | proc.ProcError
     dir := test.temp_dir()
     bin := path.join(dir, "studio")
@@ -211,15 +189,23 @@ esac
         return
     dir := test.temp_dir()
     e := Engine.new(Config(folder: dir, home: dir))
-    assert(e.cfg.runs_native(["suggest", "-", "--fast"]))
     lyrics := "I keep on running\nnever look back\nI keep on running\nnever look back\n\nthe city is sleeping\nthe lights are on\n"
     s := e.suggest(lyrics, true)?
     assert_eq(s.source, "pattern")
 
+## Another stand-in, for how runs end.
+fn fake_engine() Config ! fs.IoError | proc.ProcError
+    dir := test.temp_dir()
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{FAKE}")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    Config(folder: dir, home: dir, studio: bin)
+
 FAKE := """
+shift
 case "$1" in
   info) echo '\{"event": "info", "home": "'"$LYRIC_STUDIO_HOME"'"}' ;;
-  bad) echo "Traceback (most recent call last):" >&2; echo "ModuleNotFoundError: No module named 'torch'" >&2; exit 1 ;;
+  bad) echo '\{"event": "error", "message": "It needs ail-llm.", "kind": "missing"}'; exit 1 ;;
   said) echo '\{"event": "error", "message": "That file is not a song.", "kind": "input"}'; exit 1 ;;
   suggest) cat >/dev/null; echo '\{"source": "pattern", "suggestions": []}' ;;
   render)
@@ -239,7 +225,7 @@ esac
     assert_eq(r.text("home", ""), e.cfg.home)
     bad := e.quick(["bad"]) else err
         assert_eq(err.kind, "missing")
-        assert(err.message.contains("torch"))
+        assert_eq(err.message, "It needs ail-llm.")
         Json.Null
     assert_eq(bad, Json.Null)
     said := e.quick(["said"]) else err
@@ -251,11 +237,11 @@ esac
     s := e.suggest("a\nb\n", true)?
     assert_eq(s.source, "pattern")
 
-@test @needs(fs) @needs(proc) fn missing_engine_says_how_to_set_it_up()
-    e := Engine.new(Config(folder: "/nowhere/engine"))
+@test @needs(fs) @needs(proc) fn a_missing_engine_folder_says_so()
+    e := Engine.new(Config(folder: "/nowhere/engine", studio: "/nowhere/studio"))
     _ := e.quick(["info"]) else err
         assert_eq(err.kind, "missing")
-        assert(err.message.contains("isn't set up at /nowhere/engine"))
+        assert(err.message.contains("isn't there: /nowhere/engine"))
         return
     assert(false)
 

@@ -21,8 +21,7 @@ use glue.py
 
 # ---- Where things are -------------------------------------------------------
 
-## The Python engine's folder (models, acestep.cpp, the Python scripts not ported
-## yet). `LYRIC_STUDIO_ENGINE` wins; otherwise the Swift app's default.
+## The engine folder (the models). `LYRIC_STUDIO_ENGINE` wins; otherwise the Swift app's default.
 pub fn engine_dir() str
     if d := env.get("LYRIC_STUDIO_ENGINE")
         return d
@@ -66,9 +65,36 @@ fn feature_in(text str, name str) bool
 pub fn ace_missing() str?
     if ail_llm() == none then "ail-llm" else none
 
-## The engine's Python (the app runs every not-yet-ported script with it).
-pub fn python() str
-    path.join(engine_dir(), ".venv-llm/bin/python")
+## A data file the app ships (studio/data): in $LYRIC_STUDIO_DATA, else ../data
+## from the studio program (build/studio in the repository), else the app
+## bundle's Resources/data. None when it isn't there.
+pub fn app_file(name str) str?
+    if d := env.get("LYRIC_STUDIO_DATA")
+        if d != ""
+            p := path.join(d, name)
+            return if fs.exists(p) then p else none
+    mut me := env.get("LYRIC_STUDIO_BIN") else ""
+    if me == ""
+        me = path.abs(env.program())
+    app_file_near(me, name)
+
+## `app_file` for the studio program at `bin`.
+pub fn app_file_near(bin str, name str) str?
+    up := path.dir(path.dir(bin))
+    for p in [path.join(up, "data/{name}"), path.join(up, "Resources/data/{name}")]
+        if fs.exists(p)
+            return p
+    none
+
+## The built-in artist names: $LYRIC_STUDIO_NAMES, else the engine folder's copy,
+## else the app's own.
+pub fn names_file() str
+    if p := env.get("LYRIC_STUDIO_NAMES")
+        return p
+    p := path.join(engine_dir(), "data/artist_names.txt")
+    if fs.exists(p)
+        return p
+    app_file("artist_names.txt") else p
 
 pub VAE_ARGS := ["--vae-chunk", "256", "--vae-overlap", "32"]          # default tiles hit Metal OOM on 8 GB
 ## After a memory-guard kill, jobs retry once with half-size decode tiles (less memory, a little slower).
@@ -261,13 +287,16 @@ pub fn messages_json(msgs List[Message]) py.Val
 ## Ail-LLM/build/ail-llm beside the music folder or in ~/Documents/Projects.
 ## None when it isn't built.
 pub fn ail_llm() str?
+    ail_llm_for(engine_dir())
+
+## `ail_llm` for the engine folder `eng`.
+pub fn ail_llm_for(eng str) str?
     if p := env.get("AIL_LLM")
         t := path.expand_home(p.trim())
         if t != "" and fs.exists(t)
             return t
     if p := proc.which("ail-llm")
         return p
-    eng := engine_dir()
     for p in [
         path.join(eng, "ail-llm/build/ail-llm"),
         path.join(path.dir(path.dir(eng)), "Ail-LLM/build/ail-llm"),

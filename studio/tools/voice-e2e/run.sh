@@ -11,4 +11,4 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 git -C .. archive "$(cat .engine-version)" engine | tar -x -C "$work"
 ./run.sh build >/dev/null
-python3 tools/voice-e2e/voice_e2e.py "$work" "$PWD/build/studio" "$PWD/bridge"
+python3 tools/voice-e2e/voice_e2e.py "$work" "$PWD/build/studio"
