@@ -15,7 +15,6 @@ use std.audio.aac
 use std.audio.tags
 use std.media.mp4
 use std.audio.loudness
-use std.audio.limiter
 use std.audio.resampler
 use aiff
 use alac
@@ -222,45 +221,11 @@ pub struct Level
     pub true_peak float
 
 pub fn level(c audio.Clip) Level
-    Level(lufs: loudness.lufs(c), true_peak: loudness.true_peak_db(c))
+    Level(lufs: loudness.lufs(c), true_peak: true_peak_db(c))
 
-## ffmpeg's two-pass `loudnorm=I=lufs:TP=tp:linear=true`: one gain that puts
-## `c` at `lufs`. Where that gain would push the true peak over `tp` (ffmpeg
-## then turns to its dynamic mode), the peaks are held under `tp` by a
-## look-ahead limiter and the gain is raised again until the loudness is on
-## target, so the result is at `lufs` and at or under `tp`.
-pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
-    before := loudness.lufs(c)
-    if before <= -70.0
-        return c
-    mut gain := lufs - before
-    mut out := audio.gain(c, db(gain))
-    if loudness.true_peak_db(out) <= tp
-        return out
-    # the limiter takes some of each extra dB back, so the gain steps grow
-    # by how much of the last step came through
-    mut ceiling := tp - 0.1
-    mut last_gain := gain
-    mut last_now := 0.0 - float.INF
-    for _ in 0..16
-        out = limiter.limit_clip(audio.gain(c, db(gain)), ceiling: db(ceiling))
-        peak := loudness.true_peak_db(out)
-        now := loudness.lufs(out)
-        if peak > tp
-            ceiling -= peak - tp + 0.05
-            continue
-        if (now - lufs).abs() <= 0.05
-            return out
-        mut slope := 1.0
-        if last_now > -1000.0 and gain != last_gain and now != last_now
-            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
-        last_gain = gain
-        last_now = now
-        gain += (lufs - now) / slope
-    out
-
-fn db(x float) float
-    (10.0).pow(x / 20.0)
+## A clip's integrated loudness alone (LUFS): a tenth of the work of `level`.
+pub fn lufs(c audio.Clip) float
+    loudness.lufs(c)
 
 # ---------------------------------------------------------------- headers
 
