@@ -22,15 +22,15 @@ Each runs locally. "How it runs" is what `main` does today.
 
 | Model | Used for | Licence (weights) | How it runs |
 |---|---|---|---|
-| ACE-Step 1.5 (2B SFT, turbo, 4B and 0.6B planners, GGUF) | The song: planner, music model, blends, re-sings | MIT; output may be sold | acestep.cpp's `ace-lm` and `ace-synth` (MIT). Moves to `ail-llm ace-lm/ace-synth` with PR 86. |
-| Qwen3.5 4B (MLX, 4-bit) | Lyric suggestions, chat edits, lyric map mood | Apache-2.0 | `mlx_lm` Python child (MIT). Moves to `ail-llm --chat` with PR 86. |
+| ACE-Step 1.5 (2B SFT, turbo, 4B and 0.6B planners, GGUF) | The song: planner, music model, blends, re-sings | MIT; output may be sold | ail-llm (`ail-llm ace-lm/ace-synth`) |
+| Qwen3.5 4B (MLX, 4-bit) | Lyric suggestions, chat edits, lyric map mood | Apache-2.0 | ail-llm (`ail-llm --chat`) |
 | HTDemucs (`adefossez/HTDemucs`) | Splitting vocals, drums, bass and other | MIT (Demucs) | ail-llm |
 | LAION CLAP (`laion/larger_clap_general`) | Instrument, sound and mood words for profiles and deep listen | Apache-2.0 | ail-llm |
 | dereverb_room (anvuew, BS-RoFormer ONNX) | Removing room sound before the voice copier | GPL-3.0 weights; the audio it makes is yours | ail-llm |
 | Whisper large-v3-turbo | Hearing which words were sung | MIT | ail-llm (`ail-llm whisper`) |
 | wav2vec2 base 960h (`facebook/wav2vec2-base-960h`) | Putting words on their syllables | Apache-2.0 | ail-llm (`fa-serve`). The old engine used torchaudio's copy, recorded as MIT. |
-| FLUX.2 klein 4B | Album art and TikTok backgrounds | Apache-2.0 | `mflux` Python (MIT). Moves to `ail-llm flux` with PR 86. |
-| Real-ESRGAN x4plus | Sharpening covers to 3000x3000 | BSD-3-Clause | `realesrgan-ncnn-vulkan` (MIT). Moves to `ail-llm esrgan` with PR 86. |
+| FLUX.2 klein 4B | Album art and TikTok backgrounds | Apache-2.0 | ail-llm (`ail-llm flux`) |
+| Real-ESRGAN x4plus | Sharpening covers to 3000x3000 | BSD-3-Clause | ail-llm (`ail-llm esrgan`) |
 | Seed-VC (singing DiT, BigVGAN, CAMPPlus, RMVPE, Whisper-small encoder) | Singing a take in your own voice | GPL-3.0 code and weights; the songs are yours to sell, but giving the model to others carries GPL terms | ail-llm (`seedvc weights`, `run`, `sim`, `train`) |
 
 Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial), MiniMax-Music
@@ -55,7 +55,8 @@ The Swift app and Python engine used these; the AIL app no longer runs them.
 | Rubber Band (GPL) | PSOLA auto-tune in AIL (`studio/src/vocalfx/psola.ail`) |
 | pyworld / WORLD (MIT / BSD) | AIL's `std.audio.pitch` DIO and StoneMask, a port of WORLD (its BSD notice is in AIL's `NOTICE`) |
 | Pillow, sips | `std.image`, `std.font`, `std.jpeg` |
-| PyTorch for Demucs, CLAP, dereverb, the aligner | ail-llm |
+| PyTorch for Demucs, CLAP, dereverb, the aligner and Seed-VC | ail-llm |
+| `mlx_lm` and `mflux` (MIT), acestep.cpp and `realesrgan-ncnn-vulkan` (MIT) | ail-llm |
 | `defaults` | `studio/src/plist` reads the settings file directly |
 
 Still macOS programs until AIL has them (kksimp/ail#2843): `open`, `caffeinate`, `sysctl`.

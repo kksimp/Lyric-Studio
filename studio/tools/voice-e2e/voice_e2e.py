@@ -5,7 +5,7 @@ import json, os, shutil, stat, struct, subprocess, sys, wave
 
 import numpy as np
 
-WORK, STUDIO, BRIDGE = sys.argv[1:4]
+WORK, STUDIO = sys.argv[1:3]
 ENG = os.path.join(WORK, "engine")
 STUBS = os.path.join(WORK, "stubs")
 DATA = os.path.join(WORK, "data")
@@ -250,7 +250,7 @@ def make_data(root):
 # ---------------------------------------------------------------- running both sides
 
 def env_for(side):
-    e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG, LYRIC_STUDIO_BRIDGE=BRIDGE,
+    e = dict(os.environ, LYRIC_STUDIO_ENGINE=ENG, LYRIC_ENGINE=ENG,
              REQ_DUMP=os.path.join(DATA, side, "req"), AIL_LLM_LOG=os.path.join(WORK, "ail-llm.log"))
     e.pop("AIL_LLM", None)
     # the splitter goes through ail-llm on the AIL side (audiomodels): found on the PATH, weights a stand-in file
