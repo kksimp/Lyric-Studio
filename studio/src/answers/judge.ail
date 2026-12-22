@@ -10,10 +10,12 @@
 use glue.py
 use glue.chat
 use glue.polish
+use glue.sounds
 use glue.suggest
 use glue.syllables as syl
 use lyricmap
 use lyrics
+use song
 use edit
 use scorechat
 
@@ -29,14 +31,9 @@ pub struct Verdict
 fn verdict(c Case, wrong List[str], shown str) Verdict
     Verdict(id: c.id, kind: c.kind, ok: wrong.is_empty(), why: wrong.join("; "), shown: shown)
 
-pub SWEARS := ["fuck", "shit", "damn", "bitch", "ass", "hell", "motherfuck", "goddamn", "dick", "pussy"]
-
-pub fn has_swear(s str) bool
-    for w in s.to_lower().words()
-        c := syl.clean(w)
-        if SWEARS.any(|x| c == x or (x.len() > 3 and c.contains(x)))
-            return true
-    false
+## The app's list of words by sound.
+pub fn book() sounds.Book
+    sounds.read(fs.read_text("data/rhymes.txt") else unreachable("no data/rhymes.txt: run from studio/"))
 
 fn within(x float, r Json?) bool
     lo := r?.at(0)?.as_num() else return true
@@ -175,21 +172,24 @@ fn unmatched(m edit.EditModel, v edit.SongView, talk edit.ChatModel, want List[J
         out.push("not asked for: {a.to_text()}")
     out
 
-fn text_wrongs(w Json, t str) List[str]
+fn text_wrongs(w Json, t str, words sounds.Book) List[str]
     mut out := List[str]()
     n := syl.line_syllables(t)
     if not within(n.to_float(), w.get("syl"))
         out.push("{n} syllables in “{t}”")
     if r := w.str("rhymes")
         last := syl.sung_words(t).last() else ""
-        if not syl.rhymes(syl.rhyme_key(last), syl.rhyme_key(r)) or syl.clean(last) == syl.clean(r)
+        if not words.rhymes(t, r)
             out.push("“{last}” doesn't rhyme with “{r}”")
+    if e := w.str("not_end")
+        if syl.clean(syl.sung_words(t).last() else "") == e
+            out.push("still ends on {e}: “{t}”")
     for group in w.arr("has") else []
         if not (group.as_arr() else []).any(|x| t.to_lower().contains(x.as_str() else "?"))
             out.push("“{t}” lacks {group.to_text()}")
-    if w.flag("swears", false) and not has_swear(t)
+    if w.flag("swears", false) and not polish.has_swear(t)
         out.push("no swear word in “{t}”")
-    if w.flag("clean", false) and has_swear(t)
+    if w.flag("clean", false) and polish.has_swear(t)
         out.push("a swear word in “{t}”")
     if t.contains("\n") or t.trim() == "" or t.contains("[")
         out.push("not one plain line: “{t}”")
@@ -200,6 +200,7 @@ fn lyrics_verdict(c Case, answer str) Verdict
     parsed := parse_json(py.dumps(chat.parse(answer))) else Json.Null
     reply := parsed.text("reply", "")
     acts := parsed.arr("actions") else []
+    words := book()
     cards := lyrics.cards_of(acts, f.lines, 1)
     mut wrong := List[str]()
     mut shown := ["“{reply}”"]
@@ -223,8 +224,8 @@ fn lyrics_verdict(c Case, answer str) Verdict
         mut seen := Set[str]()
         for h in hits
             if h.kind == "replace_line" or h.kind == "insert_after"
-                for t in h.lines
-                    wrong.extend(text_wrongs(w, t))
+                for t in h.lines.filter(|l| not song.is_tag(l))
+                    wrong.extend(text_wrongs(w, t, words))
                 if not seen.add(h.lines.join("/")) or h.lines.first() == h.original
                     wrong.push("the same line again")
     for x in cards
@@ -240,7 +241,10 @@ fn card_meets(w Json, x lyrics.Card) bool
     if (w.int("line") else 0) != x.line
         return false
     n := w.int("count") else return true
-    x.lines.len() == n
+    tagged := song.is_tag(x.lines.first() else "")
+    if sec := w.str("section")
+        return tagged and x.lines.first() == "[{sec}]" and x.lines.len() == n + 1
+    not tagged and x.lines.len() == n
 
 fn base(name str) str
     first := name.trim().split(" ")[0].to_lower()
@@ -281,7 +285,8 @@ fn section_truth(name str, f Fixture) List[str]
 fn fix_verdict(c Case, answer str) Verdict
     f := fixture(c.song)
     lines := polish.parse(f.text)
-    q := polish.fix_ask(lines, c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style)
+    words := book()
+    q := polish.fix_ask(lines, c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, words)
     j := parse_json(py.dumps(py.obj(polish.fix_result(q, answer)))) else Json.Null
     opts := [o.text("text", "") for o in (j.arr("options") else [])]
     mut wrong := List[str]()
@@ -293,9 +298,9 @@ fn fix_verdict(c Case, answer str) Verdict
             wrong.push("{n} syllables, wanted {q.target}: “{o}”")
         if q.goal == "rhyme"
             last := syl.sung_words(o).last() else ""
-            if not syl.rhymes(syl.rhyme_key(last), syl.rhyme_key(q.rhyme)) or syl.clean(last) == syl.clean(q.rhyme)
+            if not words.rhymes(o, q.rhyme)
                 wrong.push("“{last}” doesn't rhyme with “{q.rhyme}”")
-        if c.j.flag("swears", false) and not has_swear(o)
+        if c.j.flag("swears", false) and not polish.has_swear(o)
             wrong.push("the swear is gone: “{o}”")
         if f.lines.contains(o)
             wrong.push("a line the song already has: “{o}”")
@@ -305,11 +310,11 @@ fn fix_verdict(c Case, answer str) Verdict
 
 fn rhymes_verdict(c Case, answer str) Verdict
     f := fixture(c.song)
-    q := polish.rhymes_ask(polish.parse(f.text), c.j.text("word", ""), c.j.int("line"))
+    words := book()
+    q := polish.rhymes_ask(polish.parse(f.text), c.j.text("word", ""), c.j.int("line"), words)
     j := parse_json(py.dumps(py.obj(polish.rhymes_result(q, answer)))) else Json.Null
     ideas := [x.as_str() else "" for x in (j.arr("ideas") else [])]
-    key := syl.rhyme_key(q.word)
-    good := ideas.filter(|x| syl.rhymes(syl.rhyme_key(syl.sung_words(x).last() else ""), key))
+    good := ideas.filter(|x| words.rhymes(x, q.word))
     mut wrong := List[str]()
     if ideas.len() < 6
         wrong.push("{ideas.len()} ideas")

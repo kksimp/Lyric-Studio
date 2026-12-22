@@ -1,0 +1,316 @@
+# Tests for the engine bridge: the Swift app's RenderJobTests and the engine
+# parts of OpusLaneTests, plus the gate and a fake engine run end to end.
+use std.test
+use glue.common
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn hold_then_release(g Gate, order Channel[str])
+    time.sleep_ms(100)
+    order.send("released")
+    g.release()
+
+fn wait_turn(g Gate, order Channel[str])
+    g.acquire()
+    order.send("acquired")
+    g.release()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## An engine folder is judged by its models and ail-llm, not by Python.
+
+
+
+
+
+
+
+
+
+
+
+
+
+## A fake studio program (a shell script) for `studio engine CMD`: it answers
+## like the real ones and says what it was started with.
+fn fake_studio() Config ! fs.IoError | proc.ProcError
+    dir := test.temp_dir()
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{FAKE_STUDIO}")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    Config(folder: dir, home: path.join(dir, "home"), studio: bin)
+
+FAKE_STUDIO := """
+[ "$1" = engine ] || exit 9
+shift
+case "$1" in
+  check) echo '\{"ok": true, "engine": "'"$LYRIC_STUDIO_ENGINE"'", "words": "'"$LYRIC_ENGINE"'", "home": "'"$LYRIC_STUDIO_HOME"'", "cwd": "'"$(pwd)"'"}' ;;
+  suggest) cat >/dev/null; echo '\{"source": "pattern", "suggestions": [\{"start": 0, "end": 1, "section": "Chorus", "reason": "r", "first_line": "a", "last_line": "b"}]}' ;;
+  render)
+    echo '\{"event": "progress", "overall": 0.4, "message": "Planning"}'
+    echo '\{"event": "done", "wav": "/o/a.wav", "mp3": "/o/a.mp3"}' ;;
+esac
+"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## With LYRIC_STUDIO_BIN pointing at a built studio (`./run.sh build`), runs
+## the real `studio engine suggest --fast` (no model, no Python) through the
+## bridge; skipped otherwise.
+
+
+
+
+
+
+
+
+
+
+## Another stand-in, for how runs end.
+fn fake_engine() Config ! fs.IoError | proc.ProcError
+    dir := test.temp_dir()
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{FAKE}")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    Config(folder: dir, home: dir, studio: bin)
+
+FAKE := """
+shift
+case "$1" in
+  info) echo '\{"event": "info", "home": "'"$LYRIC_STUDIO_HOME"'"}' ;;
+  bad) echo '\{"event": "error", "message": "It needs ail-llm.", "kind": "missing"}'; exit 1 ;;
+  said) echo '\{"event": "error", "message": "That file is not a song.", "kind": "input"}'; exit 1 ;;
+  suggest) cat >/dev/null; echo '\{"source": "pattern", "suggestions": []}' ;;
+  render)
+    echo '\{"event": "progress", "overall": 0.5, "message": "Making the music"}'
+    echo '\{"event": "plan", "bpm": 90, "key": "A minor"}'
+    echo "some log line" >&2
+    echo '\{"event": "done", "wav": "/out/a.wav", "mp3": "/out/a.mp3"}' ;;
+  crash) echo "loading" >&2; echo "boom" >&2; exit 3 ;;
+  slow) trap 'exit 130' TERM; echo '\{"event": "progress", "overall": 0.1, "message": "Working"}'; sleep 20 & wait ;;
+esac
+"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn cancel_soon(e Engine, job Mutex[Job])
+    while job.get().pid == 0
+        time.sleep_ms(20)
+    time.sleep_ms(100)
+    e.cancel(job)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

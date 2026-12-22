@@ -1,0 +1,171 @@
+# Sections block by block, for a sheet whose blank lines (or tags) already show
+# where one section ends and the next starts.
+use std.regex
+use glue.py
+use glue.lyric2req as l2r
+use glue.common
+
+pub struct Block
+    pub start int
+    pub end int
+    ## The tag the writer gave it, "" for none.
+    pub tag str
+    ## Blocks with (nearly) the same words share a group; how often the group comes.
+    pub group int
+    pub times int
+    ## Most of its lines come twice inside it, as in a short hook.
+    pub loops bool
+
+fn same_words(l str) str
+    adlib := regex.compile(r"\(.*?\)") else return l
+    other := regex.compile(r"[^\pL\pN_]+") else return l
+    other.replace(adlib.replace(l, "").to_lower(), " ").trim()
+
+## Most lines of the longer block are in the other one too: a chorus with a changed line still counts.
+fn alike(a List[str], b List[str]) bool
+    n := a.len().max(b.len())
+    both := [l for l in a if l != "" and b.contains(l)].len()
+    both * 10 >= n * 6 and both >= 1
+
+## The sheet's blocks, in line numbers of `lyric_lines`; empty when it has fewer
+## than three or one too long to be a section (then the breaks say too little).
+pub fn blocks_of(text str) List[Block]
+    _, body := l2r.parse_header(py.splitlines(text))
+    mut spans := List[(int, str, List[str])]()
+    mut open := false
+    mut tag := ""
+    mut n := 0
+    for l in body
+        if l.trim() == ""
+            open = false
+        elif l2r.is_tag_line(l)
+            open = false
+            tag = l.trim().slice(1, l.trim().len() - 1).trim()
+        else
+            if open
+                spans[spans.len() - 1].2.push(same_words(l))
+            else
+                spans.push((n, tag, [same_words(l)]))
+                tag = ""
+                open = true
+            n += 1
+    if spans.len() < 3 or spans.any(|s| s.2.len() > 20)
+        return []
+    mut firsts := List[int]()
+    mut groups := List[int]()
+    for i, s in spans.enumerate()
+        g := firsts.find(|k| alike(spans[k].2, s.2)) else i
+        if g == i
+            firsts.push(i)
+        groups.push(g)
+    [
+        Block(start: s.0, end: s.0 + s.2.len() - 1, tag: s.1, group: groups[i], times: [g for g in groups if g == groups[i]].len(),
+            loops: s.2.len() >= 4 and s.2.counts().len() * 2 <= s.2.len())
+        for i, s in spans.enumerate()
+    ]
+
+fn Block.size(self) int
+    self.end - self.start + 1
+
+fn kind_of(section str) str
+    section.trim().to_lower().split(" ")[0]
+
+struct Name
+    section str
+    reason str
+
+## What the pattern alone says of each block.
+fn guesses(b List[Block]) List[Name]
+    back := b.any(|x| x.times > 1)
+    hook := |i int| if back then b[i].times > 1 else b[i].loops
+    last_hook := [i for i in 0..b.len() if hook(i)].last() else -1
+    mut out := List[Name]()
+    for i, x in b.enumerate()
+        if hook(i)
+            # always followed by the same other repeated block: it leads into the chorus
+            before := x.times > 1 and [k for k in 0..b.len() if b[k].group == x.group]
+                .all(|k| k + 1 < b.len() and b[k + 1].times > 1 and b[k + 1].group != x.group and b[k + 1].group == b[i + 1].group)
+            out.push(if before and x.size() <= b[i + 1].size() then Name(section: "Pre-Chorus", reason: "It comes back before every chorus.")
+                elif x.times > 1 then Name(section: "Chorus", reason: "These {x.size()} lines come {x.times} times, so they sound like the hook.")
+                else Name(section: "Chorus", reason: "Its lines repeat, like a hook."))
+        elif i == 0 and x.size() <= 2
+            out.push(Name(section: "Intro", reason: "A short lead-in."))
+        elif i == b.len() - 1 and (x.size() <= 2 or last_hook == i - 1 and x.size() <= 4)
+            out.push(Name(section: "Outro", reason: "What's left at the end."))
+        elif i > 0 and i < last_hook and x.size() <= 6 and b[i - 1].times > 1 and [k for k in 0..i if b[k].group == b[last_hook].group].len() >= 2
+            out.push(Name(section: "Bridge", reason: "A change before the last chorus."))
+        else
+            out.push(Name(section: "Verse", reason: "It doesn't repeat, so it reads like a verse."))
+    out
+
+## Can block `i` be a `kind`, given what repeats? The model may name the blocks
+## the pattern can't tell apart, not overrule what the words show.
+fn allowed(b List[Block], guess List[Name], i int, kind str) bool
+    if b[i].times > 1 or guess[i].section == "Chorus"
+        return false
+    match kind
+        "verse" => b[i].size() >= 3
+        "intro" => i == 0 and b[i].size() <= 3
+        "outro" => i == b.len() - 1 and b[i].size() <= 4
+        "bridge" => b[i].size() <= 8 and [g for g in guess[..i] if g.section == "Chorus"].len() >= 2
+        "pre-chorus" => i + 1 < b.len() and guess[i + 1].section == "Chorus" and i > 0 and guess[i - 1].section == "Verse" and b[i].size() <= 4
+        _ => false
+
+## Every block named, with no line left out: the writer's own tags first, then
+## the model's names where they can be right, then the pattern's.
+pub fn named(b List[Block], said List[(int, str, str)]) List[Suggestion]
+    guess := guesses(b)
+    mut verse := 0
+    mut out := List[Suggestion]()
+    for i, x in b.enumerate()
+        mut section := guess[i].section
+        mut reason := guess[i].reason
+        if s := said.find(|s| s.0 == i)
+            if allowed(b, guess, i, kind_of(s.1))
+                section = SECTION_NAMES.find(|n| kind_of(n) == kind_of(s.1)) else section
+                if s.2.trim() != ""
+                    reason = s.2.trim()
+        if x.tag != ""
+            section = x.tag
+            reason = "Your own tag."
+        if kind_of(section) == "verse" and x.tag == ""
+            section = "Verse {verse + 1}"
+        if kind_of(section) == "verse"
+            verse += 1
+        out.push(sug(x.start, x.end, section, reason.slice(0, reason.len().min(160))))
+    out
+
+BLOCKS_EXAMPLE := (
+    "Block 1 (2 lines):\nYeah, back again\nTurn it up\n\nBlock 2 (4 lines):\nNine to five and I'm still on the grind\nRent past due but it's all in my mind\nPops on the phone saying son hold on\nI been up working from the dusk to the dawn\n\nBlock 3 (2 lines, comes 2 times):\nWe run this town\nNever backing down\n\nBlock 4 (4 lines):\nMaybe one day I'll look back and laugh\nBurn every bill and frame the photograph\nMaybe one day I'll be somebody's dad\nTell him the truth about the nights we had\n\nBlock 5: the same as block 3",
+    "[\{\"block\":1,\"section\":\"Intro\",\"reason\":\"short lead-in\"},\{\"block\":2,\"section\":\"Verse\",\"reason\":\"tells the story\"},\{\"block\":3,\"section\":\"Chorus\",\"reason\":\"the part that comes back\"},\{\"block\":4,\"section\":\"Bridge\",\"reason\":\"a new thought before the last chorus\"},\{\"block\":5,\"section\":\"Chorus\",\"reason\":\"the part that comes back\"}]",
+)
+
+## The question for the local AI: a name for each block.
+pub fn blocks_question(lines List[str], b List[Block]) common.Ask
+    mut parts := List[str]()
+    for i, x in b.enumerate()
+        if x.group != i
+            parts.push("Block {i + 1}: the same as block {x.group + 1}")
+            continue
+        tag := if x.tag == "" then "" else ", the writer calls it {x.tag}"
+        times := if x.times > 1 then ", comes {x.times} times" else ""
+        parts.push("Block {i + 1} ({x.size()} line{if x.size() == 1 then "" else "s"}{times}{tag}):\n{lines[x.start..x.end + 1].join("\n")}")
+    system := "You name the sections of a song. For each block choose one of: Intro, Verse, Pre-Chorus, Chorus, Bridge, Outro. The Chorus is the part that comes back; a block that comes back right before it is the Pre-Chorus. Blocks that tell the story are Verses, and most songs have two or three. A Bridge comes once, after the second chorus, and says something new. An Intro or Outro is short. Give each reason in 3 to 6 words about what the block does. Answer with only a JSON array, one object for each block, in order."
+    common.Ask(messages: [
+        common.Message(role: "system", content: system),
+        common.Message(role: "user", content: BLOCKS_EXAMPLE.0),
+        common.Message(role: "assistant", content: BLOCKS_EXAMPLE.1),
+        common.Message(role: "user", content: parts.join("\n\n")),
+    ], max_tokens: 60 + 45 * b.len(), sampler: "greedy")
+
+## The model's names: (block from 0, section, reason). Each object is read on its
+## own, so one bad or cut-off entry doesn't lose the rest.
+pub fn block_answers(text str, n int) List[(int, str, str)]
+    mut out := List[(int, str, str)]()
+    re := regex.compile(r"\{[^\{\}]*\}") else return out
+    for m in re.find_all(text)
+        j := parse_json(m.text) else continue
+        k := as_int(j.get("block")) else continue
+        if k >= 1 and k <= n and not out.any(|x| x.0 == k - 1)
+            out.push((k - 1, as_text(j.get("section")) else "", as_text(j.get("reason")) else ""))
+    out

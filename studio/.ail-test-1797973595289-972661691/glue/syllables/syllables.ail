@@ -1,0 +1,117 @@
+# Syllable counts and rhyme sounds of lyric words: the engine's `polish.py`
+# helpers (syllables, sung_words, line_syllables, rhyme_key, rhymes), here in
+# their own module because both `lyric2req` (double time) and `polish` use
+# them. Ported from engine/polish.py at app commit 84610786
+# (claude/project-thread-iqdd3z, 2026-12-19).
+use std.regex
+
+VOWELS := "aeiouy"
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+## The word in lower case with only the letters a to z (`_clean`).
+pub fn clean(word str) str
+    mut out := List[char]()
+    for c in word.to_lower().chars()
+        if c >= 'a' and c <= 'z'
+            out.push(c)
+    out.join("")
+
+# Common lyric words the rules below miscount.
+SYLLABLES := {
+    "maybe": 2, "people": 2, "poetry": 3, "business": 2, "every": 2, "everything": 3, "everybody": 4,
+    "evening": 2, "different": 2, "family": 3, "fire": 1, "hour": 1, "our": 1, "real": 1, "cruel": 2,
+    "quiet": 2, "being": 2, "seeing": 2, "doing": 2, "going": 2, "goin": 2, "lion": 2, "riot": 2,
+    "create": 2, "idea": 3, "really": 2, "yeah": 1, "naive": 2,
+}
+
+fn vowel_groups(w str) int
+    mut n := 0
+    mut in_group := false
+    for c in w.chars()
+        v := VOWELS.contains(c)
+        if v and not in_group
+            n += 1
+        in_group = v
+    n
+
+## Rough English syllable count (vowel groups, minus a silent final e).
+pub fn syllables(word str) int
+    w := clean(word)
+    if w == ""
+        return 0
+    if known := SYLLABLES.get(w)
+        return known
+    if w.len() <= 3
+        return 1
+    mut n := vowel_groups(w)
+    if w.ends_with("e") and not (w.ends_with("le") or w.ends_with("ee") or w.ends_with("ye")) and n > 1
+        n -= 1                                   # make, ride, love
+    if w.ends_with("ed") and not (w.ends_with("ted") or w.ends_with("ded")) and n > 1
+        n -= 1                                   # walked, moved
+    if rx(r"[^aeiou]ia|ua[^y]|uo|[^aeiou][ie]o$").is_match(w)
+        n += 1                                   # via, dual, duo, radio, video
+    if w.ends_with("ian") or w.ends_with("ious")
+        n -= 1                                   # musician, precious: one sound
+    if n < 1 then 1 else n
+
+## The words actually sung on a line: ad-libs in (parentheses) don't count for flow.
+pub fn sung_words(line str) List[str]
+    bare := rx(r"\(.*?\)").replace(line, " ")
+    [w for w in bare.words() if clean(w) != ""]
+
+pub fn line_syllables(line str) int
+    mut n := 0
+    for w in sung_words(line)
+        n += syllables(w)
+    n
+
+# Spellings that sound alike at the end of a word.
+SOUND := [
+    ("ight", "ite"), ("ite", "ite"), ("igh", "i"), ("ie", "i"), ("ye", "i"), ("eigh", "ay"), ("ey", "ee"),
+    ("ea", "ee"), ("ph", "f"), ("ck", "k"), ("que", "k"), ("gh", ""), ("wh", "w"),
+]
+
+fn last_char(s str) str
+    if s == "" then "" else s.slice(s.len() - 1, s.len())
+
+## The sound a word ends on, from its last stressed-ish vowel: night/light/bite -> "ite".
+pub fn rhyme_key(word str) str
+    mut w := clean(word)
+    if w == ""
+        return ""
+    for pair in SOUND
+        a, b := pair
+        if w.ends_with(a)
+            w = "{w.slice(0, w.len() - a.len())}{b}"
+            break
+    if w.len() > 2 and w.ends_with("y") and not VOWELS.contains(last_char(w.slice(0, w.len() - 1)))
+        w = "{w.slice(0, w.len() - 1)}ee"       # money / honey / funny
+    if w.len() > 3 and w.ends_with("in") and not (w.ends_with("ain") or w.ends_with("een"))
+        w = "{w}g"                              # rappin' = rapping
+    core := if w.len() > 3 and w.ends_with("e") and not VOWELS.contains(last_char(w.slice(0, w.len() - 1))) then w.slice(0, w.len() - 1) else w
+    m := rx(r"[aeiouy]+[^aeiouy]*$").find(core)
+    key := if found := m then found.text else core
+    if core != w then "{key}e" else key
+
+pub fn vowel_of(key str) str
+    m := rx(r"^[aeiouy]+").find(key)
+    if found := m then found.text else key
+
+## Two line endings rhyme (or near-rhyme: same vowel sound, as rap often does).
+pub fn rhymes(a str, b str) bool
+    if a == "" or b == ""
+        return false
+    a == b or (vowel_of(a) == vowel_of(b) and (last_char(a) == last_char(b) or a.len() <= 2 or b.len() <= 2))
+
+
+
+
+
+
+
+
+
+
+

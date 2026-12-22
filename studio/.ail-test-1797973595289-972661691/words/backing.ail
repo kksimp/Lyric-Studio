@@ -1,0 +1,262 @@
+# The second listen: backup vocals, echoes and ad-libs the first listen
+# missed. Ported from engine/align.py (claude/project-thread-iqdd3z at
+# 8461078, 2026-12-19): uncovered_stretches, label_backing, drop_faint and the
+# word lists they use; _sung_gaps.
+
+## Common ad-lib sounds.
+VOCABLES := {"yeah", "yea", "ya", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "skrrt",
+    "skrt", "what", "nah", "na", "la", "mm", "mmm", "hmm", "ah", "ahh", "okay", "ok", "go", "brr", "grr", "yo", "ha",
+    "haha", "damn", "lets", "come", "on", "no", "woah", "ooo", "oo", "eh", "ugh", "bah", "pow"}
+
+## Words heard everywhere off-centre: a run of only these is not a backup line.
+SMALL_WORDS := {"the", "a", "an", "i", "im", "and", "to", "so", "she", "shes", "he", "hes", "you", "now", "it", "its",
+    "in", "on", "of", "my", "me", "is", "that", "this", "but", "we", "they", "at", "for", "by", "there"}
+
+## Off-centre, only sounds that are never ordinary lyric words.
+WIDE_VOCABLES := {"yeah", "yea", "uh", "huh", "ooh", "oh", "ohh", "ay", "ayy", "aye", "hey", "woo", "whoa", "woah",
+    "skrrt", "skrt", "brr", "grr", "ha", "haha", "mm", "mmm", "ooo"}
+
+## Stretches (start, end) s where the vocal clearly sounds but no found word
+## sits. `env` is the vocal level in dB per `hop` s. align.uncovered_stretches.
+pub fn uncovered_stretches(env List[float], words List[Word], hop float = 0.01, min_len float = 0.25, join float = 0.2,
+    floor_db float = 28.0) List[Span]
+    n := env.len()
+    if n == 0
+        return []
+    cut := (percentile(env, 95.0) - floor_db).max(-55.0)
+    mut active := [v > cut for v in env]
+    for w in words
+        if w.skipped
+            continue
+        a := ((0.0).max(w.start - 0.06) / hop).to_int()
+        b := ((w.end + 0.10) / hop).to_int() + 1
+        for i in a.min(n)..b.min(n)
+            active[i] = false
+    mut out := List[Span]()
+    mut i := 0
+    while i < n
+        if not active[i]
+            i += 1
+            continue
+        mut j := i
+        while j < n and active[j]
+            j += 1
+        a := i.to_float() * hop
+        b := j.to_float() * hop
+        if out.len() > 0 and a - out[out.len() - 1].end <= join
+            out[out.len() - 1].end = b
+        else
+            out.push(Span(start: a, end: b))
+        i = j
+    [Span(start: r3(s.start), end: r3(s.end)) for s in out if s.end - s.start >= min_len]
+
+## What a second listen heard in the uncovered stretches, as words: only a
+## written (ad-lib) of a nearby line not found yet, an echo of a lyric word
+## sung nearby, or a common ad-lib sound. `wide`: heard off-centre over the
+## whole song (stretches unused). align.label_backing.
+pub fn label_backing(heard List[Heard], stretches List[Span], words List[Word], lines List[str], wide bool) List[Word]
+    mut main := words.filter(|w| w.main())
+    main.sort(by: |w| w.start)
+    if main.is_empty()
+        return []
+    mut have_adlib := Set[str]()
+    for w in words
+        if w.adlib
+            _ := have_adlib.add("{w.line}|{w.index}")
+    groups := adlib_groups(lines)
+    mut lyric := Map[int, List[str]]()
+    for w in main
+        lyric.push(w.line, norm(w.word))
+    order := lyric.keys().sorted()
+    last_sung := main[main.len() - 1].end
+    line_at := |t float| line_at_time(main, t)
+    mut hs := heard.sorted(by: |h| h.start)
+    if wide
+        # the lead voice leaks in a little: a heard word that is a found word at the same moment is not a backup
+        hs = hs.filter(|h| not words.any(|w| not w.skipped and (w.start - h.start).abs() < (if w.backing then 0.6 else 0.3)
+            and similar(norm(w.word), h.tok)))
+    mut lyric_run := Set[int]()
+    mut adlib_run := Set[int]()
+    if wide
+        mut lyric_pair := Set[int]()
+        mut adlib_pair := Set[int]()
+        for n in 0..hs.len() - 1
+            x := hs[n]
+            y := hs[n + 1]
+            if y.start - x.end > 0.8
+                continue
+            near := near_lines(order, line_at(x.start))
+            for l in near
+                lw := lyric.get(l) else []
+                for i in 0..lw.len() - 1
+                    if similar(lw[i], x.tok) and similar(lw[i + 1], y.tok)
+                        _ := lyric_pair.add(n)
+                        break
+            for g in groups
+                if near.contains(g.line)
+                    for i in 0..g.words.len() - 1
+                        if similar(norm(g.words[i]), x.tok) and similar(norm(g.words[i + 1]), y.tok)
+                            _ := adlib_pair.add(n)
+                            break
+        lyric_run = runs(lyric_pair, hs)
+        adlib_run = runs(adlib_pair, hs)
+    mut out := List[Word]()
+    mut run_line := -1
+    mut have_run := false
+    mut run_k := 0
+    for n, h in hs.enumerate()
+        tok := h.tok
+        a := h.start
+        if wide and h.end - a > 0.75
+            continue
+        b := h.end.min(a + 0.8)
+        mid := (a + b) / 2.0
+        if tok == "" or b - a < 0.04
+            continue
+        if not wide and not stretches.any(|s| s.start - 0.15 <= mid and mid <= s.end + 0.15)
+            continue
+        li := line_at(a)
+        near := near_lines(order, li)
+        tail := near[(near.len() - 3).max(0)..]
+        # 1. a written ad-lib of this line or the one before that the first listen missed
+        mut hit := false
+        for g in groups
+            if not tail.contains(g.line)
+                continue
+            for j, w in g.words.enumerate()
+                if not have_adlib.contains("{g.line}|{j}") and similar(norm(w), tok)
+                    and (not wide or g.words.len() == 1 or adlib_run.contains(n))
+                    _ := have_adlib.add("{g.line}|{j}")
+                    out.push(Word(line: g.line, index: j, word: w, start: r3(a), end: r3(b), matched: true, adlib: true,
+                        backing: true, wide: wide))
+                    hit = true
+                    break
+            if hit
+                break
+        if hit
+            continue
+        mut echo := false
+        for l in near
+            for x in lyric.get(l) else []
+                if similar(x, tok)
+                    echo = true
+        echo = echo and (not wide or lyric_run.contains(n))
+        sound := if wide then WIDE_VOCABLES.contains(tok) else VOCABLES.contains(tok)
+        if not echo and not (sound and a < last_sung + 6.0)
+            continue
+        if not have_run or run_line != li or (out.len() > 0 and a - out[out.len() - 1].end > 1.0)
+            run_line = li
+            have_run = true
+            run_k = 0
+        word := strip_punct(h.raw)
+        out.push(Word(line: li, index: -101 - run_k, word: if word == "" then tok else word, start: r3(a), end: r3(b),
+            matched: true, extra: true, backing: true, echo: echo, wide: wide))
+        run_k += 1
+    out
+
+# The line being sung at time t: the line of the last main word starting at or before t.
+fn line_at_time(main List[Word], t float) int
+    mut cur := main[0].line
+    for w in main
+        if w.start <= t
+            cur = w.line
+        else
+            break
+    cur
+
+# The two lines before `li`, it, and the next one (by the order lines are sung).
+fn near_lines(order List[int], li int) List[int]
+    pos := order.index_of(li) else 0
+    order[(pos - 2).max(0)..(pos + 2).min(order.len())]
+
+# Positions in runs of consecutive pairs that hold a real word ("and I" alone is heard anywhere).
+fn runs(pairs Set[int], hs List[Heard]) Set[int]
+    mut run := Set[int]()
+    mut n := 0
+    while n < hs.len()
+        mut m := n
+        while pairs.contains(m)
+            m += 1
+        if m > n
+            mut real := false
+            for q in n..(m + 1).min(hs.len())
+                if not SMALL_WORDS.contains(hs[q].tok)
+                    real = true
+            if real
+                for q in n..m + 1
+                    _ := run.add(q)
+        n = m + 1
+    run
+
+# raw.strip(" ,.!?-")
+fn strip_punct(s str) str
+    cs := s.chars()
+    mut a := 0
+    mut b := cs.len()
+    strip := [' ', ',', '.', '!', '?', '-']
+    while a < b and strip.contains(cs[a])
+        a += 1
+    while b > a and strip.contains(cs[b - 1])
+        b -= 1
+    cs[a..b].join("")
+
+## Leaves out found backup words more than `below` dB under the usual level of
+## the song's main words (the listener guessing at bleed). `peak`: a word's
+## level is its loudest 10 ms, else its 75th percentile. align.drop_faint.
+pub fn drop_faint(found List[Word], env List[float], words List[Word], hop float = 0.01, below float = 15.0,
+    peak bool = true) List[Word]
+    level := |w Word| word_level(env, w, hop, peak)
+    main := [level(w) for w in words if w.main()]
+    if main.is_empty()
+        return found
+    usual := median(main)
+    found.filter(|w| level(w) >= usual - below)
+
+fn word_level(env List[float], w Word, hop float, peak bool) float
+    a := (w.start / hop).to_int()
+    b := (a + 1).max((w.end / hop).to_int())
+    lo := a.max(0).min(env.len())
+    hi := b.max(lo).min(env.len())
+    if hi <= lo
+        return -120.0
+    seg := env[lo..hi]
+    if peak then (seg.max() else -120.0) else percentile(seg, 75.0)
+
+## Stretches of at least min_gap s with no heard word although the vocal is
+## clearly singing (the listener sometimes skips a whole 30 s window).
+## `x` is the mono vocal. align._sung_gaps.
+pub fn sung_gaps(x List[float], sr int, heard List[Heard], min_gap float = 4.0) List[Span]
+    e := level_db(x, (0.25 * sr.to_float()).to_int(), 1e-9)
+    if e.is_empty()
+        return []
+    top := e.max() else 0.0
+    loud := [v > top - 30.0 for v in e]
+    mut stamps := [0.0]
+    for h in heard
+        stamps.push(h.start)
+        stamps.push(h.end)
+    stamps.push(x.len().to_float() / sr.to_float())
+    stamps.sort()
+    mut gaps := List[Span]()
+    for k in 0..stamps.len() - 1
+        a := stamps[k]
+        b := stamps[k + 1]
+        if b - a < min_gap
+            continue
+        i0 := (a / 0.25).to_int()
+        i1 := (b / 0.25).to_int()
+        if i1 > i0
+            lo := i0.min(loud.len())
+            hi := i1.min(loud.len())
+            if hi > lo and loud[lo..hi].count(|v| v).to_float() / (hi - lo).to_float() > 0.5
+                gaps.push(Span(start: a, end: b))
+    gaps
+
+
+
+
+
+
+
+
+

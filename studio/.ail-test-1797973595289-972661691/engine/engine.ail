@@ -1,0 +1,329 @@
+# Talks to the music engine. Every engine command runs in a separate process,
+# `studio engine CMD ...` (src/glue/cli), under its memory guard, so the app
+# itself stays small. Ported from the Swift app's Engine.swift
+# (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
+#
+# The Swift app's async calls are plain blocking calls here: the window runs
+# them in its own tasks. A render streams JSON lines; `run_job` keeps a
+# `Mutex[Job]` up to date and posts the job's id to the window's inbox on every
+# change, so the window redraws.
+use glue.common
+
+## Where the engine is and what it is told about the user's folders.
+pub struct Config
+    ## The engine folder (Settings' "engineFolder"); "" is the default.
+    pub folder str = ""
+    ## Where Songs, Profiles and My Catalog live: the folder above Songs
+    ## ("~/Music/Lyric Studio"). The artist-name and "too close" checks read it.
+    pub home str = ""
+    ## The studio program that runs the commands; "" is the default (see `studio_bin`).
+    pub studio str = ""
+
+## The engine folder: Settings' choice, else ~/Documents/Projects/music/engine.
+pub fn Config.dir(self) str
+    if folder != ""
+        return folder
+    path.join(env.get("HOME") else "", "Documents/Projects/music/engine")
+
+## What the engine lacks to make a song, or none when it is ready.
+pub enum Lack
+    ## No music models in the folder (models/gguf/*.gguf).
+    Models
+    ## No ail-llm, the program that runs every model (glue.common.ail_llm).
+    AilLlm
+
+## The first thing missing for this engine folder. Which model files a render
+## needs is `studio engine check`'s job; this only tells a wrong folder.
+pub fn Config.lacks(self) Lack?
+    if fs.glob(path.join(dir(), "models/gguf/*.gguf")).is_empty()
+        return Lack.Models
+    if common.ail_llm_for(dir()) == none
+        return Lack.AilLlm
+    none
+
+## The home folder as the engine is told it: the setting, else ~/Music/Lyric Studio.
+pub fn Config.home_dir(self) str
+    if home != ""
+        return home
+    if h := env.get("LYRIC_STUDIO_HOME")
+        if h != ""
+            return h
+    path.join(env.get("HOME") else "", "Music/Lyric Studio")
+
+## How an engine command is started: the program, its arguments and options.
+pub struct Launch
+    pub cmd str
+    pub args List[str]
+    pub opts proc.RunOptions
+
+## The studio program for `studio engine CMD`: the setting, else
+## $LYRIC_STUDIO_BIN (studio's main and run.sh set it), else "studio" on the PATH.
+pub fn Config.studio_bin(self) str
+    if studio != ""
+        return studio
+    b := env.get("LYRIC_STUDIO_BIN") else ""
+    if b != "" then b else "studio"
+
+## How to run engine command ARGS, `studio engine ARGS`: in the engine folder,
+## with Homebrew on the PATH and LYRIC_STUDIO_HOME, the engine folder
+## (LYRIC_STUDIO_ENGINE for glue, LYRIC_ENGINE for words) and the studio program
+## (LYRIC_STUDIO_BIN) set.
+pub fn Config.launch(self, args List[str]) Launch
+    mut opts := proc.options()
+    opts.cwd = dir()
+    inherited := env.get("PATH") else ""
+    opts.env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{inherited}"
+    opts.env["LYRIC_STUDIO_HOME"] = home_dir()
+    opts.env["LYRIC_STUDIO_ENGINE"] = dir()
+    opts.env["LYRIC_ENGINE"] = dir()
+    opts.env["LYRIC_STUDIO_BIN"] = studio_bin()
+    Launch(cmd: studio_bin(), args: ["engine"].concat(args), opts: opts)
+
+## Why an engine command failed, in plain words.
+pub error struct EngineError "{message}"
+    pub message str
+    ## memory, missing, crash, input, cancelled or busy.
+    pub kind str = "crash"
+
+## An engine command couldn't even start.
+pub fn Config.cant_start(self, why str) str
+    if not fs.exists(dir())
+        return "The engine folder isn't there: {dir()}. Pick it in Settings."
+    "Couldn't start the engine ({studio_bin()}): {why}"
+
+## What `explain_exit` says: the message and its kind (memory, missing, crash or cancelled).
+pub struct Exit
+    pub message str
+    pub kind str
+
+## Plain words for an engine process that ended without saying what went wrong.
+## `status` is as std.proc gives it (128 + N when signal N ended it); `output`
+## is its last lines of standard error.
+pub fn explain_exit(status int, cancelled bool, output List[str]) Exit
+    if cancelled
+        return Exit(message: "Cancelled.", kind: "cancelled")
+    text := output.join("\n")
+    if status == 137 or text.contains("GUARD:")
+        return Exit(message: "It ran out of memory and was stopped, so the Mac doesn't freeze. Close other apps and try again, or try a Draft.", kind: "memory")
+    if signal_of(status) > 0
+        return Exit(message: "The engine was stopped by macOS (signal {signal_of(status)}) before it finished.", kind: "crash")
+    mut hint := ""
+    for line in output.reversed()
+        if not line.starts_with(" ")
+            hint = " Its last words: “{line.slice(0, line.len().min(160))}”."
+            break
+    Exit(message: "The engine stopped before it finished (code {status}).{hint}", kind: "crash")
+
+## The signal that ended a process (std.proc reports 128 + N), or 0.
+pub fn signal_of(status int) int
+    if status > 128 and status < 160 then status - 128 else 0
+
+## Keeps the last lines of a process's standard error, to explain a crash in
+## plain words. Blank lines are left out.
+pub struct Tail
+    pub limit int = 30
+    pub lines List[str] = []
+
+pub fn Tail.add(mut self, line str)
+    if line.trim() == ""
+        return
+    lines.push(line)
+    if lines.len() > limit
+        lines = lines[lines.len() - limit..]
+
+## The last `n` lines kept.
+pub fn Tail.last(self, n int) List[str]
+    lines[lines.len() - n.min(lines.len())..]
+
+## Every engine process the app started, so quitting the app stops them (a model
+## left running would hold ~5 GB with nobody watching it), and the one-big-job
+## gate.
+pub struct Engine
+    pub cfg Config
+    pub gate Gate
+    live Mutex[List[int]]
+
+pub fn Engine.new(cfg Config) Engine
+    Engine(cfg: cfg, gate: Gate.new(), live: Mutex(List[int]()))
+
+fn Engine.remember(self, pid int)
+    with live as mut ps
+        ps.push(pid)
+
+fn Engine.forget(self, pid int)
+    with live as mut ps
+        ps = ps.filter(|p| p != pid)
+
+## The engine processes running now.
+pub fn Engine.running(self) List[int]
+    live.get()
+
+## Asks every engine process to stop (SIGTERM, as Process.terminate()): on quit.
+pub fn Engine.stop_all(self)
+    for p in live.get()
+        _ := proc.terminate(p)
+
+## Runs a quick engine command (no big model) and returns its last JSON line.
+pub fn Engine.quick(self, args List[str]) Json ! EngineError
+    quick_input(args, none)
+
+## `quick` with `input` as the command's standard input.
+pub fn Engine.quick_input(self, args List[str], input str?) Json ! EngineError
+    l := cfg.launch(args)
+    # start_with takes no `input` (std.proc.14): the text goes down the child's stdin
+    c := proc.start_with(l.cmd, l.args, l.opts) else err
+        return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
+    pid := c.pid
+    remember(pid)
+    if text := input
+        c.stdin.send(text)
+    c.stdin.close()
+    mut tail := Tail()
+    mut last := ""
+    while true
+        select
+            line := c.out.recv() =>
+                if line.trim() != ""
+                    last = line
+            line := c.err.recv() => tail.add(line)
+            closed => break
+    status := proc.wait(move c) else 1
+    forget(pid)
+    obj := parse_json(last) else Json.Null
+    if status == 0 and obj.kind() == "object" and obj.text("event", "") != "error"
+        return obj
+    if msg := obj.str("message")
+        return EngineError(message: msg, kind: obj.text("kind", "crash"))
+    why := explain_exit(status, false, tail.lines)
+    EngineError(message: why.message, kind: why.kind)
+
+## Only one model-running engine process at a time (8 GB Mac): the AI
+## suggestions skip while a render runs, and a render waits for an AI pass to
+## finish. Copies share one gate.
+pub struct Gate
+    slot Channel[int]
+    held Atomic[bool]
+
+pub fn Gate.new() Gate
+    Gate(slot: Channel[int](1), held: Atomic(false))
+
+## Someone holds the gate.
+pub fn Gate.busy(self) bool
+    held.load()
+
+## Takes the gate if it is free; false (without waiting) when it isn't.
+pub fn Gate.try_acquire(self) bool
+    select
+        slot.send(1) =>
+            held.store(true)
+            return true
+        after 0 => return false
+
+## Takes the gate, waiting for the holder to let go (first come, first served).
+pub fn Gate.acquire(self)
+    slot.send(1)
+    held.store(true)
+
+pub fn Gate.release(self)
+    held.store(false)
+    _ := slot.try_recv()
+
+# MARK: - Section suggestions
+
+## "Make lines 4–11 the chorus?" from `engine.py suggest`.
+pub struct Suggestion
+    pub start int
+    pub end int
+    pub section str
+    pub reason str
+    pub first_line str
+    pub last_line str
+
+pub fn Suggestion.id(self) str
+    "{start}-{end}-{section}"
+
+pub fn Suggestion.question(self) str
+    lines := if start == end then "line {start + 1}" else "lines {start + 1}–{end + 1}"
+    "Make {lines} the {section.to_lower()}?"
+
+## Where the suggestions came from ("pattern" or "ai") and the suggestions.
+pub struct Suggestions
+    pub source str
+    pub items List[Suggestion]
+
+## Suggests sections for `lyrics`. `fast`: the instant pattern detector only.
+## Otherwise the local AI (Qwen3.5 4B) also reads the lyrics, which takes ~25 s,
+## mostly loading the model; that fails with kind "busy" while a render runs.
+pub fn Engine.suggest(self, lyrics str, fast bool) Suggestions ! EngineError
+    if fast
+        return run_suggest(lyrics, true)
+    if not gate.try_acquire()
+        return EngineError(message: BUSY, kind: "busy")
+    defer gate.release()
+    run_suggest(lyrics, false)
+
+BUSY := "The engine is busy with a render."
+
+fn Engine.run_suggest(self, lyrics str, fast bool) Suggestions ! EngineError
+    args := if fast then ["suggest", "-", "--fast"] else ["suggest", "-"]
+    l := cfg.launch(args)
+    mut opts := l.opts
+    opts.input = lyrics
+    r := proc.run_with(l.cmd, l.args, opts) else err
+        return EngineError(message: cfg.cant_start("{err}"), kind: "missing")
+    if r.status != 0
+        return EngineError(message: "Suggestions failed (exit {r.status}).")
+    parse_suggestions(r.out) else return EngineError(message: "Suggestions failed (exit {r.status}).")
+
+## The reply of `engine.py suggest`: {"source": ..., "suggestions": [...]}.
+pub fn parse_suggestions(text str) Suggestions?
+    j := parse_json(text) else return none
+    source := j.str("source")?
+    mut items := List[Suggestion]()
+    for s in j.arr("suggestions")?
+        items.push(Suggestion(
+            start: s.get("start")?.as_int()?,
+            end: s.get("end")?.as_int()?,
+            section: s.str("section")?,
+            reason: s.str("reason")?,
+            first_line: s.str("first_line")?,
+            last_line: s.str("last_line")?,
+        ))
+    Suggestions(source: source, items: items)
+
+## Asks the local chat model (`engine.py chat`, Qwen3.5 4B) with `payload`
+## ({"message", "context", "history", "mode"} as Chat.swift sends it) on its
+## standard input. It only proposes. Fails with kind "busy" while a render runs.
+pub fn Engine.chat(self, payload Json) Json ! EngineError
+    if not gate.try_acquire()
+        return EngineError(message: BUSY, kind: "busy")
+    defer gate.release()
+    r := quick_input(["chat"], payload.to_text()) else err
+        return EngineError(message: "The chat model stopped. {err.message}", kind: err.kind)
+    r
+
+## Engine commands that take a file (compose and bake read a spec.json path;
+## compose writes `--out PATH`) when the caller has text instead: a "-" spec is
+## written to `work`/spec.json, and `--out -` becomes `work`/mix.wav. Returns
+## the arguments to run and the output file ("" when none was asked for).
+pub fn files_for(args List[str], spec str?, work str) (List[str], str) ! fs.IoError
+    mut out := List[str]()
+    mut made := ""
+    mut i := 0
+    while i < args.len()
+        a := args[i]
+        if a == "-" and i == 1 and spec != none
+            fs.make_dir(work)?
+            p := path.join(work, "spec.json")
+            fs.write_text(p, spec else "")?
+            out.push(p)
+        elif a == "--out" and i + 1 < args.len() and args[i + 1] == "-"
+            fs.make_dir(work)?
+            made = path.join(work, "mix.wav")
+            out.push(a)
+            out.push(made)
+            i += 1
+        else
+            out.push(a)
+        i += 1
+    (out, made)

@@ -1,0 +1,187 @@
+# How words end when they're said, for rhymes: data/rhymes.txt lists common
+# English words by the sound from their last stressed vowel on ("AY-T": night,
+# light), so "own" and "bone" rhyme and "own" and "town" don't. A word the list
+# lacks gets the sound most words with the same ending have.
+use glue.common
+use glue.syllables as syl
+
+pub struct Group
+    pub sound str
+    ## Its words: everyday ones, less common ones, rare ones.
+    pub words List[List[str]]
+
+pub struct Book
+    pub groups List[Group]
+    ## Word -> its group.
+    at Map[str, int]
+
+pub fn read(text str) Book
+    mut groups := List[Group]()
+    mut at := Map[str, int]()
+    for line in text.lines()
+        tab := line.find("\t") else continue
+        words := [part.words() for part in line.slice(tab + 1, line.len()).split("|")]
+        for part in words
+            for w in part
+                at[syl.clean(w)] = groups.len()
+        groups.push(Group(sound: line.slice(0, tab), words: words))
+    Book(groups: groups, at: at)
+
+## The app's list (empty when the file is missing: sounds then come from spelling alone).
+pub fn load() Book
+    p := common.app_file("rhymes.txt") else return read("")
+    read(fs.read_text(p) else "")
+
+fn vowel(part str) bool
+    "aeiou".contains(part.slice(0, 1).to_lower())
+
+## The sound `word` ends on, or "" when nothing is known about its ending.
+pub fn Book.sound(self, word str) str
+    mut w := syl.clean(word)
+    if w == ""
+        return ""
+    if g := self.at.get(w)
+        return self.groups[g].sound
+    if (word.trim().ends_with("'") or word.trim().ends_with("’")) and w.ends_with("in")
+        w = "{w}g"                              # ridin' = riding
+        if g := self.at.get(w)
+            return self.groups[g].sound
+    # the longest ending other words share, by the sound most of them have
+    for cut in 1..w.len() - 1
+        end := w.slice(cut, w.len())
+        if not end.chars().any(|c| "aeiouy".contains(c))
+            break
+        mut n := Map[int, int]()
+        for k, g in self.at
+            if k.ends_with(end)
+                n[g] = (n.get(g) else 0) + 1
+        mut best := -1
+        mut most := 0
+        for g, c in n
+            if c > most
+                best = g
+                most = c
+        if best >= 0
+            return self.groups[best].sound
+    ""
+
+## The sound a line or phrase ends on (words in parentheses aren't sung).
+pub fn Book.end_of(self, line str) str
+    self.sound(syl.sung_words(line).last() else "")
+
+fn vowels(parts List[str]) List[str]
+    [p.to_lower() for p in parts if vowel(p)]
+
+fn after_last_vowel(parts List[str]) List[str]
+    mut k := parts.len()
+    while k > 0 and not vowel(parts[k - 1])
+        k -= 1
+    parts[k..]
+
+FAMILIES := [["P", "T", "K"], ["B", "D", "G"], ["M", "N", "NG"], ["F", "TH", "S", "SH", "CH"], ["V", "DH", "Z", "ZH", "JH"], ["L"], ["R"]]
+
+fn family(p str) int
+    FAMILIES.enumerate().find(|f| f.1.contains(p))?.0 else -1
+
+## Endings a listener takes for a rhyme: the same, or consonants of one family
+## one by one, or one more s, z, t or d at the end ("line" / "lines").
+fn close(a List[str], b List[str]) bool
+    if a.len() == b.len()
+        for i in 0..a.len()
+            if family(a[i]) != family(b[i])
+                return false
+        return true
+    long := if a.len() > b.len() then a else b
+    short := if a.len() > b.len() then b else a
+    long.len() == short.len() + 1 and long[..short.len()] == short and not short.is_empty() and ["S", "Z", "T", "D"].contains(long[short.len()])
+
+## How well two end sounds rhyme: 3 a full rhyme (night / light), 2 a near one
+## (night / ride's vowel with a close ending: time / line), 1 only the last,
+## weak syllable matches (robbery / me) or only the start (orange / foreign), 0 not at all.
+pub fn score(a str, b str) int
+    if a == "" or b == ""
+        return 0
+    if a == b
+        return 3
+    x := a.split("-")
+    y := b.split("-")
+    if vowels(x) == vowels(y) and close(after_last_vowel(x), after_last_vowel(y))
+        return 2
+    # a weak last syllable against a strong one: robbery / me, but not speaker / butter
+    vx := [p for p in x if vowel(p)]
+    vy := [p for p in y if vowel(p)]
+    if vx.last() != none and (vx.len() == 1 or vy.len() == 1) and vowels(x).last() == vowels(y).last()
+        if after_last_vowel(x) == after_last_vowel(y)
+            return 1
+    # a slant rhyme over two syllables: orange / foreign, speaker / weekend
+    if vx.len() > 1 and vx.len() == vy.len() and x.len() > 2 and y.len() > 2 and x[..2] == y[..2] and not vowel(x[1])
+        return 1
+    0
+
+## Do two lines (or words) end on a rhyme? Ending on the same word doesn't count.
+pub fn Book.rhymes(self, a str, b str) bool
+    self.how_well(a, b) >= 1
+
+pub fn Book.how_well(self, a str, b str) int
+    wa := syl.clean(syl.sung_words(a).last() else "")
+    wb := syl.clean(syl.sung_words(b).last() else "")
+    if wa == wb then 0 else score(self.sound(wa), self.sound(wb))
+
+## Common words that rhyme with `word`: full rhymes first.
+## Up to `n`, everyday and short words first; rare words only when little else is a full rhyme.
+pub fn Book.like(self, word str, n int) List[str]
+    me := syl.clean(word)
+    s := self.end_of(word)
+    mut out := List[str]()
+    if s == ""
+        return out
+    for want, rare in [(3, false), (3, true), (2, false), (1, false)]
+        if (rare and out.len() >= 5) or (want == 1 and out.len() >= 4)
+            continue
+        mut everyday := List[str]()
+        mut less := List[str]()
+        for g in self.groups
+            if score(s, g.sound) != want
+                continue
+            if rare
+                everyday.extend(g.words.get(2) else [])
+            else
+                everyday.extend(g.words.get(0) else [])
+                less.extend(g.words.get(1) else [])
+        everyday.extend(less)
+        for w in everyday
+            # "speaker" doesn't rhyme with "loudspeaker" or "speakers"
+            same := w.ends_with(me) or me.ends_with(w) or (me.len() > 3 and w.starts_with(me.slice(0, me.len() - 1)))
+            if out.len() < n and w.len() > 2 and not same
+                out.push(w)
+    out
+
+LIST := "AY-T\tlight night|bite|trite\nAY-D\tride side||\nAY-M\ttime||\nAY-N\tfine line||\nAY-N-Z\tlines||\nOW-N\tbone phone|own|\nAW-N\ttown down||\nIY-K-er\tspeaker||weaker\nAH-T-er\tbutter||\nAH-N-iy\tmoney funny||\nAA-B-er-iy\trobbery||\nIY\tme free||\nAA-N\tgone||\nAY-D-ah-N\triding||\n"
+
+@test fn words_rhyme_by_sound()
+    b := read(LIST)
+    assert_eq(b.how_well("in the night", "a light"), 3)
+    assert_eq(b.how_well("own", "bone"), 3)
+    assert_eq(b.how_well("own", "town"), 0)
+    assert_eq(b.how_well("time", "line"), 2)
+    assert_eq(b.how_well("line", "lines"), 2)
+    assert_eq(b.how_well("night", "ride"), 0)
+    assert_eq(b.how_well("a damn robbery", "for me"), 1)
+    assert_eq(b.how_well("speaker", "butter"), 0)
+    assert_eq(b.how_well("that speaker", "speaker (yeah)"), 0)
+    assert_eq(b.sound("ridin'"), "AY-D-ah-N")
+    # not in the list: "kite" ends like "bite"
+    assert_eq(b.sound("kite"), "AY-T")
+    assert_eq(b.sound("hmm"), "")
+    assert_eq(b.like("night", 2), ["light", "bite"])
+    assert_eq(b.like("night", 9), ["light", "bite", "trite"])
+
+@needs(fs) @test fn the_shipped_list_reads()
+    b := read(fs.read_text("data/rhymes.txt")?)
+    assert_eq(b.how_well("dawn", "gone"), 3)
+    assert_eq(b.how_well("table", "able"), 3)
+    assert_eq(b.how_well("money", "honey"), 3)
+    assert_eq(b.how_well("orange", "light"), 0)
+    assert(b.like("fuck", 12).contains("luck"))
+    assert(b.like("speaker", 12).contains("weaker"))
+    assert(b.like("alone", 12).len() == 12)

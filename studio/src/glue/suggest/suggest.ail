@@ -1,7 +1,11 @@
-# `engine suggest`: section suggestions for a song's lyrics, from the repeat
-# finder (instant) and then the local Qwen3.5 4B. Ported from
-# engine/suggest.py at app commit 84610786 (claude/project-thread-iqdd3z,
-# 2026-12-19); prints the same JSON.
+# `engine suggest`: section suggestions for a song's lyrics: instant ones from
+# what repeats, then the local Qwen3.5 4B's.
+#
+# A sheet with blank lines (or some tags) is labelled block by block: the writer
+# already said where sections start and end, and a block that comes back is the
+# chorus (or the pre-chorus before it), so the model only names the others and
+# can't move an edge (blocks.ail). A sheet with no breaks at all goes the way of
+# engine/suggest.py (app commit 84610786): the repeat finder and the model's own ranges.
 use std.regex
 use glue.py
 use glue.lyric2req as l2r
@@ -164,24 +168,36 @@ pub fn lyric_lines(text str) List[str]
     _, body := l2r.parse_header(py.splitlines(text))
     body.filter(|l| l.trim() != "" and not l2r.is_tag_line(l))
 
+## What the app asks and shows for a song's text.
+pub fn question_for(text str) common.Ask
+    b := blocks_of(text)
+    if b.is_empty() then question(lyric_lines(text)) else blocks_question(lyric_lines(text), b)
+
 ## What `engine suggest` prints for a song's text, given the model's answer
 ## (none: the pattern finder only, as with `--fast` or no model).
 pub fn output(text str, answer str?) str
     lines := lyric_lines(text)
-    mut sug := heuristic_suggestions(lines)
+    blocks := blocks_of(text)
+    mut sug := if blocks.is_empty() then heuristic_suggestions(lines) else named(blocks, [])
     mut source := "pattern"
     if a := answer
-        llm := llm_parse(a, lines.len())
-        if llm.len() > 0
-            sug = merge_suggestions(sug, llm, lines.len())
-            source = "ai+pattern"
+        if not blocks.is_empty()
+            said := block_answers(a, blocks.len())
+            if not said.is_empty()
+                sug = named(blocks, said)
+                source = "ai+pattern"
+        else
+            llm := llm_parse(a, lines.len())
+            if llm.len() > 0
+                sug = merge_suggestions(sug, llm, lines.len())
+                source = "ai+pattern"
     py.dumps(py.obj([py.kv("source", py.str_(source)), py.kv("lines", py.int_(lines.len())),
         py.kv("suggestions", py.arr([sug_json(s, lines) for s in sug]))]))
 
 pub fn suggest_cmd(text str, fast bool, limit_gb float) int
     mut answer := none
     if not fast
-        answer = common.answer(question(lyric_lines(text)), limit_gb)
+        answer = common.answer(question_for(text), limit_gb)
     print(output(text, answer))
     0
 
@@ -205,4 +221,31 @@ fn sug_list(j Json?) List[Suggestion]
     ai := llm_parse(answer, lines.len())
     assert_eq(ai, sug_list(m.get("llm_suggestions")))
     assert_eq(merge_suggestions(heuristic_suggestions(lines), ai, lines.len()), sug_list(m.get("merged")))
-    assert_eq(output(hook, answer), m.str("suggest_printed") else "")
+    # a sheet without breaks goes this way; hook.lyric has them, so its lines are joined here
+    flat := lines.join("\n")
+    printed := parse_json(m.str("suggest_printed") else "") else Json.Null
+    got := parse_json(output(flat, answer)) else Json.Null
+    assert_eq(got.get("suggestions"), printed.get("suggestions"))
+
+SHEET := "Yeah\nHere we go\n\nWoke up late again\nCoffee in the rain\nMissed the early train\nRan to work in pain\n\nI don't mind\nLeave me behind\n\nSing it out loud\nSing for the crowd\nSing it out loud (hey)\nSing and be proud\n\nBoss is on the phone\nWish I was alone\nCounting every loan\nWorking to the bone\n\nI don't mind\nLeave me behind\n\nSing it out loud\nSing for the crowd\nSing it out loud\nSing and be proud\n\nMaybe I'll go\nMaybe I'll know\n\nSing it out loud (hey)\nSing for the crowd\nSing it out loud\nSing and stay proud\n\nLate again"
+
+fn labels(j str) List[str]
+    ss := (parse_json(j) else Json.Null).arr("suggestions") else []
+    ["{s.text("section", "")} {s.int("start") else -1}-{s.int("end") else -1}" for s in ss]
+
+@test fn stanzas_are_sections()
+    want := ["Intro 0-1", "Verse 1 2-5", "Pre-Chorus 6-7", "Chorus 8-11", "Verse 2 12-15", "Pre-Chorus 16-17", "Chorus 18-21", "Bridge 22-23", "Chorus 24-27", "Outro 28-28"]
+    assert_eq(labels(output(SHEET, none)), want)
+    # the model can't move an edge or call a verse a chorus
+    said := """[\{"block":2,"section":"Chorus","reason":"loud"},\{"block":4,"section":"Verse","reason":"no"},\{"block":8,"section":"Bridge","reason":"looks ahead"},\{"block":99,"section":"Verse"},\{"block":5,"sec"""
+    assert_eq(labels(output(SHEET, said)), want)
+    assert(output(SHEET, said).contains("looks ahead"))
+    asked := question_for(SHEET).messages.last()?.content
+    assert(asked.contains("Block 7: the same as block 4"))
+
+@test fn a_song_without_a_chorus_gets_none()
+    verses := [["line {v} {k} goes" for k in 0..6].join("\n") for v in ["red", "blue", "green"]].join("\n\n")
+    assert_eq(labels(output(verses, """[\{"block":2,"section":"Chorus"},\{"block":3,"section":"Bridge"}]""")), ["Verse 1 0-5", "Verse 2 6-11", "Verse 3 12-17"])
+
+@test fn the_writers_tags_stay()
+    assert_eq(labels(output("[Hook]\na b\nc d\n\ne f\ng h\ni j\n\nk l\nm n\no p", none)), ["Hook 0-1", "Verse 1 2-4", "Verse 2 5-7"])

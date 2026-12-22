@@ -101,7 +101,6 @@ case "${1:-}" in
         tmp="$(mktemp -d)"
         git -C .. archive "$(cat .engine-version)" engine | tar -x -C "$tmp"
         python3 tools/engine_goldens.py "$tmp/engine"
-        python3 tools/gen_chat_text.py "$tmp/engine"
         rm -rf "$tmp" ;;
     "") echo "usage: ./run.sh test | build | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *)

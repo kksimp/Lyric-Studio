@@ -1,0 +1,122 @@
+# Tests for the Edit window: the Lines layout shows lane 9's page, and its requests reach the
+# Edit screen.
+
+use std.app
+use edit
+use layers
+use lines
+
+fn lines_app() EditApp
+    mut a := new_app(edit.demo("lines"), true)
+    a.w = 1600.0
+    a.h = 900.0
+    a
+
+fn press_on(mut a EditApp, id str)
+    c := a.render()
+    h := c.hits.find(|h| h.id == id) else unreachable("no hit {id}")
+    x := h.x + h.w / 2.0
+    y := h.y + h.h / 2.0
+    mut d := app.event(Down)
+    d.text = "left"
+    d.x = x
+    d.y = y
+    a.update(d)
+    mut u := app.event(Up)
+    u.text = "left"
+    u.x = x
+    u.y = y
+    a.update(u)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@allow("expr.match.3") fn edit_kind(e edit.Effect) str
+    match e
+        Resume => "resume"
+        Play(_, _, _) => "play"
+        Seek(_) => "seek"
+        EditSound(_) => "edit-sound"
+        EditEffect(_) => "edit-effect"
+        RunEngine(_, args, _) => "engine {args[0]}"
+        _ => "other"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn layer_spans_cover_sounds_and_each_effect_range() !
+    mut sc := edit.demo("lines")
+    mut fx := layers.VocalFX(id: "F", kind: layers.FxKind.Echo, start: 1.0, end: 2.0)
+    fx.ranges = [[1.0, 1.2], [3.0, 3.4]]
+    sc.model.stack.vocal_fx.push(fx)
+    spans := layer_spans(sc.model.stack)
+    assert_eq([s.id for s in spans], ["F-0", "F-1"])
+    assert(spans.all(|s| s.layer == "F" and s.kind == lines.EffectKind.Vocal))
+
+fn key_ev(name str) app.Event
+    mut e := app.event(Key)
+    e.text = name
+    e
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+pub fn ail_run_layer_spans_cover_sounds_and_each_effect_range()
+    layer_spans_cover_sounds_and_each_effect_range() else err
+        assert_eq("{err}", "")

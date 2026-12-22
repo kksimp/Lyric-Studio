@@ -1,0 +1,664 @@
+# The window: state, events and drawing of the frame around a song (sidebar,
+# toolbar, song header, empty screens, the "Disk and models" sheet). Ported
+# from the Swift app's ContentView.swift and DiskView.swift
+# (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
+#
+# The song's own screens (lyrics, beat, edit), the voice and profiles areas and
+# the queue and history sheets are other lanes' views; they draw into
+# `Shell.content()` below the header.
+
+use std.app
+use std.fs
+use std.path
+use std.proc
+use std.time
+use song
+use library
+use disk
+use std.kit
+use theme
+
+## How long typing must pause before the song is saved (the Swift app's 800 ms).
+pub SAVE_DELAY_MS := 800
+
+pub struct Shell
+    pub lib library.Library
+    ## The widget ui: palette, measured text widths, hover and press.
+    pub ui kit.Ui
+    pub w float = 1280.0
+    pub h float = 960.0
+    pub sidebar_w float = 260.0
+    pub area Area = Area.Songs
+    pub query str = ""
+    pub search_focus bool = false
+    pub list_scroll float = 0.0
+    ## The open song's step, and the step a newly opened song starts on.
+    pub step Step = Step.Lyrics
+    pub start_step Step = Step.Lyrics
+    pub edit_take str? = none
+    pub rendering bool = false
+    pub show_queue bool = false
+    pub show_history bool = false
+    ## Disk and models sheet.
+    pub show_disk bool = false
+    pub disk_items List[disk.Item] = []
+    pub scanning bool = false
+    pub free int? = none
+    pub disk_scroll float = 0.0
+    pub pending disk.Item? = none
+    pub failure str? = none
+    scan_id int = 0
+    ## Folders for the disk sheet.
+    pub engine str = ""
+    pub home str = ""
+    ## A pending debounced save: the song and when to write it.
+    save_due int = 0
+    save_path str = ""
+    menu app.Popup? = none
+    menu_song str = ""
+    overflow List[Tool] = []
+    ## Requests to the disk worker (`disk_loop`): "ID\tENGINE\tDATA\tHOME".
+    jobs Channel[str]
+    ## Whether `disk_loop` reads `jobs`; without one (tests) the disk is measured inline.
+    worker bool = false
+    covers Map[str, Thumb] = {}
+    covers_rev int = -1
+    covers_n int = -1
+    ## Bitmaps the host already holds. Only frames drawn in `update` are sure
+    ## to reach the host, so only those count (`live`).
+    sent Set[str] = Set[str]()
+    live bool = false
+    out List[str] = []
+    pub cv kit.Canvas
+    pub now_ms int = 0
+    ## Where the sheets and alerts start in `cv.ops`: the one window draws the
+    ## open screen between the frame and them.
+    pub overlay_at int = 0
+
+pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
+    mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: kit.Canvas.new())
+    s.render()
+    s
+
+## The area the song's own screens draw in: right of the sidebar, below the header.
+pub fn Shell.content(self) (float, float, float, float)
+    x := self.sidebar_w + 1.0
+    top := if self.area == Area.Songs and self.lib.selected() != none then HEADER_H + 1.0 else TOP_H
+    (x, top, self.w - x, self.h - top)
+
+# ---- Actions ---------------------------------------------------------------
+
+## Opens a `.lyric` file from anywhere (Finder, the Dock) and shows it, as the
+## Swift app's document open does; files outside the library stay where they are.
+pub fn Shell.open_file(mut self, file str)
+    if not file.to_lower().ends_with(".lyric")
+        return
+    if prev := self.lib.selection
+        self.flush_save()
+        self.lib.save(prev)
+    self.lib.open(in_library(file, self.lib.folder()))
+    self.select(self.lib.selection)
+    self.area = Area.Songs
+
+## `file` named through the library folder when it is in it under another spelling
+## (Finder gives the resolved path: /private/var for /var, a linked folder's target),
+## so a library song isn't listed twice as an outside one.
+fn in_library(file str, folder str) str
+    if path.clean(path.dir(file)) == path.clean(folder)
+        return file
+    there := real_dir(path.dir(file))
+    if there != "" and there == real_dir(folder)
+        return path.join(folder, path.base(file))
+    file
+
+## The folder with every link resolved (`pwd -P`), or "".
+fn real_dir(dir str) str
+    r := proc.run("/bin/sh", ["-c", "cd \"$1\" && pwd -P", "sh", dir], none, 2000) else return ""
+    if r.status == 0 then r.out.trim() else ""
+
+pub fn Shell.select(mut self, song_path str?)
+    if prev := self.lib.selection
+        if song_path != self.lib.selection
+            self.flush_save()
+            self.lib.save(prev)
+    self.lib.select(song_path)
+    self.area = area_after_select(self.area)
+    self.step = self.start_step
+    self.edit_take = none
+    if p := song_path
+        self.lib.refresh_info(p)
+
+pub fn Shell.new_song(mut self)
+    p := self.lib.new_song()
+    self.select(p)
+    self.area = Area.Songs
+
+## A song's text changed (the lyric, beat and edit screens call this): it is
+## saved once typing pauses for `SAVE_DELAY_MS`.
+pub fn Shell.song_changed(mut self, song_path str)
+    self.save_path = song_path
+    self.save_due = time.now_ms() + SAVE_DELAY_MS
+
+pub fn Shell.flush_save(mut self)
+    if self.save_path != ""
+        self.lib.save(self.save_path)
+        self.save_path = ""
+        self.save_due = 0
+
+## Moves to a step if it makes sense right now (beat needs lyrics, edit needs a take).
+pub fn Shell.go(mut self, target Step)
+    e := self.lib.selected() else return
+    inf := self.lib.info(e.path)
+    prog := Progress(step: self.step, has_lyrics: not song.lyric_lines(e.file).is_empty(), takes: inf.takes,
+        newest_take: inf.newest_take)
+    before := self.step
+    next, take := go_to(prog, target, self.edit_take)
+    self.step = next
+    self.edit_take = take
+    if self.step != before
+        self.lib.refresh_info(e.path)
+
+## Show in Finder: the file selected in its folder.
+pub fn Shell.reveal(mut self, p str)
+    self.out.push(app.reveal(p))
+
+## Opens a link or a file in its default app.
+pub fn Shell.open_url(mut self, target str)
+    self.out.push(app.open_url(target))
+
+## Keeps the Mac from idle sleep while on.
+pub fn Shell.keep_awake(mut self, on bool, reason str)
+    self.out.push(app.keep_awake(on, reason))
+
+pub fn Shell.open_disk(mut self)
+    self.show_disk = true
+    self.disk_scroll = 0.0
+    self.rescan()
+
+pub fn Shell.rescan(mut self)
+    self.scanning = true
+    self.scan_id += 1
+    data := self.lib.app_data()
+    if self.worker
+        self.jobs.send("{self.scan_id}\t{self.engine}\t{data}\t{self.home}")
+        return
+    # no worker (tests, scripts): measure right here
+    self.scanned(self.scan_id, disk.scan(self.engine, data, self.home))
+
+fn Shell.scanned(mut self, id int, items List[disk.Item])
+    # only the newest scan may show its results
+    if id != self.scan_id
+        return
+    self.disk_items = items
+    self.free = disk.free_space(self.lib.app_data())
+    self.scanning = false
+
+fn Shell.remove_pending(mut self)
+    it := self.pending else return
+    self.pending = none
+    roots := disk_roots(self.engine, self.lib.app_data(), self.home)
+    disk.remove(it, roots) else err
+        self.failure = "{err}"
+    self.rescan()
+
+# ---- Events ----------------------------------------------------------------
+
+## A right-click: a song row's menu.
+pub fn Shell.context(mut self, x float, y float)
+    id := self.cv.at(x, y)
+    if not id.starts_with("song:")
+        return
+    p := id.slice(5, id.len())
+    e := self.lib.song_at(p) else return
+    self.menu_song = p
+    self.menu = kit.popup_of("song", x, y, [m.1 for m in context_menu(self.lib, e)])
+
+## A press on a widget or region, by its hit id, at (x, y).
+pub fn Shell.press(mut self, id str, x float, y float)
+    if id.starts_with("song:")
+        self.select(id.slice(5, id.len()))
+    elif id == "search:clear"
+        self.query = ""
+        self.list_scroll = 0.0
+    elif id == "new" or id == "tool:new"
+        self.new_song()
+    elif id == "tool:queue"
+        self.show_queue = true
+    elif id == "tool:voice"
+        self.area = Area.Voice
+    elif id == "tool:disk"
+        self.open_disk()
+    elif id == "tool:more"
+        self.menu_song = ""
+        self.menu = app.Popup(id: "more", x: x, y: y, items: [t.label for t in self.overflow])
+    elif id.starts_with("step:")
+        n := id.slice(5, id.len()).to_int() else 1
+        self.go(STEPS[n - 1])
+    elif id == "history"
+        self.show_history = true
+    elif id == "disk:done"
+        self.show_disk = false
+    elif id == "disk:rescan"
+        self.rescan()
+    elif id.starts_with("disk:remove:")
+        p := id.slice(12, id.len())
+        for it in self.disk_items
+            if it.path == p
+                self.pending = it
+    elif id.starts_with("disk:show:")
+        self.reveal(id.slice(10, id.len()))
+    elif id == "disk:cancel"
+        self.pending = none
+    elif id == "disk:confirm"
+        self.remove_pending()
+    elif id == "disk:ok"
+        self.failure = none
+    elif id == "error:ok"
+        self.lib.last_error = none
+
+fn Shell.popup_picked(mut self, id str, label str)
+    self.menu = none
+    if label == ""
+        return
+    if id == "more"
+        for t in self.overflow
+            if t.label == label
+                self.click_tool(t.id)
+        return
+    e := self.lib.song_at(self.menu_song) else return
+    for m in context_menu(self.lib, e)
+        if m.1 == label
+            if m.0 == "finder"
+                self.reveal(e.path)
+            else
+                was := self.lib.selection
+                run_menu(mut self.lib, e.path, m.0)
+                if was != self.lib.selection
+                    self.select(self.lib.selection)
+
+fn Shell.click_tool(mut self, id str)
+    match id
+        "new" => self.new_song()
+        "queue" => self.show_queue = true
+        "voice" => self.area = Area.Voice
+        "disk" => self.open_disk()
+        _ => return
+
+pub fn Shell.key(mut self, k str, meta bool)
+    if meta
+        match k
+            "n" => self.new_song()
+            "1" => self.go(Lyrics)
+            "2" => self.go(Beat)
+            "3" => self.go(Edit)
+            _ => return
+        return
+    if self.pending != none or self.failure != none
+        if k == "Escape"
+            self.pending = none
+            self.failure = none
+        elif k == "Return"
+            if self.pending != none
+                self.remove_pending()
+            else
+                self.failure = none
+        return
+    if self.show_disk
+        if k == "Return" or k == "Escape"
+            self.show_disk = false
+        return
+    if not self.search_focus
+        return
+    if k == "Escape"
+        self.query = ""
+        self.search_focus = false
+    elif k == "Backspace"
+        if self.query != ""
+            self.query = self.query.slice(0, self.query.len() - 1)
+    elif k.chars().len() == 1
+        self.query = "{self.query}{k}"
+    self.list_scroll = 0.0
+
+pub fn Shell.wheel(mut self, x float, dy float)
+    if self.show_disk
+        most := (disk_list_height(self.disk_items) - (DISK_H - 140.0)).max(0.0)
+        self.disk_scroll = (self.disk_scroll + dy).max(0.0).min(most)
+    elif x < self.sidebar_w
+        visible := self.h - LIST_Y
+        most := (list_height(self.lib, self.query) - visible).max(0.0)
+        self.list_scroll = (self.list_scroll + dy).max(0.0).min(most)
+
+fn Shell.tick(mut self)
+    if self.save_due > 0 and time.now_ms() >= self.save_due
+        self.flush_save()
+
+fn Shell.on_external(mut self, source str, text str)
+    if source == "tick"
+        self.tick()
+    elif source == "disk"
+        nl := text.find("\n") else return
+        id := text.slice(0, nl).to_int() else return
+        self.scanned(id, decode_items(text.slice(nl + 1, text.len())))
+
+# ---- Drawing ---------------------------------------------------------------
+
+## Draws the frame into `cv`.
+pub fn Shell.render(mut self)
+    self.now_ms = time.now_ms()
+    mut c := kit.Canvas.new()
+    c.fill(0.0, 0.0, self.w, self.h, self.ui.p.window)
+    # covers: looked at again only when the library's file facts change, decoded
+    # once per file change, kept small
+    if self.covers_rev != self.lib.info_revision or self.covers_n != self.lib.songs.len()
+        self.load_covers()
+    st := SidebarState(area: self.area, query: self.query, search_focus: self.search_focus, scroll: self.list_scroll,
+        width: self.sidebar_w, height: self.h)
+    mut sent := if self.live then self.sent else Set[str]()
+    draw_sidebar(mut c, self.ui, mut self.lib, st, self.covers, mut sent)
+    self.overflow = draw_toolbar(mut c, self.ui, toolbar(self.rendering), self.sidebar_w, self.w)
+    x := self.sidebar_w + 1.0
+    if self.area == Area.Songs
+        if e := self.lib.selected()
+            inf := self.lib.info(e.path)
+            draw_header(mut c, self.ui, x, self.w, e, inf, self.step, self.now_ms)
+        else
+            draw_hero(mut c, self.ui, x, self.w, self.h, hero(self.lib))
+    self.overlay_at = c.ops.len()
+    if self.show_disk
+        ds := DiskState(items: self.disk_items, scanning: self.scanning, free: self.free, scroll: self.disk_scroll,
+            pending: self.pending, failure: self.failure, phase: (self.now_ms / 80) % 8)
+        draw_disk(mut c, self.ui, self.w, self.h, ds)
+    if err := self.lib.last_error
+        draw_error(mut c, self.ui, self.w, self.h, err)
+    if self.live
+        self.sent = sent
+    self.cv = c
+
+fn Shell.load_covers(mut self)
+    self.covers_rev = self.lib.info_revision
+    self.covers_n = self.lib.songs.len()
+    for e in self.lib.songs
+        inf := self.lib.info(e.path)
+        if f := inf.cover
+            mt := library.mtime(f)
+            have := self.covers.get(e.path)
+            have_id := if t := have then t.id else ""
+            if not have_id.ends_with(":{mt}")
+                if t := cover_thumb(f, mt)
+                    self.covers[e.path] = t
+        else
+            self.covers.remove(e.path)
+
+impl app.App for Shell
+    fn update(mut self, ev app.Event)
+        self.live = true
+        if ev.kind == Click and ev.text == "right"
+            self.context(ev.x, ev.y)
+            self.render()
+            return
+        # a click anywhere but the search field takes its focus away
+        if ev.kind == Down or (ev.kind == Click and not self.ui.downs)
+            if ev.text == "left"
+                self.search_focus = self.cv.at(ev.x, ev.y) == "search"
+        for act in self.ui.handle(ev, self.cv.hits)
+            match act
+                Press(id) => self.press(id, ev.x, ev.y)
+                Pick(id, i) =>
+                    if id == "area"
+                        self.area = AREAS[i]
+                Toggle | Value | Step => continue
+        match ev.kind
+            Resize =>
+                if ev.id == "main"
+                    self.w = ev.dx
+                    self.h = ev.dy
+            Down =>
+                if ev.y < TOP_H and self.cv.at(ev.x, ev.y) == ""
+                    self.out_drag(ev.clicks)
+            Scroll =>
+                self.wheel(ev.x, ev.dy)
+            Key =>
+                self.key(ev.text, ev.meta)
+            Popup =>
+                if ev.id == "song" or ev.id == "more"
+                    self.popup_picked(ev.id, ev.text)
+            External =>
+                self.on_external(ev.id, ev.text)
+            Open =>
+                # std.app.46: a .lyric file Finder opened with the app
+                self.open_file(ev.text)
+            Close =>
+                self.flush_save()
+                self.lib.save_all()
+            Start | Appearance | Click | Up | Move | Leave | Press | Edit | Submit | Toggle | KeyUp | Paste | Picked | PickError | Pad | Vsync | Measured | Presented | Exited | Compose | Other =>
+                self.render()
+                return
+        self.render()
+
+    fn measures(self) List[app.Measure]
+        self.ui.measures(self.cv)
+
+    fn measured(mut self, runs List[app.Measure], widths List[float])
+        self.ui.measured(runs, widths)
+        self.render()
+
+    fn hover(self) bool
+        true
+
+    fn view(self) app.Node
+        app.canvas("main", 0.0, 0.0, self.cv.ops)
+
+    fn title(self) str
+        e := self.lib.selected() else return "Lyric Studio"
+        e.file.title
+
+    fn edge(self) bool
+        true
+
+    fn size(self) app.WindowSize?
+        app.WindowSize(w: 1280, h: 960)
+
+    fn popup(self) app.Popup?
+        if m := self.menu
+            return m
+        self.ui.popup
+
+    fn lines(mut self) List[str]
+        out := self.out
+        self.out = []
+        out
+
+fn Shell.out_drag(mut self, clicks int)
+    # The title strip moves the window (edge mode, std.app.25).
+    self.out.push(if clicks == 2 then "\{\"v\":1,\"t\":\"zoom\"}" else "\{\"v\":1,\"t\":\"drag\"}")
+
+# ---- Disk worker -----------------------------------------------------------
+
+## Measures disk usage off the window's task: reads "ID\tENGINE\tDATA\tHOME"
+## jobs and posts "disk" events with the items.
+pub fn disk_loop(jobs Channel[str], inbox app.Inbox)
+    for job in jobs
+        f := job.split("\t")
+        if f.len() < 4
+            continue
+        items := disk.scan(f[1], f[2], f[3])
+        inbox.post(app.external("disk", "{f[0]}\n{encode_items(items)}"))
+
+## Posts a "tick" every `ms` until `stop` is set (the debounced save).
+pub fn ticker(inbox app.Inbox, stop Mutex[int], ms int)
+    while stop.get() == 0
+        time.sleep_ms(ms)
+        inbox.post(app.external("tick", ""))
+
+fn group_index(g disk.Group) int
+    match g
+        Models => 0
+        Songs => 1
+        Other => 2
+
+fn removal_index(r disk.Removal?) int
+    if r == disk.Removal.Delete then 1 elif r == disk.Removal.Trash then 2 else 0
+
+fn clean(s str) str
+    s.replace("\t", " ").replace("\n", " ")
+
+pub fn encode_items(items List[disk.Item]) str
+    [
+        "{group_index(i.group)}\t{removal_index(i.removal)}\t{i.bytes}\t{clean(i.title)}\t{clean(i.detail)}\t{clean(i.path)}\t{clean(i.consequence)}"
+        for i in items
+    ].join("\n")
+
+pub fn decode_items(text str) List[disk.Item]
+    mut out := List[disk.Item]()
+    for line in text.split("\n")
+        f := line.split("\t")
+        if f.len() < 7
+            continue
+        g := disk.GROUPS[(f[0].to_int() else 2).max(0).min(2)]
+        r := match f[1]
+            "1" => disk.Removal.Delete
+            "2" => disk.Removal.Trash
+            _ => none
+        out.push(disk.Item(group: g, title: f[3], detail: f[4], path: f[5], bytes: f[2].to_int() else 0, removal: r,
+            consequence: f[6]))
+    out
+
+# ---- Tests -----------------------------------------------------------------
+
+fn hit_center(s Shell, id str) (float, float)
+    for h in s.cv.hits
+        if h.id == id
+            return (h.x + h.w / 2.0, h.y + h.h / 2.0)
+    unreachable("no hit {id}")
+
+fn has_hit(s Shell, id str) bool
+    s.cv.hits.any(|h| h.id == id)
+
+fn press(mut s Shell, id str)
+    x, y := hit_center(s, id)
+    mut ev := app.event(app.EventKind.Click)
+    ev.id = "main"
+    ev.x = x
+    ev.y = y
+    ev.text = "left"
+    s.update(ev)
+
+fn temp_shell() Shell
+    dir := fs.make_temp_dir("lyric-shell") else unreachable("temp dir")
+    lib := library.open_library(library.Prefs(library_folder: path.join(dir, "Songs")))
+    Shell.new(lib, path.join(dir, "engine"), path.join(dir, "home"), Channel[str](1), false)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
