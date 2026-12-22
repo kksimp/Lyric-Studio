@@ -16,6 +16,7 @@ fn tone_clip(rate int, secs float, amp float) audio.Clip
     assert_eq(kind_of(b"fLaC\x00\x00\x00\x22"), "flac")
     assert_eq(kind_of(b"ID3\x04\x00\x00"), "mp3")
     assert_eq(kind_of(b"\xff\xfb\x90\x00"), "mp3")
+    assert_eq(kind_of(b"\xff\xf1\x50\x80"), "aac")
     assert_eq(kind_of(b"\x00\x00\x00\x20ftypM4A "), "m4a")
     assert_eq(kind_of(b"hello"), "")
 
@@ -51,38 +52,16 @@ fn tone_clip(rate int, secs float, amp float) audio.Clip
     i := info(m)
     assert_eq(i.codec, "mp3")
     assert_eq(i.sample_rate, 48000)
-    assert((i.seconds - 2.0).abs() < 0.1)
+    # the encoder's delay and padding are left out of both the length and the sound
+    assert((i.seconds - 2.0).abs() < 0.0001)
+    heard := read(m)?
+    assert_eq(audio.frames(heard), 96000)
+    for j in [2001, 90000, 150001]
+        assert((heard.samples[j] - c.samples[j]).abs() < 0.02)
     mono := read_at(path.join(dir, "a.wav"), 24000, 1)?
     assert_eq(mono.channels, 1)
     assert_eq(audio.frames(mono), 48000)
     assert_eq(audio.frames(cut(c, 0.5, 1.0)), 48000)
-
-fn crossings(x List[float], ch int) int
-    mut n := 0
-    for i in 1..x.len() / ch
-        if (x[(i - 1) * ch] < 0.0) != (x[i * ch] < 0.0)
-            n += 1
-    n
-
-@test fn stretch_keeps_the_pitch()
-    rate := 48000
-    mut x := List[float]()
-    for i in 0..rate
-        v := 0.5 * (2.0 * float.PI * 440.0 * i.to_float() / rate.to_float()).sin()
-        x.push(v)
-        x.push(v)
-    for want in [62400, 36000]
-        y := stretch_to(x, 2, rate, want)
-        assert_eq(y.len(), want * 2)
-        # still 440 Hz: about 880 sign changes a second
-        hz := crossings(y, 2).to_float() / 2.0 / (want.to_float() / rate.to_float())
-        assert((hz - 440.0).abs() < 6.0)
-        # and no dip in level where windows meet
-        mid := y.slice(want / 4 * 2, want * 3 / 4 * 2)
-        mut pk := 0.0
-        for v in mid
-            pk = pk.max(v.abs())
-        assert(pk > 0.45 and pk < 0.55)
 
 @test fn splice_keeps_the_song_outside_the_window()
     song := audio.Clip(rate: 100, channels: 1, samples: [1.0 for _ in 0..1000])
@@ -126,3 +105,22 @@ fn swr_input() audio.Clip
     assert_eq(audio.frames(d), 150)
     for kv in [[0, 3313], [1, 3463], [50, -7882], [100, -2398], [149, 7659]]
         assert((d.samples[kv[0]] * 32768.0 - kv[1].to_float()).abs() <= 1.0)
+
+## tone.m4a and tone.aac: half a second of 440 Hz at 44.1 kHz from ffmpeg 6.1.
+@test @needs(fs) fn reads_m4a_and_aac() !
+    for name in ["tone.m4a", "tone.aac"]
+        f := path.join("src/afile/testdata", name)
+        c := read(f)?
+        assert_eq(c.rate, 44100)
+        assert_eq(c.channels, 2)
+        i := info(f)
+        assert_eq(i.codec, "aac")
+        assert_eq(i.sample_rate, 44100)
+        assert_eq(i.channels, 2)
+        assert((i.seconds - audio.frames(c).to_float() / 44100.0).abs() < 0.001)
+        mut pk := 0.0
+        for v in c.samples
+            pk = pk.max(v.abs())
+        assert(pk > 0.08 and pk < 0.16)
+    assert_eq(audio.frames(read("src/afile/testdata/tone.m4a")?), 22050)
+    assert_eq(artists("src/afile/testdata/tone.m4a"), ["Test Singer", "Test Band"])

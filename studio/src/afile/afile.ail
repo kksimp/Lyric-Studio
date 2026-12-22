@@ -1,6 +1,6 @@
 # Audio files in AIL, in place of ffmpeg (Kaleb 2026-12-19: all of the app's
-# code in AIL). Reading (WAV and FLAC now; MP3 and M4A once std.audio has
-# their decoders), writing WAV/FLAC/MP3 through std.audio, durations and
+# code in AIL). Reading WAV, FLAC, MP3 and AAC (M4A, MP4 and bare .aac) and
+# writing WAV/FLAC/MP3 through std.audio, durations and
 # formats from the file headers, cutting, fading, and ffmpeg's two-pass
 # `loudnorm` as a gain plus a true-peak limiter.
 #
@@ -10,6 +10,9 @@ use std.audio
 use std.audio.wav
 use std.audio.flac
 use std.audio.mp3
+use std.audio.aac
+use std.audio.tags
+use std.media.mp4
 use std.audio.loudness
 use std.audio.limiter
 use std.audio.resampler
@@ -17,7 +20,7 @@ use std.audio.resampler
 # ---------------------------------------------------------------- reading
 
 ## The kind of audio file `data` holds, from its first bytes: "wav", "flac",
-## "mp3", "m4a", "ogg" or "".
+## "mp3", "m4a", "aac" (a bare ADTS stream), "ogg" or "".
 pub fn kind_of(data bytes) str
     if data.len() >= 12 and data[0..4].starts_with(b"RIFF") and data[8..12].starts_with(b"WAVE")
         return "wav"
@@ -29,6 +32,8 @@ pub fn kind_of(data bytes) str
         return "ogg"
     if data.len() >= 3 and data[0..3].starts_with(b"ID3")
         return "mp3"
+    if data.len() >= 2 and data[0].to_int() == 255 and data[1].to_int().bit_and(246) == 240
+        return "aac"
     if data.len() >= 2 and data[0].to_int() == 255 and data[1].to_int().bit_and(224) == 224
         return "mp3"
     ""
@@ -45,14 +50,24 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
             return Fail(msg: "{name}: {err.why}")
         return c
     if k == "mp3"
-        return Fail(msg: "{name}: reading MP3 files needs AIL's MP3 decoder (on its way); use the WAV")
+        c := mp3.decode(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
     if k == "m4a"
-        return Fail(msg: "{name}: reading M4A/AAC files needs AIL's AAC decoder (on its way); use a WAV, FLAC or MP3")
+        if info_of(data).codec == "alac"
+            return Fail(msg: "{name}: Apple Lossless files can't be read yet; use a WAV, FLAC, MP3 or AAC file")
+        c := aac.decode_m4a(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    if k == "aac"
+        c := aac.decode_adts(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
     Fail(msg: "{name}: not an audio file the app can read (WAV, FLAC, MP3, M4A)")
 
 ## The file to read a take's sound from: the WAV the render writes beside an
-## MP3 or M4A of the same name when there is one (lossless, and readable with
-## no MP3 decoder), else `file` itself.
+## MP3 or M4A of the same name when there is one (lossless, and quicker to
+## read), else `file` itself.
 pub fn source_of(file str) str
     e := file.to_lower()
     if e.ends_with(".mp3") or e.ends_with(".m4a")
@@ -254,6 +269,8 @@ pub fn info_of(data bytes) Info
         "wav" => wav_info(data)
         "flac" => flac_info(data)
         "mp3" => mp3_info(data)
+        "m4a" => m4a_info(data)
+        "aac" => adts_info(data)
         _ => empty_info()
 
 ## The length of `file` in seconds (0 when unknown).
@@ -303,7 +320,9 @@ MP3_RATES := [44100, 48000, 32000]
 MP3_KBPS1 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
 MP3_KBPS2 := [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
 
-## An MP3's format and length, from walking its frame headers (layer III).
+## An MP3's format and length, from walking its frame headers (layer III). The
+## Info/Xing frame isn't sound, and the delay and padding that a LAME tag or an
+## iTunSMPB comment names are left out, so the length is what `decode` gives.
 fn mp3_info(b bytes) Info
     mut pos := 0
     if b.len() >= 10 and b[0..3].starts_with(b"ID3")
@@ -312,6 +331,7 @@ fn mp3_info(b bytes) Info
     mut samples := 0
     mut rate := 0
     mut channels := 0
+    mut trim := 0
     while pos + 4 <= b.len()
         h0 := b[pos].to_int()
         h1 := b[pos + 1].to_int()
@@ -334,11 +354,89 @@ fn mp3_info(b bytes) Info
         if len < 4
             pos += 1
             continue
+        first := rate == 0
         rate = r
         channels = if h3.shr(6) == 3 then 1 else 2
-        samples += per
+        side := if ver == 3 then (if channels == 1 then 17 else 32) else (if channels == 1 then 9 else 17)
+        x := pos + 4 + side
+        if first and x + 4 <= b.len() and (b[x..x + 4].starts_with(b"Xing") or b[x..x + 4].starts_with(b"Info"))
+            trim = mp3_trim(b, x)
+        else
+            samples += per
         pos += len
+    if trim > 0
+        samples = (samples - trim).max(0)
+    elif n := smpb_samples(b)
+        samples = n
     Info(sample_rate: rate, channels: channels, bits: 0, codec: if rate > 0 then "mp3" else "", seconds: if rate > 0 then samples.to_float() / rate.to_float() else 0.0)
+
+## The delay and padding samples in the LAME (or Lavf/Lavc) tag of the Info
+## frame whose name is at `x`; 0 when it has none.
+fn mp3_trim(b bytes, x int) int
+    if x + 8 > b.len()
+        return 0
+    flags := b.u32_be(x + 4)
+    mut q := x + 8
+    for part in [(1, 4), (2, 4), (4, 100), (8, 4)]
+        if flags.bit_and(part.0) != 0
+            q += part.1
+    if q + 24 > b.len()
+        return 0
+    enc := b[q..q + 4]
+    if not (enc.starts_with(b"LAME") or enc.starts_with(b"Lavf") or enc.starts_with(b"Lavc"))
+        return 0
+    v := b[q + 21].to_int().shl(16) + b[q + 22].to_int().shl(8) + b[q + 23].to_int()
+    v.shr(12) + v.bit_and(4095)
+
+## The samples of sound an iTunSMPB comment in the ID3 tag names (std.audio's
+## own MP3 writer leaves one): " 00000000 DELAY PADDING SAMPLES", in hex.
+fn smpb_samples(b bytes) int?
+    end := tags.id3_size(b).min(b.len())
+    at := b[0..end].find(b"iTunSMPB") else return none
+    if at + 9 >= end
+        return none
+    words := b[at + 9..(at + 120).min(end)].text().words()
+    if words.len() < 4
+        return none
+    mut v := 0
+    for c in words[3].chars()
+        v = v * 16 + (c.to_digit(16) else return none)
+    v
+
+## The first sound track of an M4A or MP4 file: its length is the edit list's
+## (the encoder's priming and padding left out), else the track's.
+fn m4a_info(b bytes) Info
+    movie := mp4.read(b) else return empty_info()
+    for t in movie.tracks
+        if t.kind == "soun"
+            secs := if t.edit_length >= 0 and movie.timescale > 0
+                t.edit_length.to_float() / movie.timescale.to_float()
+            elif t.timescale > 0
+                t.duration.to_float() / t.timescale.to_float()
+            else
+                0.0
+            return Info(sample_rate: t.rate, channels: t.channels, bits: 0, codec: if t.codec == "mp4a" then "aac" else t.codec, seconds: secs)
+    empty_info()
+
+ADTS_RATES := [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]
+
+## A bare AAC stream (.aac): 1024 samples a frame.
+fn adts_info(b bytes) Info
+    mut pos := 0
+    mut frames := 0
+    mut rate := 0
+    mut channels := 0
+    while pos + 7 <= b.len()
+        ri := b[pos + 2].to_int().shr(2).bit_and(15)
+        len := b[pos + 3].to_int().bit_and(3).shl(11) + b[pos + 4].to_int().shl(3) + b[pos + 5].to_int().shr(5)
+        if b[pos].to_int() != 255 or b[pos + 1].to_int().bit_and(246) != 240 or ri >= 12 or len < 7
+            pos += 1
+            continue
+        rate = ADTS_RATES[ri]
+        channels = b[pos + 2].to_int().bit_and(1).shl(2) + b[pos + 3].to_int().shr(6)
+        frames += 1
+        pos += len
+    Info(sample_rate: rate, channels: channels, bits: 0, codec: if rate > 0 then "aac" else "", seconds: if rate > 0 then (frames * 1024).to_float() / rate.to_float() else 0.0)
 
 # ---------------------------------------------------------------- file to file
 
