@@ -1,0 +1,120 @@
+# The space around the synth sounds: a room (a feedback delay network, eight
+# lines) and a tempo echo. Both are plain sums of what the notes play, so a note
+# changed later leaves everything before it alone. The lows stay out of both:
+# they would blur the 808.
+
+ROOM_MS := [31.7, 37.3, 41.9, 47.1, 53.3, 59.9, 67.7, 73.9]
+DIFFUSE_MS := [4.7, 7.9, 11.3, 3.1]
+
+# A delay line quieter than this is silent (-110 dB): a tail ends, it doesn't fade forever.
+SILENT := 3e-6
+
+fn quiet(x float) float
+    if x.abs() < SILENT then 0.0 else x
+
+## A one-pole high-pass coefficient for `hz`.
+fn pole(hz float, rate int) float
+    (-2.0 * float.PI * hz / rate.to_float()).exp()
+
+## Adds a room to the bus: `amount` 0..1 (how much of it), `tail` seconds to
+## fall 60 dB. Its left and right are made from different lines, so it is wide.
+fn Bus.room(mut self, amount float, tail float, rate int)
+    n := self.frames()
+    if amount <= 0.0 or n == 0
+        return
+    sr := rate.to_float()
+    lens := [(ms * 0.001 * sr).round().to_int().max(1) for ms in ROOM_MS]
+    # each line loses 60 dB in `tail` seconds
+    g := [10.0.pow(-3.0 * len.to_float() / sr / tail.max(0.1)) for len in lens]
+    mut lines := [[0.0 for _ in 0..len] for len in lens]
+    mut damp := [0.0 for _ in 0..8]
+    mut at := [0 for _ in 0..8]
+    dlens := [(ms * 0.001 * sr).round().to_int().max(1) for ms in DIFFUSE_MS]
+    mut dl := [[0.0 for _ in 0..len] for len in dlens]
+    mut dat := [0 for _ in 0..4]
+    pre := (0.012 * sr).to_int()
+    hp := pole(220.0, rate)
+    lp := pole(3200.0, rate)
+    mut low_l := 0.0
+    mut low_r := 0.0
+    send_l := self.l
+    send_r := self.r
+    wet := 0.55 * amount
+    mut v := [0.0 for _ in 0..8]
+    for i in 0..n
+        mut xl := 0.0
+        mut xr := 0.0
+        if i >= pre
+            xl = send_l[i - pre]
+            xr = send_r[i - pre]
+        low_l = quiet(xl + hp * (low_l - xl))
+        low_r = quiet(xr + hp * (low_r - xr))
+        xl -= low_l
+        xr -= low_r
+        # two short all-passes a side smear the attack, so the room has no slaps
+        for k in 0..4
+            d := dl[k][dat[k]]
+            x := if k < 2 then xl else xr
+            w := quiet(x + 0.6 * d)
+            dl[k][dat[k]] = w
+            y := d - 0.6 * w
+            if k < 2
+                xl = y
+            else
+                xr = y
+            dat[k] = if dat[k] + 1 == dlens[k] then 0 else dat[k] + 1
+        mut sum := 0.0
+        for k in 0..8
+            o := lines[k][at[k]]
+            damp[k] = quiet(o + lp * (damp[k] - o))
+            v[k] = damp[k] * g[k]
+            sum += v[k]
+        sum *= 0.25
+        # a Householder mix: every line feeds every other, nothing is lost
+        for k in 0..8
+            lines[k][at[k]] = quiet((if k % 2 == 0 then xl else xr) + v[k] - sum)
+            at[k] = if at[k] + 1 == lens[k] then 0 else at[k] + 1
+        self.l[i] += wet * (v[0] - v[2] + v[4] - v[6])
+        self.r[i] += wet * (v[1] - v[3] + v[5] - v[7])
+
+## Adds echoes `time` seconds apart, each darker and `0.45 amount + 0.1` as loud,
+## crossing sides.
+fn Bus.echo(mut self, amount float, time float, rate int)
+    n := self.frames()
+    len := (time * rate.to_float()).round().to_int()
+    if amount <= 0.0 or len < 1 or n == 0
+        return
+    hp := pole(300.0, rate)
+    lp := pole(2400.0, rate)
+    fb := 0.45 * amount + 0.1
+    mut dl := [0.0 for _ in 0..len]
+    mut dr := [0.0 for _ in 0..len]
+    mut ll := 0.0
+    mut lr := 0.0
+    mut hl := 0.0
+    mut hr := 0.0
+    mut at := 0
+    for i in 0..n
+        ol := dl[at]
+        orr := dr[at]
+        ll = quiet(ol + lp * (ll - ol))
+        lr = quiet(orr + lp * (lr - orr))
+        hl = quiet(ll + hp * (hl - ll))
+        hr = quiet(lr + hp * (hr - lr))
+        el := ll - hl
+        er := lr - hr
+        # the first echo leans left, the next right
+        dl[at] = quiet(0.8 * self.l[i] + 0.2 * self.r[i] + fb * er)
+        dr[at] = quiet(0.35 * self.r[i] + fb * el)
+        at = if at + 1 == len then 0 else at + 1
+        self.l[i] += 0.6 * amount * el
+        self.r[i] += 0.6 * amount * er
+
+## Pulls both sides toward their middle: 1 leaves the width, 0 is mono.
+fn Bus.narrow(mut self, width float)
+    if width >= 1.0
+        return
+    for i in 0..self.frames()
+        m := 0.5 * (self.l[i] + self.r[i])
+        self.l[i] = m + width * (self.l[i] - m)
+        self.r[i] = m + width * (self.r[i] - m)
