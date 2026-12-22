@@ -29,6 +29,7 @@ use words
 use synth
 use fxcmd
 use afile
+use safefile
 use score.render as scorerender
 
 
@@ -48,7 +49,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 fn read_any(p str) (dsp.Audio, int) ! Fail
@@ -100,15 +101,8 @@ fn mix_wet(mut mix dsp.Audio, wet List[dsp.Part], sr int, frames int)
         mixing.add_layer(mut mix, x, at.to_float() / MIX_SR.to_float(), 0.0, MIX_SR)
 
 fn move_file(src str, dst str) ! Fail
-    fs.rename(src, dst) else
-        return copy_then_remove(src, dst)
-
-fn copy_then_remove(src str, dst str) ! Fail
-    b := fs.read_bytes(src) else err
+    safefile.move_file(src, dst) else err
         return Fail(msg: "{err}")
-    fs.write_bytes(dst, b) else err
-        return Fail(msg: "{err}")
-    fs.remove(src) else return
 
 fn new_dir(parent str, prefix str) str ! Fail
     d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
@@ -381,7 +375,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 continue
             p := fx.str("path") else ""
             if p == "" or not fs.exists(p)
-                continue
+                name := if p == "" then "" else " \"{path.base(p)}\""
+                return Fail(msg: "The AI harmony{name} is gone. Make it again, or remove it from the mix.")
             offset := num_or(fx, "offset", 0.0)
             mix_in(mut mix, p, offset, num_or(fx, "amount", -6.0))?
             spots := list_of(fx, "ranges")
@@ -507,8 +502,10 @@ pub fn bake_cmd(a BakeArgs) int
     fs.make_dir(a.out) else err
         return error_event("Couldn't make the output folder: {err}")
     bake_progress(0.01, "Building the mix")
+    common.sweep(a.out)
     work := new_dir(a.out, "bake-") else err
         return error_event(err.msg)
+    defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
     out_wav := path.join(a.out, "{a.name}.wav")
     all := compose(a.spec, cur, parts: out_wav) else err
@@ -549,9 +546,8 @@ pub fn bake_cmd(a BakeArgs) int
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
-        fs.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
+        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
             return error_event("{err}")
-    render.remove_tree(work)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.int_(1)),
         py.kv("overall", py.int_(1)), py.kv("message", py.str_("Done"))])
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
@@ -577,3 +573,20 @@ fn pairs(j Json?) List[(float, float)]
     assert_eq(bisect_right(xs, 9.0), 4)
     assert_eq(strip_ext("a/b.take.wav"), "a/b.take")
     assert_eq(strip_ext("a/b.mp3x"), "a/b.mp3x")
+
+@test @needs(fs) fn a_missing_harmony_is_an_error_not_a_mix_without_it() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    afile.write16(take, audio.Clip(rate: 48000, channels: 2, samples: [0.1 for _ in 0..9600]))?
+    mut fx := Json.Obj([])
+    fx.set("kind", Json.Str("stem"))
+    fx.set("path", Json.Str(path.join(dir, "Harmony 1.wav")))
+    mut spec := Json.Obj([])
+    spec.set("take", Json.Str(take))
+    spec.set("vocal_fx", Json.Arr([fx]))
+    sp := path.join(dir, "spec.json")
+    fs.write_text(sp, spec.to_text())?
+    _ := compose(sp, path.join(dir, "out.wav")) else err
+        assert_eq(err.msg, "The AI harmony \"Harmony 1.wav\" is gone. Make it again, or remove it from the mix.")
+        return
+    assert(false)

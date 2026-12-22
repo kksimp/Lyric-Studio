@@ -32,6 +32,7 @@ use words
 use safety
 use glue.py
 use glue.common
+use safefile
 
 SR := 48000
 
@@ -76,7 +77,7 @@ fn read_take(p str) dsp.Audio ! Fail
     got.0
 
 fn write_take(p str, x dsp.Audio) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, SR)) else err
+    safefile.write_bytes(p, mixing.wav16(x, SR)) else err
         return fail("{err}")
 
 ## A file's audio as stereo at SR (ffmpeg when it is another rate or format).
@@ -243,6 +244,7 @@ fn run(args List[str]) int ! Fail
         line = timing.words[word].line
     fs.make_dir(out_dir) else err
         return fail("{err}")
+    common.sweep(out_dir)
     work := path.join(out_dir, "resing-{proc.pid()}-{time.now_ms()}")
     fs.make_dir(work) else err
         return fail("{err}")
@@ -388,9 +390,7 @@ fn run(args List[str]) int ! Fail
     mp3 := path.join(out_dir, "{name}.mp3")
     afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
     if plan_p != "" and fs.exists(plan_p)
-        data := fs.read_bytes(plan_p) else err
-            return fail("{err}")
-        fs.write_bytes(path.join(out_dir, "{name}.plan.json"), data) else err
+        safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
             return fail("{err}")
     progress_done()
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)), py.kv("line", py.int_(line)),

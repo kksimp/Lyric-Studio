@@ -26,6 +26,7 @@ use vocalpolish
 use words
 use glue.py
 use glue.common
+use safefile
 
 # ---------------------------------------------------------------- plumbing
 
@@ -71,7 +72,7 @@ pub fn read_mono(p str, sr int, work str) List[float] ! Fail
     got.0.ch[0]
 
 fn write_mono(p str, x List[float], sr int) ! Fail
-    fs.write_bytes(p, wav16_mono(x, sr)) else err
+    safefile.write_bytes(p, wav16_mono(x, sr)) else err
         return fail("{err}")
 
 fn read_stereo(p str) dsp.Audio ! Fail
@@ -84,6 +85,7 @@ fn read_stereo(p str) dsp.Audio ! Fail
 fn make_temp(prefix str, dir str) str ! Fail
     fs.make_dir(dir) else err
         return fail("{err}")
+    common.sweep(dir)
     d := path.join(dir, "{prefix}{proc.pid()}-{time.now_ms()}")
     fs.make_dir(d) else err
         return fail("{err}")
@@ -154,7 +156,7 @@ pub fn prepare(vdir str) List[py.Member] ! Fail
     if old := read_py(vj)
         if t := py.get(old, "trained")                 # a trained model stays trained
             info.push(py.kv("trained", t))
-    fs.write_text(vj, py.dumps_indent(py.obj(info), 2)) else err
+    safefile.write_text(vj, py.dumps_indent(py.obj(info), 2)) else err
         return fail("{err}")
     info
 
@@ -345,14 +347,14 @@ pub fn convert(c Convert) List[py.Member] ! Fail
             for ch in 0..clip.channels()
                 linspace_fade(mut clip.ch[ch], f)
         wav := path.join(c.out_dir, "{c.name}.wav")
-        fs.write_bytes(wav, mixing.wav16(clip, 48000)) else err
+        safefile.write_bytes(wav, mixing.wav16(clip, 48000)) else err
             return fail("{err}")
         return [py.kv("wav", py.str_(wav)), py.kv("preview", py.bool_(true)), py.kv("shift", py.int_(shift)),
             py.kv("trained", py.bool_(trained_flag)), py.kv("watchdog", py.strs(notes)), py.kv("breaths", py.int_(n_breaths)),
             py.kv("start", py.num(r1(pieces[span.0].0.to_float() / sr.to_float()))), py.kv("peak_gb", py.num(peak_gb)),
             py.kv("chunks", py.int_(n))]
     wav := path.join(c.out_dir, "{c.name}.wav")
-    fs.write_bytes(wav, mixing.wav16(res, 48000)) else err
+    safefile.write_bytes(wav, mixing.wav16(res, 48000)) else err
         return fail("{err}")
     mp3 := path.join(c.out_dir, "{c.name}.mp3")
     afile.write(mp3, afile.read(wav)?, 16, kbps: 320)?
@@ -360,7 +362,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     if tj := read_py("{base}.words.json")
         mut tv := tj
         py.set(mut tv, "take", py.str_(wav))
-        fs.write_text(path.join(c.out_dir, "{c.name}.words.json"), py.dumps(without(tv, "stems"))) else err
+        safefile.write_text(path.join(c.out_dir, "{c.name}.words.json"), py.dumps(without(tv, "stems"))) else err
             return fail("{err}")
     copy_if("{base}.plan.json", path.join(c.out_dir, "{c.name}.plan.json"))?
     copy_if(conv, path.join(c.out_dir, "{c.name}.voice.wav"))?      # your-voice vocal alone
@@ -404,9 +406,7 @@ fn without(v py.Val, key str) py.Val
 fn copy_if(a str, b str) ! Fail
     if not fs.exists(a)
         return
-    data := fs.read_bytes(a) else err
-        return fail("{err}")
-    fs.write_bytes(b, data) else err
+    safefile.copy(a, b) else err
         return fail("{err}")
 
 # ---------------------------------------------------------------- train
@@ -495,7 +495,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     trained := py.obj([py.kv("steps", py.int_(steps)), py.kv("seconds", py.num(seconds)), py.kv("pieces", py.int_(n_pieces)),
         py.kv("when", py.str_(date.now_local().format("%Y-%m-%d %H:%M")))])
     py.set(mut info, "trained", trained)
-    fs.write_text(info_p, py.dumps_indent(info, 2)) else err
+    safefile.write_text(info_p, py.dumps_indent(info, 2)) else err
         return fail("{err}")
     mf := path.join(model, TRAINED_FILE)
     size := if m := fs.metadata(mf) then m.size else 0

@@ -16,6 +16,7 @@ use std.audio.tags
 use std.media.mp4
 use std.audio.loudness
 use std.audio.resampler
+use safefile
 use aiff
 use alac
 use dsp
@@ -44,8 +45,20 @@ pub fn kind_of(data bytes) str
         return "mp3"
     ""
 
-## The audio in `data` (any kind `kind_of` names that std.audio can decode).
+## The audio in `data` (any kind `kind_of` names that std.audio can decode). A damaged
+## file is an error: the decoders run as a task, since some damage traps them.
 pub fn decode(data bytes, name str) audio.Clip ! Fail
+    t := spawn decode_any(data, name)
+    c := t.wait() else err
+        match err
+            Fail => return err
+            Trapped => return Fail(msg: "{name}: the file is damaged")
+    # one wrong byte can say 1 Hz, and resampling that fills the memory
+    if c.rate < 1000 or c.rate > 1000000
+        return Fail(msg: "{name}: the file is damaged (a sample rate of {c.rate})")
+    c
+
+fn decode_any(data bytes, name str) audio.Clip ! Fail
     k := kind_of(data)
     if k == "wav"
         c := audio.decode_wav(data) else err
@@ -208,14 +221,15 @@ pub fn frames(c audio.Clip, a int, b int) audio.Clip
 pub fn write(file str, c audio.Clip, bits int, kbps int = 320, dither bool = false) ! Fail
     data := encode(file, c, bits, kbps, dither) else err
         return Fail(msg: "{path.base(file)}: {err.why}")
-    fs.write_bytes(file, data) else err
+    safefile.write_bytes(file, data) else err
         return Fail(msg: "can't write {file}: {err}")
 
 pub fn encode(file str, c audio.Clip, bits int, kbps int, dither bool) bytes ! audio.AudioError
-    if file.ends_with(".mp3")
+    name := file.to_lower()
+    if name.ends_with(".mp3")
         x := if c.rate == 32000 or c.rate == 44100 or c.rate == 48000 then c else convert(c, 48000, c.channels)
         return mp3.encode(remix(x, x.channels.min(2)), kbps)?
-    if file.ends_with(".flac")
+    if name.ends_with(".flac")
         return flac.encode(c, bits)?
     if bits == 16 and dither
         return wav.encode16_dither(c, 1)
@@ -288,6 +302,10 @@ pub fn info(file str) Info
     info_of(data)
 
 pub fn info_of(data bytes) Info
+    t := spawn info_any(data)
+    t.wait() else empty_info()
+
+fn info_any(data bytes) Info
     match kind_of(data)
         "wav" => wav_info(data)
         "flac" => flac_info(data)

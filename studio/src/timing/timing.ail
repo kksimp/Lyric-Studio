@@ -6,6 +6,8 @@
 # Reading keeps every key the Swift app reads; writing leaves out the fields that are absent,
 # as Swift's JSONEncoder does, so the engine sees the same file.
 
+use safefile
+
 pub struct Word
     pub line int
     pub index int
@@ -261,10 +263,7 @@ pub fn load(take str) WordTiming?
 ## Writes the timing back (keeps your per-word picks with the take). Written to a temporary
 ## file and renamed, so a crash never leaves half a file (Swift's `.atomic`).
 pub fn save(t WordTiming, take str) ! fs.IoError
-    dest := url_for(take)
-    tmp := "{dest}.tmp"
-    fs.write_text(tmp, to_json(t).pretty(2))?
-    fs.rename(tmp, dest)?
+    safefile.write_text(url_for(take), to_json(t).pretty(2))?
 
 # ---- Word edits -----------------------------------------------------------
 
