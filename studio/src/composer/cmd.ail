@@ -17,9 +17,11 @@
 # so score.render can't import the composer back.
 
 use pipeout
+use safefile
 use score
 use score.render as scorerender
 use timing
+use words
 
 fn ev(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
@@ -81,7 +83,7 @@ fn sung_notes(words Json?)(List[float], List[float])
 
 fn copy_if(src str, dst str) ! fs.IoError
     if fs.exists(src)
-        fs.copy(src, dst)?
+        safefile.copy(src, dst)?
 
 ## Plays the score (score.render, in process): the take's mix and its track
 ## files. `only`: just that track again. `false` (with a warning line) when it
@@ -141,12 +143,13 @@ pub fn write_cmd(args List[str]) int
     p := Plan(seed: seed, aware: not blind, key: kc.key, force: force)
     beat := compose(lm, r, p)
     name := new_beat_name(dir, stem)
-    out_stems := path.join(stems, name)
-    fs.make_dir(out_stems) else err
-        return error_line("Couldn't make the track folder {out_stems}: {err}")
     vocal := path.join(src_stems, "vocals.wav")
     if not fs.exists(vocal)
         return error_line("This take hasn't been split into tracks yet, so there's no vocal to put the beat under. Split it first.")
+    out_stems := path.join(stems, name)
+    old_stems := fs.exists(out_stems)
+    fs.make_dir(out_stems) else err
+        return error_line("Couldn't make the track folder {out_stems}: {err}")
     w := Written(
         source_take: take,
         duration: duration,
@@ -168,11 +171,17 @@ pub fn write_cmd(args List[str]) int
         score_path,
         written_score(w, r, beat),
     ) else err
+        take_back(dir, name, if old_stems then "" else out_stems)
         return error_line("Couldn't write the new beat's files: {err}")
     mut counts := List[JsonMember]()
     for id, ns in beat.tracks
         counts.push(ev(id, Json.Num(ns.len().to_float())))
-    rendered := not args.contains("--no-render") and play(score_path, "")
+    rendered := not args.contains("--no-render")
+    if rendered
+        _ := scorerender.render(score_path, scorerender.Options(progress: true)) else err
+            # a take with no sound is no take
+            take_back(dir, name, if old_stems then "" else out_stems)
+            return error_line("The new beat couldn't be played: {err.msg}")
     emit([
         ev("event", Json.Str("done")),
         ev("take", Json.Str(path.join(dir, "{name}.wav"))),
@@ -189,6 +198,15 @@ pub fn write_cmd(args List[str]) int
     ])
     0
 
+## Removes the files of a beat this run started to write and couldn't finish. `name` was free
+## when it began, so they are all its own.
+fn take_back(dir str, name str, stems str)
+    for f in fs.list_dir(dir) else []
+        if f.starts_with("{name}.")
+            fs.remove(path.join(dir, f)) else continue
+    if stems != ""
+        words.remove_tree(stems)
+
 fn save_written(
     vocal str,
     out_stems str,
@@ -199,10 +217,10 @@ fn save_written(
     score_path str,
     s score.Score,
 ) ! fs.IoError | Fail
-    fs.copy(vocal, path.join(out_stems, "vocals.wav"))?
+    safefile.copy(vocal, path.join(out_stems, "vocals.wav"))?
     copy_if(path.join(dir, "{stem}.words.json"), path.join(dir, "{name}.words.json"))?
     copy_if(path.join(dir, "{stem}.plan.json"), path.join(dir, "{name}.plan.json"))?
-    fs.copy(mp, path.join(dir, "{name}.lyricmap.json"))?
+    safefile.copy(mp, path.join(dir, "{name}.lyricmap.json"))?
     score.save_score(s, score_path)?
 
 ## One line on the key for the app to show.

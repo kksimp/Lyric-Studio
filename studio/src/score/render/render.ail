@@ -13,13 +13,17 @@
 # Every file is 44.1 kHz (the score's rate), stereo, 16-bit, the take's full
 # length. Sums are made from the track files as written (16-bit), so `--only`
 # gives byte for byte what a full render would, and leaves every other track's
-# file and every group it isn't in untouched.
+# file and every group it isn't in untouched. What each track file plays is noted in
+# score/played.json: a track whose notes changed since (its own render failed, or the app
+# quit first) is played again by the next render, whichever track that one is for.
 use dsp
 use score
 use mixing
 use afile
 use words
+use safefile
 use std.audio
+use std.hash
 use keepbeat.tone as tonem
 
 ## Where a score's files go.
@@ -143,11 +147,56 @@ pub fn read_audio(file str, rate int, frames int) dsp.Audio ! Fail
 fn write_wav(file str, x dsp.Audio, rate int) ! Fail
     fs.make_dir(path.dir(file)) else err
         return Fail(msg: "Couldn't make the folder for {file}: {err}")
-    tmp := "{file}.tmp"
-    fs.write_bytes(tmp, mixing.wav16(x, rate)) else err
+    safefile.write_bytes(file, mixing.wav16(x, rate)) else err
         return Fail(msg: "Couldn't write {file}: {err}")
-    fs.rename(tmp, file) else err
-        return Fail(msg: "Couldn't write {file}: {err}")
+
+# ---- what the track files play ----
+
+## What a track file was played from, and the group it went into.
+struct Played
+    sig str
+    group str
+
+fn played_file(p Paths) str
+    path.join(p.stems, "score/played.json")
+
+fn sig_of(s score.Score, t score.Track) str
+    hash.sha256("{s.duration} {s.sample_rate} {t.to_json().to_text()}")
+
+fn read_played(p Paths) Json
+    parse_json(fs.read_text(played_file(p)) else "") else Json.Null
+
+fn played_tracks(j Json) Map[str, Played]
+    mut out := Map[str, Played]()
+    for m in (j.get("tracks") else Json.Null).as_obj() else []
+        out[m.key] = Played(sig: m.value.text("sig", ""), group: m.value.text("group", ""))
+    out
+
+fn write_played(s score.Score, p Paths, lufs float) ! Fail
+    write_json(played_file(p), Json.Obj([
+        mem("version", Json.Num(1.0)),
+        mem("lufs", Json.Num(lufs)),
+        mem("tracks", Json.Obj([
+            mem(t.id, Json.Obj([mem("sig", Json.Str(sig_of(s, t))), mem("group", Json.Str(group_of(t)))]))
+            for t in s.tracks
+        ])),
+    ]))?
+
+## The tracks whose files don't play what the score at `file` says now: changed since, or not
+## there. "" stands for a track that is gone from the score but not from the mix. A take from
+## before played.json counts as played.
+pub fn unplayed(file str, s score.Score) List[str]
+    p := paths_of(file)
+    was := played_tracks(read_played(p))
+    mut out := List[str]()
+    for t in s.tracks
+        changed := if w := was.get(t.id) then w.sig != sig_of(s, t) else false
+        if changed or not fs.exists(p.track_file(t.id))
+            out.push(t.id)
+    for id, _ in was
+        if s.track(id) == none and not out.contains("")
+            out.push("")
+    out
 
 # ---- the steps ----
 
@@ -189,13 +238,20 @@ pub fn render(file str, o Options) Result ! Fail
     if o.only != "" and s.track(o.only) == none
         return Fail(msg: "The score has no track \"{o.only}\"")
     frames := (s.duration * s.sample_rate.to_float()).round().to_int()
-    to_play := [o.only == "" or t.id == o.only or not fs.exists(p.track_file(t.id)) for t in s.tracks]
+    noted := read_played(p)
+    late := unplayed(file, s)
+    to_play := [o.only == "" or t.id == o.only or late.contains(t.id) for t in s.tracks]
+    # a track that was removed is still in its group's file
+    mut left := Set[str]()
+    for id, w in played_tracks(noted)
+        if s.track(id) == none
+            left.add(w.group)
     # the groups a rendered track is in, and any group file not there yet; the vocal always goes
     # into the mix from its track
     mut sums := Map[str, dsp.Audio]()
     for g in GROUPS
         touched := [i for i in 0..s.tracks.len() if to_play[i] and group_of(s.tracks[i]) == g.0].len() > 0
-        if g.0 == "vocals" or touched or not fs.exists(path.join(p.stems, g.1))
+        if g.0 == "vocals" or touched or left.contains(g.0) or not fs.exists(path.join(p.stems, g.1))
             sums[g.0] = dsp.silence(2, frames)
     # each track goes straight from being played into its group, as its 16-bit file holds it
     mut rendered := List[str]()
@@ -224,17 +280,19 @@ pub fn render(file str, o Options) Result ! Fail
     for g in GROUPS
         if g.0 != "vocals"
             if not sums.contains(g.0)
-                sums[g.0] = read_audio(path.join(p.stems, g.1), s.sample_rate, frames)?
+                sums[g.0] = group_sum(s, p, g.0, g.1, frames)?
             all.add_at(sums[g.0], 0)
     say(o, 0.8, "Drawing the rows")
     write_rows(s, p, sums)?
     sums = Map[str, dsp.Audio]()
     say(o, 0.85, "Mixing")
-    target := source_lufs(s) else o.lufs
+    # the source take's own loudness; once it is trashed, what the mix was made to before
+    target := source_lufs(s) else (noted.num("lufs") else o.lufs)
     mastered := planar16(afile.loudnorm(interleaved(all, s.sample_rate), target, -1.0))
     write_wav(p.mix, mastered, s.sample_rate)?
     residual := residual_db(all, mastered)
     write_tracks_json(s, p, residual)?
+    write_played(s, p, target)?
     Result(
         paths: p,
         rendered: rendered,
@@ -242,6 +300,18 @@ pub fn render(file str, o Options) Result ! Fail
         lufs: target,
         residual_db: residual,
     )
+
+## A group no track of this render is in, from its file. A file at full scale may have been cut
+## there, where the sum it was made from was not: then from its tracks' files.
+fn group_sum(s score.Score, p Paths, group str, file str, frames int) dsp.Audio ! Fail
+    x := read_audio(path.join(p.stems, file), s.sample_rate, frames)?
+    ts := [t for t in s.tracks if group_of(t) == group]
+    if ts.len() < 2 or not x.ch.any(|c| c.any(|v| v.abs() > 0.9999))
+        return x
+    mut sum := dsp.silence(2, frames)
+    for t in ts
+        sum.add_at(read_audio(p.track_file(t.id), s.sample_rate, frames)?, 0)
+    sum
 
 ## The source take's loudness, when it can be read.
 fn source_lufs(s score.Score) float?
@@ -287,7 +357,7 @@ pub fn tracks_json(s score.Score, p Paths, residual float) Json
         mem("duration", Json.Num(s.duration)),
         mem("tracks", Json.Obj([mem(gr.0, Json.Str(gr.1)) for gr in GROUPS])),
         mem("bpm", Json.Num(g.bpm)),
-        mem("beat", Json.Num(words.r3(beat))),
+        mem("beat", Json.Num(beat)),
         mem("beat_phase", Json.Num(words.r3(phase))),
         mem("bar_phase", Json.Num(words.r3(bar_phase))),
         mem("beats_per_bar", Json.Num(g.beats_per_bar.to_float())),
@@ -300,10 +370,7 @@ fn write_tracks_json(s score.Score, p Paths, residual float) ! Fail
     write_json(path.join(p.stems, "tracks.json"), tracks_json(s, p, residual))?
 
 fn write_json(file str, j Json) ! Fail
-    tmp := "{file}.tmp"
-    fs.write_text(tmp, j.to_text()) else err
-        return Fail(msg: "Couldn't write {file}: {err}")
-    fs.rename(tmp, file) else err
+    safefile.write_text(file, j.to_text()) else err
         return Fail(msg: "Couldn't write {file}: {err}")
 
 ## The row a drum sound is drawn on (rows.json knows kick, snare and hat).

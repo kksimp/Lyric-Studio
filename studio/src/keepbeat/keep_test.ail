@@ -123,10 +123,28 @@ fn make_take(dir str) str ! fs.IoError
     assert(r.closeness.get("drums")?.num("tone_db")? >= 0.0)
     # the same files twice give the same bytes
     first := fs.read_bytes(r.take)?
-    first_score := fs.read_text(r.score)?
     r2 := keep(take, stems, false, ToneWay.LogMean, Players.Instruments)?
     assert(fs.read_bytes(r2.take)? == first)
-    assert_eq(fs.read_text(r2.score)?, first_score)
+
+@needs(fs) @test fn keeping_a_beat_again_leaves_the_edited_one_alone()
+    dir := test.temp_dir()
+    take := make_take(dir)?
+    stems := path.join(dir, ".stems")
+    r := keep(take, stems, false, ToneWay.LogMean, Players.Instruments)?
+    mut mine := score.load_score(r.score)?
+    mine.tracks[0].mute = true
+    score.save_score(mine, r.score)?
+    edited := fs.read_text(r.score)?
+    r2 := keep(take, stems, false, ToneWay.LogMean, Players.Instruments)?
+    assert_eq(fs.read_text(r.score)?, edited)
+    assert_eq(r2.take, path.join(dir, "Take (kept beat 2).wav"))
+
+@test fn the_score_grid_does_not_drift()
+    # 140 bpm: a bar is 1.7142857 s, written 1.7143 (4 x 0.4286) in tracks.json
+    info := tracks.info_from_json(parse_json("\{\"bpm\": 140, \"beat\": 0.4286, \"beat_phase\": 0.1, \"bar_phase\": 0.1, \"beats_per_bar\": 4}")?)
+    g := grid_of(info)?
+    want := 0.1 + 140.0 * 240.0 / 140.0
+    assert((g.bar_start(140) - want).abs() < 0.001, "{g.bar_start(140)} is not {want}")
 
 @needs(fs) @test fn a_far_track_is_kept_as_audio()
     dir := test.temp_dir()
