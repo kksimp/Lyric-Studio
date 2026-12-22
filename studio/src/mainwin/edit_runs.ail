@@ -15,6 +15,7 @@ use engine
 use layers
 use timing
 use score
+use score.render as scorerender
 use listen
 use shell
 use beat
@@ -213,6 +214,7 @@ fn Main.load_score(mut self, take str)
         self.ed.screen.model.note = "Couldn't read this take's notes: {err}"
         return
     self.ed.screen.score_loaded(take, file, s)
+    self.ed.screen.play_missed(scorerender.unplayed(file, s))
 
 pub fn score_file(take str) str
     path.join(path.dir(take), "{path.stem(take)}.score.json")
@@ -236,6 +238,10 @@ fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     run := JobRun(job: job, args: args, cfg: self.eng.cfg)
     if self.worker then self.edit_jobs.send(run) else self.queued_runs.push(run)
 
+## A run started on this song's Edit screen isn't done, or has more to do there.
+fn Main.has_more(self, song_path str) bool
+    song_path != "" and self.edit_runs.any(|r| r.song_path == song_path and r.kind.has_more())
+
 ## An Edit step run changed ("engine-job"): progress, or its end.
 pub fn Main.edit_changed(mut self)
     mut left := List[EditRun]()
@@ -251,6 +257,9 @@ pub fn Main.edit_changed(mut self)
             left.push(r)
         elif here
             self.ed.screen.job_done(r.kind, j.result, j.finished_file else "", j.error_text else "", j.error_kind else "")
+        elif r.kind.has_more()
+            # finished when its screen is back
+            left.push(r)
     self.edit_runs = left
     if self.pane == Pane.Edit
         self.edit_effects()

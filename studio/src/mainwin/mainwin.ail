@@ -92,6 +92,8 @@ pub struct Main
     pub queue beat.Queue
     ## The Edit step's runs, their task, its alert, and the takes' waveform peaks.
     pub edit_runs List[EditRun] = []
+    ## Edit screens of other songs whose run isn't done (`open_edit`).
+    away List[editstep.EditApp] = []
     pub edit_jobs Channel[JobRun]
     pub ask Ask? = none
     pub peaks Map[str, List[float]] = {}
@@ -191,6 +193,9 @@ pub fn Main.sync_nav(mut self)
     if want == self.pane and p == self.song_path and take == self.take
         return
     self.sync_song()
+    if self.pane == Pane.Edit
+        self.ed.screen.leave()
+        self.edit_effects()
     if self.pane == Pane.Lyrics
         self.lyr.send(lyrics.Msg.Disappear)
     self.pane = want
@@ -240,6 +245,17 @@ fn Main.open_beat(mut self)
 fn Main.open_edit(mut self)
     renders := self.sh.lib.takes(self.song_path)
     folder := self.sh.lib.renders_folder(self.song_path)
+    # screens with a run that has more to do at its end are kept until it is done
+    mut kept := [a for a in self.away if self.has_more(a.screen.song_path)]
+    if self.has_more(self.ed.screen.song_path)
+        kept.push(self.ed)
+    self.away = [a for a in kept if a.screen.song_path != self.song_path]
+    if mine := kept.find(|a| a.screen.song_path == self.song_path)
+        self.ed = mine
+        self.ed.screen.back(self.entry_song(), renders)
+        self.edit_effects()
+        self.edit_changed()
+        return
     mut sc := edit.open(self.entry_song(), self.song_path, folder, renders, self.take)
     mut a := editstep.new_app(sc, self.dark)
     a.ui.widths = self.sh.ui.widths
