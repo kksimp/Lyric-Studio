@@ -332,6 +332,9 @@ pub fn Main.run_queue(mut self)
         return
     item := self.queue.next(now) else
         self.sh.rendering = false
+        # the queue ran out on its own (not stopped): say so, even from behind another app
+        if text := self.queue.done_note()
+            self.notes.push(app.notify("Render queue done", text))
         return
     e := self.sh.lib.song_at(item.song_path) else
         self.queue.missing_song(item.id, now)
@@ -420,6 +423,7 @@ fn Main.beat_action(mut self, a beat.Action)
         QueueSkip =>
             if self.rendering and self.render_queue_id != ""
                 self.eng.cancel(self.render)
+        AskNotify => self.notes.push(app.notify_ask())
         AddSound(p) => self.open_sound(p, none, false)
         Export(p) => self.open_export(p)
         PickProfile => self.pick_profile(self.bt.picked_profile)
@@ -428,20 +432,31 @@ fn Main.beat_action(mut self, a beat.Action)
 # ---- Settings --------------------------------------------------------------------
 
 ## Settings is a window of its own, as the Swift app's Settings scene: ⌘, starts
-## `studio settings`, and when it closes the window takes in what it saved.
+## `studio settings`, and when it closes the window takes in what it saved. An ask is
+## its arguments ("dark notify"). Allow Notifications there comes back as a line and goes
+## out through this window's host: macOS grants permission to the app that asks, and
+## Settings runs in a host of its own.
 pub fn serve_settings(asks Channel[str], inbox app.Inbox)
-    for dark in asks
+    for ask in asks
         bin := env.get("LYRIC_STUDIO_BIN") else ""
         if bin == ""
             inbox.post(app.external("settings", "Settings can't open: the studio program wasn't found."))
             continue
-        args := if dark == "dark" then ["settings", "dark"] else ["settings"]
         mut opts := proc.options()
-        opts.timeout_ms = 86400000
         opts.env = settings_env()
-        _ := proc.run_with(bin, args, opts) else err
+        c := proc.start_with(bin, ["settings"].concat(ask.split(" ")), opts) else err
             inbox.post(app.external("settings", "Settings can't open: {err}"))
             continue
+        while true
+            select
+                line := c.err.recv() =>
+                    if line == settings.ASK_NOTIFY
+                        inbox.post(app.external("ask-notify", ""))
+                    else
+                        io.eprint(line)
+                _ := c.out.recv() => continue
+                closed => break
+        _ := proc.wait(move c) else 1
         inbox.post(app.external("settings", ""))
 
 ## In Lyric Studio AIL.app the window's AIL_APP_HOST is the relay to the bundle's own
@@ -458,7 +473,8 @@ pub fn Main.open_settings(mut self)
     if self.settings_open or not self.worker
         return
     self.settings_open = true
-    self.settings_asks.send(if self.dark then "dark" else "light")
+    look := if self.dark then "dark" else "light"
+    self.settings_asks.send(if self.can_notify then "{look} notify" else look)
 
 ## Settings closed: the library and engine folders it saved take effect.
 pub fn Main.settings_closed(mut self, problem str)
