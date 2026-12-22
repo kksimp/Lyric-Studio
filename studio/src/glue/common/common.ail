@@ -553,7 +553,7 @@ fn stop_child(pid int, stop Channel[str], cancelled Atomic[bool]) bool
 ## itself). A folder whose program still runs is left alone, and a failed
 ## render's for a day, because the app shows the log in it.
 pub fn sweep(dir str)
-    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render)-(\d+)-\d+$") else return
+    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render|mix)-(\d+)-\d+$") else return
     for name in fs.list_dir(dir) else []
         m := work.captures(name) else continue
         pid := (m.groups[2] else "").to_int() else continue
@@ -564,8 +564,8 @@ pub fn sweep(dir str)
             continue
         remove_tree(p)
 
-# A folder and everything in it (best effort); a link in it is removed, not followed.
-fn remove_tree(p str)
+## A folder and everything in it (best effort); a link in it is removed, not followed.
+pub fn remove_tree(p str)
     link := if _ := fs.read_link(p) then true else false
     meta := fs.metadata(p) else fs.Metadata(size: 0, modified_ms: 0, is_dir: false)
     if meta.is_dir and not link
