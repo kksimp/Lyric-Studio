@@ -365,6 +365,12 @@ fn near(a float, b float) bool
     assert_eq(rewrite_cmd([sp, "--track", "vocals", "--bars", "2-3", "--no-render"]), 1)
     assert_eq(write_cmd([take, "--lyricmap", mp, "--no-render"]), 0)
     assert(fs.exists(path.join(dir, "Take (new beat 2).score.json")))
+    # a beat that can't be played (this vocal isn't audio) is an error and leaves nothing behind
+    files := fs.list_dir(dir)?
+    folders := fs.list_dir(path.join(dir, ".stems"))?
+    assert_eq(write_cmd([take, "--lyricmap", mp]), 1)
+    assert_eq(fs.list_dir(dir)?, files)
+    assert_eq(fs.list_dir(path.join(dir, ".stems"))?, folders)
 
 fn rhymed_map() LyricMap
     mut m := tiny_map()
