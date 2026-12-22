@@ -134,11 +134,40 @@ pub fn stereo16(file str, rate int) dsp.Audio ! Fail
 
 ## `file` at `rate` Hz in stereo (`read_at` with 2 channels), one list per channel.
 pub fn stereo(file str, rate int) dsp.Audio ! Fail
-    data := fs.read_bytes(source_of(file)) else err
-        return Fail(msg: "can't read {file}: {err}")
-    x, from := channels_of(data, path.base(file))?
+    x, from := stored(file)?
     y := if x.channels() == 1 then x.scale(SQRT1_2).stereo() else dsp.Audio(ch: x.ch[..2])
     swr_audio(y, from, rate)
+
+# What `read` gives, as one list per channel, and its rate.
+fn stored(file str) (dsp.Audio, int) ! Fail
+    x, rate, _ := stretch(file, 0, 0.0, 0.0)?
+    (x, rate)
+
+# The same, and whether it is only the `seconds` from `start` asked for: a WAV at `want` Hz is
+# read just there.
+fn stretch(file str, want int, start float, seconds float) (dsp.Audio, int, bool) ! Fail
+    twin := source_of(file)
+    if twin != file
+        if got := stretch_twin(twin, want, start, seconds)
+            return got
+    data := fs.read_bytes(file) else err
+        return Fail(msg: "can't read {file}: {err}")
+    stretch_of(data, path.base(file), want, start, seconds)
+
+fn stretch_twin(twin str, want int, start float, seconds float) (dsp.Audio, int, bool)?
+    data := fs.read_bytes(twin) else return none
+    x, rate, cut := stretch_of(data, path.base(twin), want, start, seconds) else return none
+    if x.channels() > 0 and (cut or x.frames() > 0) then (x, rate, cut) else none
+
+fn stretch_of(data bytes, name str, want int, start float, seconds float) (dsp.Audio, int, bool) ! Fail
+    if want > 0 and kind_of(data) == "wav" and info_of(data).sample_rate == want
+        got := dsp.read_wav(data, start: start, seconds: seconds) else return whole(data, name)
+        return (got.0, got.1, true)
+    whole(data, name)
+
+fn whole(data bytes, name str) (dsp.Audio, int, bool) ! Fail
+    x, rate := channels_of(data, name)?
+    (x, rate, false)
 
 # The audio in `data` as one list per channel, and its rate; the usual WAV kinds are read
 # straight into them.
@@ -187,14 +216,30 @@ pub fn remix(c audio.Clip, channels int, float_mix bool = false) audio.Clip
 ## (0 = to the end): stereo as the mean, or with `float_mix` as
 ## `ffmpeg -ss -t -ac 1 -ar RATE -f f32le` gave them, (L + R) / sqrt(2).
 pub fn mono(file str, rate int, start float, seconds float, float_mix bool = false) List[float] ! Fail
-    c := read_at(file, rate, 1, float_mix: float_mix)?
-    cut(c, start, seconds).samples
+    x, from, cut := stretch(file, rate, start, seconds)?
+    down := if float_mix then SQRT1_2 else 0.5
+    if cut
+        return mono_of(x, 0, x.frames(), down)
+    if from == rate
+        a, b := dsp.span(x.frames(), rate, start, seconds)
+        return mono_of(x, a, b, down)
+    y := swr_audio(dsp.Audio(ch: [mono_of(x, 0, x.frames(), down)]), from, rate)
+    a, b := dsp.span(y.frames(), rate, start, seconds)
+    y.ch[0].slice(a, b)
+
+fn mono_of(x dsp.Audio, a int, b int, down float) List[float]
+    if x.channels() == 1
+        return x.ch[0].slice(a, b)
+    l := x.ch[0]
+    r := x.ch[1]
+    mut y := [0.0 for _ in 0..b - a]
+    par for i in 0..y.len()
+        y[i] = (l[a + i] + r[a + i]) * down
+    y
 
 ## `seconds` of `c` from `start` (0 seconds = to the end).
 pub fn cut(c audio.Clip, start float, seconds float) audio.Clip
-    n := audio.frames(c)
-    a := (start * c.rate.to_float()).round().to_int().max(0).min(n)
-    b := if seconds > 0.0 then (a + (seconds * c.rate.to_float()).round().to_int()).min(n) else n
+    a, b := dsp.span(audio.frames(c), c.rate, start, seconds)
     frames(c, a, b)
 
 ## Frames `a..b` of `c` (ffmpeg's `atrim=start_sample:end_sample`).
