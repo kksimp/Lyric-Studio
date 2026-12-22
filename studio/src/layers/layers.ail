@@ -125,6 +125,8 @@ pub enum FxKind
     AiBackup
     Radio
     VocalGain
+    ## The sung note moved up or down (`amount` is semitones), the voice kept.
+    Pitch
     Autotune
     Stutter
     Swell
@@ -152,6 +154,7 @@ pub VOCAL_KINDS := [
     FxKind.Tone,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
 ]
 
 ## Effects on the beat or the whole song, in the picker's order.
@@ -173,6 +176,7 @@ pub ALL_KINDS := [
     FxKind.AiBackup,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
     FxKind.Autotune,
     FxKind.Stutter,
     FxKind.Swell,
@@ -197,6 +201,7 @@ pub fn kind_raw(k FxKind) str
         AiBackup => "aiBackup"
         Radio => "radio"
         VocalGain => "vocalGain"
+        Pitch => "pitch"
         Autotune => "autotune"
         Stutter => "stutter"
         Swell => "swell"
@@ -228,6 +233,7 @@ pub fn kind_title(k FxKind) str
         AiBackup => "AI backup vocals"
         Radio => "Radio voice"
         VocalGain => "Vocal volume"
+        Pitch => "Note change"
         Autotune => "Auto-tune"
         Stutter => "Stutter"
         Swell => "Swell (reverse reverb)"
@@ -261,6 +267,7 @@ pub fn kind_help(k FxKind) str
         Backup => "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
         AiBackup => "The AI sings real backing vocals for this part (base model, about a minute to make)."
         Radio => "Thin telephone / radio voice on this part."
+        Pitch => "Moves the vocal to a higher or lower note here, and keeps the voice sounding like the same person."
         VocalGain => "Turn the vocal up or down here (the beat stays the same)."
         BeatMute => "The beat drops out and leaves just the vocal, e.g. right before a drop."
         FilterSweep => "The beat starts muffled and opens up across the range: a build-up into the next part."
@@ -415,6 +422,7 @@ fn ranges_from(j Json, key str) List[List[float]]?
             o = o.with_opt("delay_ms", self.delay_ms)
         Backup => o.set("interval", Json.Str(self.interval))
         VocalGain => o.set("gain_db", Json.Num(self.amount))
+        Pitch => o.set("semitones", Json.Num(self.amount))
         BeatMute => o.set("depth", Json.Num(self.amount))
         FilterSweep =>
             o.set("from_hz", Json.Num(self.from_hz else 300.0))

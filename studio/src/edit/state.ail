@@ -188,10 +188,11 @@ pub fn EditModel.set_edits(mut self, e timing.WordEdits, now_ms int)
         self.place_word_fx()
     self.commit(before, now_ms)
 
-# ---- One word's volume ------------------------------------------------------
+# ---- One word's volume and note ---------------------------------------------
 
-## The most the panel turns one word up or down, dB.
+## The most the panel turns one word up or down (dB), and moves its note (semitones).
 pub WORD_VOLUME_MAX := 12.0
+pub WORD_NOTE_MAX := 12.0
 
 ## Where an effect on word `i` alone goes: its span now, and where the next sung word starts.
 fn word_spot(t timing.WordTiming, e timing.WordEdits, i int) List[float]
@@ -231,20 +232,42 @@ fn EditModel.loosen_word_fx(mut self)
         if i < 0 or i >= t.words.len() or f.target != word_target(t.words[i])
             f.word = none
 
-## How far the panel turned word `i` up or down, dB (0 = as sung, or its layer is off).
-pub fn EditModel.word_volume(self, i int) float
-    f := self.stack.vocal_fx.find(|f| f.word == i and f.kind == layers.FxKind.VocalGain) else return 0.0
+## How much the panel's own effect of `kind` does to word `i`: dB for its volume, semitones
+## for its note (0 = as sung, or its layer is off).
+fn EditModel.word_amount(self, i int, kind layers.FxKind) float
+    f := self.stack.vocal_fx.find(|f| f.word == i and f.kind == kind) else return 0.0
     if f.enabled then f.amount else 0.0
 
-## Turn word `i` to `db` against how it was sung, as one effect layer; 0 takes the layer away.
+pub fn EditModel.word_volume(self, i int) float
+    self.word_amount(i, layers.FxKind.VocalGain)
+
+pub fn EditModel.word_note(self, i int) float
+    self.word_amount(i, layers.FxKind.Pitch)
+
+## Every word whose note was moved, and by how many semitones.
+pub fn EditModel.word_notes(self) Map[int, float]
+    mut out := Map[int, float]()
+    for f in self.stack.vocal_fx
+        if i := f.word
+            if f.kind == layers.FxKind.Pitch and f.enabled
+                out[i] = f.amount
+    out
+
+## Turn word `i` to `db` against how it was sung.
 pub fn EditModel.set_word_volume(mut self, i int, db float, now_ms int)
+    self.set_word_amount(i, layers.FxKind.VocalGain, db.max(-WORD_VOLUME_MAX).min(WORD_VOLUME_MAX), now_ms)
+
+## Move word `i` to the note `semitones` from the one it was sung on.
+pub fn EditModel.set_word_note(mut self, i int, semitones float, now_ms int)
+    self.set_word_amount(i, layers.FxKind.Pitch, semitones.max(-WORD_NOTE_MAX).min(WORD_NOTE_MAX), now_ms)
+
+# One effect layer per word and kind; 0 takes the layer away.
+fn EditModel.set_word_amount(mut self, i int, kind layers.FxKind, to float, now_ms int)
     t := self.word_timing else return
     e := self.edits else return
     if i < 0 or i >= t.words.len() or i >= e.spans.len()
         return
-    to := db.max(-WORD_VOLUME_MAX).min(WORD_VOLUME_MAX)
     before := self.stack
-    kind := layers.FxKind.VocalGain
     has := self.stack.vocal_fx.any(|f| f.word == i and f.kind == kind)
     if to.abs() < 0.01
         self.stack.vocal_fx = self.stack.vocal_fx.filter(|f| f.word != i or f.kind != kind)
@@ -592,7 +615,7 @@ pub fn layer_rows(
             rows.push(LayerRow(
                 kind: RowKind.Effect(id: f.id),
                 title: "{if mark then "✨ " else ""}{f.title()}",
-                subtitle: if f.kind == layers.FxKind.VocalGain then "{where} · {f.amount:+.0} dB" else "{where} · {f.amount:.0} dB",
+                subtitle: "{where} · {amount_label(f)}",
                 icon: if layers.kind_is_song(f.kind) then "dial.medium" else "music.mic",
                 dot: "teal",
                 enabled: f.enabled,
@@ -600,6 +623,12 @@ pub fn layer_rows(
             ))
         out.push(("Vocal effects", rows))
     out
+
+@allow("expr.match.3") fn amount_label(f layers.VocalFX) str
+    match f.kind
+        VocalGain => "{f.amount:+.0} dB"
+        Pitch => if f.amount.abs() == 1.0 then "{f.amount:+.0} semitone" else "{f.amount:+.0} semitones"
+        _ => "{f.amount:.0} dB"
 
 ## How many layers the panel's badge counts.
 pub fn layer_count(st layers.LayerStack) int

@@ -291,3 +291,25 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
     for f in ["in.wav", "out.wav"]
         fs.remove(path.join(dir, f))?
     fs.remove(dir)?
+
+@test @needs(fs) fn a_damaged_wav_beside_an_mp3_is_passed_over() !
+    dir := test.temp_dir()
+    mp3 := path.join(dir, "Draft.mp3")
+    # any sound the app reads will do for the take itself
+    write(path.join(dir, "x.wav"), audio.Clip(rate: 48000, channels: 2, samples: [0.25 for _ in 0..200]), 16)?
+    fs.write_bytes(mp3, fs.read_bytes(path.join(dir, "x.wav"))?)?
+    fs.write_bytes(path.join(dir, "Draft.wav"), b"RIFF")?
+    assert_eq(stereo16(mp3, 48000)?.frames(), 100)
+    assert_eq(mono(mp3, 48000, 0.0, 0.0)?.len(), 100)
+
+@test @needs(fs) fn mono_gives_the_stretch_asked_for() !
+    dir := test.temp_dir()
+    f := path.join(dir, "a.wav")
+    c := audio.Clip(rate: 8000, channels: 2, samples: [(i % 97).to_float() / 128.0 for i in 0..16000])
+    write(f, c, 16)?
+    for rate in [8000, 12000]
+        whole := mono(f, rate, 0.0, 0.0, float_mix: true)?
+        old := read_at(f, rate, 1, float_mix: true)?.samples
+        assert_eq(whole, old)
+        assert_eq(mono(f, rate, 0.25, 0.5, float_mix: true)?, old.slice(rate / 4, rate / 4 + rate / 2))
+        assert_eq(mono(f, rate, 0.75, 9.0, float_mix: true)?, old.slice(rate * 3 / 4, old.len()))

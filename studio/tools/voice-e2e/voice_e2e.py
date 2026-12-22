@@ -370,6 +370,24 @@ def main():
         moved = np.abs(x - y).max(axis=1) > 1e-4
         check(d["region"] == [5.95, 6.45] and moved[a0:b0].any() and not moved[:a0].any() and not moved[b0:].any(),
               "resing, one word: only the word's samples change")
+    # new music under a part (AIL only): the vocal and every sample outside the part are kept. The stand-in splitter
+    # calls 60% of everything the voice, so 40% of the song is the music that is swapped.
+    d, _ = run("ail", ["newbeat", "@/songs/take.wav", "--from", "8.0", "--to", "12.0", "--timing", "@/songs/take.words.json",
+                       "--out", "@/rw", "--name", "b", "--plan", "@/songs/take.plan.json", "--seed", "5"],
+               env=dict(env_for("ail"), STANDIN_SINGS="1"))
+    check(d.get("event") == "done" and d.get("wav") == "@/rw/b.wav" and d.get("region") == [7.96, 12.0], f"newbeat: {d}")
+    if d.get("wav"):
+        x, sr = read(os.path.join(DATA, "ail/songs/take.wav")); y, _ = read(os.path.join(DATA, "ail/rw/b.wav"))
+        a0, b0 = (round(v * sr) for v in d["region"])
+        moved = np.abs(x - y).max(axis=1) > 1e-4
+        check(moved[a0:b0].mean() > 0.9 and not moved[:a0].any() and not moved[b0:].any(), "newbeat: only that part's samples change")
+        m = slice(a0 + sr // 10, b0 - sr // 10)
+        fit = lambda z: abs(np.mean(z[m, 0] * np.exp(-2j * np.pi * 311 * np.arange(len(z))[m] / sr)))
+        check(fit(y) > 5 * fit(x), "newbeat: the new music is in it")
+        kept = np.dot(y[m, 0], x[m, 0]) / np.dot(x[m, 0], x[m, 0])
+        check(kept > 0.6, f"newbeat: the old vocal is still there in full ({kept:.2f})")
+    check(os.path.exists(os.path.join(DATA, "ail/rw/b.plan.json")) and not [f for f in os.listdir(os.path.join(DATA, "ail/rw")) if f.startswith("newbeat-")],
+          "newbeat: the plan comes along, nothing left over")
     # the ail-llm route: same jobs, through `ail-llm seedvc run`, `seedvc sim` and `dereverb`
     e = dict(env_for("ail"), STANDIN_ROUTE="1")
     d, _ = run("ail", ["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/al", "--name", "t"], env=e)

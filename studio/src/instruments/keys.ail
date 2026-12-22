@@ -112,35 +112,24 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
         return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
     sh := shape_of(o, patch)
     heard := [n for n in notes if n.t >= 0.0 and n.v > 0.0 and frame_of(n.t, rate) < bus.frames()]
-    if first_voices(o, patch)
-        for n in heard
-            l, r := match patch
-                "pluck" => pluck_1(n, rate, sh)
-                "bell" => bell_1(n, rate, sh)
-                _ => pad_1(n, rate, sh)
-            bus.add2(frame_of(n.t, rate), l, r, 1.0)
-    elif patch == "distorted"
+    if patch == "distorted"
         for s in strums(heard)
             l, r := distorted(s, rate, sh)
             bus.add2(frame_of(s[0].t, rate), l, r, 1.0)
     else
-        for n in heard
-            l, r := match patch
-                "pluck" => pluck(n, rate, sh)
-                "bell" => bell(n, rate, sh)
-                "keys" => electric(n, rate, sh)
-                "piano" => piano(n, rate, sh)
-                "guitar" => clean_guitar(n, rate, sh)
-                "choir" => choir(n, rate, sh)
-                "strings" => bowed(n, rate, sh)
-                _ => pad(n, rate, sh)
-            # a hand rolls a chord a little, lowest note first
-            roll := if patch == "piano" or patch == "guitar" or patch == "keys" then clampf(
-                (n.pitch - 48.0) * 0.0008,
-                0.0,
-                0.025,
-            ) else 0.0
-            bus.add2(frame_of(n.t + roll, rate), l, r, 1.0)
+        first := first_voices(o, patch)
+        mut from := 0
+        while from < heard.len()
+            some := heard.slice(from, heard.len().min(from + BATCH))
+            voices := [voice(n, patch, first, rate, sh) par for n in some]
+            for i in 0..some.len()
+                bus.add2(
+                    frame_of(some[i].t + roll(some[i], patch), rate),
+                    voices[i].l,
+                    voices[i].r,
+                    1.0,
+                )
+            from += BATCH
     bus.echo(
         clampf(o.num("echo", 0.0), 0.0, 1.0),
         clampf(o.num("echo_time", 0.32), 0.05, 2.0),
@@ -148,6 +137,29 @@ fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
     )
     bus.room(sh.room, sh.tail, rate)
     bus.narrow(clampf(o.num("width", 1.0), 0.0, 1.0))
+
+# One note as it sounds, a side each.
+struct Voice
+    l List[float]
+    r List[float]
+
+fn voice(n Note, patch str, first bool, rate int, sh Shape) Voice
+    l, r := match patch
+        "pluck" => if first then pluck_1(n, rate, sh) else pluck(n, rate, sh)
+        "bell" => if first then bell_1(n, rate, sh) else bell(n, rate, sh)
+        "keys" => electric(n, rate, sh)
+        "piano" => piano(n, rate, sh)
+        "guitar" => clean_guitar(n, rate, sh)
+        "choir" => choir(n, rate, sh)
+        "strings" => bowed(n, rate, sh)
+        _ => if first then pad_1(n, rate, sh) else pad(n, rate, sh)
+    Voice(l: l, r: r)
+
+## A hand rolls a chord a little, lowest note first: how late this note is, seconds.
+fn roll(n Note, patch str) float
+    if not ["piano", "guitar", "keys"].contains(patch)
+        return 0.0
+    clampf((n.pitch - 48.0) * 0.0008, 0.0, 0.025)
 
 fn frames_for(seconds float, rate int) int
     (seconds * rate.to_float()).ceil().to_int().max(1)

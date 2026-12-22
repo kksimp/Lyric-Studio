@@ -62,22 +62,12 @@ fn read_any(p str) (dsp.Audio, int) ! Fail
 pub fn duration(p str) float
     afile.seconds(p)
 
-## A file in stereo at `sr` Hz: a WAV at that rate as it is, anything else converted (as the
-## 16-bit copy the engine made of it reads).
-fn read_at(p str, sr int) dsp.Audio ! Fail
-    b := fs.read_bytes(p) else err
-        return Fail(msg: "{err}")
-    if afile.kind_of(b) == "wav" and afile.info_of(b).sample_rate == sr
-        x, _ := mixing.read_take(b) else return afile.stereo16(p, sr)?
-        return x
-    afile.stereo16(p, sr)?
-
 ## The rate every mix is built at.
 MIX_SR := 48000
 
 ## mix + gain * the layer file placed at offset_s (common._mix_add).
 fn mix_in(mut mix dsp.Audio, layer str, offset_s float, gain_db float) ! Fail
-    mixing.add_layer(mut mix, read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
+    mixing.add_layer(mut mix, fxcmd.read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
 
 # mix + the vocal effects' sound, which is at `sr`. Each stretch of it goes in on its own, as
 # one full-length 16-bit track of them all would: cut where both rates have a sample, with room
@@ -352,7 +342,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             regions.push(Region(start: words.r3(w.start), end: words.r3(w.end), fx: false))
     else
         mix = afile.stereo16(take, MIX_SR)?
-    edited := vocal_sr != 0
+    # the vocal in memory is no longer the stem on disk
+    mut edited := vocal_sr != 0
 
     fx_defaults(mut spec)?
     song_list := list_of(spec, "song_fx")
@@ -385,13 +376,20 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + 0.3, fx: true))
         mut wet := List[dsp.Part]()
+        if fx_list.any(|f| (f.str("kind") else "") == "pitch")
+            # moved notes first: every effect after works on the vocal as it is now
+            moved := vocalfx.move_notes(mut vocal, vocal_sr, fx_list) else err
+                return Fail(msg: err)
+            wet.extend(moved)
+            edited = true
         for fx in fx_list
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
-                return Fail(msg: err)
-            wet.extend(pieces)
+            if kind != "pitch"
+                pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
+                    return Fail(msg: err)
+                wet.extend(pieces)
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()
@@ -435,7 +433,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                     voc = afile.swr_audio(voc, vocal_sr, msr)
                     voc.to16()
             else
-                voc = read_at(vocal_stem, msr)?
+                voc = fxcmd.read_at(vocal_stem, msr)?
             voc = dsp.Audio(ch: [fitted(c, mix.frames()) for c in voc.ch])
         vocal = dsp.Audio(ch: [])
         changes := songfx.parts_of(mix, voc, msr, song_list) else err

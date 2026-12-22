@@ -6,6 +6,7 @@
 #   <data>/Songs/          the library folder (`~/Music/Lyric Studio/Songs` by default)
 #   <data>/Renders/<file>/ each song's takes, layers, clips and Cover.jpg
 #   <data>/Backups/<file>/ each song's earlier versions (backups.ail)
+#   <data>/Folders.json    which <file> folder is whose, for songs of the same name (folders.ail)
 # The Swift app keeps its settings in UserDefaults (`libraryFolder`, `lastSong`,
 # `externalSongs`); this port keeps the same three in a small text file (Prefs).
 
@@ -129,6 +130,7 @@ pub struct Library
     ## Bumped whenever cached facts are refreshed, so views redraw.
     pub info_revision int = 0
     info List[(str, Info)] = []
+    places Places? = none
 
 ## A library with no songs listed yet (call `reload`).
 pub fn empty(prefs Prefs) Library
@@ -168,17 +170,57 @@ pub fn Library.app_data(self) str
 fn file_name(p str) str
     path.stem(p)
 
-## Where a song's renders go: <data>/Renders/<file name>/
+fn Library.place(self, song_path str) Place
+    plain := Place(song: song_path, folder: file_name(song_path))
+    places := self.places else return plain
+    places.find(song_path) else plain
+
+# Gives every song that has none its folders (folders.ail).
+fn Library.give_folders(mut self, files List[str])
+    root := self.app_data()
+    first := not fs.exists(places_file(root))
+    mut places := self.places else Places()
+    if places.root != root
+        places = load_places(root) else Places(root: root)
+    mut changed := first
+    for f in files
+        if places.find(f) != none
+            continue
+        # before the first Folders.json, songs of one name shared; later, one that comes back
+        # is known by its earlier versions
+        text := fs.read_text(f) else ""
+        if not places.adopt(f, text)
+            places.add(f, first or has_version_in(places.backups(file_name(f)), text))
+        changed = true
+    if changed
+        places.save()
+    self.places = places
+
+## Where a song's renders go: <data>/Renders/<file name>/, or a folder of its
+## own when another song has that name (folders.ail).
 pub fn Library.renders_folder(self, song_path str) str
-    path.join(path.join(self.app_data(), "Renders"), file_name(song_path))
+    path.join(path.join(self.app_data(), "Renders"), self.place(song_path).folder)
+
+# The folder it shared with another song before, if any.
+fn Library.shared_renders(self, song_path str) str?
+    also := self.place(song_path).also
+    if also == "" then none else path.join(path.join(self.app_data(), "Renders"), also)
 
 ## The cover picture a render writes next to the takes.
 pub fn Library.cover_path(self, song_path str) str
-    path.join(self.renders_folder(song_path), "Cover.jpg")
+    own := path.join(self.renders_folder(song_path), "Cover.jpg")
+    if fs.exists(own)
+        return own
+    shared := self.shared_renders(song_path) else return own
+    old := path.join(shared, "Cover.jpg")
+    if fs.exists(old) then old else own
 
-## Where earlier versions of a song are kept: <data>/Backups/<file name>/
+## Where earlier versions of a song are kept: <data>/Backups/<file name>/ (or
+## its own folder, as `renders_folder`).
 pub fn Library.backups(self, song_path str) Backups
-    Backups(folder: path.join(path.join(self.app_data(), "Backups"), file_name(song_path)))
+    root := path.join(self.app_data(), "Backups")
+    p := self.place(song_path)
+    Backups(folder: path.join(root, p.folder), also: if p.also == "" then "" else path.join(root, p.also))
 
 pub fn Library.index_of(self, song_path str) int?
     for i in 0..self.songs.len()
@@ -246,6 +288,7 @@ pub fn Library.reload(mut self)
         text := fs.read_text(p) else continue
         songs.push(entry(p, text))
     self.songs = songs
+    self.give_folders([e.path for e in songs])
     self.sort()
 
 ## Finder's order: case-insensitive, numbers by value ("Song 2" before "Song 10").
@@ -282,6 +325,7 @@ pub fn Library.new_song(mut self) str
     safefile.write_text(p, text) else err
         self.last_error = "{err}"
         saved = ""                                    # not on disk yet: the next save tries again
+    self.give_folders([p])
     self.songs.push(Entry(path: p, file: s, saved: saved))
     self.sort()
     self.select(p)
@@ -299,6 +343,7 @@ pub fn Library.open(mut self, file str)
     if path.clean(path.dir(p)) != path.clean(self.folder()) and not self.prefs.external.contains(p)
         self.prefs.external.push(p)
         self.prefs.save()
+    self.give_folders([p])
     self.songs.push(entry(p, text))
     self.sort()
     self.select(p)
@@ -366,15 +411,18 @@ pub fn Library.move_to_trash(mut self, song_path str)
 
 ## One path per take name (mp3 preferred over wav), newest first.
 pub fn Library.takes(self, song_path str) List[str]
-    dir := self.renders_folder(song_path)
+    mut dirs := [self.renders_folder(song_path)]
+    if shared := self.shared_renders(song_path)
+        dirs.push(shared)
     mut by_name := Map[str, str]()
-    for n in fs.list_dir(dir) else []
-        ext := path.ext(n)
-        if ext != "mp3" and ext != "wav"
-            continue
-        stem := path.stem(n)
-        if ext == "mp3" or not by_name.contains(stem)
-            by_name[stem] = path.join(dir, n)
+    for dir in dirs
+        for n in fs.list_dir(dir) else []
+            ext := path.ext(n)
+            if ext != "mp3" and ext != "wav"
+                continue
+            stem := path.join(dir, path.stem(n))
+            if ext == "mp3" or not by_name.contains(stem)
+                by_name[stem] = path.join(dir, n)
     mut out := by_name.values()
     out.sort(by: |p| -mtime(p))
     out

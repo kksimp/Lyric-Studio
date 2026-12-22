@@ -30,6 +30,8 @@ pub struct Change
 pub struct ChatModel
     pub messages List[Message] = []
     pub thinking bool = false
+    ## The reply so far, while it is still being written.
+    pub so_far str = ""
     ## The steps the AI proposes; nothing changes until "Do it".
     pub proposal List[Step] = []
     ## For follow-ups ("make it louder"): previous requests and the AI's raw answers.
@@ -327,7 +329,7 @@ pub fn apply_step(mut m EditModel, op Op, now_ms int) Follow?
             if level := a.level
                 f.amount = level
             elif a.dv != 0.0
-                top := if f.kind == layers.FxKind.VocalGain then 12.0 else 0.0
+                top := if f.kind == layers.FxKind.VocalGain or f.kind == layers.FxKind.Pitch then 12.0 else 0.0
                 f.amount = clamp(f.amount + a.dv, -60.0, top)
             if a.mv != 0.0
                 f.start += a.mv

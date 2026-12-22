@@ -24,6 +24,8 @@ pub enum JobKind
     Resing(line int)
     ## `studio engine resing --word`: sing one word of a line again.
     SingWord(word int, line int, text str)
+    ## "Change the beat here" on a take without notes: new music under line `line`.
+    NewBeat(line int)
     ## `engine.py resing --text`: sing the word's line with that word changed.
     Reword(swap WordSwap)
     ## Re-time just the re-sung line on the new take.
@@ -221,13 +223,13 @@ pub fn Screen.take_loaded(
 
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
         Beat(b) => b.quiet()
-        FindWords | Relearn | Resing | Reword | SingWord | Retime | Save | Bake | Harmonize | PickLineTake => false
+        FindWords | Relearn | Resing | Reword | SingWord | NewBeat | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
     self.emit(Effect.RunEngine(kind: kind, args: args, stdin: stdin))
@@ -313,6 +315,17 @@ pub fn Screen.resize(mut self, i int, end_edge bool, t float)
 pub fn Screen.word_volume(mut self, d float)
     i := self.model.selected else return
     self.model.set_word_volume(i, self.model.word_volume(i) + d, self.now_ms)
+    self.saved()
+
+## The panel's note − and +: the selected word `d` semitones up or down.
+pub fn Screen.nudge_note(mut self, d float)
+    i := self.model.selected else return
+    self.set_word_note(i, self.model.word_note(i) + d)
+
+## A word's melody bar dragged: its note `semitones` from the one it was sung on.
+pub fn Screen.set_word_note(mut self, i int, semitones float)
+    self.model.selected = i
+    self.model.set_word_note(i, semitones, self.now_ms)
     self.saved()
 
 pub fn Screen.undo(mut self)
@@ -650,6 +663,7 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         Resing(line) => self.resing_done(line, none, none, result, file, error_kind)
         Reword(s) => self.resing_done(s.line, s, none, result, file, error_kind)
         SingWord(_, line, text) => self.resing_done(line, none, text, result, file, error_kind)
+        NewBeat(line) => self.new_beat_done(line, file, err_, error_kind)
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
@@ -841,6 +855,7 @@ pub fn Screen.send_chat(mut self, text str)
             Explain => self.chat.explain()
         return
     self.chat.thinking = true
+    self.chat.so_far = ""
     self.chat.proposal = []
     self.chat.request = t
     self.chat.sync_score(self.model)
@@ -851,6 +866,7 @@ pub fn Screen.send_chat(mut self, text str)
 ## The model answered (its stdout in `out`).
 fn Screen.chat_done(mut self, request str, out str, err_ str)
     self.chat.thinking = false
+    self.chat.so_far = ""
     if err_ == "busy"
         self.chat.say(BUSY_TEXT)
         return

@@ -133,9 +133,38 @@ pub fn parse(text str) py.Val
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
 
+## The reply so far in an answer still being written ("" before it starts):
+## the "reply" string of {"reply": ..., "actions": ...}, as far as it goes.
+pub fn reply_so_far(text str) str
+    at := text.find("\"reply\"") else return ""
+    rest := text.slice(at + 7, text.len()).trim_start()
+    if not rest.starts_with(":")
+        return ""
+    val := rest.slice(1, rest.len()).trim_start()
+    if not val.starts_with("\"")
+        return ""
+    cs := val.chars()
+    mut end := 1
+    while end < cs.len() and cs[end] != '"'
+        # a backslash and what it escapes (\uXXXX whole), or stop before a cut one
+        step := if cs[end] != '\\' then 1 elif end + 1 < cs.len() and cs[end + 1] == 'u' then 6 else 2
+        if end + step > cs.len()
+            break
+        end += step
+    j := parse_json("{cs[..end].join("")}\"") else return ""
+    cut(j.as_str() else "", 300)
+
+@test fn the_reply_shows_as_it_is_written()
+    assert_eq(reply_so_far("\{\"rep"), "")
+    assert_eq(reply_so_far("\{\"reply\": "), "")
+    assert_eq(reply_so_far("\{\"reply\": \"Add"), "Add")
+    assert_eq(reply_so_far("\{\"reply\": \"Say \\\"hi"), "Say \"hi")
+    assert_eq(reply_so_far("\{\"reply\": \"Café \\"), "Café ")
+    assert_eq(reply_so_far("\{\"reply\": \"One\", \"actions\": ["), "One")
+
 ## `engine chat`: reads the request on stdin, prints the proposed actions.
 pub fn chat_main(limit_gb float) int ! Fail
-    req := parse_json(io.read_all()) else err
+    req := parse_json(common.read_stdin()) else err
         return Fail(msg: "the chat request isn't JSON: {err}")
     lyrics := (req.str("mode") else "") == "lyrics"
     msgs := if lyrics then build_lyric_messages(req) else build_messages(req)

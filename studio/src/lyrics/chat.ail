@@ -27,6 +27,8 @@ pub struct Turn
 pub struct Chat
     pub messages List[ChatMessage] = []
     pub thinking bool = false
+    ## The reply so far, while it is still being written.
+    pub so_far str = ""
     ## For follow-ups: the last requests and the AI's raw answers (at most 6).
     pub history List[Turn] = []
     pub input str = ""
@@ -132,6 +134,7 @@ fn Screen.chat_send(mut self, mut fx List[Effect])
     self.chat.input = ""
     self.chat.messages.push(ChatMessage(from_user: true, text: t))
     self.chat.thinking = true
+    self.chat.so_far = ""
     self.chat.generation += 1
     payload := chat_payload(t, self.file, self.chat.history)
     self.chat.history.push(Turn(user: t, assistant: ""))
@@ -145,6 +148,7 @@ fn Screen.chat_done(mut self, g int, o Outcome)
     if g != self.chat.generation
         return
     self.chat.thinking = false
+    self.chat.so_far = ""
     # The turn pushed on send keeps its place only when the AI answered.
     asked := self.chat.history.pop() else Turn(user: "", assistant: "")
     match o
