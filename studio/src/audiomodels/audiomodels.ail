@@ -2,7 +2,9 @@
 # pin as studio) as a program, so no Python is involved:
 #
 #   separate(take, out_dir)    the four-stem splitter (htdemucs; `ail-llm demucs`),
-#                              in place of demucs-mlx (align.separate)
+#                              in place of demucs-mlx (align.separate); on the Mac's
+#                              GPU, on the CPU if that fails (LYRIC_STUDIO_SPLIT=cpu
+#                              or gpu overrides)
 #   clap_tags(song)            instrument, sound and feel words (LAION CLAP;
 #                              `ail-llm clap`), in place of clap_tags.py
 #   neural_dereverb(x, sr)     the vocal polish's dereverb model (BS-RoFormer ONNX;
@@ -161,7 +163,25 @@ pub fn remove_tree(p str)
 ## 16-bit, 44.1 kHz), with the engine's settings: one shift, seed 0, overlap 0.25.
 pub fn demucs(wav_in str, dir str) ! ModelFailed
     w := demucs_weights() else demucs_fetch()?
-    run("The track splitter", ["demucs", w, wav_in, "-o", dir])?
+    args := ["demucs", w, wav_in, "-o", dir]
+    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.on_mac())
+        _ := run("The track splitter", args.concat(["--gpu"])) else err
+            io.eprint("{err.msg}; splitting again on the CPU")
+            run("The track splitter", args)?
+        return
+    run("The track splitter", args)?
+
+## Whether the splitter is asked for the GPU: on the Mac, unless LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when it is
+## `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
+fn split_on_gpu(choice str, mac bool) bool
+    match choice.trim()
+        "cpu" => false
+        "gpu" => true
+        _ => mac
+
+@test fn splits_on_the_gpu_on_the_mac()
+    assert_eq([split_on_gpu("", true), split_on_gpu("cpu", true), split_on_gpu("gpu", true)], [true, false, true])
+    assert_eq([split_on_gpu("", false), split_on_gpu("cpu", false), split_on_gpu(" gpu ", false)], [false, false, true])
 
 ## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
 ## again when the take is newer); written aside and swapped in whole, so a
