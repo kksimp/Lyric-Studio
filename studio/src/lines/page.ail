@@ -33,6 +33,8 @@ pub enum Request
     AddEffect(line int)
     ## "Hear just this line": play from just before the line and stop just after it.
     Hear(line int, from float, stop float)
+    ## "Change the beat here": other music under the line, over the bars its card shows.
+    ChangeBeat(line int, from float, to float)
     ## Tune an effect or sound layer.
     Effect(layer str)
     ## Panel: move the selected word's start or length by `d` seconds.
@@ -520,6 +522,9 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
             from: (c.line_start - 0.25).max(0.0),
             stop: c.line_end + 0.35,
         )]
+    if n := id_num(id, "beat:")
+        c := self.find_card(f, n) else return []
+        return [Request.ChangeBeat(line: n, from: c.span.start.max(0.0), to: c.span.end)]
     if n := id_num(id, "adlib:")
         return self.select(f, n)
     if layer := id.strip_prefix("fx:")

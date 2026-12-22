@@ -10,7 +10,7 @@
 # --players proto replays with the prototype's own drum player and 808 (replay.ail) instead of
 # the app's instruments (studio/src/instruments): the check against the prototype's numbers.
 #
-# The new take is `<Take> (kept beat)` beside the source take, which is never changed
+# The new take is `<Take> (kept beat)` (then `(kept beat 2)`...) beside the source take, which is never changed
 # (contract: /mnt/project-files/score-first/contract.md). Ported from the score-first
 # prototype's rebuild.py and post.py (2026-12-19).
 #
@@ -25,6 +25,7 @@ use keepbeat.tone as tonem
 use mixing
 use tracks
 use pipeout
+use safefile
 use score
 use instruments
 use score.render as scorerender
@@ -137,7 +138,8 @@ pub fn grid_of(info tracks.TrackInfo) score.Grid ! Fail
     score.Grid(
         bpm: info.bpm else (60.0 / g.beat),
         bar0: r3(b0),
-        bar: r3(bar),
+        # not rounded: half a millisecond a bar is most of a sixteenth by the end of a song
+        bar: bar,
         beats_per_bar: g.beats_per_bar,
         steps_per_bar: 16,
     )
@@ -190,12 +192,22 @@ fn copy_json(from str, to str, set List[JsonMember]) ! Fail
     mut doc := read_json(from)?
     for m in set
         doc.set(m.key, m.value)
-    fs.write_text(to, doc.pretty(1)) else return Fail(msg: "Couldn't write {to}.")
+    safefile.write_text(to, doc.pretty(1)) else return Fail(msg: "Couldn't write {to}.")
 
 pub struct Result
     pub take str
     pub score str
     pub closeness Json
+
+## `<Take> (kept beat)`, or `(kept beat 2)` and on when the take has one already: that one
+## may have your edits. (A score with no mix beside it is a keep that never finished.)
+fn kept_name(renders str, name str) str
+    mut new := "{name} (kept beat)"
+    mut n := 1
+    while fs.exists(path.join(renders, "{new}.wav"))
+        n += 1
+        new = "{name} (kept beat {n})"
+    new
 
 ## Makes `<Take> (kept beat)` from TAKE's tracks in `stems_dir`/<take name>/.
 pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Players) Result ! Fail
@@ -211,7 +223,7 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
     drums, sr := read_audio(path.join(src, "drums.wav"))?
     bass, _ := read_audio(path.join(src, "bass.wav"))?
     n := drums.frames()
-    new := "{name} (kept beat)"
+    new := kept_name(renders, name)
     score_path := path.join(renders, "{new}.score.json")
     # the score take's track folder, where the score renderer writes (renders/.stems/<new>)
     dst := scorerender.paths_of(score_path).stems
@@ -321,7 +333,7 @@ fn rendered_closeness(file str, target dsp.Audio, sr int, c Closeness) Closeness
     )
 
 fn copy(from str, to str) ! Fail
-    fs.copy(from, to) else return Fail(msg: "Couldn't copy {from} to {to}.")
+    safefile.copy(from, to) else return Fail(msg: "Couldn't copy {from} to {to}.")
 
 pub fn keep_cmd(args List[str]) int
     t0 := time.mono_ns()

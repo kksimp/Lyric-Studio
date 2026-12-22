@@ -4,7 +4,7 @@
 #   separate(take, out_dir)    the four-stem splitter (htdemucs; `ail-llm demucs`),
 #                              in place of demucs-mlx (align.separate); on the Mac's
 #                              GPU, on the CPU if that fails (LYRIC_STUDIO_SPLIT=cpu
-#                              or gpu overrides)
+#                              or gpu overrides; LYRIC_STUDIO_GPU=0 is cpu too)
 #   clap_tags(song)            instrument, sound and feel words (LAION CLAP;
 #                              `ail-llm clap`), in place of clap_tags.py
 #   neural_dereverb(x, sr)     the vocal polish's dereverb model (BS-RoFormer ONNX;
@@ -164,22 +164,22 @@ pub fn remove_tree(p str)
 pub fn demucs(wav_in str, dir str) ! ModelFailed
     w := demucs_weights() else demucs_fetch()?
     args := ["demucs", w, wav_in, "-o", dir]
-    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.on_mac())
+    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.gpu_allowed())
         _ := run("The track splitter", args.concat(["--gpu"])) else err
             io.eprint("{err.msg}; splitting again on the CPU")
             run("The track splitter", args)?
         return
     run("The track splitter", args)?
 
-## Whether the splitter is asked for the GPU: on the Mac, unless LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when it is
-## `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
-fn split_on_gpu(choice str, mac bool) bool
+## Whether the splitter is asked for the GPU: where the app may use it (`allowed`: a Mac, LYRIC_STUDIO_GPU not 0), unless
+## LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when that is `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
+fn split_on_gpu(choice str, allowed bool) bool
     match choice.trim()
         "cpu" => false
         "gpu" => true
-        _ => mac
+        _ => allowed
 
-@test fn splits_on_the_gpu_on_the_mac()
+@test fn splits_on_the_gpu_where_it_is_allowed()
     assert_eq([split_on_gpu("", true), split_on_gpu("cpu", true), split_on_gpu("gpu", true)], [true, false, true])
     assert_eq([split_on_gpu("", false), split_on_gpu("cpu", false), split_on_gpu(" gpu ", false)], [false, false, true])
 

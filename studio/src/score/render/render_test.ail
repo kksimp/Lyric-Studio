@@ -198,3 +198,76 @@ fn bytes_of(f str) bytes
     assert_eq(p.stems, "/r/Song/.stems/Final 1 (kept beat)")
     assert_eq(p.mix, "/r/Song/Final 1 (kept beat).wav")
     assert_eq(p.track_file("bass"), "/r/Song/.stems/Final 1 (kept beat)/score/bass.wav")
+
+# What a full render of `s` in a folder of its own gives.
+fn full_files(name str, s score.Score) List[bytes] ! Fail
+    file := setup(name, s)
+    r := render(file, tones())?
+    [bytes_of(path.join(r.paths.stems, g)) for g in ["drums.wav", "bass.wav", "other.wav"]].concat([bytes_of(r.paths.mix)])
+
+fn same_as_full(name str, file str, s score.Score) ! Fail
+    p := paths_of(file)
+    mine := [bytes_of(path.join(p.stems, g)) for g in ["drums.wav", "bass.wav", "other.wav"]].concat([bytes_of(p.mix)])
+    want := full_files(name, s)?
+    for i, w in want.enumerate()
+        assert(mine[i] == w, "{["drums", "bass", "other", "the mix"][i]} is not what a full render gives")
+
+## Keys and music so loud together that their group file is cut at full scale.
+fn loud_score(kick float) score.Score
+    mut s := test_score("")
+    s.tracks[0].notes[0].t = kick
+    s.tracks[0].sort_notes()
+    s.tracks[2].gain_db = 9.0
+    s.tracks[3].gain_db = 12.0
+    s
+
+@test fn an_edit_beside_a_loud_group_mixes_what_a_full_render_does()
+    file := setup("loud", loud_score(0.0))
+    _ := render(file, tones())?
+    mut s := score.load_score(file)?
+    s.tracks[0].notes[0].t = 0.125
+    s.tracks[0].sort_notes()
+    score.save_score(s, file)?
+    _ := render(file, tones(only: "drums"))?
+    same_as_full("loud-full", file, loud_score(0.125))?
+
+fn two_edits() score.Score
+    mut s := test_score("")
+    s.tracks[0].notes[0].v = 0.5
+    s.tracks[1].notes[0].v = 0.4
+    s
+
+@test fn an_edit_that_was_never_played_is_played_with_the_next_one()
+    file := setup("missed", test_score(""))
+    _ := render(file, tones())?
+    # both tracks were edited; the bass's own render never ran (the app quit, or it failed)
+    mut s := score.load_score(file)?
+    s.tracks[0].notes[0].v = 0.5
+    s.tracks[1].notes[0].v = 0.4
+    score.save_score(s, file)?
+    r := render(file, tones(only: "drums"))?
+    assert_eq(r.rendered, ["drums", "bass"])
+    same_as_full("missed-full", file, two_edits())?
+
+@test fn a_removed_track_is_gone_from_the_next_render()
+    file := setup("removed", test_score(""))
+    _ := render(file, tones())?
+    before := bytes_of(path.join(paths_of(file).stems, "other.wav"))
+    s := score.load_score(file)?
+    mut less := s
+    less.tracks = [t for t in s.tracks if t.id != "keys"]
+    score.save_score(less, file)?
+    _ := render(file, tones(only: "drums"))?
+    assert(bytes_of(path.join(paths_of(file).stems, "other.wav")) != before)
+
+@test fn the_mix_keeps_its_loudness_when_the_source_take_is_trashed()
+    file := setup("trashed", test_score(""))
+    source := path.join(path.dir(file), "T.wav")
+    fs.write_bytes(source, mixing.wav16(sine(300.0, 2.0, 0.02), TEST_SR))?
+    mut s := score.load_score(file)?
+    s.source_take = source
+    score.save_score(s, file)?
+    r := render(file, tones())?
+    fs.remove(source)?
+    r2 := render(file, tones(only: "drums"))?
+    assert((r.lufs - r2.lufs).abs() < 0.01, "{r.lufs} then {r2.lufs}")

@@ -1,0 +1,185 @@
+# "Change the beat here" on a take without notes: `engine newbeat TAKE --from A --to B`. The music
+# model makes that part again (the same repaint as a line re-sing), and only its music is kept: the
+# vocal is split out of the take and out of the new part, and the take's own vocal stays where it was.
+# Every sample outside the part is the same number.
+#
+# A written beat doesn't come here: its notes are written again (`score rewrite --track all`).
+use std.fs
+use std.path
+use std.proc
+use std.time
+use std.io
+use afile
+use dsp
+use glue.common
+use glue.py
+use words
+use safefile
+
+## The new music comes in this long before the first bar line, so its downbeat is whole, and leaves
+## this long before the last one, so the next bar's downbeat is the old one.
+pub BEAT_FADE := 0.04
+
+## New music under this share of the old one's loudness isn't music: the model left the part empty.
+pub TOO_QUIET := 0.1
+
+## The part that changes for bars from `a` to `b` seconds, inside a take of `total` seconds.
+pub fn beat_region(a float, b float, total float) words.Span ! Fail
+    start := (a - BEAT_FADE).max(0.0)
+    end := b.min(total)
+    if end - start < 0.5
+        return Fail(msg: "That part is too short to change its beat.")
+    words.Span(start: r3(start), end: r3(end))
+
+## `x` without `v`, sample by sample.
+fn minus(x dsp.Audio, v dsp.Audio) dsp.Audio
+    mut out := x
+    for c in 0..x.ch.len()
+        for i in 0..x.frames()
+            out.ch[c][i] = x.ch[c][i] - v.ch[c][i]
+    out
+
+fn loudness(x dsp.Audio, a int, b int) float
+    mut s := 0.0
+    for c in x.ch
+        for i in a..b
+            s += c[i] * c[i]
+    (s / (1.max((b - a) * x.ch.len())).to_float()).sqrt()
+
+## `newbeat ARGS`: the exit status.
+pub fn newbeat_cmd(args List[str]) int
+    if args.is_empty() or args[0].starts_with("--")
+        io.eprint("usage: newbeat TAKE --from A --to B --timing T.words.json --out DIR --name NAME [--tries 2] [--plan P] [--style T] [--seed N]")
+        return 2
+    code := make(args) else err
+        return failed("crash", err.msg)
+    code
+
+fn make(args List[str]) int ! Fail
+    t_start := time.mono_ns()
+    take := args[0]
+    from := (opt(args, "--from") else "").to_float() else return fail("--from takes seconds")
+    to := (opt(args, "--to") else "").to_float() else return fail("--to takes seconds")
+    timing_p := opt(args, "--timing") else return fail("--timing is needed")
+    out_dir := opt(args, "--out") else return fail("--out is needed")
+    name := opt(args, "--name") else return fail("--name is needed")
+    tries := 1.max((opt(args, "--tries") else "2").to_int() else 2)
+    plan_p := opt(args, "--plan") else ""
+    style := opt(args, "--style") else ""
+    limit_gb := (opt(args, "--limit-gb") else "7.5").to_float() else 7.5
+    seed_arg := (opt(args, "--seed") else "-1").to_int() else -1
+    timing := words.load_timing(timing_p) else err
+        return fail("{err}")
+    fs.make_dir(out_dir) else err
+        return fail("{err}")
+    work := path.join(out_dir, "newbeat-{proc.pid()}-{time.now_ms()}")
+    fs.make_dir(work) else err
+        return fail("{err}")
+    defer words.remove_tree(work)
+
+    progress(0.02, "Finding those bars")
+    src := path.join(work, "source.wav")
+    afile.write(src, afile.read_at(take, SR, 2)?, 16)?
+    mix := read_take(src)?
+    total := mix.frames().to_float() / SR.to_float()
+    part := beat_region(from, to, total) else err
+        return failed("input", err.msg)
+    srf := SR.to_float()
+    w0 := (0.0).max(part.start - words.CONTEXT)
+    w1 := total.min(part.end + words.CONTEXT)
+    ww0 := (w0 * srf).round().to_int()
+    ww1 := (w1 * srf).round().to_int().min(mix.frames())
+    s0 := (part.start * srf).round().to_int()
+    s1 := (part.end * srf).round().to_int().min(mix.frames())
+    z0 := ww0.max(s0 - (words.ZONE_PAD * srf).to_int())
+    z1 := ww1.min(s1 + (words.ZONE_PAD * srf).to_int())
+    win := path.join(work, "window.wav")
+    write_take(win, mix.cut(ww0, ww1))?
+
+    plan := read_json(plan_p)
+    caption0 := if style != "" then style else (if p := plan then p.str("caption") else "" else "")
+    caption := clean_caption(if caption0 != "" then caption0 else "same song, same style and mix")
+    # the words stay in the request: the new music is made for a sung part, not for a gap
+    lyrics := words.window_lyrics(timing.words, timing.lines(), w0, w1)
+    base_req := request(caption, if lyrics != "" then lyrics else "[Instrumental]", part.start, part.end, w0, w1, plan)
+
+    progress(0.06, "Lifting the voice off those bars")
+    zone_old := path.join(work, "zone-old.wav")
+    write_take(zone_old, mix.cut(z0, z1))?
+    old_zone := separate_vocal(zone_old, work, "old")?
+    old_music := minus(mix, placed(mix, old_zone, z0, old_zone.frames().min(z1 - z0)))
+    was := loudness(old_music, s0, s1)
+    seed := if seed_arg >= 0 then seed_arg else (time.now_ms() / 1000) % 100000
+    log := path.join(work, "engine.log")
+    mut peak := 0
+    for k in 0..tries
+        f0 := 0.1 + 0.8 * k.to_float() / tries.to_float()
+        sp := 0.8 / tries.to_float()
+        progress(f0, "Making new music for those bars")
+        sub := path.join(work, "try{k}")
+        fs.make_dir(sub) else err
+            return fail("{err}")
+        req_path := path.join(sub, "request.json")
+        req := base_req.concat([py.kv("seed", py.int_(seed + k))])
+        fs.write_text(req_path, py.dumps_indent(py.obj(req), 1)) else err
+            return fail("{err}")
+        p := repaint(win, req_path, ww1 - ww0, limit_gb, log, |l| on_music(l, f0, sp), "making it again")?
+        peak = peak.max(p.peak)
+        gen := p.audio else
+            return if p.for_memory
+                failed("memory", "Changing the beat ran out of memory, even in smaller pieces. Close other apps and try again.")
+            else
+                failed("crash", "The AI stopped before the new music was made (exit {p.status}).")
+        progress(f0 + sp * 0.75, "Keeping just the new music")
+        zone_new := path.join(sub, "zone-new.wav")
+        write_take(zone_new, gen.cut(z0 - ww0, z1 - ww0))?
+        new_zone := separate_vocal(zone_new, sub, "new")?
+        n := new_zone.frames().min(z1 - z0)
+        voice := placed(mix, new_zone, z0, n)
+        new_music := minus(placed(mix, gen.cut(z0 - ww0, z0 - ww0 + n), z0, n), voice)
+        words.remove_tree(sub)
+        if was > 0.003 and loudness(new_music, s0, s1) < TOO_QUIET * was
+            continue
+        progress(0.93, "Putting the new music under your vocal")
+        out, gain := words.swap_vocal(track(mix), track(old_music), track(new_music), s0, s1, BEAT_FADE, SR, true)
+        out_wav := path.join(out_dir, "{name}.wav")
+        write_take(out_wav, audio(out))?
+        mp3 := path.join(out_dir, "{name}.mp3")
+        afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
+        if plan_p != "" and fs.exists(plan_p)
+            safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
+                return fail("{err}")
+        progress_done()
+        common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
+            py.kv("region", py.arr([py.num(part.start), py.num(part.end)])), py.kv("seed", py.int_(seed + k)), py.kv("tries", py.int_(k + 1)),
+            py.kv("gain", py.num(r2(gain))), py.kv("seconds", py.num(r1((time.mono_ns() - t_start).to_float() / 1.0e9))),
+            py.kv("peak_gb", py.num(gb(peak)))])
+        return 0
+    failed("quiet", "The AI left those bars almost silent, so nothing was changed. Try again.")
+
+fn on_music(line str, f0 float, sp float)
+    if s := dit_step(line)
+        progress(f0 + sp * 0.7 * s.0.to_float() / s.1.to_float(), "Making new music for those bars")
+
+@test fn a_beat_part_starts_just_before_its_first_bar()
+    r := beat_region(8.0, 12.0, 60.0)?
+    assert_eq(r.start, 7.96)
+    assert_eq(r.end, 12.0)
+    first := beat_region(0.0, 4.0, 3.0)?
+    assert_eq(first.start, 0.0)
+    assert_eq(first.end, 3.0)
+    assert(if _ := beat_region(8.0, 8.2, 60.0) then false else true)
+
+@test fn the_vocal_stays_when_the_music_under_it_changes()
+    n := 4000
+    voice := [0.2 * (i.to_float() * 0.07).sin() for i in 0..n]
+    old := [0.1 * (i.to_float() * 0.011).sin() for i in 0..n]
+    fresh := [0.1 * (i.to_float() * 0.017).sin() for i in 0..n]
+    mix := dsp.Audio(ch: [[voice[i] + old[i] for i in 0..n]])
+    music := minus(mix, dsp.Audio(ch: [voice]))
+    out, _ := words.swap_vocal(track(mix), track(music), words.Track(ch: [fresh]), 1000, 3000, 0.01, 10000, false)
+    for i in 0..n
+        if i < 1000 or i >= 3000
+            assert_eq(out.ch[0][i], mix.ch[0][i])
+        elif i >= 1100 and i < 2900
+            assert((out.ch[0][i] - voice[i] - fresh[i]).abs() < 1e-9)

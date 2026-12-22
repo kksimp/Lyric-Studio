@@ -78,7 +78,10 @@ pub fn TrackInfo.grid(self) BeatGrid?
     if bpm <= 0.0
         return none
     given := self.beat else 0.0
-    b := if given > 0.0 then given else 60.0 / bpm
+    # the beat is written to 3 or 4 places, which adds up to a quarter second over a song:
+    # the tempo says the same more exactly
+    exact := 60.0 / bpm
+    b := if given <= 0.0 or (given - exact).abs() < 0.001 then exact else given
     beat_p := self.beat_phase else (self.bar_phase else 0.0)
     bar_p := self.bar_phase else beat_p
     per := (self.beats_per_bar else 4.0).round().to_int()
@@ -263,6 +266,12 @@ fn close(a float, b float) bool
     assert(close(g.bar_phase, 0.1))
     assert_eq(g.beats_per_bar, 3)
     assert(info_from_json(js(r"{'tracks': 3}")).grid() == none)
+    # a rounded beat (0.42857 as 0.429) doesn't drift away from the tempo
+    fast := info_from_json(js(r"{'bpm': 140, 'beat': 0.429, 'beat_phase': 0.0, 'bar_phase': 0.0}")).grid()?
+    assert((fast.bar_start(140) - 240.0).abs() < 0.001)
+    # a beat the tempo doesn't explain is kept
+    half := info_from_json(js(r"{'bpm': 140, 'beat': 0.857}")).grid()?
+    assert(close(half.beat, 0.857))
 
 @test fn rows_drop_bad_items()
     j := js(r"{'hop': 0, 'drums': [{'t': 1, 'kind': 'kick'}, {'kind': 'snare'}], 'melody': [{'start': 1, 'end': 2, 'midi': 60}, {'start': 2, 'end': 1}], 'env': {'music': [0.5, 'x']}}")

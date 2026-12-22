@@ -1,0 +1,164 @@
+# The guitars: a plucked string (a delay line that loses its highs each trip
+# round), clean with a little chorus, or a strum through an overdriven amp.
+
+## One plucked string's sound for `len` frames: `f` Hz, `bright` 0..1 how much
+## top each trip keeps, `ring` seconds to fall 60 dB, `pick` 0..0.5 where along
+## the string it is plucked, `seed` the pick's noise.
+fn string_of(f float, rate int, len int, bright float, ring float, pick float, seed int) List[float]
+    sr := rate.to_float()
+    period := sr / f
+    # the loop's filter: y = (1-s) x + s x[-1], delay s (at low frequencies)
+    s := clampf(0.5 - 0.48 * bright, 0.02, 0.5)
+    want := period - s
+    whole := want.floor().to_int().max(2)
+    frac := want - want.floor()
+    size := whole + 1
+    loss := 10.0.pow(-3.0 / (f * ring.max(0.05)))
+    # the pluck: one period of soft noise with a comb where the pick sits
+    mut burst := List[float]()
+    mut low := 0.0
+    soft := (-2.0 * float.PI * (900.0 + 5200.0 * bright) / sr).exp()
+    for i in 0..size
+        x := grain(seed, i)
+        low = x + soft * (low - x)
+        burst.push(low)
+    mean := burst.sum() / size.to_float()
+    comb := (pick * period).to_int().max(1)
+    mut line := [
+        (burst[i] - mean) - 0.9 * (burst[(i + size - comb % size) % size] - mean)
+        for i in 0..size
+    ]
+    # every pluck is equally loud whatever its noise drew
+    e := (line.fold(0.0, |acc, x| acc + x * x) / size.to_float()).sqrt().max(1e-6)
+    line = [x * 0.35 / e for x in line]
+    mut at := 0
+    mut last := 0.0
+    mut out := List[float]()
+    out.reserve(len)
+    for _ in 0..len
+        nxt := if at + 1 == size then 0 else at + 1
+        # `whole + frac` samples ago, straight-line between two
+        x := frac * line[at] + (1.0 - frac) * line[nxt]
+        y := loss * ((1.0 - s) * x + s * last)
+        last = x
+        line[at] = y
+        at = nxt
+        out.push(y)
+    out
+
+fn clean_guitar(n Note, rate int, sh Shape)(List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.05)
+    len := frames_for(hold + sh.release, rate)
+    seed := note_seed(n.t) * 131 + n.pitch.round().to_int()
+    bright := clampf((0.45 + 0.35 * n.v) * sh.tone.sqrt(), 0.05, 0.97)
+    x := string_of(f, rate, len, bright, sh.decay * 2.6, 0.18, seed)
+    # the chorus: each side hears the string a few ms late, wandering
+    g := 0.75 * vel(n.v)
+    mut fl := Svf()
+    mut fr := Svf()
+    fl.tune(2600.0 * sh.tone, 0.1, rate)
+    fr.tune(2600.0 * sh.tone, 0.1, rate)
+    mut body := Svf()
+    body.tune(210.0, 0.4, rate)
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    for i in 0..len
+        tau := i.to_float() / sr
+        w := sine(0.7 * (n.t + tau))
+        dry := x[i] + 0.35 * body.low(x[i])
+        a := fl.low(0.65 * dry + 0.45 * read_back(x, i, (0.0072 + 0.0016 * w) * sr))
+        b := fr.low(0.65 * dry + 0.45 * read_back(x, i, (0.0095 - 0.0016 * w) * sr))
+        e := g
+            * (if tau < sh.attack then rise(tau / sh.attack) else 1.0)
+            * (if tau < hold then 1.0 else fall((tau - hold) / sh.release))
+        l.push(e * warm(a, sh.drive))
+        r.push(e * warm(b, sh.drive))
+    (l, r)
+
+## `x` as it was `late` samples before frame `i` (0 before it starts).
+fn read_back(x List[float], i int, late float) float
+    p := i.to_float() - late
+    if p < 0.0
+        return 0.0
+    k := p.to_int()
+    fr := p - k.to_float()
+    a := x[k]
+    b := if k + 1 < x.len() then x[k + 1] else a
+    a + fr * (b - a)
+
+## Notes that start together (30 ms) are one strum.
+fn strums(notes List[Note]) List[List[Note]]
+    mut out := List[List[Note]]()
+    for n in notes
+        k := out.len()
+        if k > 0 and n.t - out[k - 1][0].t < 0.03
+            out[k - 1].push(n)
+        else
+            out.push([n])
+    out
+
+## One strum, played twice (a take a side). All its strings meet in the same
+## amp: that is what makes a power chord growl. Runs at twice the rate, so the
+## amp's harmonics fold back far above what the speaker lets through.
+fn distorted(notes List[Note], rate int, sh Shape)(List[float], List[float])
+    l := amp_take(notes, rate, sh, 0)
+    r := amp_take(notes, rate, sh, 1)
+    (l, r)
+
+fn amp_take(notes List[Note], rate int, sh Shape, side int) List[float]
+    fast := rate * 2
+    sr := fast.to_float()
+    hold := notes.fold(0.05, |m, n| m.max(n.d))
+    v := notes.fold(0.0, |m, n| m.max(n.v))
+    len := frames_for(hold + sh.release, rate) * 2
+    # a short stab is choked with the palm: less ring, less top
+    choke := clampf(hold / 0.25, 0.25, 1.0)
+    mut sum := [0.0 for _ in 0..len]
+    for k, n in notes.sorted(by: |n| n.pitch).enumerate()
+        f := midi_hz(n.pitch) * cents(if side == 0 then -3.0 else 3.5)
+        seed := note_seed(n.t) * 131 + n.pitch.round().to_int() * 2 + side
+        x := string_of(f, fast, len, 0.35 + 0.5 * choke, sh.decay * 2.0 * choke, 0.12, seed)
+        # down-strokes and the second take are a few ms apart
+        late := ((0.003 * k.to_float() + 0.006 * side.to_float()) * sr).to_int()
+        for i in late..len
+            sum[i] += x[i - late] * n.v
+    mut tight := Svf()
+    mut mid := Svf()
+    mut hum := Svf()
+    mut cab1 := Svf()
+    mut cab2 := Svf()
+    mut thump := Svf()
+    mut floor := Svf()
+    tight.tune(130.0, 0.0, fast)
+    mid.tune(750.0, 0.2, fast)
+    hum.tune(12.0, 0.0, fast)
+    top := (3000.0 + 700.0 * side.to_float() * 0.3) * sh.tone.pow(0.6)
+    cab1.tune(top, 0.35, fast)
+    cab2.tune(top * 1.25, 0.0, fast)
+    thump.tune(115.0, 0.3, fast)
+    floor.tune(75.0, 0.0, fast)
+    gain := 2.0 + 40.0 * sh.drive * sh.drive
+    g := 0.21 * vel(v)
+    mut out := List[float]()
+    out.reserve(len / 2)
+    for i in 0..len
+        x := sum[i]
+        # tight lows and pushed mids into the amp keep the chord clear
+        y := x - 0.85 * tight.low(x) + 0.7 * mid.band(x)
+        a := (gain * y + 0.25).tanh()
+        b := (1.8 * (a - hum.low(a))).tanh()
+        # the speaker: a soft thump, nothing under it, little over 4 kHz
+        c := cab2.low(cab1.low(b))
+        z := c + 0.5 * thump.band(c) - floor.low(c)
+        if i % 2 == 0
+            tau := i.to_float() / sr
+            e := g
+                * (if tau < sh.attack then rise(tau / sh.attack) else 1.0)
+                * (sh.sustain + (1.0 - sh.sustain) * (-tau / sh.decay).exp())
+                * fall((tau - hold) / sh.release)
+            out.push(e * z)
+    out

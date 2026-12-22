@@ -15,6 +15,7 @@ use dsp
 use score
 use mixing
 use afile
+use safefile
 use words
 
 ## Mixes closer than this (about -74 dB) are the same: a mix read and written again
@@ -53,7 +54,7 @@ fn copy_file(from str, to str) ! Fail
         return
     fs.make_dir(path.dir(to)) else err
         return Fail(msg: "Couldn't make the folder for {to}: {err}")
-    fs.copy(from, to) else err
+    safefile.copy(from, to) else err
         return Fail(msg: "Couldn't copy {from}: {err}")
 
 ## The mix with only its words moved, and everything added on top of it, both at the mix's
@@ -162,6 +163,8 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
     for g in GROUPS
         if g.0 != "vocals"
             copy_file(path.join(p.stems, g.1), path.join(q.stems, g.1))?
+    # what those files play, so a change that wasn't played yet is played below
+    copy_file(played_file(p), played_file(q))?
     write_wav(path.join(q.stems, "vocals.wav"), v, rate)?
     copy_file(
         path.join(p.dir, "{p.take}.lyricmap.json"),
@@ -250,7 +253,7 @@ pub fn mark_audio_only(take str, from str, why str) ! Fail
             mem("why", Json.Str(why)),
         ])
         .to_text()
-    fs.write_text(audio_only_file(take), text) else err
+    safefile.write_text(audio_only_file(take), text) else err
         return Fail(msg: "Couldn't write {audio_only_file(take)}: {err}")
 
 pub fn audio_only(take str) AudioOnly?

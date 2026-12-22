@@ -58,11 +58,19 @@ pub fn fa_weights_or_download() str ! Fail
     dst
 
 ## The program and arguments that run the aligner over a vocal (`ail-llm
-## fa-serve WEIGHTS VOCALS`); the weights are downloaded first when missing.
+## fa-serve WEIGHTS VOCALS`), on the GPU where a Mac's ail-llm says it can; the
+## weights are downloaded first when missing.
 pub fn fa_command(vocals str) (str, List[str]) ! Fail
     exe := audiomodels.ail_llm() else return Fail(msg: "The word aligner needs ail-llm. Build it (kksimp/Ail-LLM: ./run.sh build) or set AIL_LLM to it.")
     w := fa_weights_or_download()?
-    (exe, ["fa-serve", w, vocals])
+    (exe, fa_args(w, vocals, common.mac_gpu(exe, "fa-serve-gpu")))
+
+fn fa_args(weights str, vocals str, gpu bool) List[str]
+    if gpu then ["fa-serve", weights, vocals, "--gpu"] else ["fa-serve", weights, vocals]
+
+@test fn the_aligner_asks_for_the_gpu_only_when_told()
+    assert_eq(fa_args("/w", "v.wav", true), ["fa-serve", "/w", "v.wav", "--gpu"])
+    assert_eq(fa_args("/w", "v.wav", false), ["fa-serve", "/w", "v.wav"])
 
 ## The vocal as fa.py hears it: resampled to 16 kHz with torchaudio's
 ## resample (windowed sinc, Hann, 6 zero crossings, rolloff 0.99), each sample

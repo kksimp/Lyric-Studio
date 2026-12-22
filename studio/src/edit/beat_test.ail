@@ -189,3 +189,43 @@ fn edited_beat() Screen
     mut sc2 := edited_beat()
     sc2.job_done(JobKind.Bake(name: "b"), bjs(r"{'regions': []}"), "/r/b.mp3", "", "")
     assert_eq(engine_args(sc2.take_effects()), [["score", "carry", "/r/a (new beat 1).score.json", "--to", "/r/b.wav"]])
+
+@test fn the_beat_under_a_line_is_written_again_on_a_written_beat()
+    mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
+    before := written("/r/a.wav", 1)
+    sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", before)
+    # the line's card shows bars 1 and 2 (from the take's own beat grid, a hair off the score's)
+    g := before.grid
+    sc.change_beat(0, g.bar_start(1) - 0.02, g.bar_start(3) + 0.02, [], [])
+    assert_eq(engine_args(sc.take_effects()), [["score", "rewrite", "/r/a (new beat 1).score.json", "--track", "all", "--bars", "1-2"]])
+    assert_eq(sc.model.note?, "Rewriting bars 2 to 3 of the beat…")
+    sc.job_done(JobKind.Beat(BeatStep.Rewrite(track: WHOLE_BEAT, bars: "1-2")), Json.Null, "", "", "")
+    assert_eq(sc.model.note?, "Rewrote bars 2 to 3 of the beat. ⌘Z puts it back.")
+
+@test fn the_beat_under_a_line_is_made_new_on_any_other_take()
+    mut sc := beat_screen(["/r/a.wav"])
+    take := sc.model.take?
+    sc.change_beat(1, 4.0, 8.0, [], [])
+    args := engine_args(sc.take_effects())
+    assert_eq(args[0].slice(0, 6), ["newbeat", take, "--from", "4.000", "--to", "8.000"])
+    assert_eq(sc.model.busy?, "resing")
+    # stopped: nothing changed
+    mut stopped := sc
+    stopped.job_done(JobKind.NewBeat(line: 1), Json.Null, "", "", "cancelled")
+    assert_eq(stopped.model.note?, "Cancelled. Nothing was saved.")
+    assert_eq(stopped.model.take?, take)
+    # done: the new take opens with the vocal's word timing, and nothing is listened to again
+    sc.job_done(JobKind.NewBeat(line: 1), Json.Null, "/r/b.mp3", "", "")
+    es := sc.take_effects()
+    assert(engine_args(es).is_empty())
+    mut saved := ""
+    for e in es
+        match e
+            SaveTiming(to, t) =>
+                assert_eq(t.take, to)
+                saved = to
+            _ => continue
+    assert_eq(saved, "/r/b.wav")
+    assert_eq(sc.model.take?, "/r/b.wav")
+    assert(sc.model.pending_note?.contains("Your vocal is untouched"))
+    assert_eq(sc.model.busy, none)
