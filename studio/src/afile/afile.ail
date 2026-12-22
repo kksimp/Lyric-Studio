@@ -76,9 +76,19 @@ pub fn source_of(file str) str
             return twin
     file
 
-## The audio of `file`, as it is stored (from its WAV twin, see `source_of`).
+fn read_twin(twin str) audio.Clip?
+    data := fs.read_bytes(twin) else return none
+    c := decode(data, path.base(twin)) else return none
+    if audio.frames(c) > 0 then c else none
+
+## The audio of `file`, as it is stored (from its WAV twin, see `source_of`; a
+## twin that can't be read, as one a crash or a full disk cut short, is passed over).
 pub fn read(file str) audio.Clip ! Fail
-    data := fs.read_bytes(source_of(file)) else err
+    twin := source_of(file)
+    if twin != file
+        if c := read_twin(twin)
+            return c
+    data := fs.read_bytes(file) else err
         return Fail(msg: "can't read {file}: {err}")
     decode(data, path.base(file))?
 
@@ -297,7 +307,10 @@ fn wav_info(b bytes) Info
             if channels == 0 or rate == 0 or bits == 0
                 return empty_info()
             have := (b.len() - body).min(size)
-            frames := have / (channels * bits / 8)
+            width := channels * bits / 8
+            if width == 0                      # under a byte a frame (4-bit ADPCM): not one `decode` reads
+                return empty_info()
+            frames := have / width
             codec := if tag == 3 then "pcm_f{bits}le" elif bits == 8 then "pcm_u8" else "pcm_s{bits}le"
             return Info(sample_rate: rate, channels: channels, bits: bits, codec: codec, seconds: frames.to_float() / rate.to_float())
         pos = body + size + size % 2
