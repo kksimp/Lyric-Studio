@@ -184,13 +184,22 @@ fn split_on_gpu(choice str, mac bool) bool
     assert_eq([split_on_gpu("", false), split_on_gpu("cpu", false), split_on_gpu(" gpu ", false)], [false, false, true])
 
 ## The splitter's four stems of a take, cached in out_dir/<take name>/ (made
-## again when the take is newer); written aside and swapped in whole, so a
-## reader never sees half-written stems. align.separate.
+## again when the take is newer); written aside and moved in, so a reader never
+## sees a half-written stem. align.separate.
 pub fn separate(take str, out_dir str) Map[str, str] ! ModelFailed
+    separate_with(take, out_dir, demucs)?
+
+# `separate` with the splitter given (tests pass a stub).
+fn separate_with(take str, out_dir str, split fn(str, str) ! ModelFailed) Map[str, str] ! ModelFailed
     stem_dir := path.join(out_dir, path.stem(take))
     vocals := path.join(stem_dir, "vocals.wav")
     take_ms := (fs.metadata(take) else return ModelFailed(msg: "A file it needed isn't there: {take}")).modified_ms
-    stale := not fs.exists(vocals) or modified(vocals) < take_ms
+    # a line was sung again: vocals.wav is the current vocal (words/split_cmd.ail), whatever the dates say
+    resung := fs.exists(vocals) and fs.exists(path.join(stem_dir, "original/vocals.wav"))
+    # a score take's tracks are played from its score and its vocal is the one it was mixed
+    # from: splitting its mix again would only replace them with worse ones
+    from_score := fs.exists(path.join(path.dir(take), "{path.stem(take)}.score.json"))
+    stale := not fs.exists(vocals) or (not from_score and not resung and modified(vocals) < take_ms)
     if stale
         fs.make_dir(out_dir) else err
             return ModelFailed(msg: "couldn't make {out_dir}: {err}")
@@ -198,15 +207,50 @@ pub fn separate(take str, out_dir str) Map[str, str] ! ModelFailed
         defer remove_tree(work)
         made := path.join(work, path.stem(take))
         input := if is_wav(take) then take else to_wav(take, path.join(work, "in.wav"), 44100, 2)?
-        demucs(input, made)?
+        split(input, made)?
         if fs.exists(stem_dir)
-            remove_tree(stem_dir)
-        fs.rename(made, stem_dir) else err
-            return ModelFailed(msg: "couldn't move the tracks into {stem_dir}: {err}")
+            # the folder also holds what isn't the splitter's (a line's takes): only the four tracks are
+            # replaced, vocals.wav last because its date says the split is done
+            for s in ["drums", "bass", "other", "vocals"]
+                fs.rename(path.join(made, "{s}.wav"), path.join(stem_dir, "{s}.wav")) else err
+                    return ModelFailed(msg: "couldn't move the tracks into {stem_dir}: {err}")
+        else
+            fs.rename(made, stem_dir) else err
+                return ModelFailed(msg: "couldn't move the tracks into {stem_dir}: {err}")
     mut m := Map[str, str]()
     for s in ["vocals", "drums", "bass", "other"]
         m[s] = path.join(stem_dir, "{s}.wav")
     m
+
+fn stub_split(_wav str, dir str) ! ModelFailed
+    fs.make_dir(dir) else return ModelFailed(msg: "stub")
+    for s in ["vocals", "drums", "bass", "other"]
+        fs.write_text(path.join(dir, "{s}.wav"), "new") else return ModelFailed(msg: "stub")
+
+@test @needs(fs) fn splitting_again_keeps_what_else_is_in_the_track_folder() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    fs.write_text(take, "x")?
+    lines := path.join(dir, ".stems/Take/lines")
+    fs.make_dir(lines)?
+    fs.write_text(path.join(lines, "lines.json"), "mine")?
+    fs.write_text(path.join(dir, ".stems/Take/vocals.wav"), "old")?
+    fs.set_modified(path.join(dir, ".stems/Take/vocals.wav"), 1000)?
+    m := separate_with(take, path.join(dir, ".stems"), stub_split)?
+    assert_eq(fs.read_text(m["vocals"])?, "new")
+    assert_eq(fs.read_text(path.join(lines, "lines.json"))?, "mine")
+
+@test @needs(fs) fn a_take_with_a_line_sung_again_is_not_split_again() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    fs.write_text(take, "x")?
+    stems := path.join(dir, ".stems/Take")
+    fs.make_dir(path.join(stems, "original"))?
+    fs.write_text(path.join(stems, "original/vocals.wav"), "first")?
+    fs.write_text(path.join(stems, "vocals.wav"), "sung again")?
+    fs.set_modified(path.join(stems, "vocals.wav"), 1000)?
+    m := separate_with(take, path.join(dir, ".stems"), stub_split)?
+    assert_eq(fs.read_text(m["vocals"])?, "sung again")
 
 ## A file's modification time in ms, 0 when it can't be read.
 fn modified(p str) int

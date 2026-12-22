@@ -354,6 +354,80 @@ fn meta_key(k str) app.Event
     e2 := m.sh.lib.song_at(m.song_path) else unreachable("song")
     assert(profiles.profile_name(e2.file) == none)
 
+@needs(fs) @test fn queued_renders_send_the_profile_too()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "Rap mix", portrait: "Gritty trap with sliding 808s.", bpm_low: 90, bpm_high: 100,
+        sections: {"verse": "rap"}))?
+    m.pick_profile("Rap mix")
+    # changed after it was picked: the render takes the new tempo range and directions
+    store.save(profiles.Profile(name: "Rap mix", portrait: "Gritty trap with sliding 808s.", bpm_low: 120, bpm_high: 130,
+        sections: {"verse": "whispered"}))?
+    # the style as it was queued, not as it is typed now
+    m.queue.add(m.song_path, m.bt.file, "queued piano", beat.RenderMode.Final, 1, time.now_ms())
+    m.queue.start(none, time.now_ms())
+    m.run_queue()
+    run := m.queued_runs.last() else unreachable("a render")
+    i := run.args.index_of("--style") else unreachable("--style")
+    assert(run.args[i + 1].starts_with("Gritty trap with sliding 808s."))
+    assert(run.args[i + 1].contains("queued piano"))
+    # the finished take is measured against the profile's songs
+    k := run.args.index_of("--profile") else unreachable("--profile")
+    assert_eq(run.args[k + 1], path.join(store.folder, "Rap mix.json"))
+    e := m.sh.lib.song_at(m.song_path) else unreachable("song")
+    assert_eq(song.header_value(e.file, "bpm_range"), "120-130")
+    assert_eq(song.header_value(e.file, "section_style"), "verse=whispered")
+
+@needs(fs) @test fn measuring_a_song_reaches_the_engine_and_comes_back()
+    mut m := demo_main("library")
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "AA mix"))?
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    m.pr.open(profiles.Profile(name: "AA mix"))
+    mut ev := app.event(app.EventKind.Picked)
+    ev.id = "measure"
+    ev.text = "/x/My Song.mp3"
+    m.update(ev)
+    q := m.sent.last() else unreachable("the call")
+    assert_eq(q.args, ["reference", "/x/My Song.mp3", "--deep"])
+    assert(m.pr.busy)
+    m.answered("{q.id}\nok\n\{\"words\": [\"dark\"], \"bpm\": 120}")
+    assert(not m.pr.busy)
+    assert_eq(m.pr.draft.measured[0].file, "My Song")
+    assert_eq(m.pr.draft.measured[0].words, ["dark"])
+    # asked again, then the tab is left: it goes into the profile's file
+    m.update(ev)
+    q2 := m.sent.last() else unreachable("the call")
+    m.sh.area = shell.Area.Songs
+    m.sync_nav()
+    m.answered("{q2.id}\nok\n\{\"words\": [\"bright\"], \"bpm\": 121}")
+    p := store.load("AA mix") else unreachable("profile")
+    assert_eq(p.measured[0].words, ["bright"])
+
+@needs(fs) @test fn matching_a_mix_needs_a_profile_and_makes_a_take()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := (m.bt.takes.first() else unreachable("take")).path
+    m.bt.menu_take = take
+    m.beat_action(beat.Action.MatchMix(take))
+    assert(m.bt.take_note.starts_with("Pick a sound profile"))
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "Rap mix"))?
+    m.pick_profile("Rap mix")
+    m.beat_action(beat.Action.MatchMix(take))
+    q := m.sent.last() else unreachable("the call")
+    assert_eq(q.args, ["tone", "match", take, "--profile", path.join(store.folder, "Rap mix.json")])
+    assert(m.bt.take_busy)
+    m.answered("{q.id}\nfail\nNo songs picked.")
+    assert_eq(m.bt.take_note, "No songs picked.")
+    assert(not m.bt.take_busy)
+    m.beat_action(beat.Action.MatchMix(take))
+    q2 := m.sent.last() else unreachable("the call")
+    m.answered("{q2.id}\nok\n\{\"changed\": \"more sub bass\"}")
+    assert(m.bt.take_note.starts_with("Made a new take with more sub bass."))
+
 @needs(fs) @test fn the_effect_editor_hands_its_layer_to_the_edit_step()
     mut m := demo_main("library")
     m.update(meta_key("3"))
@@ -405,6 +479,7 @@ fn meta_key(k str) app.Event
     assert_eq(m.pane, Pane.Edit)
     # a take with its words found: the line page shows
     m.ed.screen = edit.demo("lines")
+    m.ed.refresh()
     _ := m.ops()
     hs := m.ed.render().hits.filter(|h| h.id.starts_with("layout"))
     assert(not hs.is_empty())
@@ -465,7 +540,8 @@ fn meta_key(k str) app.Event
         j.is_running = false
         j.error_text = "The vocal splitter (Demucs) failed"
         j.error_kind = "crash"
-    m.edit_changed()
+    # as the job task posts it: the window takes it in and draws once
+    m.update(app.external("engine-job", ""))
     assert(shows(m, "The vocal splitter (Demucs) failed"))
     assert(shows(m, "Find the words"))
 

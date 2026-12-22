@@ -334,6 +334,9 @@ pub struct VocalFX
     ## "every “shit”": what the spots are, for the layer list.
     pub target str? = none
     pub stem_ranges List[List[float]]? = none
+    ## Set in the word panel for one word (its index in the take's timing): the effect
+    ## follows the word when it is moved or stretched.
+    pub word int? = none
 
 pub fn new_fx(kind FxKind, start float, end float) VocalFX
     VocalFX(id: new_id(), kind: kind, start: start, end: end)
@@ -471,6 +474,8 @@ pub fn VocalFX.to_json(self) Json
     o = o.with_opt("target", self.target)
     if r := self.stem_ranges
         o.set("stemRanges", ranges_json(r))
+    if w := self.word
+        o.set("word", Json.Num(w.to_float()))
     o
 
 ## Reads a saved effect; `none` for a kind this app doesn't know.
@@ -504,6 +509,7 @@ pub fn fx_from_json(j Json) VocalFX?
         ranges: ranges_from(j, "ranges"),
         target: j.str("target"),
         stem_ranges: ranges_from(j, "stemRanges"),
+        word: j.int("word"),
     )
 
 # ---- The stack ----------------------------------------------------------------
@@ -543,6 +549,10 @@ pub fn LayerStack.has_active_changes(self) bool
     (self.words_enabled and not self.words.is_empty())
         or self.sounds.any(|s| s.enabled)
         or self.vocal_fx.any(|f| f.enabled)
+
+## An effect that works on the finished mix is on: the beat no longer sounds as written.
+pub fn LayerStack.changes_the_beat(self) bool
+    self.vocal_fx.any(|f| f.enabled and kind_is_song(f.kind))
 
 fn groups(list List[WordChange], visible bool) List[WordLayer]
     mut by := Map[int, List[WordChange]]()

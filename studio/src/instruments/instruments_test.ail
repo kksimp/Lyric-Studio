@@ -187,6 +187,21 @@ fn pitch_hz(x List[float], a int, b int) float
         assert(a.ch[0].slice(0, at) == b.ch[0].slice(0, at), "{id}")
         assert(a.ch[0] != b.ch[0], "{id}: the change made no sound")
 
+@test fn a_note_added_or_taken_away_leaves_the_later_ones_alone() !
+    for id in TRACKS
+        o, notes := demo(id)
+        frames := demo_frames(2, RATE)
+        a := play(o, notes, RATE, frames)?
+        less := notes.slice(1, notes.len())
+        b := play(o, less, RATE, frames)?
+        # the first note has rung out by here (the pad's: 3 s with its release)
+        n0 := notes[0]
+        gone := ((n0.t + n0.d + 1.5) * RATE.to_float()).to_int()
+        assert(gone < frames, "{id}: the demo is too short")
+        if not notes.any(|n| n.t > n0.t + n0.d + 1.5)
+            continue
+        assert(a.ch[0].slice(gone, frames) == b.ch[0].slice(gone, frames), "{id}")
+
 @test fn the_built_in_kit_is_made_at_the_asked_rate() !
     for rate in [44100, 48000, 22050]
         d := play(Opts(kind: "sampler"), [Note(t: 0.0, name: "kick", v: 1.0)], rate, rate)?

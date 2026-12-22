@@ -1,0 +1,28 @@
+# Real answers of the local 4B model (testdata/recorded, from `studio answers run`),
+# read and scored by the app's code as it is now: a change to a parser or a step
+# that loses one shows here, without the model.
+use edit
+
+@needs(fs) @test fn recorded_answers_still_work()
+    all := cases()
+    mut n := 0
+    mut wrong := List[str]()
+    for name in fs.list_dir("src/answers/testdata/recorded")?
+        c := all.find(|c| name.starts_with("{c.id}.")) else unreachable("no case for {name}")
+        v := judge(c, fs.read_text("src/answers/testdata/recorded/{name}")?)
+        n += 1
+        if not v.ok
+            wrong.push("{name}: {v.why}")
+    assert_eq(wrong, [])
+    assert(n > 60)
+
+@needs(fs) @test fn a_section_step_can_mean_every_time()
+    f := fixture("glass")
+    m := model_of(f)
+    v := view_of(f, 0.0)
+    step := |o str| parse_json("""\{"type": "add_vocal_effect", "effect": "reverb", "range": \{"section": "Chorus", "occurrence": {o}}}""") else Json.Null
+    starts := |o str| [(edit.range_times(m, v, a.get("range")) else (-1.0, -1.0, "")).0 for a in edit.spread(m, v, [step(o)])]
+    assert_eq(starts("\"all\"").len(), 3)
+    assert_eq(starts("\"last\""), starts("3"))
+    assert_eq(starts("\"2\""), starts("2"))
+    assert(starts("1") != starts("2"))

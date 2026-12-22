@@ -21,6 +21,9 @@ pub struct EditApp
     ## The take's files and stems folder, for save and re-sing.
     pub files List[str] = []
     pub stems List[str] = []
+    ## The last frame drawn (`refresh`): what the window shows and what clicks are matched to.
+    ## none until the first one.
+    cv kit.Canvas? = none
 
 pub fn new_app(sc edit.Screen, dark bool) EditApp
     EditApp(screen: sc, view: edit.new_view(), host: new_host(""), beat: new_score_host(), ui: theme.new_ui(dark))
@@ -59,8 +62,15 @@ pub fn EditApp.render(mut self) kit.Canvas
             ))
     c
 
-## As `render`, for the read-only calls of `app.App`.
-pub fn EditApp.draw(self) kit.Canvas
+## Draws the frame `view`, `measures` and the next event use. Once per event: the one window
+## calls it when it is done with the event, after its own changes to the screen.
+pub fn EditApp.refresh(mut self)
+    self.cv = self.render()
+
+## The last frame, or a first one when nothing was drawn yet.
+fn EditApp.last_frame(self) kit.Canvas
+    if c := self.cv
+        return c
     mut a := self
     a.render()
 
@@ -79,7 +89,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
     self.host.apply(mut self.screen, f, reqs, self.files, self.stems)
 
 ## Handles the raw events the kit leaves to the Edit step; false when the kit's turn is over.
-@allow("expr.match.3") fn EditApp.raw(mut self, ev app.Event) bool
+@allow("expr.match.3") fn EditApp.raw(mut self, ev app.Event, c kit.Canvas) bool
     match ev.kind
         Start | Resize =>
             if ev.dx > 0.0
@@ -87,7 +97,6 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
                 self.h = ev.dy
         Down =>
             if ev.text == "left"
-                c := self.render()
                 if self.beat.has(ev.x, ev.y)
                     f := self.beat.frame(self.screen)
                     reqs := self.beat.page.down(
@@ -154,12 +163,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
                 f := self.host.frame(self.screen) else return false
                 self.host.page.scrolled(self.ui, f, ev.x - self.host.at.x, ev.dy, time.now_ms())
                 return false
-            tl := edit.timeline_rect(self.area())
-            if ev.x >= tl.x and ev.x <= tl.right() and ev.y >= tl.y and ev.y <= tl.bottom()
-                self.view.tl_x = (self.view.tl_x - ev.dx - ev.dy).max(0.0)
-                self.view.follow = false
-            else
-                self.view.sheet_y = (self.view.sheet_y - ev.dy).max(0.0)
+            edit.scroll(self.screen, mut self.view, self.ui, ev.x, ev.y, ev.dx, ev.dy, self.area())
             return false
         _ => return true
     true
@@ -192,6 +196,8 @@ fn EditApp.act(mut self, a kit.Act, page Set[str])
 
 ## The chat field's turn at an event: true when it took the event (a key while it has the focus).
 @allow("expr.match.3") fn EditApp.field(mut self, ev app.Event, c kit.Canvas) bool
+    if self.word_box(ev, c)
+        return true
     r := c.rect_of("chat") else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
     had := self.view.chat.focused
     match self.view.chat.handle(ev, r, self.ui)
@@ -201,24 +207,41 @@ fn EditApp.act(mut self, a kit.Act, page Set[str])
         _ => return had and (ev.kind == app.EventKind.Key or ev.kind == app.EventKind.Paste)
     true
 
+## An event without the redraw (`refresh`) that must follow it.
+pub fn EditApp.take(mut self, ev app.Event)
+    if self.cv == none
+        self.refresh()
+    c := self.cv else return
+    if self.field(ev, c)
+        return
+    if not self.raw(ev, c)
+        return
+    acts := self.ui.handle(ev, c.hits)
+    if not acts.is_empty()
+        page := self.host.ids(c)
+        for a in acts
+            self.act(a, page)
+
+## The line page's "Change this word" box, its turn at an event like the chat field's.
+@allow("expr.match.3") fn EditApp.word_box(mut self, ev app.Event, c kit.Canvas) bool
+    if self.host.at.w <= 0.0 or self.host.page.open_box(self.screen.model.selected) == none
+        return false
+    r := c.rect_of("reword-box") else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+    had := self.host.page.box.focused
+    match self.host.page.box.handle(ev, r, self.ui)
+        Submit => self.page_apply(self.host.page.send_reword())
+        Cancel => self.host.page.close_reword()
+        Next(_) => self.host.page.box.set_focused(false)
+        _ => return had and (ev.kind == app.EventKind.Key or ev.kind == app.EventKind.Paste)
+    true
+
 impl app.App for EditApp
     fn update(mut self, ev app.Event)
-        if self.field(ev, self.render())
-            return
-        if not self.raw(ev)
-            return
-        c := self.render()
-        page := self.host.ids(c)
-        for a in self.ui.handle(ev, c.hits)
-            self.act(a, page)
-        if self.showing_lines()
-            if f := self.host.frame(self.screen)
-                now := time.now_ms()
-                self.host.page.follow(self.ui, f, now)
-                _ := self.host.page.tick(now)
+        self.take(ev)
+        self.refresh()
 
     fn view(self) app.Node
-        app.canvas("edit", 0.0, 0.0, self.draw().ops)
+        app.canvas("edit", 0.0, 0.0, self.last_frame().ops)
 
     fn title(self) str
         "Lyric Studio: {self.screen.song.title}"
@@ -227,21 +250,29 @@ impl app.App for EditApp
         "edit"
 
     fn measures(self) List[app.Measure]
-        mut out := self.ui.measures(self.draw())
+        mut out := self.ui.measures(self.last_frame())
         out.extend(self.view.chat.wants())
+        if self.host.page.rewording != none
+            out.extend(self.host.page.box.wants())
         out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
         self.view.chat.measured(runs, widths)
+        self.host.page.box.measured(runs, widths)
+        self.refresh()
 
     fn popup(self) app.Popup?
         if m := self.view.chat.popup()
             return m
+        if m := self.host.page.box.popup()
+            return m
         self.ui.popup
 
     fn lines(mut self) List[str]
-        self.view.chat.take_lines()
+        mut out := self.view.chat.take_lines()
+        out.extend(self.host.page.box.take_lines())
+        out
 
     fn size(self) app.WindowSize?
         app.WindowSize(w: 1680, h: 900)

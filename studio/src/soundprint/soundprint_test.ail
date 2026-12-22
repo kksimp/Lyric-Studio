@@ -1,0 +1,123 @@
+# Sound prints on made-up sounds: noise shaped in known ways, so each number has a right answer.
+use std.audio
+use dsp
+use afile
+use keepbeat.tone as tonem
+
+RATE := 44100
+
+## `seconds` of stereo noise through a tone curve; `wide` gives the two sides their own noise.
+fn noise(seconds float, tone tonem.Tone, gain float, wide bool, seed int) audio.Clip
+    mut r := dsp.rng(seed)
+    n := (seconds * RATE.to_float()).to_int()
+    left := [r.normal() * 0.1 for _ in 0..n]
+    right := if wide then [r.normal() * 0.1 for _ in 0..n] else left
+    shaped := tonem.apply_tone(dsp.Audio(ch: [left, right]), tone, RATE)
+    c := from_channels(shaped, RATE)
+    audio.Clip(rate: RATE, channels: 2, samples: [v * gain for v in c.samples])
+
+fn flat() tonem.Tone
+    tonem.Tone(hz: [100.0, 10000.0], db: [0.0, 0.0])
+
+fn bassy() tonem.Tone
+    tonem.Tone(hz: [60.0, 150.0, 300.0, 4000.0, 8000.0], db: [6.0, 6.0, 0.0, 0.0, -4.0])
+
+@test fn a_print_says_how_the_mix_is_shaped()
+    a := measure(noise(6.0, flat(), 1.0, false, 1)) else unreachable("print")
+    b := measure(noise(6.0, bassy(), 1.0, true, 2)) else unreachable("print")
+    g := band_gap(a, b)
+    # 80 Hz stands about 6 dB over 1 kHz more in the bassy one, 10 kHz about 4 dB under
+    assert((g[4] - g[15] - 6.0).abs() < 1.5)
+    assert((g[25] - g[15] + 4.0).abs() < 1.0)
+    assert(a.width <= -59.0)
+    assert(b.width.abs() < 1.0)
+    assert(measure(noise(0.5, flat(), 1.0, false, 1)) == none)
+    assert(measure(audio.Clip(rate: RATE, channels: 2, samples: dsp.zeros(RATE * 4))) == none)
+
+@test fn a_print_counts_hits_and_reads_only_its_spans()
+    # four clicks a second for 5 s, then 5 s of steady quiet noise
+    mut c := noise(10.0, flat(), 0.02, false, 3)
+    loud := noise(0.05, flat(), 4.0, false, 4)
+    for k in 0..20
+        at := (k * RATE / 4 + 2000) * 2
+        for i in 0..loud.samples.len()
+            c.samples[at + i] += loud.samples[i]
+    a := measure(c, spans: [Span(start: 0.0, end: 5.0)]) else unreachable("print")
+    b := measure(c, spans: [Span(start: 5.2, end: 10.0)]) else unreachable("print")
+    assert((a.hits - 4.0).abs() < 0.6)
+    assert(b.hits < 1.0)
+    assert(a.lufs > b.lufs + 6.0)
+
+@test fn a_match_moves_the_tone_and_level_towards_the_sound()
+    take := noise(6.0, flat(), 0.5, true, 5)
+    aim := measure(noise(6.0, bassy(), 1.0, true, 6)) else unreachable("print")
+    before := measure(take) else unreachable("print")
+    t := curve(before, aim)
+    made := apply(take, t, level_for(before, aim))
+    after := measure(made) else unreachable("print")
+    assert_eq(made.samples.len(), take.samples.len())
+    assert(tone_gap(after, aim) < 0.6 * tone_gap(before, aim))
+    assert((after.lufs - aim.lufs).abs() < (before.lufs - aim.lufs).abs())
+    assert(afile.level(made).true_peak <= CEILING + 0.05)
+    # nothing at strength 0, and never more than the limits
+    none_at_all := curve(before, aim, strength: 0.0)
+    assert(none_at_all.db.all(|d| d == 0.0))
+    far := Print(bands: [if k < 10 then 0.0 else -60.0 for k in 0..BANDS.len()], lufs: 0.0, dynamics: 5.0, width: -10.0, hits: 4.0)
+    assert(curve(before, far, strength: 1.0).db.all(|d| d <= 4.5 and d >= -5.0))
+    assert_eq(level_for(before, far), LOUDEST.max(before.lufs).min(before.lufs + 6.0))
+
+@test fn the_change_reads_in_plain_words()
+    assert_eq(in_words(tonem.Tone(hz: BANDS, db: [0.0 for _ in BANDS]), 0.1), "hardly a change")
+    db := [if f < 65.0 then 3.0 elif f > 2000.0 and f < 6000.0 then -2.0 else 0.0 for f in BANDS]
+    assert_eq(in_words(tonem.Tone(hz: BANDS, db: db), 2.04), "more sub bass, less bite, 2.0 dB louder")
+
+@test fn a_print_survives_its_json()
+    p := Print(bands: [k.to_float() / 4.0 for k in 0..BANDS.len()], lufs: -9.5, dynamics: 7.25, width: -8.0, hits: 5.5)
+    assert_eq(print_from_json(p.to_json()), p)
+    assert_eq(print_from_json(Json.Obj([])), none)
+    m := mean_of([p, p]) else unreachable("mean")
+    assert_eq(m, p)
+    assert_eq(tone_gap(p, p), 0.0)
+
+@needs(fs) @test fn a_profile_aims_for_its_songs_and_a_match_makes_a_new_take()
+    home := test.temp_dir()
+    env.set("LYRIC_STUDIO_HOME", home)
+    cat := path.join(home, "My Catalog")
+    fs.make_dir(cat)?
+    afile.write16(path.join(cat, "Song A.wav"), noise(5.0, bassy(), 1.0, true, 7))?
+    afile.write16(path.join(cat, "Song B.wav"), noise(5.0, bassy(), 0.8, true, 8))?
+    assert_eq(catalog_songs(cat), ["Song A", "Song B"])
+    prof := path.join(home, "Profiles/Dark mix.json")
+    fs.make_dir(path.dir(prof))?
+    fs.write_text(prof, r"""{"name": "Dark mix", "measured": [{"file": "Song A"}], "soundFrom": ["Song A", "Song B", "Gone"]}""")?
+    aim := aim_of(prof, |s| assert(s != ""))?
+    assert_eq(aim.songs.len(), 2)
+    assert_eq(aim.missing.len(), 1)
+    # the numbers stay when the song's file goes
+    fs.remove(path.join(cat, "Song B.wav"))?
+    assert_eq(aim_of(prof, |s| assert(s != ""))?.songs.len(), 2)
+    # a new take beside the old one, with its plan and words
+    take := path.join(home, "Final 1.wav")
+    afile.write16(take, noise(5.0, flat(), 0.4, true, 9))?
+    fs.write_text(path.join(home, "Final 1.plan.json"), r"""{"bpm": 120}""")?
+    fs.write_text(path.join(home, "Final 1.words.json"), r"""{"take": "x", "stems": {"vocals": "v.wav"}, "words": []}""")?
+    was := fs.read_bytes(take)?
+    assert_eq(tone_cmd(["match", take, "--profile", prof]), 0)
+    assert_eq(tone_cmd(["match", take, "--profile", prof]), 0)
+    assert_eq(fs.read_bytes(take)?, was)
+    made := path.join(home, "Final 1 + mix like Dark mix")
+    assert(fs.exists("{made}.wav") and fs.exists("{made}.mp3") and fs.exists("{made} 2.wav"))
+    plan := parse_json(fs.read_text("{made}.plan.json")?)?
+    assert_eq(plan.int("bpm"), 120)
+    assert_eq(plan.get("mix_match")?.str("profile"), "Dark mix")
+    words := parse_json(fs.read_text("{made}.words.json")?)?
+    assert_eq(words.str("take"), "{made}.wav")
+    assert(words.get("stems") == none)
+
+@needs(fs) @test fn a_profile_without_songs_says_what_to_do()
+    f := path.join(test.temp_dir(), "p.json")
+    fs.write_text(f, r"""{"name": "Empty"}""")?
+    if _ := aim_of(f, |s| assert(s == ""))
+        assert(false)
+    else err
+        assert(err.msg.contains("Pick them in Sound profiles"))

@@ -116,3 +116,78 @@ fn key_ev(name str) app.Event
     a.update(key_ev("enter"))
     assert_eq(a.view.chat.text(), "")
     assert(a.screen.chat.thinking)
+
+@needs(fs) @test fn change_this_word_takes_typing_and_return_starts_the_line()
+    mut a := lines_app()
+    a.h = 1100.0
+    press_on(mut a, "word:4")
+    press_on(mut a, "reword")
+    assert(a.host.page.box.focused)
+    _ := a.screen.take_effects()
+    for k in ["n", "o", "t", "space"]
+        a.update(key_ev(k)) # the old word was selected, so typing replaces it
+    assert(a.host.page.box.text().starts_with("not"))
+    assert(not a.screen.take_effects().any(|e| edit_kind(e) == "resume")) # Space typed
+    a.update(key_ev("enter"))
+    assert(a.host.page.rewording == none)
+    assert(a.screen.take_effects().any(|e| edit_kind(e) == "engine resing"))
+    assert_eq(a.screen.model.busy, "resing")
+
+fn scroll_at(mut a EditApp, x float, y float, dx float, dy float)
+    mut e := app.event(Scroll)
+    e.x = x
+    e.y = y
+    e.dx = dx
+    e.dy = dy
+    a.update(e)
+
+# std.app.8: a positive `dy` (fingers up, wheel down) moves the content up, toward the end.
+@needs(fs) @test fn scrolling_down_moves_the_line_page_toward_the_end_and_back()
+    mut a := lines_app()
+    a.h = 500.0
+    _ := a.render()
+    x := a.host.at.x + 40.0
+    y := a.host.at.y + 80.0
+    scroll_at(mut a, x, y, 0.0, 60.0)
+    assert_eq(a.host.page.scroll, 60.0)
+    scroll_at(mut a, x, y, 0.0, -20.0)
+    assert_eq(a.host.page.scroll, 40.0)
+
+@test fn scrolling_down_moves_the_timeline_and_the_lyric_sheet_toward_the_end()
+    mut a := new_app(edit.demo("timeline"), true)
+    a.w = 700.0
+    a.h = 640.0
+    tl := edit.timeline_rect(a.area())
+    scroll_at(mut a, tl.x + 20.0, tl.y + 20.0, 30.0, 0.0)
+    assert_eq(a.view.tl_x, 30.0)
+    # not past the end of the song
+    scroll_at(mut a, tl.x + 20.0, tl.y + 20.0, 1000000.0, 0.0)
+    d := a.screen.model.word_timing?.duration
+    assert_eq(a.view.tl_x, d * a.screen.model.pps - tl.w)
+    scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 10.0)
+    assert_eq(a.view.sheet_y, 10.0)
+    scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 1000000.0)
+    assert(a.view.sheet_y < 5000.0)
+
+@needs(fs) @test fn the_panels_volume_turns_one_word_up_and_down()
+    mut a := lines_app()
+    a.h = 1100.0
+    press_on(mut a, "word:4")
+    press_on(mut a, "volume:1")
+    press_on(mut a, "volume:1")
+    assert_eq(a.screen.model.word_volume(4), 2.0)
+    assert_eq(a.host.frame(a.screen)?.panel.word?.volume, 2.0)
+    press_on(mut a, "volume:-1")
+    press_on(mut a, "volume:-1")
+    assert(a.screen.model.stack.vocal_fx.is_empty())
+
+@needs(fs) @test fn the_line_page_follows_a_changed_word_and_a_resung_line()
+    mut a := lines_app()
+    _ := a.render()
+    before := a.host.frame(a.screen)?
+    a.screen.resize(0, true, a.screen.model.edits?.spans[0].end + 0.05)
+    a.refresh()
+    # the sections are kept between frames, but never past a change to what they show
+    after := a.host.frame(a.screen)?
+    assert(before.sections != after.sections)
+    assert_eq(after.sections, lines.sections(a.host.input(a.screen)?))

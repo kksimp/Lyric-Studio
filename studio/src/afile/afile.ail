@@ -1,8 +1,9 @@
 # Audio files in AIL, in place of ffmpeg (Kaleb 2026-12-19: all of the app's
-# code in AIL). Reading WAV, FLAC, MP3 and AAC (M4A, MP4 and bare .aac) and
-# writing WAV/FLAC/MP3 through std.audio, durations and
-# formats from the file headers, cutting, fading, and ffmpeg's two-pass
-# `loudnorm` as a gain plus a true-peak limiter.
+# code in AIL). Reading WAV, AIFF, FLAC, MP3, AAC and Apple Lossless (M4A, MP4,
+# bare .aac) and Ogg (Vorbis, Opus, FLAC), and writing WAV/FLAC/MP3, through
+# std.audio and the aiff, alac and ogg modules; durations and formats from the
+# file headers, cutting, fading, and ffmpeg's two-pass `loudnorm` as a gain
+# plus a true-peak limiter.
 #
 # Samples are std.audio clips: interleaved floats in -1..1.
 
@@ -14,18 +15,23 @@ use std.audio.aac
 use std.audio.tags
 use std.media.mp4
 use std.audio.loudness
-use std.audio.limiter
 use std.audio.resampler
+use aiff
+use alac
+use dsp
+use ogg
 
 # ---------------------------------------------------------------- reading
 
 ## The kind of audio file `data` holds, from its first bytes: "wav", "flac",
-## "mp3", "m4a", "aac" (a bare ADTS stream), "ogg" or "".
+## "aiff", "mp3", "m4a", "aac" (a bare ADTS stream), "ogg" or "".
 pub fn kind_of(data bytes) str
     if data.len() >= 12 and data[0..4].starts_with(b"RIFF") and data[8..12].starts_with(b"WAVE")
         return "wav"
     if data.len() >= 4 and data[0..4].starts_with(b"fLaC")
         return "flac"
+    if aiff.is_aiff(data)
+        return "aiff"
     if data.len() >= 12 and data[4..8].starts_with(b"ftyp")
         return "m4a"
     if data.len() >= 4 and data[0..4].starts_with(b"OggS")
@@ -55,7 +61,9 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
         return c
     if k == "m4a"
         if info_of(data).codec == "alac"
-            return Fail(msg: "{name}: Apple Lossless files can't be read yet; use a WAV, FLAC, MP3 or AAC file")
+            lossless := alac.decode_m4a(data) else err
+                return Fail(msg: "{name}: {err.why}")
+            return lossless
         c := aac.decode_m4a(data) else err
             return Fail(msg: "{name}: {err.why}")
         return c
@@ -63,7 +71,15 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
         c := aac.decode_adts(data) else err
             return Fail(msg: "{name}: {err.why}")
         return c
-    Fail(msg: "{name}: not an audio file the app can read (WAV, FLAC, MP3, M4A)")
+    if k == "aiff"
+        c := aiff.decode(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    if k == "ogg"
+        c := ogg.decode(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    Fail(msg: "{name}: not an audio file the app can read (WAV, AIFF, FLAC, MP3, M4A, OGG)")
 
 ## The file to read a take's sound from: the WAV the render writes beside an
 ## MP3 or M4A of the same name when there is one (lossless, and quicker to
@@ -76,9 +92,19 @@ pub fn source_of(file str) str
             return twin
     file
 
-## The audio of `file`, as it is stored (from its WAV twin, see `source_of`).
+fn read_twin(twin str) audio.Clip?
+    data := fs.read_bytes(twin) else return none
+    c := decode(data, path.base(twin)) else return none
+    if audio.frames(c) > 0 then c else none
+
+## The audio of `file`, as it is stored (from its WAV twin, see `source_of`; a
+## twin that can't be read, as one a crash or a full disk cut short, is passed over).
 pub fn read(file str) audio.Clip ! Fail
-    data := fs.read_bytes(source_of(file)) else err
+    twin := source_of(file)
+    if twin != file
+        if c := read_twin(twin)
+            return c
+    data := fs.read_bytes(file) else err
         return Fail(msg: "can't read {file}: {err}")
     decode(data, path.base(file))?
 
@@ -98,6 +124,37 @@ pub fn read_at(file str, rate int, channels int, float_mix bool = false) audio.C
 ## changes as ffmpeg's resampler changes it (swr.ail).
 pub fn convert(c audio.Clip, rate int, channels int, float_mix bool = false) audio.Clip
     swr_rate(remix(c, channels, float_mix: float_mix), rate)
+
+## `file` at `rate` Hz in stereo as the 16-bit WAV `convert_file` writes reads back, without
+## the WAV: one list per channel.
+pub fn stereo16(file str, rate int) dsp.Audio ! Fail
+    data := fs.read_bytes(source_of(file)) else err
+        return Fail(msg: "can't read {file}: {err}")
+    x, from := channels_of(data, path.base(file))?
+    y := if x.channels() == 1 then x.scale(SQRT1_2).stereo() else dsp.Audio(ch: x.ch[..2])
+    mut out := swr_audio(y, from, rate)
+    out.to16()
+    out
+
+# The audio in `data` as one list per channel, and its rate; the usual WAV kinds are read
+# straight into them.
+fn channels_of(data bytes, name str) (dsp.Audio, int) ! Fail
+    if kind_of(data) == "wav"
+        x, rate := dsp.read_wav(data) else return split_channels(decode(data, name)?)
+        return (x, rate)
+    split_channels(decode(data, name)?)
+
+fn split_channels(c audio.Clip) (dsp.Audio, int)
+    x := c.samples
+    ch := c.channels
+    n := audio.frames(c)
+    mut out := List[List[float]]()
+    for k in 0..ch
+        mut y := [0.0 for _ in 0..n]
+        par for i in 0..n
+            y[i] = x[i * ch + k]
+        out.push(y)
+    (dsp.Audio(ch: out), c.rate)
 
 SQRT1_2 := 0.7071067811865476
 
@@ -206,45 +263,11 @@ pub struct Level
     pub true_peak float
 
 pub fn level(c audio.Clip) Level
-    Level(lufs: loudness.lufs(c), true_peak: loudness.true_peak_db(c))
+    Level(lufs: loudness.lufs(c), true_peak: true_peak_db(c))
 
-## ffmpeg's two-pass `loudnorm=I=lufs:TP=tp:linear=true`: one gain that puts
-## `c` at `lufs`. Where that gain would push the true peak over `tp` (ffmpeg
-## then turns to its dynamic mode), the peaks are held under `tp` by a
-## look-ahead limiter and the gain is raised again until the loudness is on
-## target, so the result is at `lufs` and at or under `tp`.
-pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
-    before := loudness.lufs(c)
-    if before <= -70.0
-        return c
-    mut gain := lufs - before
-    mut out := audio.gain(c, db(gain))
-    if loudness.true_peak_db(out) <= tp
-        return out
-    # the limiter takes some of each extra dB back, so the gain steps grow
-    # by how much of the last step came through
-    mut ceiling := tp - 0.1
-    mut last_gain := gain
-    mut last_now := 0.0 - float.INF
-    for _ in 0..16
-        out = limiter.limit_clip(audio.gain(c, db(gain)), ceiling: db(ceiling))
-        peak := loudness.true_peak_db(out)
-        now := loudness.lufs(out)
-        if peak > tp
-            ceiling -= peak - tp + 0.05
-            continue
-        if (now - lufs).abs() <= 0.05
-            return out
-        mut slope := 1.0
-        if last_now > -1000.0 and gain != last_gain and now != last_now
-            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
-        last_gain = gain
-        last_now = now
-        gain += (lufs - now) / slope
-    out
-
-fn db(x float) float
-    (10.0).pow(x / 20.0)
+## A clip's integrated loudness alone (LUFS): a tenth of the work of `level`.
+pub fn lufs(c audio.Clip) float
+    loudness.lufs(c)
 
 # ---------------------------------------------------------------- headers
 
@@ -253,7 +276,7 @@ pub struct Info
     pub sample_rate int
     pub channels int
     pub bits int
-    ## ffmpeg's codec name: pcm_s16le, pcm_s24le, pcm_s32le, pcm_f32le, flac, mp3, aac
+    ## ffmpeg's codec name: pcm_s16le, pcm_s24be, pcm_f32le, flac, alac, mp3, aac, vorbis, opus
     pub codec str
     pub seconds float
 
@@ -271,6 +294,8 @@ pub fn info_of(data bytes) Info
         "mp3" => mp3_info(data)
         "m4a" => m4a_info(data)
         "aac" => adts_info(data)
+        "aiff" => aiff_info(data)
+        "ogg" => ogg_info(data)
         _ => empty_info()
 
 ## The length of `file` in seconds (0 when unknown).
@@ -297,7 +322,10 @@ fn wav_info(b bytes) Info
             if channels == 0 or rate == 0 or bits == 0
                 return empty_info()
             have := (b.len() - body).min(size)
-            frames := have / (channels * bits / 8)
+            width := channels * bits / 8
+            if width == 0                      # under a byte a frame (4-bit ADPCM): not one `decode` reads
+                return empty_info()
+            frames := have / width
             codec := if tag == 3 then "pcm_f{bits}le" elif bits == 8 then "pcm_u8" else "pcm_s{bits}le"
             return Info(sample_rate: rate, channels: channels, bits: bits, codec: codec, seconds: frames.to_float() / rate.to_float())
         pos = body + size + size % 2
@@ -315,6 +343,35 @@ fn flac_info(b bytes) Info
     for k in 4..8
         total = total.shl(8) + b[at + k].to_int()
     Info(sample_rate: rate, channels: channels, bits: bits, codec: "flac", seconds: if rate > 0 then total.to_float() / rate.to_float() else 0.0)
+
+fn aiff_info(b bytes) Info
+    h := aiff.head(b) else return empty_info()
+    size := h.width * 8
+    codec := match h.coding
+        "sowt" => if h.width == 1 then "pcm_s8" else "pcm_s{size}le"
+        "raw " => "pcm_u8"
+        "fl32" | "fl64" => "pcm_f{size}be"
+        "ulaw" => "pcm_mulaw"
+        "alaw" => "pcm_alaw"
+        _ => if h.width == 1 then "pcm_s8" else "pcm_s{size}be"
+    Info(
+        sample_rate: h.rate,
+        channels: h.channels,
+        bits: h.bits,
+        codec: codec,
+        seconds: h.frames.to_float() / h.rate.to_float(),
+    )
+
+## An Ogg file's format; the length is what `decode` gives.
+fn ogg_info(b bytes) Info
+    i := ogg.info(b) else return empty_info()
+    Info(
+        sample_rate: i.rate,
+        channels: i.channels,
+        bits: 0,
+        codec: i.codec.name().to_lower(),
+        seconds: if i.rate > 0 then i.frames.to_float() / i.rate.to_float() else 0.0,
+    )
 
 MP3_RATES := [44100, 48000, 32000]
 MP3_KBPS1 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]

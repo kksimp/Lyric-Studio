@@ -11,9 +11,9 @@ use std.regex
 use glue.py
 use glue.syllables
 
-## The engine's style for a song whose file has no `#style:` line at all. A new
-## song in this app always writes the line, empty (Kaleb, 2026-12-19), so this
-## only reaches old files and hand-written ones, as in the Python engine.
+## The engine's style for a song whose file has no `#style:` line at all, as in
+## the Python engine. The app always sends a song's style, an empty one too
+## (`render --style`), so this only reaches commands typed without `--style`.
 pub DEFAULT_STYLE := "chicago drill rap, storytelling male rapper, dark menacing piano, sliding 808 bass, hard hi-hats, ad-libs, gritty energetic delivery"
 
 fn rx(p str) regex.Regex
@@ -479,7 +479,8 @@ pub fn request(text str, opts Options) Request ! LyricError
     bpm_text := meta_get(meta, "bpm")
     mut bpm := 0
     if bpm_text != ""
-        bpm = bpm_text.trim().to_int() else return BadNumber(key: "bpm", text: bpm_text)
+        # the app's tempo may have a decimal (`song.bpm`); the planner takes whole numbers
+        bpm = bpm_text.trim().to_int() else (to_float("bpm", bpm_text)?).round().to_int()
     if bpm == 0
         bpm = tempo_from_range(meta_get(meta, "bpm_range"), seed)
     tagged := tag_sections(body)
@@ -538,6 +539,12 @@ pub fn request(text str, opts Options) Request ! LyricError
     assert_eq(section_kind("Interlude"), none)
     assert_eq(tidy_caption("dark trap, 117 BPM, A# minor, heavy 808s"), "dark trap, heavy 808s")
     assert_eq(with_note("dark trap,", "Verse 2 switches."), "dark trap. Verse 2 switches.")
+
+@test fn a_tempo_with_a_decimal_is_rounded()
+    r := request("#title: T\n#bpm: 92.5\n\none line\n", Options()) else err
+        assert_eq("{err}", "")
+        return
+    assert_eq((py.get(r.json, "bpm") else py.Val.Null), py.int_(93))
 
 # The Python engine's own output (tools/engine_goldens.py) for the same songs.
 @test fn requests_match_python()
