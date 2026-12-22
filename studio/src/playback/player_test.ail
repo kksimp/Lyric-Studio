@@ -44,9 +44,9 @@ use std.audio
     assert_eq(song_time(d, 5000), 10.04)
 
 @test fn heard_time_follows_the_state()
-    s := State(is_playing: true, current_time: 10.0, output_delay: 0.2, rate: 1.0)
+    s := State(is_playing: true, current_time: 10.0, manual_offset: 0.2, rate: 1.0)
     assert(((s.heard_time() - 9.8).abs()) < 0.000001)
-    paused := State(is_playing: false, current_time: 10.0, output_delay: 0.2)
+    paused := State(is_playing: false, current_time: 10.0, manual_offset: 0.2)
     assert_eq(paused.heard_time(), 10.0)
     assert_eq(paused.playing(), none)
 
@@ -159,6 +159,35 @@ fn wait_until(p Player, ms int, ok fn(State) bool) bool
     assert(not went_back)
     assert(not jumped)
     assert_eq(p.now().current_time, 1.0)
+    assert(p.now().problem == none)
+    p.quit()
+    g.wait_all()?
+
+## Wireless headphones: the stand-in host hears everything 200 ms late and says so
+## (std.audio.41). After a seek the clock waits for the sound, then runs to the end.
+@needs(fs) @needs(proc) @test fn the_clock_waits_for_late_headphones()
+    if env.get("AIL_AUDIO_HOST") == none
+        return
+    dir := test.temp_dir()
+    take := path.join(dir, "Draft 1.wav")
+    fs.write_bytes(take, audio.encode_wav(audio.tone(330.0, 1500, 8000, 0.4)))?
+    p := Player.new(path.join(dir, "cache"))
+    g := TaskGroup()
+    g.add(spawn serve(p, Host("src/playback/testdata/late_host.py"), none))
+    p.play(take)
+    assert(wait_until(p, 5000, |s| s.current_time > 0.2))
+    p.seek(0.5)
+    start := time.mono_ns()
+    time.sleep_ms(60)
+    mut early := 0.0
+    while time.since_ms(start) < 400
+        ms := time.since_ms(start).to_float()
+        due := 0.5 + (ms / 1000.0 - 0.2).max(0.0)
+        early = early.max(p.now().current_time - due)
+        time.sleep_ms(5)
+    assert(early < 0.05)
+    assert(wait_until(p, 3000, |s| not s.is_playing))
+    assert_eq(p.now().current_time, 1.5)
     assert(p.now().problem == none)
     p.quit()
     g.wait_all()?

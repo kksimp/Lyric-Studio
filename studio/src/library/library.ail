@@ -66,6 +66,26 @@ pub fn Prefs.save(self)
     body := out.join("\n")
     safefile.write_text(self.file, "{body}\n") else return
 
+## `save` for what the song list keeps (the last song, songs from elsewhere): the folders stay
+## as the file has them, since Settings, a window of its own, may have just changed them.
+fn Prefs.save_songs(self)
+    mut p := self
+    if self.file != "" and fs.exists(self.file)
+        now := load_prefs(self.file)
+        p.library_folder = now.library_folder
+        p.engine_folder = now.engine_folder
+    p.save()
+
+## `save` for what Settings changes: the songs stay as the file has them now.
+pub fn Prefs.save_folders(self)
+    mut p := self
+    if self.file != "" and fs.exists(self.file)
+        now := load_prefs(self.file)
+        p.last_song = now.last_song
+        p.external = now.external
+        p.swift_seen = now.swift_seen
+    p.save()
+
 ## Takes over the Swift app's songs opened from elsewhere that this app has
 ## not seen yet; true when anything changed (then save).
 pub fn Prefs.adopt_swift(mut self, swift List[str]) bool
@@ -240,7 +260,7 @@ pub fn Library.selected(self) Entry?
 pub fn Library.select(mut self, song_path str?)
     self.selection = song_path
     self.prefs.last_song = song_path else ""
-    self.prefs.save()
+    self.prefs.save_songs()
 
 ## Songs with one status, in list order.
 pub fn Library.with_status(self, status song.Status) List[Entry]
@@ -342,7 +362,7 @@ pub fn Library.open(mut self, file str)
         return
     if path.clean(path.dir(p)) != path.clean(self.folder()) and not self.prefs.external.contains(p)
         self.prefs.external.push(p)
-        self.prefs.save()
+        self.prefs.save_songs()
     self.give_folders([p])
     self.songs.push(entry(p, text))
     self.sort()
@@ -397,7 +417,7 @@ pub fn Library.move_to_trash(mut self, song_path str)
     i := self.index_of(song_path) else return
     if self.is_external(song_path)
         self.prefs.external = [p for p in self.prefs.external if p != song_path]
-        self.prefs.save()
+        self.prefs.save_songs()
     else
         fs.trash(song_path) else err
             self.last_error = "{err}"
@@ -418,7 +438,7 @@ pub fn Library.takes(self, song_path str) List[str]
     for dir in dirs
         for n in fs.list_dir(dir) else []
             ext := path.ext(n)
-            if ext != "mp3" and ext != "wav"
+            if (ext != "mp3" and ext != "wav") or is_harmony(path.stem(n))
                 continue
             stem := path.join(dir, path.stem(n))
             if ext == "mp3" or not by_name.contains(stem)
@@ -426,6 +446,12 @@ pub fn Library.takes(self, song_path str) List[str]
     mut out := by_name.values()
     out.sort(by: |p| -mtime(p))
     out
+
+## The voices of an "AI harmonies" layer (`<Take>.harmony-<8 characters>.wav`) sit beside the
+## take they were made for; they aren't takes.
+fn is_harmony(stem str) bool
+    at := stem.rfind(".harmony-") else return false
+    stem.len() - at == ".harmony-".len() + 8
 
 ## When a file was last written, in ms since 1970; 0 when it can't be read.
 pub fn mtime(p str) int
@@ -591,3 +617,20 @@ fn test_library() Library
     assert_eq(lib.folder(), path.join(root, "Songs"))
     assert_eq(lib.app_data(), root)
     assert(lib.renders_folder("/x/a.lyric").starts_with(root))
+
+@needs(fs) @test fn picking_a_song_keeps_the_folders_settings_just_saved()
+    file := path.join(fs.make_temp_dir("prefs")?, "prefs")
+    mut p := Prefs(file: file, last_song: "/a")
+    p.save()
+    # Settings, a window of its own, changes the engine folder...
+    mut other := load_prefs(file)
+    other.engine_folder = "/new engine"
+    other.save_folders()
+    # ...and the song list then saves what it knows
+    p.last_song = "/b"
+    p.save_songs()
+    now := load_prefs(file)
+    assert_eq((now.engine_folder, now.last_song), ("/new engine", "/b"))
+    other.library_folder = "/songs"
+    other.save_folders()
+    assert_eq(load_prefs(file).last_song, "/b")

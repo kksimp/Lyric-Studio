@@ -4,10 +4,12 @@
 use std.app
 use std.kit
 use song
+use score
 use shell
 use lyrics
 use beat
 use edit
+use layers
 use std.fs
 use std.path
 use std.time
@@ -302,6 +304,42 @@ fn meta_key(k str) app.Event
     m.edit_changed()
     assert(m.edit_runs.is_empty())
 
+@needs(fs) @test fn a_take_made_while_you_were_away_opens_when_you_are_back()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen.keep_beat()
+    m.edit_effects()
+    assert_eq(m.edit_runs.len(), 1)
+    m.update(meta_key("2"))
+    new_take := path.join(path.dir(m.ed.screen.model.take?), "x (kept beat).wav")
+    r := m.edit_runs[0]
+    with r.job as mut j
+        j.is_running = false
+        j.result = Json.Obj([JsonMember(key: "take", value: Json.Str(new_take))])
+    m.edit_changed()
+    assert_eq(m.pane, Pane.Beat)
+    # what follows a run (its words, its notes) is done once the Edit step is back
+    m.update(meta_key("3"))
+    assert_eq(m.ed.screen.model.take?, new_take)
+    assert(m.edit_runs.is_empty())
+
+@needs(fs) @test fn leaving_the_edit_step_plays_the_edits_still_waiting()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    take := m.ed.screen.model.take?
+    file := score_file(take)
+    s := score.Score(mode: "written", duration: 4.0, grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0), tracks: [
+        score.note_track("drums", "Drums", "drums", score.sampler("synth:default"), []),
+        score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), []),
+    ])
+    m.ed.screen.score_loaded(take, file, s)
+    m.ed.screen.play_missed(["drums", "bass"])
+    m.edit_effects()
+    asked := m.queued_runs.len()
+    m.update(meta_key("2"))
+    assert_eq(m.queued_runs.len(), asked + 1)
+    assert_eq(m.queued_runs[asked].args, ["score", "render", file, "--only", "bass"])
+
 @needs(fs) @test fn the_edit_steps_question_waits_for_an_answer()
     mut m := demo_main("library")
     m.update(meta_key("3"))
@@ -343,6 +381,7 @@ fn meta_key(k str) app.Event
     m.to_shell(app.event(app.EventKind.Start))
     assert_eq(m.sheet, SheetKind.Queue)
     assert(m.qb.queue_shown())
+    assert_eq((m.qb.w, m.qb.h), (m.sh.w, m.sh.h))     # over the whole window
 
 @needs(fs) @test fn picking_a_sound_profile_marks_the_song()
     mut m := demo_main("library")
@@ -483,7 +522,7 @@ fn meta_key(k str) app.Event
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
 
-@needs(fs) @test fn a_scroll_with_no_position_scrolls_what_is_under_the_pointer()
+@needs(fs) @test fn a_scroll_scrolls_what_is_under_the_pointer()
     mut m := demo_main("library")
     m.update(meta_key("2"))
     assert_eq(m.pane, Pane.Beat)
@@ -494,13 +533,11 @@ fn meta_key(k str) app.Event
     m.update(r)
     _ := m.ops()
     cx, cy, cw, ch := m.sh.content()
-    mut mv := app.event(app.EventKind.Move)
-    mv.x = cx + cw / 2.0
-    mv.y = cy + ch / 2.0
-    m.update(mv)
-    # the hosts send a scroll with only its id and deltas
+    # the hosts send the pointer's place with a scroll (std.app.5)
     mut s := app.event(app.EventKind.Scroll)
     s.id = "main"
+    s.x = cx + cw / 2.0
+    s.y = cy + ch / 2.0
     s.dy = 120.0
     m.update(s)
     _ := m.ops()
@@ -602,7 +639,49 @@ fn meta_key(k str) app.Event
     p := m.popup() else unreachable("no take menu")
     # the hosts show it over the window's one canvas
     assert_eq(p.id, "main")
-    assert_eq((m.raw_popup() else unreachable("menu")).id, "take")
+    assert_eq(m.ed.ui.popup_for, "take")
+    mut pick := app.event(app.EventKind.Popup)
+    pick.id = "main"
+    pick.text = p.items[0]
+    m.update(pick)
+    assert(m.popup() == none)
+
+## Right-clicks the first `id` hit at (x, y) in the window, as the host sends it.
+fn right_click(mut m Main, x float, y float)
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Up]
+        mut e := app.event(k)
+        e.id = "main"
+        e.x = x
+        e.y = y
+        e.text = if k == app.EventKind.Move then "" else "right"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+
+## The host names the window's canvas in its answer; the text boxes' menus still get it.
+@needs(fs) @test fn the_text_boxes_menus_take_their_answer()
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    _ := m.ops()
+    ox, oy := m.origin()
+    mut all := app.event(app.EventKind.Popup)
+    all.id = "main"
+    all.text = "Select All"
+    # the lyrics
+    box := m.lyr.frame().editor
+    right_click(mut m, ox + box.x + 40.0, oy + box.y + 20.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert(m.lyr.editor.doc.selected_text() != "")
+    # the assistant's box
+    m.lyr.screen.chat.input = "more bass"
+    r := m.lyr.frame().canvas.rect_of("chat-input") else unreachable("no chat box")
+    right_click(mut m, ox + r.x + 10.0, oy + r.y + r.h / 2.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert_eq(m.lyr.chat_field.doc.selected_text(), "more bass")
 
 @needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
     mut m := demo_main("library")
@@ -676,3 +755,197 @@ fn meta_key(k str) app.Event
     assert(function_char("\u{F746}"))
     assert(not function_char("÷"))
     assert(not function_char("x"))
+
+# "Hear mix" and what else sends the layers: the engine reads files, so "-" never reaches it.
+@needs(fs) @test fn hear_mix_sends_the_layers_in_a_file_and_plays_what_comes_back()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen = edit.demo("lines")
+    m.ed.screen.hear_mix()
+    m.edit_effects()
+    q := m.sent.last() else unreachable("nothing was asked")
+    assert_eq(q.args[0], "compose")
+    assert(not q.args.contains("-"))
+    assert(parse_json(fs.read_text(q.args[1])?)?.str("take") != none)
+    mix := q.args[3]
+    m.update(app.external("quick", "{q.id}\nok\n\{\"event\": \"done\", \"wav\": {Json.Str(mix).to_text()}, \"regions\": [[3, 4]]}"))
+    assert_eq(m.ed.screen.model.preview, mix)
+    assert_eq(m.ed.screen.playing, mix)
+    # quitting leaves nothing in the temp folder
+    m.drop_mixes()
+    assert(not fs.exists(path.dir(mix)))
+
+@needs(fs) @test fn saving_and_baking_run_as_jobs_with_the_layers_in_a_file()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen = edit.demo("lines")
+    m.ed.screen.model.stack.vocal_fx.push(layers.VocalFX(id: "fx1", kind: layers.FxKind.Reverb, start: 1.0, end: 2.0))
+    for bake in [false, true]
+        m.ed.screen.save(bake, "fast", [], [])
+        m.edit_effects()
+        run := m.queued_runs.last() else unreachable("nothing was asked")
+        assert_eq(run.args[0], if bake then "bake" else "compose")
+        assert(not run.args.contains("-"))
+        spec := run.args[1]
+        assert(fs.exists(spec))
+        with run.job as mut j
+            j.is_running = false
+            j.error_text = "Cancelled."
+            j.error_kind = "cancelled"
+        m.edit_changed()
+        assert_eq(m.ed.screen.model.busy, none)
+        assert(not fs.exists(path.dir(spec)))
+
+@needs(fs) @test fn an_effect_preview_plays_the_mix_and_a_late_one_doesnt_reach_another_sheet()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    m.ed.screen = edit.demo("lines")
+    m.ed.screen.effects.push(edit.Effect.EditEffect(fx: none))
+    m.edit_effects()
+    m.fx_action(fxedit.Action.Preview(m.fx.ed.fx))
+    q := m.sent.last() else unreachable("nothing was asked")
+    assert_eq(q.args[0], "compose")
+    assert(not q.args.contains("-"))
+    m.fx_action(fxedit.Action.Close)
+    m.ed.screen.effects.push(edit.Effect.EditEffect(fx: none))
+    m.edit_effects()
+    m.answered("{q.id}\nfail\nout of space")
+    assert(not shows(m, "out of space"))
+    m.fx_action(fxedit.Action.Preview(m.fx.ed.fx))
+    q2 := m.sent.last() else unreachable("nothing was asked")
+    m.answered("{q2.id}\nfail\nout of space")
+    assert(shows(m, "out of space"))
+    m.drop_mixes()
+
+@needs(fs) @test fn a_song_marked_released_or_renamed_stays_so_on_every_step()
+    for k in ["1", "2", "3"]
+        mut m := demo_main("library")
+        m.update(meta_key(k))
+        p := m.song_path
+        e0 := m.sh.lib.song_at(p) else unreachable("listed")
+        for h in m.sh.cv.hits.filter(|x| x.id == "title")
+            click_at(mut m, h.x + 4.0, h.y + 4.0)
+        assert(m.sh.typing())
+        m.update(app.key("Z"))
+        m.update(app.key("enter"))
+        # the pane's next event would have put the old song back
+        m.update(app.external("tick", ""))
+        x, y, w, h := m.sh.content()
+        click_at(mut m, x + w / 2.0, y + h / 2.0)
+        e := m.sh.lib.song_at(p) else unreachable("listed")
+        assert(e.file.title != e0.file.title)
+        assert(e.file.title.contains("Z"))
+        mut row := app.event(app.EventKind.Click)
+        row.text = "right"
+        for hit in m.sh.cv.hits.filter(|q| q.id == "song:{p}")
+            row.x = hit.x + 20.0
+            row.y = hit.y + 10.0
+        m.update(row)
+        want := if e.file.status == song.Status.Released then "Move Back to In Progress" else "Mark as Released"
+        mut pick := app.event(app.EventKind.Popup)
+        pick.id = "main"
+        pick.text = want
+        m.update(pick)
+        m.update(app.external("tick", ""))
+        click_at(mut m, x + w / 2.0, y + h / 2.0)
+        assert((m.sh.lib.song_at(p) else unreachable("listed")).file.status != e.file.status)
+
+@needs(fs) @test fn a_run_left_behind_finishes_in_its_own_song()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    p := m.song_path
+    take := m.ed.screen.model.take else unreachable("a take")
+    # nothing runs but the bake
+    m.edit_runs = []
+    m.ed.screen.model.stack.vocal_fx.push(layers.VocalFX(id: "fx1", kind: layers.FxKind.Reverb, start: 1.0, end: 2.0))
+    m.ed.screen.save(true, "fast", [], [])
+    m.edit_effects()
+    run := m.queued_runs.last() else unreachable("the bake")
+    assert_eq(run.args[0], "bake")
+    m.update(meta_key("2"))
+    assert_eq(m.pane, Pane.Beat)
+    # back while it works: the same step, still busy, so a second one can't start
+    m.update(meta_key("3"))
+    assert_eq(m.ed.screen.model.busy, "bake")
+    assert(not m.ed.screen.can_bake())
+    m.update(meta_key("2"))
+    made := path.join(path.dir(take), "Baked.wav")
+    fs.write_text(made, "RIFF")?
+    with run.job as mut j
+        j.is_running = false
+        j.finished_file = made
+        j.result = Json.Obj([])
+    m.update(app.external("engine-job", "x"))
+    assert_eq(m.pane, Pane.Beat)
+    assert(m.bt.takes.any(|t| t.path == made))
+    m.update(meta_key("3"))
+    assert_eq(m.song_path, p)
+    assert_eq(m.ed.screen.model.take, made)
+    assert_eq(m.ed.screen.model.busy, none)
+    assert(m.parked.is_empty())
+
+@needs(fs) @test fn a_word_changed_in_the_background_reaches_the_lyrics_you_are_editing()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    p := m.song_path
+    m.parked[p] = m.ed
+    m.edit_runs = []
+    m.update(meta_key("1"))
+    mut s := m.lyr.screen.file
+    s.lyrics = "[Verse 1]\none more line\nline two"
+    m.lyr.screen.file = s
+    swap := edit.WordSwap(word: 0, line: 0, from: "line", to: "time", was: "one more line", text: "one more time")
+    m.with_edit_of(p, edit.JobKind.Reword(swap), Json.Obj([]), "", "stopped", "cancelled")
+    assert(m.lyr.screen.file.lyrics.contains("one more line"))
+    assert_eq(m.away, "")
+    assert_eq(m.pane, Pane.Lyrics)
+
+@needs(fs) @test fn trashing_a_take_leaves_the_one_with_a_longer_name()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
+    for n in ["Mix.wav", "Mix.plan.json", "Mix.harmony-0a1b2c3d.wav", "Mix.v2.wav", "Mix.v2.plan.json"]
+        fs.write_text(path.join(dir, n), "x")?
+    m.reload_takes()
+    # a harmony layer's voices are not a take
+    assert(not m.bt.takes.any(|t| t.path.contains("harmony-")))
+    m.trash_take(path.join(dir, "Mix.wav"))
+    assert(fs.exists(path.join(dir, "Mix.v2.wav")))
+    assert(fs.exists(path.join(dir, "Mix.v2.plan.json")))
+    assert(not fs.exists(path.join(dir, "Mix.wav")))
+    assert(not fs.exists(path.join(dir, "Mix.harmony-0a1b2c3d.wav")))
+
+@needs(fs) @test fn an_open_sheet_shows_its_job_without_the_pointer_moving()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    m.open_export((m.bt.takes.first() else unreachable("take")).path)
+    m.ex.job_title = "Saving My Song.wav"
+    m.sheet_run("quick", ["quick"], false)
+    with m.sheet_job as mut j
+        j.overall = 0.4
+        j.message = "Measuring the loudness"
+    m.update(app.external("engine-job", "x"))
+    assert(shows(m, "Measuring the loudness"))
+    with m.sheet_job as mut j
+        j.is_running = false
+        j.error_text = "The disk is full."
+    m.update(app.external("engine-job", "x"))
+    assert(shows(m, "The disk is full."))
+
+@needs(fs) @test fn an_edited_take_keeps_the_tempo_and_key_it_was_made_to()
+    mut m := demo_main("library")
+    m.update(meta_key("3"))
+    dir := path.dir(m.ed.screen.model.take else unreachable("a take"))
+    take := path.join(dir, "One + layers.wav")
+    fs.write_text(take, "RIFF")?
+    plan := path.join(dir, "One.plan.json")
+    fs.write_text(plan, "\{\"bpm\": 98}")?
+    m.ed.screen.pick(take)
+    m.edit_effects()
+    assert_eq(m.ed.screen.bpm, 98.0)
+    # the engine is told the file, not what is in it
+    assert_eq(m.ed.screen.plan, plan)
+    m.ed.screen.effects.push(edit.Effect.CopyPlan(from: take, to: path.join(dir, "Two.plan.json")))
+    m.ed.screen.model.take = path.join(dir, "Two.wav")
+    m.edit_effects()
+    assert(fs.read_text(path.join(dir, "Two.plan.json"))?.contains("98"))

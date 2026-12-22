@@ -92,6 +92,13 @@ pub struct Main
     pub queue beat.Queue
     ## The Edit step's runs, their task, its alert, and the takes' waveform peaks.
     pub edit_runs List[EditRun] = []
+    ## The Edit step of songs left while a run of theirs went on, by song path: the run's
+    ## result goes there, and the song's Edit step opens as it was left.
+    pub parked Map[str, editstep.EditApp] = {}
+    ## The parked song whose result is being taken in; "" the rest of the time.
+    away str = ""
+    ## Songs whose run made a new take while their Edit step was away: the take it was left on.
+    landed Map[str, str] = {}
     pub edit_jobs Channel[JobRun]
     pub ask Ask? = none
     pub peaks Map[str, List[float]] = {}
@@ -109,6 +116,10 @@ pub struct Main
     pub sheet_running bool = false
     pub sheet_calls List[(int, str)] = []
     pub steps Steps? = none
+    ## Jobs still running that a closed sheet had started.
+    left_jobs List[Mutex[engine.Job]] = []
+    ## The folders of the last mixes made to listen to, oldest first.
+    pub mixes List[str] = []
     ## Whether the host was told to keep the Mac awake (while the queue runs).
     pub awake bool = false
     ## Settings, a window of its own (`serve_settings`).
@@ -125,8 +136,6 @@ pub struct Main
     ## Whether the pointer is over the pane (the shell is told when it leaves).
     in_pane bool = false
     ## Where the pointer last was: the hosts send a scroll with no position.
-    mouse_x float = 0.0
-    mouse_y float = 0.0
     ## The player's last problem, shown once.
     player_problem str? = none
 
@@ -191,8 +200,15 @@ pub fn Main.sync_nav(mut self)
     if want == self.pane and p == self.song_path and take == self.take
         return
     self.sync_song()
+    if self.pane == Pane.Edit
+        self.ed.screen.leave()
+        self.edit_effects()
     if self.pane == Pane.Lyrics
         self.lyr.send(lyrics.Msg.Disappear)
+    if self.pane == Pane.Edit
+        self.park_edit()
+    if self.pane == Pane.Voice
+        self.vc.leave()
     self.pane = want
     self.song_path = p
     self.take = take
@@ -240,6 +256,8 @@ fn Main.open_beat(mut self)
 fn Main.open_edit(mut self)
     renders := self.sh.lib.takes(self.song_path)
     folder := self.sh.lib.renders_folder(self.song_path)
+    if self.unpark_edit(renders)
+        return
     mut sc := edit.open(self.entry_song(), self.song_path, folder, renders, self.take)
     mut a := editstep.new_app(sc, self.dark)
     a.ui.widths = self.sh.ui.widths
@@ -247,6 +265,11 @@ fn Main.open_edit(mut self)
     self.edit_effects()
 
 fn Main.open_voice(mut self)
+    # a voice still being made, or a song being sung: its progress and its Cancel stay
+    if self.vc.screen.busy()
+        self.vc.ui.p = self.sh.ui.p
+        self.vc.update(app.event(app.EventKind.Start))
+        return
     lib := self.sh.lib
     sel := lib.selected()
     s := if e := sel then e.file else song.new_song()
@@ -305,8 +328,7 @@ fn Main.inside(self, ev app.Event) bool
 
 ## The shell shows a sheet or an alert over everything.
 fn Main.modal(self) bool
-    s := self.sh
-    s.show_disk or s.pending != none or s.failure != none or s.lib.last_error != none
+    self.sh.covered()
 
 # ---- The History sheet -----------------------------------------------------
 
@@ -413,10 +435,31 @@ fn Main.feed(mut self, ev app.Event)
         Profiles => self.pr.update(ev)
 
 fn Main.to_shell(mut self, ev app.Event)
+    before := self.sh.lib.song_at(self.song_path)
     self.sh.update(ev)
+    if e := before
+        self.renamed(e.file)
     if self.sh.show_queue
         self.open_queue_sheet()
     self.sync_nav()
+
+## The song menu and the header's title change the library's song: the open screen's own copy
+## follows, or it would put the old ones back.
+fn Main.renamed(mut self, was song.Song)
+    e := self.sh.lib.song_at(self.song_path) else return
+    if e.file.title == was.title and e.file.status == was.status
+        return
+    match self.pane
+        Lyrics =>
+            self.lyr.screen.file.title = e.file.title
+            self.lyr.screen.file.status = e.file.status
+        Beat =>
+            self.bt.file.title = e.file.title
+            self.bt.file.status = e.file.status
+        Edit =>
+            self.ed.screen.song.title = e.file.title
+            self.ed.screen.song.status = e.file.status
+        Nothing | Voice | Profiles => return
 
 ## A key with no character, which no text field may type: macOS names the keys it has no
 ## character for (Help/Insert, F13 and up, Find...) with Apple's private-use characters U+F700 to
@@ -427,7 +470,7 @@ pub fn function_char(text str) bool
 
 ## Shortcuts the window keeps for itself: ⌘N and ⌘1 to ⌘3.
 fn shell_key(ev app.Event) bool
-    ev.meta and (ev.text == "n" or ev.text == "1" or ev.text == "2" or ev.text == "3")
+    ev.meta and shell.shell_shortcut(ev.text)
 
 fn Main.set_dark(mut self, dark bool)
     self.dark = dark
@@ -439,6 +482,15 @@ fn Main.set_dark(mut self, dark bool)
     self.ed.ui.p = p
     self.vc.ui.p = p
     self.pr.ui.p = p
+    self.ex.ui.p = p
+    self.sd.ui.p = p
+    self.fx.ui.p = p
+    self.qb.ui.p = p
+    # what is open is drawn again in the new colours at once
+    self.resize_pane()
+    self.redraw_sheet()
+    if self.hist_open
+        self.hist.cv = self.hist.render()
 
 fn Main.pointer(mut self, ev app.Event)
     if self.captured
@@ -447,7 +499,7 @@ fn Main.pointer(mut self, ev app.Event)
             self.captured = false
         self.after_pane()
         return
-    if self.modal() or not self.inside(ev)
+    if self.modal() or self.sh.dragging() or not self.inside(ev)
         if self.in_pane
             self.in_pane = false
             mut leave := app.event(app.EventKind.Leave)
@@ -466,7 +518,7 @@ fn Main.pointer(mut self, ev app.Event)
         self.sh.update(leave)
     if ev.kind == app.EventKind.Down
         self.captured = true
-        self.sh.search_focus = false
+        self.sh.stop_typing()
     self.feed(self.to_pane(ev))
     self.after_pane()
 
@@ -478,29 +530,17 @@ fn Main.raw_popup(self) app.Popup?
         return p
     self.pane_popup()
 
-## The event with the pointer's position on a scroll, which the hosts leave
-## out (the scroll goes to what is under the pointer, as on macOS), and a
-## menu's answer with the id of the screen's menu (see `popup`).
-fn Main.pointed(mut self, ev app.Event) app.Event
-    match ev.kind
-        Popup =>
-            mut e := ev
-            if p := self.raw_popup()
-                e.id = p.id
-            return e
-        Down | Click | Up | Move =>
-            self.mouse_x = ev.x
-            self.mouse_y = ev.y
-            return ev
-        Scroll =>
-            mut e := ev
-            e.x = self.mouse_x
-            e.y = self.mouse_y
-            return e
-        _ => return ev
+## The event, with the id of the screen's own menu on a menu's answer (see `popup`).
+fn Main.menu_answer(self, ev app.Event) app.Event
+    if ev.kind != app.EventKind.Popup
+        return ev
+    mut e := ev
+    if p := self.raw_popup()
+        e.id = p.id
+    e
 
 @allow("expr.match.3") fn Main.handle(mut self, input app.Event)
-    ev := self.pointed(input)
+    ev := self.menu_answer(input)
     if self.ask != none
         match ev.kind
             Click =>
@@ -537,6 +577,7 @@ fn Main.pointed(mut self, ev app.Event) app.Event
         Resize =>
             self.to_shell(ev)
             self.resize_pane()
+            self.refit_sheet()
         Appearance =>
             self.set_dark(ev.text == "dark")
             self.to_shell(ev)
@@ -557,6 +598,12 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                         t.text = "{time.now_ms()}"
                         self.bt.update(t)
                         self.bt.queue = self.queue
+                    if self.sheet == SheetKind.Queue
+                        # the queue's renders move on while it is open
+                        mut t := ev
+                        t.text = "{time.now_ms()}"
+                        self.qb.queue = self.queue
+                        self.qb.update(t)
             elif ev.id == "quick"
                 self.answered(ev.text)
             elif ev.id == "quick-text"
@@ -597,7 +644,7 @@ fn Main.pointed(mut self, ev app.Event) app.Event
                 self.open_settings()
             elif ev.kind != app.EventKind.Paste and function_char(ev.text)
                 return
-            elif shell_key(ev) or self.modal() or self.sh.search_focus or self.pane == Pane.Nothing
+            elif shell_key(ev) or self.modal() or self.sh.typing() or self.pane == Pane.Nothing
                 self.to_shell(ev)
             else
                 self.feed(self.to_pane(ev))
@@ -719,9 +766,9 @@ impl app.App for Main
             Voice => self.vc.measured(runs, widths)
             Profiles => self.pr.measured(runs, widths)
 
-    ## The hosts show a menu over a canvas named by the popup's id, and the
-    ## window has one canvas, "main"; the screens name theirs by widget ("key",
-    ## "song"), so the id is swapped here and back in `Main.pointed`.
+    ## The hosts show a menu over the canvas its id names (std.app.18), and the
+    ## window has one canvas, "main"; the screens name their own ("edit", "beat")
+    ## or a widget ("song"), so the id is swapped here and back in `Main.menu_answer`.
     fn popup(self) app.Popup?
         mut p := self.raw_popup() else return none
         p.id = "main"
