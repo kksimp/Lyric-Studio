@@ -324,17 +324,29 @@ pub fn sampler_args(sampler str) List[str]
             "--presence-penalty", "0", "--sample-order", "mlx"]
         _ => []
 
+## Positions of the assistant's GPU cache (32 KB each; ail-llm's own default is 4,096).
+LLM_CTX := 8192
+
+## Whether the assistant may run on the GPU for `sampler`: on a Mac, unless
+## LYRIC_STUDIO_LLM_GPU=0. Greedy asks also need an ail-llm that lists `q35-greedy`:
+## earlier builds answer them with "!!!!" on the GPU.
+fn llm_gpu(exe str, sampler str) bool
+    on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
+        and (not sampler_args(sampler).is_empty() or has_feature(exe, "q35-greedy"))
+
 ## The ail-llm command line for one answer: the model's own chat template over
 ## `messages_file` with thinking off (mlx-lm's `enable_thinking=False`), then
-## `prefill`. On a Mac the whole token runs on the GPU (`--gpu-token q35`,
-## greedy tokens the same as mlx-lm's); LYRIC_STUDIO_LLM_GPU=0 keeps it on the CPU.
-pub fn llm_args(model str, messages_file str, max_tokens int, sampler str, prefill str, mac bool) List[str]
+## `prefill`. With `gpu` (`llm_gpu`) the whole token runs on the GPU (`--gpu-token q35`,
+## greedy tokens the same as mlx-lm's), with room for LLM_CTX positions: ail-llm moves
+## a prompt and answer that don't fit to its much slower CPU path, and the edit chat's
+## prompt alone is over 3,300 tokens.
+pub fn llm_args(model str, messages_file str, max_tokens int, sampler str, prefill str, gpu bool) List[str]
     mut a := [model, "--chat", "--messages", messages_file, "--no-think", "-n", "{max_tokens}"]
     if prefill != ""
         a.extend(["--prefill", prefill])
     a.extend(sampler_args(sampler))
-    if mac and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
-        a.extend(["--gpu-token", "q35"])
+    if gpu
+        a.extend(["--gpu-token", "q35", "--gpu-ctx", "{LLM_CTX}"])
     a
 
 ## One answer from the local Qwen3.5 4B (~3 GB) on ail-llm, in a memory-guarded
@@ -353,7 +365,7 @@ pub fn generate(msgs List[Message], limit_gb float, max_tokens int, sampler str,
     defer drop(tmp)
     out := Channel[str](1024)
     errs := Channel[str](1024)
-    t := spawn run_guarded_split(exe, llm_args(llm_dir(), tmp, max_tokens, sampler, prefill, on_mac()), Map[str, str](),
+    t := spawn run_guarded_split(exe, llm_args(llm_dir(), tmp, max_tokens, sampler, prefill, llm_gpu(exe, sampler)), Map[str, str](),
         (limit_gb * 1073741824.0).to_int(), out, errs)
     e := spawn drain(errs)
     mut lines := List[str]()
@@ -449,7 +461,7 @@ pub fn stamp() str
     assert_eq(a[7..9], ["--prefill", "Here:"])
     assert(a.contains("--presence-penalty") and a.contains("mlx") and not a.contains("--gpu-token"))
     assert_eq(llm_args("/m", "/f", 10, "greedy", "", false), ["/m", "--chat", "--messages", "/f", "--no-think", "-n", "10"])
-    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35"])
+    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35", "--gpu-ctx", "8192"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "MTL0"])
     assert_eq(ace_args("ace-lm", ["--device", "MTL0"], true), ["ace-lm", "--device", "MTL0"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], false), ["ace-synth", "--request", "r.json"])
