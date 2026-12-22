@@ -90,7 +90,11 @@ struct Drag
     y0 float
     t0 float
     base score.Score
+    ## The selection it started on: note numbers in `base`.
+    from Sel
     moved bool = false
+    ## The note pressed without Shift: a press that never moves picks just that one.
+    only int? = none
 
 ## The page's own state.
 pub struct ScorePage
@@ -99,6 +103,10 @@ pub struct ScorePage
     pub draw_mode bool = false
     ## Which of the changed stretches the strip is about.
     pub stale_at int = 0
+    ## The selected track's notes when `sel` was last known to be right (`keep_up`).
+    seen List[score.Note]? = none
+    ## Its notes after an edit the page just asked for.
+    mine List[score.Note]? = none
     ## The left edge of the rows, seconds, and points per second.
     pub x0 float = 0.0
     pub pps float = 60.0
@@ -482,20 +490,33 @@ pub fn ScorePage.down(mut self, f Frame, ui kit.Ui, x float, y float, add bool, 
     if pe := parse_note(h.id, "sp:edge:")
         track := pe.0
         i := pe.1
-        self.sel = Sel(track: track, notes: [i])
-        self.drag = Drag(kind: DragKind.Length, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        one := Sel(track: track, notes: [i])
+        self.sel = one
+        self.drag = Drag(kind: DragKind.Length, track: track, x0: x, y0: y, t0: self.t_at(x), base: s, from: one)
         return []
     if pn := parse_note(h.id, "sp:note:")
         track := pn.0
         i := pn.1
-        mut notes := if x2 := self.sel then (if x2.track == track and extend then x2.notes else []) else []
+        had := if x2 := self.sel then (if x2.track == track then x2.notes else []) else []
+        # pressing one of several selected notes may be the start of dragging them all (`up`)
+        mut notes := if extend or had.contains(i) then had else []
         if not notes.contains(i)
             notes.push(i)
             notes.sort(by: |k| k)
         elif extend
             notes = notes.filter(|k| k != i)
-        self.sel = Sel(track: track, notes: notes)
-        self.drag = Drag(kind: DragKind.Move, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        them := Sel(track: track, notes: notes)
+        self.sel = them
+        self.drag = Drag(
+            kind: DragKind.Move,
+            track: track,
+            x0: x,
+            y0: y,
+            t0: self.t_at(x),
+            base: s,
+            from: them,
+            only: if extend then none else i,
+        )
         return []
     if track := h.id.strip_prefix("sp:lane:")
         if add or self.draw_mode
@@ -505,10 +526,9 @@ pub fn ScorePage.down(mut self, f Frame, ui kit.Ui, x float, y float, add bool, 
             name := r.lane_at(dy)
             midi := if name == none then r.pitch_at(dy) else none
             ch := add_note(s, track, self.t_at(x), name, midi, true) else return []
-            self.sel = ch.sel
-            return [Request.Change(ch)]
+            return self.edited(ch)
         self.sel = Sel(track: track)
-        self.drag = Drag(kind: DragKind.Box, track: track, x0: x, y0: y, t0: self.t_at(x), base: s)
+        self.drag = Drag(kind: DragKind.Box, track: track, x0: x, y0: y, t0: self.t_at(x), base: s, from: Sel(track: track))
         return []
     if h.id == "sp:ruler"
         return [Request.Seek(self.t_at(x).max(0.0))]
@@ -521,7 +541,8 @@ pub fn ScorePage.drag_to(mut self, f Frame, x float, y float, free bool) List[Re
         return []
     d.moved = true
     self.drag = d
-    sel := self.sel else return []
+    # always the notes it started on: `self.sel` counts them in the preview's order
+    sel := d.from
     dt := (x - d.x0) / self.pps
     match d.kind
         Move =>
@@ -547,9 +568,14 @@ pub fn ScorePage.up(mut self, f Frame) List[Request]
     prev := self.preview
     self.preview = none
     if not d.moved
+        if i := d.only
+            self.sel = Sel(track: d.track, notes: [i])
         return []
     p := prev else return []
-    if f.score == none
+    s := f.score else return []
+    if s != d.base
+        # the beat was changed under the drag (an undo, a rewrite): don't put the old one back
+        self.sel = none
         return []
     sel := self.sel else return []
     # the edit again from the score it started on, so the change is exact
@@ -560,7 +586,7 @@ pub fn ScorePage.up(mut self, f Frame) List[Request]
         Move => "Moved {sel.notes.len()} note{if sel.notes.len() == 1 then "" else "s"}."
         Length => "Changed the length."
         Box => ""
-    [Request.Change(Change(score: p, track: d.track, sel: sel, what: what))]
+    self.edited(Change(score: p, track: d.track, sel: sel, what: what))
 
 ## A kit action on one of the page's hits.
 pub fn ScorePage.act(mut self, f Frame, a kit.Act) List[Request]
@@ -615,7 +641,7 @@ pub fn ScorePage.act(mut self, f Frame, a kit.Act) List[Request]
                     return []
                 self.preview = none
                 self.loud_base = none
-                return [Request.Change(ch)]
+                return self.edited(ch)
             track := id.strip_prefix("sp:gain:") else return []
             if not done
                 return []
@@ -633,8 +659,7 @@ fn ScorePage.delete(mut self, f Frame) List[Request]
     s := f.score else return []
     sel := self.sel else return []
     ch := delete_notes(s, sel) else return []
-    self.sel = ch.sel
-    [Request.Change(ch)]
+    self.edited(ch)
 
 ## A key while the page shows: Delete, arrows, Escape. True when the page used it.
 pub fn ScorePage.key(mut self, f Frame, key str, shift bool)(bool, List[Request])
@@ -654,13 +679,11 @@ pub fn ScorePage.key(mut self, f Frame, key str, shift bool)(bool, List[Request]
 
 fn ScorePage.transpose(mut self, s score.Score, sel Sel, by float)(bool, List[Request])
     ch := move_notes(s, sel, 0.0, by, false) else return (true, [])
-    self.sel = ch.sel
-    (true, [Request.Change(ch)])
+    (true, self.edited(ch))
 
 fn ScorePage.nudge(mut self, s score.Score, sel Sel, by float)(bool, List[Request])
     ch := move_notes(s, sel, by, 0.0, false) else return (true, [])
-    self.sel = ch.sel
-    (true, [Request.Change(ch)])
+    (true, self.edited(ch))
 
 ## The wheel: sideways (or with Shift) scrolls time, otherwise the rows; positive amounts
 ## move toward the end (std.app.8).
@@ -689,6 +712,33 @@ pub fn ScorePage.reset(mut self)
     self.preview = none
     self.drag = none
     self.loud_base = none
+    self.seen = none
+    self.mine = none
     self.x0 = 0.0
     self.scroll_y = 0.0
     self.stale_at = 0
+
+## Once per frame: the selection is note numbers, so when the notes changed under it (undo, the
+## chat, a rewrite) it is dropped rather than left pointing at others.
+pub fn ScorePage.keep_up(mut self, f Frame)
+    if self.drag != none
+        return
+    s := f.score else return
+    sel := self.sel else
+        self.seen = none
+        return
+    t := s.track(sel.track) else
+        self.sel = none
+        return
+    # after an edit of its own the notes must be the edited ones (it may have been refused)
+    want := self.mine else (self.seen else t.notes)
+    self.mine = none
+    self.seen = t.notes
+    if want != t.notes
+        self.sel = none
+
+## An edit made on the page: its selection counts the edited notes.
+fn ScorePage.edited(mut self, ch Change) List[Request]
+    self.sel = ch.sel
+    self.mine = if t := ch.score.track(ch.track) then t.notes else none
+    [Request.Change(ch)]

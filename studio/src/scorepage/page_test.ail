@@ -140,3 +140,83 @@ fn stale_frame(stale List[(int, int)]) Frame
     assert_eq(p.act(f, kit.Act.Press(id: "sp:open-notes")), [Request.OpenNotes])
     assert_eq(f.audio_only?.line(), "This take is audio only: the AI played the baked spots again, beat and all. The notes are in “a (new beat 1)”.")
     assert(not p.draw(Frame(take_name: "b"), ui).hits.any(|h| h.id == "sp:open-notes"))
+
+fn hits_after(reqs List[Request]) List[(str, float)] ! Fail
+    r := reqs.first() else return Fail(msg: "nothing was asked for")
+    match r
+        Change(ch) => [(n.name else "", n.t) for n in ch.score.tracks[0].notes]
+        _ => return Fail(msg: "not a change")
+
+@test fn a_hit_dragged_past_another_is_still_the_one_that_moves()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    x, y := drum_point(0.0, 2)
+    _ := p.down(f, ui, x, y, false, false)
+    # the mouse sends many moves: over the snare at 0.5 s and on to 1.0 s
+    for dx in [10.0, 31.0, 45.0, 61.0]
+        _ := p.drag_to(f, x + dx, y, false)
+    assert_eq(hits_after(p.up(f))?, [("snare", 0.5), ("kick", 1.0)])
+
+@test fn several_selected_hits_are_dragged_together()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    kx, ky := drum_point(0.0, 2)
+    sx, sy := drum_point(0.5, 1)
+    _ := p.down(f, ui, kx, ky, false, false)
+    _ := p.up(f)
+    _ := p.down(f, ui, sx, sy, false, true)
+    _ := p.up(f)
+    assert_eq(p.sel?.notes, [0, 1])
+    _ := p.down(f, ui, kx, ky, false, false)
+    _ := p.drag_to(f, kx + 60.0, ky, false)
+    assert_eq(hits_after(p.up(f))?, [("kick", 1.0), ("snare", 1.5)])
+    # a plain click on one of them picks just that one
+    mut q := new_page()
+    q.sel = Sel(track: "drums", notes: [0, 1])
+    _ := q.down(f, ui, kx, ky, false, false)
+    _ := q.up(f)
+    assert_eq(q.sel?.notes, [0])
+
+@test fn a_selection_doesnt_point_at_other_notes_after_an_undo()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    x, y := drum_point(0.5, 1)
+    _ := p.down(f, ui, x, y, false, false)
+    _ := p.up(f)
+    p.keep_up(f)
+    assert_eq(p.sel?.notes, [1])
+    # undo (or the chat, or a refit) put a hit in front of it
+    mut s := page_score()
+    s.tracks[0].notes = [score.hit(0.25, 0.0, "hat", 0.5)].concat(s.tracks[0].notes)
+    s.tracks[0].sort_notes()
+    mut g := f
+    g.score = s
+    p.keep_up(g)
+    assert_eq(p.sel, none)
+    # its own edits keep their selection
+    mut q := new_page()
+    _ := q.down(f, ui, x, y, false, false)
+    _ := q.up(f)
+    _, reqs := q.key(f, "right", false)
+    match reqs[0]
+        Change(ch) =>
+            g.score = ch.score
+            q.keep_up(g)
+            assert_eq(q.sel?.notes, [1])
+        _ => assert(false)
+
+@test fn a_drag_over_a_beat_that_changed_meanwhile_is_dropped()
+    ui := kit.Ui.new(false)
+    f := page_frame()
+    mut p := new_page()
+    x, y := drum_point(0.0, 2)
+    _ := p.down(f, ui, x, y, false, false)
+    _ := p.drag_to(f, x + 61.0, y, false)
+    mut s := page_score()
+    s.tracks[1].notes = [score.tone(4.0, 0.5, 30.0, 1.0)]
+    mut g := f
+    g.score = s
+    assert(p.up(g).is_empty())

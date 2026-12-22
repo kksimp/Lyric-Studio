@@ -347,9 +347,10 @@ pub fn Engine.chat(self, payload Json) Json ! EngineError
         return EngineError(message: "The chat model stopped. {err.message}", kind: err.kind)
     r
 
-## Engine commands that take a file (compose and bake read a spec.json path;
-## compose writes `--out PATH`) when the caller has text instead: a "-" spec is
-## written to `work`/spec.json, and `--out -` becomes `work`/mix.wav. Returns
+## Engine commands that take a file (compose and bake read a spec.json path,
+## harmonize a `--lyrics` file; compose writes `--out PATH`) when the caller has
+## text instead: a "-" spec or lyrics is written into `work`, and `--out -`
+## becomes `work`/mix.wav. Returns
 ## the arguments to run and the output file ("" when none was asked for).
 pub fn files_for(args List[str], spec str?, work str) (List[str], str) ! fs.IoError
     mut out := List[str]()
@@ -357,9 +358,10 @@ pub fn files_for(args List[str], spec str?, work str) (List[str], str) ! fs.IoEr
     mut i := 0
     while i < args.len()
         a := args[i]
-        if a == "-" and i == 1 and spec != none
+        said := i > 1 and args[i - 1] == "--lyrics"
+        if a == "-" and (i == 1 or said) and spec != none
             fs.make_dir(work)?
-            p := path.join(work, "spec.json")
+            p := path.join(work, if said then "lyrics.txt" else "spec.json")
             fs.write_text(p, spec else "")?
             out.push(p)
         elif a == "--out" and i + 1 < args.len() and args[i + 1] == "-"
