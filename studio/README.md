@@ -127,18 +127,19 @@ at the top of each file.
 ## No ffmpeg (afile)
 
 - `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
-  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV, AIFF, FLAC, MP3, AAC (M4A, .aac)
-  and Ogg (Vorbis, Opus, FLAC) decode, WAV/FLAC/MP3 encode, band-limited resampling, cuts, fades, the blend splice
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV, AIFF, FLAC, MP3, AAC and Apple
+  Lossless (M4A, .aac) and Ogg (Vorbis, Opus, FLAC) decode, WAV/FLAC/MP3 encode, band-limited resampling, cuts, fades, the blend splice
   (`acrossfade`), header info and durations, artist tags (ID3, FLAC, M4A, Ogg, AIFF) and loudness
   normalising. Word edits stretch with `std.audio.pitch.stretch` (`atempo` before).
 - `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
   true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
   the gain is raised until the loudness is on target.
 - MP3 and AAC decode with `std.audio.mp3` and `std.audio.aac`, the encoder's delay and padding
-  left out. Still unreadable (ffmpeg read them): HE-AAC and Apple Lossless.
+  left out. Still unreadable (ffmpeg read it): HE-AAC.
 - `src/ogg/` reads Ogg pages and tags, `src/vorbis/` decodes Vorbis (written from the Xiph
   specification), and `src/aiff/` reads AIFF and AIFF-C (8 to 32-bit, float, mu-law, A-law).
-  Opus is `std.audio.opus`. Against ffmpeg 6.1 and the Xiph decoders: AIFF and FLAC are the same
+  Opus is `std.audio.opus`. `src/alac/` decodes Apple Lossless, a port of Apple's reference
+  source, the same samples as ffmpeg. Against ffmpeg 6.1 and the Xiph decoders: AIFF and FLAC are the same
   samples, Vorbis is within 4e-7 (a 200 s stereo song in 0.75 s on 4 cores), and Opus matches
   libopus to 16-bit rounding. Refused by name: Vorbis files from before 2002 (floor type 0),
   Opus with more than two channels, Speex, and AIFF-C compression other than G.711.

@@ -126,13 +126,14 @@ fn swr_input() audio.Clip
     assert_eq(artists("src/afile/testdata/tone.m4a"), ["Test Singer", "Test Band"])
 
 ## beat.*: the start of a made-up beat (chords, clicks and noise) from ffmpeg 6.1
-## (libvorbis, libopus, FLAC in Ogg, 24-bit AIFF), against samples ffmpeg reads
+## (libvorbis, libopus, FLAC in Ogg, Apple Lossless, 24-bit AIFF), against samples ffmpeg reads
 ## from them (libopus for the Opus file).
-@test @needs(fs) fn reads_ogg_and_aiff() !
+@test @needs(fs) fn reads_ogg_alac_and_aiff() !
     for name, codec, rate, frames, want in [
         ("beat.ogg", "vorbis", 44100, 17640, [0.5333463, -0.1777891, 0.0099657, 0.2610473]),
         ("beat.opus", "opus", 48000, 19200, [0.5896912, 0.0616455, -0.1254272, -0.0982971]),
         ("beat.oga", "flac", 44100, 4410, [0.4670105, -0.0856018, 0.0030823, 0.2406006]),
+        ("beat.m4a", "alac", 44100, 4410, [0.4670105, -0.0856018, 0.0030823, 0.2406006]),
         ("beat.aiff", "pcm_s24be", 44100, 2205, [0.4670105, -0.0856018, 0.0030823, 0.2406006]),
     ]
         f := path.join("src/afile/testdata", name)
@@ -146,14 +147,14 @@ fn swr_input() audio.Clip
         assert_eq(artists(f), ["Test Singer", "Test Band"])
 
 ## A damaged or cut file is an error or what is left of it, never a crash.
-@test @needs(fs) fn cut_ogg_and_aiff() !
-    for name in ["beat.ogg", "beat.opus", "beat.oga", "beat.aiff"]
+@test @needs(fs) fn cut_files_do_not_crash() !
+    for name in ["beat.ogg", "beat.opus", "beat.oga", "beat.m4a", "beat.aiff"]
         b := fs.read_bytes(path.join("src/afile/testdata", name))?
         for k in 0..40
             part := b[0..b.len() * k / 40]
             got := decode(part, name) else audio.Clip(rate: 0, channels: 0, samples: [])
             i := info_of(part)
-            if got.rate > 0 and name != "beat.oga"
+            if got.rate > 0 and name != "beat.oga" and name != "beat.m4a"
                 assert((i.seconds - audio.frames(got).to_float() / got.rate.to_float()).abs() < 1e-9)
     e := decode(b"OggS no pages", "x.ogg") else err
         assert(err.msg.starts_with("x.ogg: ogg: no Vorbis"))

@@ -61,4 +61,6 @@ The Swift app and Python engine used these; the AIL app no longer runs them.
 
 Still macOS programs until AIL has them (kksimp/ail#2843): `open`, `caffeinate`, `sysctl`.
 The Vorbis, Ogg and AIFF readers (`studio/src/vorbis`, `ogg`, `aiff`) are written from the public
-specifications, with no third-party code.
+specifications, with no third-party code. The Apple Lossless decoder
+(`studio/src/alac`) is a port of [Apple's reference source](https://github.com/macosforge/alac)
+(Apache-2.0).
