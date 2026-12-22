@@ -146,7 +146,7 @@ fn synth(args List[str], limit_gb float, log str, on_line fn(str), on_retry fn()
     exe := common.ail_llm() else
         on_line("The music model needs ail-llm. Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.")
         return common.Run(status: 127, killed_for_memory: false, peak: 0)
-    mac := common.on_mac()
+    gpu := common.synth_gpu(exe)
     limit := (limit_gb * 1073741824.0).to_int()
     mut peak := 0
     mut run := common.Run(status: 1, killed_for_memory: false, peak: 0)
@@ -157,7 +157,7 @@ fn synth(args List[str], limit_gb float, log str, on_line fn(str), on_retry fn()
         mut all := args
         all.extend(vaes[k])
         lines := Channel[str](4096)
-        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", all, mac), Map[str, str](), none, limit, log, lines)
+        t := spawn common.run_guarded(exe, common.ace_args("ace-synth", all, gpu), Map[str, str](), none, limit, log, lines)
         for line in lines
             on_line(line)
         run = t.wait() else common.Run(status: 1, killed_for_memory: false, peak: 0)

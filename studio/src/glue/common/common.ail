@@ -36,13 +36,31 @@ pub fn llm_dir() str
 
 ## The music model's programs (`ace-lm`, the planner, and `ace-synth`, the
 ## renderer) are ail-llm's ports of acestep.cpp's, with the same command lines,
-## request JSON, progress lines and WAV files: `ail-llm ace-lm ARGS`. On a Mac the
-## renderer's DiT runs on the GPU (`--device MTL0`, as the planner's call gives).
-pub fn ace_args(tool str, args List[str], mac bool) List[str]
+## request JSON, progress lines and WAV files: `ail-llm ace-lm ARGS`. The
+## renderer runs on the GPU (`--device MTL0`) when `gpu` (`synth_gpu`), else on the
+## CPU; the planner's call names its own device.
+pub fn ace_args(tool str, args List[str], gpu bool) List[str]
     mut a := [tool].concat(args)
-    if tool == "ace-synth" and mac and not args.contains("--device")
+    if tool == "ace-synth" and gpu and not args.contains("--device")
         a.extend(["--device", "MTL0"])
     a
+
+## Whether the renderer may use the GPU: on a Mac, when the ail-llm found, `exe`,
+## says it has the whole-GPU renderer (`ail-llm features`: ace-synth-gpu,
+## kksimp/Ail-LLM#498, 1.7 GB at its peak). Earlier builds take `--device MTL0` too
+## but a 30 s Draft then peaks at 12 GB, past the app's 7 GB stop, so they get the
+## CPU. LYRIC_STUDIO_SYNTH_GPU=0 keeps it on the CPU.
+pub fn synth_gpu(exe str) bool
+    on_mac() and (env.get("LYRIC_STUDIO_SYNTH_GPU") else "") != "0" and has_feature(exe, "ace-synth-gpu")
+
+## Whether `exe`, an ail-llm, lists `name` in `ail-llm features`. False for a
+## build from before that command, which prints its usage and exits with 2.
+pub fn has_feature(exe str, name str) bool
+    r := proc.run(exe, ["features"], none, none) else return false
+    r.status == 0 and feature_in(r.out, name)
+
+fn feature_in(text str, name str) bool
+    [l.trim() for l in text.lines()].contains(name)
 
 ## Why the music engine can't run (ail-llm isn't built), or none.
 pub fn ace_missing() str?
@@ -435,3 +453,12 @@ pub fn stamp() str
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "MTL0"])
     assert_eq(ace_args("ace-lm", ["--device", "MTL0"], true), ["ace-lm", "--device", "MTL0"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], false), ["ace-synth", "--request", "r.json"])
+
+@test fn an_older_ail_llm_renders_on_the_cpu()
+    assert(feature_in("ace-synth-gpu\nesrgan-gpu\n", "ace-synth-gpu"))
+    # a longer name isn't the name, and older builds print nothing
+    assert(not feature_in("ace-synth-gpu-x\n", "ace-synth-gpu"))
+    assert(not feature_in("", "ace-synth-gpu"))
+
+@needs(proc) @test fn a_missing_ail_llm_has_no_features()
+    assert(not has_feature("/no/such/ail-llm", "ace-synth-gpu"))
