@@ -29,6 +29,8 @@ pub struct Shell
     pub w float = 1280.0
     pub h float = 960.0
     pub sidebar_w float = 260.0
+    ## The window's close, minimise and zoom buttons are at its top right (not on macOS).
+    pub right_buttons bool = false
     pub area Area = Area.Songs
     ## What the search field says; its box, and the box over the song's title.
     pub query str = ""
@@ -465,7 +467,7 @@ pub fn Shell.render(mut self)
         width: self.sidebar_w, height: self.h)
     mut sent := if self.live then self.sent else Set[str]()
     draw_sidebar(mut c, self.ui, mut self.lib, st, self.covers, mut sent)
-    self.overflow = draw_toolbar(mut c, self.ui, toolbar(self.rendering), self.sidebar_w, self.w)
+    self.overflow = draw_toolbar(mut c, self.ui, toolbar(self.rendering), self.sidebar_w, self.w, self.right_buttons)
     x := self.sidebar_w + 1.0
     if self.area == Area.Songs
         if e := self.lib.selected()
@@ -482,7 +484,7 @@ pub fn Shell.render(mut self)
         draw_error(mut c, self.ui, self.w, self.h, err)
     if self.live
         self.sent = sent
-    self.cv = c
+    self.cv = theme.lit(c, self.ui)
 
 fn Shell.load_covers(mut self)
     self.covers_rev = self.lib.info_revision

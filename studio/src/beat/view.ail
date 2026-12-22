@@ -580,7 +580,7 @@ fn Beat.draw_render_section(mut self, mut cv kit.Canvas, x float, y float, w flo
     lw := tw(ui, mut cv, ql, fs, 400)
     qw := 16.0 + 5.0 + lw + 4.0 + 8.0
     qx := x + w - qw
-    color := if self.engine_ok then ui.accent else p.tertiary
+    color := if self.engine_ok then theme.label_ink(p, ui.accent) else p.tertiary
     rh := line_h(ui, fs) + 4.0
     _ := icons.draw_icon(mut cv, "list.bullet.rectangle", qx, y + (rh - 15.0) / 2.0, 15.0, color)
     text(mut cv, ui, qx + 21.0, ui.text_top(y, rh, fs), ql, fs, color, 400)
@@ -889,7 +889,7 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
     tx := ix + 30.0 + 12.0
     tmax := rx - 8.0 - tx
     kind := kind_of(t.name)
-    mut lx := tx + panels.badge(mut c, ui, tx, cy, kind_name(kind), kind_color(ui, kind)).w + 6.0
+    mut lx := tx + panels.badge(mut c, ui, tx, cy, kind_name(kind), theme.label_ink(ui.p, kind_color(ui, kind))).w + 6.0
     date := friendly_date(t.created, self.now, self.tz_offset)
     text(mut c, ui, lx, cy, date, kit.CALLOUT, p.text, 500)
     lx += tw(ui, mut c, date, kit.CALLOUT, 500) + 6.0
@@ -902,7 +902,7 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
         sx += tw(ui, mut c, pl, kit.CAPTION, 400) + 6.0
     if closest_take(self.takes, self.profile) == i
         note := "closest to your sound"
-        text(mut c, ui, sx, l2, note, kit.CAPTION, ui.accent, 500)
+        text(mut c, ui, sx, l2, note, kit.CAPTION, theme.label_ink(ui.p, ui.accent), 500)
         sx += tw(ui, mut c, note, kit.CAPTION, 500) + 6.0
     if s := name_suffix(t.name)
         text_fit(mut c, ui, sx, l2, s, kit.CAPTION, p.tertiary, 400, (tx + tmax - sx).max(20.0))
@@ -1071,7 +1071,7 @@ fn Beat.draw_queue_sheet(mut self, mut cv kit.Canvas)
     n := self.queue.waiting().len()
     if n > 0
         bx := x + 28.0 + tw(ui, mut cv, title, kit.TITLE2, 600) + 8.0
-        _ := panels.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", ui.accent)
+        _ := panels.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", theme.label_ink(ui.p, ui.accent))
     dw, _ := controls.button_size(ui, mut cv, REGULAR, "Done", controls.Look.Bordered)
     _ := controls.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", controls.Look.Bordered)
     y += hh + 12.0
@@ -1146,10 +1146,10 @@ fn Beat.draw_queue_row(mut self, mut cv kit.Canvas, i int, x float, y float, w f
         bx,
         cy,
         mode_title(mode),
-        if mode == Final then ui.accent else p.gray,
+        theme.label_ink(p, if mode == Final then ui.accent else p.gray),
     ).w + 6.0
     if running
-        _ := panels.badge(mut c, ui, bx, cy, "Rendering", ui.accent)
+        _ := panels.badge(mut c, ui, bx, cy, "Rendering", theme.label_ink(ui.p, ui.accent))
     # actions on the right
     mut rx := x + w - pad
     match item.status
@@ -1264,14 +1264,14 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             p.text,
             400,
         )
-        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
+        nw, nh := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
         _ := controls.button(
             mut cv,
             ui,
             REGULAR,
             "q-start",
             x + w - nw,
-            y,
+            y + (bh - nh) / 2.0,
             "Start now",
             controls.Look.Filled(ui.accent),
         )
@@ -1299,7 +1299,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             enabled: q.has_finished(),
         )
         some_waiting := not q.waiting().is_empty()
-        nw, _ := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
+        nw, nh := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
         mut rx := x + w - nw
         _ := controls.button(
             mut cv,
@@ -1307,7 +1307,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             REGULAR,
             "q-start",
             rx,
-            y,
+            y + (bh - nh) / 2.0,
             "Start now",
             controls.Look.Filled(ui.accent),
             enabled: some_waiting,
@@ -1743,7 +1743,7 @@ impl app.App for Beat
         self.field_event(ev)
         for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn view(self) app.Node
         app.canvas("beat", 0.0, 0.0, self.cv.ops)
@@ -1781,4 +1781,4 @@ impl app.App for Beat
         self.style_f.measured(runs, widths)
         self.bpm_f.measured(runs, widths)
         self.len_f.measured(runs, widths)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
