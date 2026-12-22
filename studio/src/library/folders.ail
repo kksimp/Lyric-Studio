@@ -1,0 +1,125 @@
+# Which folder under Renders and Backups is each song's. Songs are named after their file,
+# so "Demo.lyric" in the library and "Demo.lyric" opened from the Desktop would share one.
+#
+# The first song of a name has the plain folder ("Demo"), as every song always had; the
+# next gets one of its own ("Demo (Desktop)"). `<data>/Folders.json` remembers who has which.
+# Nothing is ever moved or deleted: a song that shared a folder before this rule keeps
+# seeing what is in it (`also`), and puts new work in its own.
+
+use std.fs
+use std.path
+use song
+use safefile
+
+## A song's folder names under Renders and Backups.
+struct Place
+    ## The song's file, from the data folder when it is inside it (the whole folder can move).
+    song str
+    folder str
+    ## A folder it shared with another song, still read; "" for none.
+    also str = ""
+
+struct Places
+    ## The data folder these are for; "" before they are read.
+    root str = ""
+    list List[Place] = []
+
+fn places_file(root str) str
+    path.join(root, "Folders.json")
+
+fn load_places(root str) Places?
+    text := fs.read_text(places_file(root)) else return none
+    j := parse_json(text) else return none
+    mut p := Places(root: root)
+    for o in j.arr("songs") else return none
+        p.list.push(Place(song: o.str("song") else continue, folder: o.str("folder") else continue, also: o.str("also") else ""))
+    p
+
+# Best effort: without the file, the same folders are worked out again.
+fn Places.save(self)
+    mut rows := List[Json]()
+    for p in self.list
+        mut o := Json.Obj([])
+        o.set("song", Json.Str(p.song))
+        o.set("folder", Json.Str(p.folder))
+        if p.also != ""
+            o.set("also", Json.Str(p.also))
+        rows.push(o)
+    mut j := Json.Obj([])
+    j.set("songs", Json.Arr(rows))
+    fs.make_dir(self.root) else return
+    safefile.write_text(places_file(self.root), j.pretty(1)) else return
+
+fn Places.key(self, file str) str
+    f := path.clean(file)
+    top := "{path.clean(self.root)}/"
+    if f.starts_with(top) then f.slice(top.len(), f.len()) else f
+
+fn Places.file_of(self, key str) str
+    if path.is_abs(key) then key else path.join(self.root, key)
+
+fn Places.find(self, file str) Place?
+    key := self.key(file)
+    for p in self.list
+        if p.song == key
+            return p
+    none
+
+# The song that has `folder`. Capitals don't count: they
+# don't on the Mac's disk.
+fn Places.owner(self, folder str) Place?
+    for p in self.list
+        if p.folder.to_lower() == folder.to_lower()
+            return p
+    none
+
+fn Places.backups(self, folder str) str
+    path.join(path.join(self.root, "Backups"), folder)
+
+# A song that was moved: takes over the folders of the same-named song whose file is gone,
+# the one with an earlier version of `text` if there are several. False when there is none.
+fn Places.adopt(mut self, file str, text str) bool
+    name := file_name(file).to_lower()
+    gone := [i for i in 0..self.list.len() if file_name(self.list[i].song).to_lower() == name
+        and not fs.exists(self.file_of(self.list[i].song))]
+    if gone.is_empty()
+        return false
+    known := gone.filter(|i| has_version_in(self.backups(self.list[i].folder), text))
+    at := known.first() else gone[0]
+    self.list[at].song = self.key(file)
+    true
+
+# Gives a new `file` its folder. `shared`: it had the plain folder together with that
+# folder's owner until now.
+fn Places.add(mut self, file str, shared bool)
+    plain := file_name(file)
+    mut folder := plain
+    mut n := 1
+    while _ := self.owner(folder)
+        from := path.base(path.dir(path.clean(file)))
+        folder = "{plain} ({from}){if n > 1 then " {n}" else ""}"
+        n += 1
+    also := if n > 1 and shared then plain else ""
+    self.list.push(Place(song: self.key(file), folder: folder, also: also))
+
+fn lines_of(text str) List[str]
+    mut out := List[str]()
+    for l in song.lyric_lines(song.parse(text))
+        t := l.trim().to_lower()
+        if not out.contains(t)
+            out.push(t)
+    out
+
+# Whether `text` is a later or earlier version of a song with a copy in `folder`: at least
+# half of the shorter one's lines are in both.
+fn has_version_in(folder str, text str) bool
+    mine := lines_of(text)
+    if mine.is_empty()
+        return false
+    for n in fs.list_dir(folder) else []
+        if path.ext(n) != "lyric"
+            continue
+        old := lines_of(fs.read_text(path.join(folder, n)) else continue)
+        if not old.is_empty() and [l for l in mine if old.contains(l)].len() * 2 >= mine.len().min(old.len())
+            return true
+    false

@@ -29,6 +29,8 @@ pub struct Backups
     ## Fewest milliseconds between two automatic copies.
     pub min_gap_ms int = 60000
     pub keep int = 100
+    ## A folder this song shared with another before (folders.ail): its copies are listed, never cleared.
+    pub also str = ""
 
 NAME_FORMAT := "%Y-%m-%d %H.%M.%S"
 
@@ -61,15 +63,20 @@ struct Copy
 
 ## Every copy's path and time, newest first.
 fn Backups.files(self) List[Copy]
-    names := fs.list_dir(self.folder) else return []
+    mut out := copies_in(self.folder)
+    if self.also != ""
+        out.extend(copies_in(self.also))
+    out.sorted(by: |c| (-c.ms, -sequence(c.path)))
+
+fn copies_in(folder str) List[Copy]
     mut out := List[Copy]()
-    for n in names
+    for n in fs.list_dir(folder) else []
         if path.ext(n) != "lyric"
             continue
-        p := path.join(self.folder, n)
+        p := path.join(folder, n)
         ms := stamp_ms(path.stem(n)) else ((fs.metadata(p) else continue).modified_ms)
         out.push(Copy(path: p, ms: ms))
-    out.sorted(by: |c| (-c.ms, -sequence(c.path)))
+    out
 
 ## Copies `previous` into the folder and says whether it did. Skipped when it
 ## is identical to the newest copy, or (unless `force`) the newest is under
@@ -93,6 +100,10 @@ pub fn Backups.record(self, previous str, now_ms int, force bool) bool
     self.prune()
     true
 
+## The folder to show in Finder: the song's own once it has copies, else the shared one.
+pub fn Backups.shown_folder(self) str
+    if self.also != "" and not fs.exists(self.folder) then self.also else self.folder
+
 ## Every copy, newest first.
 pub fn Backups.list(self) List[Backup]
     mut out := List[Backup]()
@@ -104,7 +115,7 @@ pub fn Backups.list(self) List[Backup]
     out
 
 fn Backups.prune(self)
-    all := self.files()
+    all := copies_in(self.folder).sorted(by: |c| (-c.ms, -sequence(c.path)))
     if all.len() <= self.keep
         return
     for old in all[self.keep..]
