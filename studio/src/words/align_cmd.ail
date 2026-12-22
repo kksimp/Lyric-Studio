@@ -275,7 +275,14 @@ fn fine(mut t Timing, mono Mono) !
     vocals := stems.str("vocals") else return Fail(msg: "no vocal stem in the timing file")
     exe, args := fa_command(vocals)?
     mut child := proc.start(exe, args, none)?
-    ready := child.out.recv() else
+    mut first := child.out.recv()
+    if first == none and args.contains("--gpu")
+        # the GPU wouldn't open: once more on the CPU
+        child.stdin.close()
+        _ := proc.wait(move child)?
+        child = proc.start(exe, [a for a in args if a != "--gpu"], none)?
+        first = child.out.recv()
+    ready := first else
         child.stdin.close()
         _ := proc.wait(move child)?
         return Fail(msg: "the aligner didn't start")

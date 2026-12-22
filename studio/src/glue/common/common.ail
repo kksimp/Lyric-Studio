@@ -51,7 +51,12 @@ pub fn ace_args(tool str, args List[str], gpu bool) List[str]
 ## but a 30 s Draft then peaks at 12 GB, past the app's 7 GB stop, so they get the
 ## CPU. LYRIC_STUDIO_SYNTH_GPU=0 keeps it on the CPU.
 pub fn synth_gpu(exe str) bool
-    on_mac() and (env.get("LYRIC_STUDIO_SYNTH_GPU") else "") != "0" and has_feature(exe, "ace-synth-gpu")
+    (env.get("LYRIC_STUDIO_SYNTH_GPU") else "") != "0" and mac_gpu(exe, "ace-synth-gpu")
+
+## Whether a model may use the GPU: on a Mac, when `exe` lists the mode's name in
+## `ail-llm features`. LYRIC_STUDIO_GPU=0 keeps every model asked for here on the CPU.
+pub fn mac_gpu(exe str, feature str) bool
+    on_mac() and (env.get("LYRIC_STUDIO_GPU") else "") != "0" and has_feature(exe, feature)
 
 ## Whether `exe`, an ail-llm, lists `name` in `ail-llm features`. False for a
 ## build from before that command, which prints its usage and exits with 2.
