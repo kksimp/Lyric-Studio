@@ -438,15 +438,15 @@ pub struct Band
 
 ## Zero-phase FFT band-passes of a long mono signal, one per band, with soft
 ## 8th-order edges; done in `block_s` blocks with 0.5 s of overlap each side, on
-## all cores, so memory stays small. tracks._bands (its blocks were 30 s).
-pub fn bands(x List[float], sr int, edges List[Band], block_s float = 10.0) List[List[float]]
+## all cores, so memory stays small. tracks._bands.
+pub fn bands(x List[float], sr int, edges List[Band], block_s float = 30.0) List[List[float]]
     blk := (block_s * sr.to_float()).to_int()
     pad := (0.5 * sr.to_float()).to_int()
     count := (x.len() + blk - 1) / blk
     whole := fft.real_plan(blk + 2 * pad)
     mut parts := [List[List[float]]() for _ in 0..count]
     par for q in 0..count
-        parts[q] = band_block(x, sr, edges, q * blk, blk, pad, whole)
+        parts[q] = band_block(x, sr, edges, q * blk, blk, pad, whole, true)
     mut out := List[List[float]]()
     for e in 0..edges.len()
         mut one := List[float]()
@@ -456,12 +456,15 @@ pub fn bands(x List[float], sr int, edges List[Band], block_s float = 10.0) List
         out.push(one)
     out
 
-fn band_block(x List[float], sr int, edges List[Band], i int, blk int, pad int, whole fft.RealPlan) List[List[float]]
+# The bands of the block at `i`, with `whole` the plan of a full block. `exact`: a block cut
+# short by either end of the song is filtered at its own length, as the engine does; else as a
+# full one, with silence after it.
+fn band_block(x List[float], sr int, edges List[Band], i int, blk int, pad int, whole fft.RealPlan, exact bool) List[List[float]]
     a := 0.max(i - pad)
     b := x.len().min(i + blk + pad)
-    # the song's last piece is a full one too, with silence after the song
-    n := whole.n
-    spec := fft.rfft_at(whole, x[a..b], 0)
+    plan := if exact and b - a != whole.n then fft.real_plan(b - a) else whole
+    n := plan.n
+    spec := fft.rfft_at(plan, x[a..b], 0)
     f := [v.max(1e-3) for v in fft.rfftfreq(n, 1.0 / sr.to_float())]
     keep := blk.min(x.len() - i)
     mut out := List[List[float]]()
@@ -478,7 +481,7 @@ fn band_block(x List[float], sr int, edges List[Band], i int, blk int, pad int, 
                 g /= 1.0 + pow8(f[k] / hi)
             re[k] = re[k] * g
             im[k] = im[k] * g
-        y := fft.irfft_with(whole, fft.Spectrum(re: re, im: im))
+        y := fft.irfft_with(plan, fft.Spectrum(re: re, im: im))
         out.push(y[i - a..i - a + keep])
     out
 
@@ -523,7 +526,7 @@ pub fn drum_hits_of(t Track, sr int) List[Hit]
     mut peaks := [List[List[float]]() for _ in 0..count]
     mut powers := [List[List[float]]() for _ in 0..count]
     par for q in 0..count
-        s := band_block(x, sr, edges, q * blk, blk, pad, whole)
+        s := band_block(x, sr, edges, q * blk, blk, pad, whole, count == 1)
         peaks[q] = [block_peak(b, n) for b in s]
         powers[q] = [block_power(b, n) for b in s]
     drum_hits_in([joined(peaks, e) for e in 0..4], [joined(powers, e) for e in 0..4], n, sr)
