@@ -647,8 +647,11 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
-            self.model.pending_note = if err_
+            said := if err_
                 == "" then summary else "{summary} (Couldn't re-time the line: use Relearn words.)"
+            if self.carry_score(take, said)
+                return
+            self.model.pending_note = said
             self.add_render(take)
             self.pick(take)
         BeatGrid =>
@@ -766,6 +769,8 @@ fn Screen.resing_done(mut self, line int, swap WordSwap?, one str?, result Json,
     self.emit(Effect.SaveTiming(take: take, t: t))
     if region.len() != 2
         self.model.busy = none
+        if self.carry_score(take, summary)
+            return
         self.model.pending_note = summary
         self.add_render(take)
         self.pick(take)

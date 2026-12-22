@@ -1,0 +1,314 @@
+# Apple Lossless (ALAC) sound in M4A files, in AIL: a port of the decoder in
+# Apple's reference source (https://github.com/macosforge/alac, Apache-2.0), for
+# mono and stereo at 16, 20, 24 and 32 bits. Every packet stands alone, so runs
+# of packets decode on every core.
+
+use std.audio
+use std.media.mp4
+
+fn bad(why str) audio.AudioError
+    audio.AudioError(why: "Apple Lossless: {why}")
+
+## What the file's ALAC configuration says.
+struct Config
+    frame int               ## samples a packet
+    bits int
+    pb int
+    mb int
+    kb int
+    channels int
+    rate int
+
+## The configuration of the first ALAC track, from its `alac` box.
+fn config(b bytes) Config ! audio.AudioError
+    at := b.find(b"\x00\x00\x00\x24alac\x00\x00\x00\x00") else return bad("the file doesn't say how it is coded")
+    c := at + 12
+    if c + 24 > b.len()
+        return bad("the file doesn't say how it is coded")
+    cfg := Config(
+        frame: b.u32_be(c),
+        bits: b[c + 5].to_int(),
+        pb: b[c + 6].to_int(),
+        mb: b[c + 7].to_int(),
+        kb: b[c + 8].to_int(),
+        channels: b[c + 9].to_int(),
+        rate: b.u32_be(c + 20),
+    )
+    if cfg.channels < 1 or cfg.channels > 2
+        return bad("{cfg.channels} channels can't be read, only mono and stereo")
+    if cfg.bits != 16 and cfg.bits != 20 and cfg.bits != 24 and cfg.bits != 32
+        return bad("{cfg.bits}-bit sound can't be read")
+    if cfg.frame < 1 or cfg.frame > 65536 or cfg.rate < 1 or cfg.kb < 1 or cfg.kb > 24
+        return bad("a bad configuration")
+    cfg
+
+# ---------------------------------------------------------------- bits
+
+## Bits of `data`, most significant first; `data` runs 16 bytes past `end` (a
+## bit position). `pos > end` says a read went over it.
+struct Bits
+    data bytes
+    pos int
+    end int
+
+## The next `n` bits (at most 32), without moving.
+fn Bits.peek(self, n int) int
+    if self.pos >= self.end
+        return 0
+    self.data.i64_be(self.pos >> 3).shr(64 - (self.pos & 7) - n) & (1.shl(n) - 1)
+
+fn Bits.take(mut self, n int) int
+    v := if n == 0 then 0 else self.peek(n)
+    self.pos += n
+    v
+
+fn Bits.signed(mut self, n int) int
+    v := self.take(n)
+    if v >= 1.shl(n - 1) then v - 1.shl(n) else v
+
+fn Bits.over(self) bool
+    self.pos > self.end
+
+## One Golomb-coded number: a run of ones times `2^k - 1`, then `k` bits (one
+## less for the smallest). Nine ones say the number follows in `raw` bits.
+fn Bits.golomb(mut self, k int, m int, raw int) int
+    ones := self.peek(9) ^ 511
+    if ones == 0
+        self.pos += 9
+        return self.take(raw)
+    run := 8 - ones.log2()
+    self.pos += run + 1
+    v := self.peek(k)
+    if v < 2
+        self.pos += k - 1
+        return run * m
+    self.pos += k
+    run * m + v - 1
+
+## The residue of `n` samples of `bits` bits.
+fn residue(mut b Bits, cfg Config, factor int, n int, bits int) List[int]
+    pb := cfg.pb * factor / 4
+    cap := 1.shl(cfg.kb) - 1
+    mut mean := cfg.mb
+    mut zero := 0
+    mut out := List[int]()
+    out.reserve(n)
+    while out.len() < n and not b.over()
+        k := ((mean >> 9) + 3).log2().min(cfg.kb)
+        got := b.golomb(k, 1.shl(k) - 1, bits)
+        v := got + zero
+        half := (v + 1) >> 1
+        out.push(if (v & 1) == 1 then 0 - half else half)
+        mean = if got > 65535 then 65535 else pb * v + mean - ((pb * mean) >> 9)
+        zero = 0
+        if mean * 4 < 512 and out.len() < n
+            # quiet: how many zeros follow
+            zero = 1
+            lead := if mean == 0 then 32 else 31 - mean.log2()
+            kz := lead - 24 + ((mean + 16) >> 6)
+            count := b.golomb(kz, (1.shl(kz) - 1) & cap, 16)
+            for _ in 0..count.min(n - out.len())
+                out.push(0)
+            if count >= 65535
+                zero = 0
+            mean = 0
+    while out.len() < n
+        out.push(0)
+    out
+
+# ---------------------------------------------------------------- prediction
+
+## `v` kept to `bits` bits, signed.
+fn wrap(v int, bits int) int
+    v.shl(64 - bits).shr(64 - bits)
+
+fn sign(v int) int
+    if v > 0 then 1 elif v < 0 then -1 else 0
+
+## The samples from their residue: each is predicted from the ones before by
+## `coefs`, which follow the sound as it goes.
+fn predict(res List[int], coefs List[int], bits int, shift int) List[int]
+    n := res.len()
+    order := coefs.len()
+    mut c := coefs
+    mut out := List[int]()
+    out.reserve(n)
+    for j in 0..n.min(order + 1)
+        out.push(if j == 0 then res[0] else wrap(out[j - 1] + res[j], bits))
+    if order == 0
+        return res
+    half := if shift > 0 then 1.shl(shift - 1) else 0
+    for j in order + 1..n
+        top := out[j - order - 1]
+        mut sum := 0
+        for k in 0..order
+            sum += c[k] * (out[j - 1 - k] - top)
+        r := res[j]
+        out.push(wrap(r + top + (sum + half).shr(shift), bits))
+        if r == 0
+            continue
+        s := sign(r)
+        mut left := r
+        mut k := order - 1
+        while k >= 0
+            d := top - out[j - 1 - k]
+            g := sign(d)
+            c[k] = c[k] - s * g
+            left -= (order - k) * (s * g * d).shr(shift)
+            if left * s <= 0
+                break
+            k -= 1
+    out
+
+fn deltas(res List[int], bits int) List[int]
+    mut out := List[int]()
+    out.reserve(res.len())
+    mut last := 0
+    for r in res
+        last = wrap(last + r, bits)
+        out.push(last)
+    out
+
+# ---------------------------------------------------------------- packets
+
+struct Filter
+    mode int
+    shift int
+    factor int
+    coefs List[int]
+
+fn read_filter(mut b Bits) Filter
+    mode := b.take(4)
+    shift := b.take(4)
+    factor := b.take(3)
+    n := b.take(5)
+    Filter(mode: mode, shift: shift, factor: factor, coefs: [b.signed(16) for _ in 0..n])
+
+## The channels of one packet, as whole numbers of `cfg.bits` bits.
+fn packet(cfg Config, data bytes) List[List[int]] ! audio.AudioError
+    mut b := Bits(data: data + ZEROS, pos: 0, end: data.len() * 8)
+    mut out := List[List[int]]()
+    while out.len() < cfg.channels
+        kind := b.take(3)
+        if b.over()
+            return bad("a damaged packet")
+        match kind
+            0 | 1 | 3 => out.extend(element(mut b, cfg, if kind == 1 then 2 else 1)?)
+            4 =>
+                # data for other programs
+                b.take(4)
+                align := b.take(1)
+                mut n := b.take(8)
+                if n == 255
+                    n += b.take(8)
+                if align == 1
+                    b.pos = (b.pos + 7) / 8 * 8
+                b.pos += n * 8
+            6 =>
+                mut n := b.take(4)
+                if n == 15
+                    n += b.take(8) - 1
+                b.pos += n * 8
+            _ => return bad("a damaged packet")
+    if b.over() or out.len() != cfg.channels
+        return bad("a damaged packet")
+    out
+
+ZEROS := b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
+fn element(mut b Bits, cfg Config, chans int) List[List[int]] ! audio.AudioError
+    b.take(16)
+    part := b.take(1) == 1
+    low := b.take(2) * 8            # low bits kept apart, uncoded
+    raw := b.take(1) == 1
+    n := if part then b.take(32) else cfg.frame
+    if n > cfg.frame or low >= cfg.bits or b.over()
+        return bad("a damaged packet")
+    mut out := List[List[int]]()
+    if raw
+        for _ in 0..chans
+            out.push([])
+        for _ in 0..n
+            for c in 0..chans
+                out[c].push(b.signed(cfg.bits))
+        return out
+    bits := cfg.bits - low + chans - 1
+    mix_bits := b.take(8)
+    mix := b.signed(8)
+    if bits > 32 or mix_bits > 31
+        return bad("a packet of {bits} bits")
+    filters := [read_filter(mut b) for _ in 0..chans]
+    low_at := b.pos
+    b.pos += low * n * chans
+    for f in filters
+        mut res := residue(mut b, cfg, f.factor, n, bits)
+        if f.mode != 0
+            res = deltas(res, bits)
+        out.push(if f.coefs.len() == 31 then deltas(res, bits) else predict(res, f.coefs, bits, f.shift))
+    if b.over()
+        return bad("a damaged packet")
+    if chans == 2 and mix != 0
+        for i in 0..n
+            u := out[0][i]
+            v := out[1][i]
+            l := u + v - (mix * v).shr(mix_bits)
+            out[0][i] = l
+            out[1][i] = l - v
+    if low > 0
+        b2 := b.pos
+        b.pos = low_at
+        for i in 0..n
+            for c in 0..chans
+                out[c][i] = out[c][i] * 1.shl(low) + b.take(low)
+        b.pos = b2
+    out
+
+## Packets a task decodes.
+RUN := 32
+
+## The samples of packets `p0..p1` of `t`, interleaved, or why not.
+fn run(b bytes, cfg Config, t mp4.Track, p0 int, p1 int) (List[float], str)
+    mut out := List[float]()
+    out.reserve((p1 - p0) * cfg.frame * cfg.channels)
+    unit := 1.0 / 1.shl(cfg.bits - 1).to_float()
+    for p in p0..p1
+        at := t.offsets[p]
+        if at + t.sizes[p] > b.len()
+            return (out, "the file ends early")
+        chans := packet(cfg, b[at..at + t.sizes[p]]) else err
+            return (out, err.why)
+        for i in 0..chans[0].len()
+            for c in chans
+                out.push(c[i].to_float() * unit)
+    (out, "")
+
+## The first ALAC track of an M4A or MP4 file as a clip.
+pub fn decode_m4a(b bytes) audio.Clip ! audio.AudioError
+    movie := mp4.read(b) else err
+        return bad("{err}")
+    for t in movie.tracks
+        if t.codec != "alac"
+            continue
+        cfg := config(b)?
+        n := t.sizes.len()
+        parts := [run(b, cfg, t, r * RUN, (r * RUN + RUN).min(n)) par for r in 0..(n + RUN - 1) / RUN]
+        mut out := List[float]()
+        out.reserve(parts.map(|p| p.0.len()).sum())
+        for p in parts
+            if p.1 != ""
+                return bad(p.1)
+            out.extend(p.0)
+        return audio.Clip(rate: cfg.rate, channels: cfg.channels, samples: trimmed(out, cfg, movie, t))
+    bad("no Apple Lossless track")
+
+## The part the edit list keeps. Its times are often whole milliseconds, so a
+## length within a tick of the track's is the whole track.
+fn trimmed(all List[float], cfg Config, movie mp4.Movie, t mp4.Track) List[float]
+    total := all.len() / cfg.channels
+    if t.edit_start < 0 or t.timescale < 1 or movie.timescale < 1
+        return all
+    from := (t.edit_start * cfg.rate / t.timescale).min(total)
+    tick := cfg.rate / movie.timescale + 1
+    len := if t.edit_length < 0 then total else t.edit_length * cfg.rate / movie.timescale
+    to := if from + len + tick >= total then total else from + len
+    if from == 0 and to == total then all else all.slice(from * cfg.channels, to * cfg.channels)

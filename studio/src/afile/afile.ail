@@ -1,8 +1,9 @@
 # Audio files in AIL, in place of ffmpeg (Kaleb 2026-12-19: all of the app's
-# code in AIL). Reading WAV, FLAC, MP3 and AAC (M4A, MP4 and bare .aac) and
-# writing WAV/FLAC/MP3 through std.audio, durations and
-# formats from the file headers, cutting, fading, and ffmpeg's two-pass
-# `loudnorm` as a gain plus a true-peak limiter.
+# code in AIL). Reading WAV, AIFF, FLAC, MP3, AAC and Apple Lossless (M4A, MP4,
+# bare .aac) and Ogg (Vorbis, Opus, FLAC), and writing WAV/FLAC/MP3, through
+# std.audio and the aiff, alac and ogg modules; durations and formats from the
+# file headers, cutting, fading, and ffmpeg's two-pass `loudnorm` as a gain
+# plus a true-peak limiter.
 #
 # Samples are std.audio clips: interleaved floats in -1..1.
 
@@ -16,16 +17,21 @@ use std.media.mp4
 use std.audio.loudness
 use std.audio.limiter
 use std.audio.resampler
+use aiff
+use alac
+use ogg
 
 # ---------------------------------------------------------------- reading
 
 ## The kind of audio file `data` holds, from its first bytes: "wav", "flac",
-## "mp3", "m4a", "aac" (a bare ADTS stream), "ogg" or "".
+## "aiff", "mp3", "m4a", "aac" (a bare ADTS stream), "ogg" or "".
 pub fn kind_of(data bytes) str
     if data.len() >= 12 and data[0..4].starts_with(b"RIFF") and data[8..12].starts_with(b"WAVE")
         return "wav"
     if data.len() >= 4 and data[0..4].starts_with(b"fLaC")
         return "flac"
+    if aiff.is_aiff(data)
+        return "aiff"
     if data.len() >= 12 and data[4..8].starts_with(b"ftyp")
         return "m4a"
     if data.len() >= 4 and data[0..4].starts_with(b"OggS")
@@ -55,7 +61,9 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
         return c
     if k == "m4a"
         if info_of(data).codec == "alac"
-            return Fail(msg: "{name}: Apple Lossless files can't be read yet; use a WAV, FLAC, MP3 or AAC file")
+            lossless := alac.decode_m4a(data) else err
+                return Fail(msg: "{name}: {err.why}")
+            return lossless
         c := aac.decode_m4a(data) else err
             return Fail(msg: "{name}: {err.why}")
         return c
@@ -63,7 +71,15 @@ pub fn decode(data bytes, name str) audio.Clip ! Fail
         c := aac.decode_adts(data) else err
             return Fail(msg: "{name}: {err.why}")
         return c
-    Fail(msg: "{name}: not an audio file the app can read (WAV, FLAC, MP3, M4A)")
+    if k == "aiff"
+        c := aiff.decode(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    if k == "ogg"
+        c := ogg.decode(data) else err
+            return Fail(msg: "{name}: {err.why}")
+        return c
+    Fail(msg: "{name}: not an audio file the app can read (WAV, AIFF, FLAC, MP3, M4A, OGG)")
 
 ## The file to read a take's sound from: the WAV the render writes beside an
 ## MP3 or M4A of the same name when there is one (lossless, and quicker to
@@ -253,7 +269,7 @@ pub struct Info
     pub sample_rate int
     pub channels int
     pub bits int
-    ## ffmpeg's codec name: pcm_s16le, pcm_s24le, pcm_s32le, pcm_f32le, flac, mp3, aac
+    ## ffmpeg's codec name: pcm_s16le, pcm_s24be, pcm_f32le, flac, alac, mp3, aac, vorbis, opus
     pub codec str
     pub seconds float
 
@@ -271,6 +287,8 @@ pub fn info_of(data bytes) Info
         "mp3" => mp3_info(data)
         "m4a" => m4a_info(data)
         "aac" => adts_info(data)
+        "aiff" => aiff_info(data)
+        "ogg" => ogg_info(data)
         _ => empty_info()
 
 ## The length of `file` in seconds (0 when unknown).
@@ -315,6 +333,35 @@ fn flac_info(b bytes) Info
     for k in 4..8
         total = total.shl(8) + b[at + k].to_int()
     Info(sample_rate: rate, channels: channels, bits: bits, codec: "flac", seconds: if rate > 0 then total.to_float() / rate.to_float() else 0.0)
+
+fn aiff_info(b bytes) Info
+    h := aiff.head(b) else return empty_info()
+    size := h.width * 8
+    codec := match h.coding
+        "sowt" => if h.width == 1 then "pcm_s8" else "pcm_s{size}le"
+        "raw " => "pcm_u8"
+        "fl32" | "fl64" => "pcm_f{size}be"
+        "ulaw" => "pcm_mulaw"
+        "alaw" => "pcm_alaw"
+        _ => if h.width == 1 then "pcm_s8" else "pcm_s{size}be"
+    Info(
+        sample_rate: h.rate,
+        channels: h.channels,
+        bits: h.bits,
+        codec: codec,
+        seconds: h.frames.to_float() / h.rate.to_float(),
+    )
+
+## An Ogg file's format; the length is what `decode` gives.
+fn ogg_info(b bytes) Info
+    i := ogg.info(b) else return empty_info()
+    Info(
+        sample_rate: i.rate,
+        channels: i.channels,
+        bits: 0,
+        codec: i.codec.name().to_lower(),
+        seconds: if i.rate > 0 then i.frames.to_float() / i.rate.to_float() else 0.0,
+    )
 
 MP3_RATES := [44100, 48000, 32000]
 MP3_KBPS1 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
