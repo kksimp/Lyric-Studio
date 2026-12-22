@@ -315,3 +315,14 @@ fn cancel_soon(e Engine, job Mutex[Job])
         e.gate.release()
         return
     assert(false)
+
+@test fn a_done_line_with_no_file_is_a_finished_run()
+    # "Keep this beat" names a take, a rewrite a score, the new beat's first half a lyric map
+    mut job := Job.new("j", Final)
+    job.handle(parse_json("""\{"event": "done", "take": "/r/a (kept beat).wav", "score": "/r/a (kept beat).score.json"}""")?)
+    job.finish(0, Tail())
+    assert_eq(job.error_text, none)
+    assert_eq(job.result.text("take", ""), "/r/a (kept beat).wav")
+    mut quiet := Job.new("k", Final)
+    quiet.finish(0, Tail())
+    assert(quiet.error_text != none)

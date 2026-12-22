@@ -14,6 +14,7 @@ use edit
 use engine
 use layers
 use timing
+use tracks
 use score
 use score.render as scorerender
 use listen
@@ -175,10 +176,10 @@ fn Main.edit_effect(mut self, e edit.Effect)
         Confirm(title, message, button, then) =>
             self.ask = Ask(title: title, message: message, button: button, then: then)
         CopyPlan(to) =>
-            if from := sc.model.take
-                text := fs.read_text(plan_file(from)) else ""
+            if from := sc.plan
+                text := fs.read_text(from) else ""
                 if text != ""
-                    safefile.write_text(plan_file(to), text) else
+                    safefile.write_text(to, text) else
                         self.sh.lib.last_error = "Couldn't copy the take's plan."
         SaveScore(file) =>
             if s := sc.model.score
@@ -190,20 +191,28 @@ fn Main.edit_effect(mut self, e edit.Effect)
                 self.open_sound(take, layer, true)
         EditEffect(fx) => self.open_fx(fx)
 
-fn plan_file(take str) str
-    path.join(path.dir(take), "{path.stem(take)}.plan.json")
+## The take's plan file, or the one of the take it was made from.
+fn plan_file(take str) str?
+    for n in edit.plan_names(path.stem(take))
+        p := path.join(path.dir(take), "{n}.plan.json")
+        if fs.exists(p)
+            return p
+    none
 
 ## Reads a take's layers, word timing, peaks and plan for the Edit step.
 fn Main.load_take(mut self, take str)
+    self.sh.lib.refresh_info(self.song_path) # an edit may have made this take
     st := layers.load(take)
     t := timing.load(take)
-    text := fs.read_text(plan_file(take)) else ""
-    plan := if text == "" then none else text
-    j := parse_json(text) else Json.Null
+    plan := plan_file(take)
+    j := parse_json(fs.read_text(plan else "") else "") else Json.Null
     bpm := j.num("bpm")
     ps := self.peaks_for(take)
     self.ed.screen.take_loaded(take, st, t, ps, plan, bpm)
     self.load_score(take)
+    # a score take plays its own tracks
+    if t != none and not fs.exists(score_file(take)) and not tracks.has_tracks(take, if x := t then x.tracks else none)
+        self.ed.screen.split_tracks(take, false)
 
 ## A score take's score (`<Take>.score.json`), when the take has one.
 fn Main.load_score(mut self, take str)
@@ -225,6 +234,7 @@ fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
         # the chat loads the language model: never beside a render
         Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) | Chat => true
         Beat(b) => b.heavy()
+        Tracks(_, keep) => keep
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | LockWord | PickLineTake => false
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy
@@ -252,7 +262,7 @@ pub fn Main.edit_changed(mut self)
         j := r.job.get()
         here := self.pane == Pane.Edit and r.song_path == self.song_path
         if j.is_running
-            if here
+            if here and self.ed.screen.shows(r.kind)
                 self.ed.screen.job_progress(j.overall, j.message)
             left.push(r)
         elif here

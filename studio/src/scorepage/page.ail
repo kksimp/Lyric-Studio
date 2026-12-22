@@ -58,8 +58,10 @@ pub struct Frame
     pub busy str? = none
     ## The take has its word timing (a new beat is written from the words).
     pub has_words bool = false
-    ## The take has its tracks split (keeping a beat needs them).
+    ## The take has its tracks split (a new beat needs them; keeping a beat splits it first).
     pub has_tracks bool = false
+    ## Its tracks are being split now.
+    pub splitting bool = false
     ## The playhead.
     pub time float? = none
     pub duration float = 0.0
@@ -216,7 +218,7 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
             x = open.right() + 8.0
         keep := controls.button(mut c, ui, size, "sp:keep", x, by, "Keep this beat",
             if f.audio_only == none then controls.Look.Prominent else controls.Look.Bordered,
-            icon: "waveform", enabled: idle and f.has_tracks)
+            icon: "waveform", enabled: idle and not f.splitting)
         x = keep.right() + 8.0
     else
         if sc := s
@@ -293,7 +295,9 @@ fn status_line(f Frame, s score.Score?) str
     if s != none
         return ""
     if not f.has_tracks
-        return "Split the take into tracks first (open the Lines page), then keep or rewrite its beat."
+        if f.splitting
+            return "Reading the tracks… about a minute, once per take."
+        return if f.has_words then "Keep this beat reads the song's tracks first (about a minute)." else "Keep this beat reads the song's tracks first (about a minute). A new beat needs the words found."
     if not f.has_words
         return "Keep this beat works now; a new beat needs the words found first."
     ""

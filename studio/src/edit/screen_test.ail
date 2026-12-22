@@ -349,3 +349,24 @@ fn kind_name(e Effect) str
     kept.job_done(k, parse_json("\{\"kept_original\": true, \"tries\": 3, \"file\": \"/r/a.mp3\"}") else Json.Null, "/r/a.mp3", "", "")
     assert(kept.model.note?.contains("Nothing was changed"))
     assert_eq(kept.model.busy, none)
+
+@test fn a_takes_tracks_are_split_once_and_keep_this_beat_waits_for_them()
+    mut sc := opened()
+    read := sc.tracks_read
+    sc.split_tracks("/r/a.wav", false)
+    sc.split_tracks("/r/a.wav", false)
+    assert_eq(kinds(sc.take_effects()), ["engine tracks"])
+    # nothing else has to wait for it, and its end isn't another run's end
+    assert(sc.idle())
+    sc.resing(0, [], [])
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Tracks(take: "/r/a.wav", keep: false), Json.Null, "", "", "")
+    assert(not sc.idle())
+    assert_eq(sc.tracks_read, read + 1)
+
+    mut k := opened()
+    k.split_tracks("/r/a.wav", true)
+    assert(not k.idle())
+    assert_eq(kinds(k.take_effects()), ["engine tracks"])
+    k.job_done(JobKind.Tracks(take: "/r/a.wav", keep: true), Json.Null, "", "", "")
+    assert_eq(kinds(k.take_effects()), ["engine score"])

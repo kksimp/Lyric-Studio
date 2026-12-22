@@ -81,7 +81,7 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
     chat_top := bottom - SPACING - chat_height(sc, v, ui, left.w)
     if sc.model.layout == Layout.Beat and sc.model.take != none
         # the Beat page (scorepage, drawn by the window) fills the space above the mix controls
-        mix_h := 86.0
+        mix_h := mix_card_h(sc)
         page := kit.Rect(
             x: left.x,
             y: y,
@@ -114,7 +114,7 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
             ))
         else
             # lane 9's line page fills the space above the mix controls
-            mix_h := 86.0
+            mix_h := mix_card_h(sc)
             page := kit.Rect(
                 x: left.x,
                 y: y,
@@ -135,7 +135,7 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
     else
         y = empty_state(mut c, sc, ui, left.x, y, left.w) + SPACING
         card_y := y
-        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: 86.0), false)
+        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_card_h(sc)), false)
         _ := mix_controls(
             mut c,
             sc,
@@ -843,6 +843,11 @@ fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
     c.hit("diff-next", badge.x, badge.y, badge.w, badge.h)
     xx = badge.right() + 4.0
     _ := controls.button(mut c, ui, s, "diff-next", xx, y, "", controls.Look.Bordered, icon: "chevron.right")
+
+## The card of its own the mix controls sit in on the Lines and Beat pages: taller
+## while a job shows its bar and what it's doing.
+fn mix_card_h(sc Screen) float
+    mix_height(sc) + 34.0
 
 fn mix_height(sc Screen) float
     if show_job(sc) then 22.0 + 8.0 + 22.0 + 8.0 + 4.0 + 4.0 + 14.0 else 22.0 + 8.0 + 22.0

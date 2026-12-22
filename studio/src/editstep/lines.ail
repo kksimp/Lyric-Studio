@@ -21,6 +21,8 @@ pub struct LinesHost
     pub takes tracks.LineTakes? = none
     ## The take the track files were read for.
     pub read_for str = ""
+    ## `Screen.tracks_read` when they were read: they are read again once it has moved on.
+    read_at int = 0
     ## Where the page sits in the window (the Edit view's "lines-page" rect).
     pub at kit.Rect
     ## The sections last built and what from: building them reads every word and every track
@@ -45,10 +47,13 @@ pub fn new_host(rows_setting str) LinesHost
 ## Read the take's track files once it has loaded (the page shows words only without them).
 pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
     take := sc.model.loaded_take else ""
-    if take == self.read_for
+    if take == self.read_for and sc.tracks_read == self.read_at
         return
+    if take != self.read_for
+        self.page.close_reword()
     self.read_for = take
-    self.page.close_reword()
+    self.read_at = sc.tracks_read
+    self.built_from = none
     if take == ""
         self.info = none
         self.rows = none
