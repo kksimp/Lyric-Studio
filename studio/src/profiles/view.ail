@@ -548,6 +548,21 @@ fn Page.measured_inner(
         icon: "xmark",
     )
     yy += ui.line(kit.CALLOUT) + 6.0
+    if a := m.about
+        yy += self.caption(mut c, x, yy, a, w) + 6.0
+    dirs := self.draft.new_directions(m)
+    if not dirs.is_empty()
+        r := controls.button(
+            mut c,
+            ui,
+            kit.ControlSize.Small,
+            "useparts{i}",
+            x,
+            yy,
+            "Perform it like this: {["{k} {v}" for k, v in dirs].join(", ")}",
+            controls.Look.Bordered,
+        )
+        yy += r.h + 6.0
     if not fresh.is_empty()
         yy += forms.chip_row(
             mut c,
@@ -671,6 +686,10 @@ fn Page.press(mut self, id str)
                 self.edited()
             elif n := tail_int(id, "addall")
                 self.add(fresh_words(self.draft, self.draft.measured[n]))
+            elif n := tail_int(id, "useparts")
+                for k, v in self.draft.new_directions(self.draft.measured[n])
+                    self.draft.sections[k] = v
+                self.edited()
             elif n := tail_int(id, "likefx")
                 m := self.draft.measured[n]
                 for e in m.effects else []
