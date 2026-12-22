@@ -144,7 +144,7 @@ pub fn Engine.cancel(self, job Mutex[Job])
 pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher)
     j0 := job.get()
     if not j0.heavy
-        launch(job, args, w)
+        launch_alone(job, args, w)
         return
     if gate.busy()
         with job as mut j
@@ -160,6 +160,15 @@ pub fn Engine.run_job(self, job Mutex[Job], args List[str], w Watcher)
             j.error_kind = "cancelled"
         w.changed(j0.id)
         return
+    launch_alone(job, args, w)
+
+## `launch` with the kept assistant out of memory first, unless the command is a small one.
+fn Engine.launch_alone(self, job Mutex[Job], args List[str], w Watcher)
+    if is_light(args)
+        launch(job, args, w)
+        return
+    assist.hold()
+    defer assist.release()
     launch(job, args, w)
 
 fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)

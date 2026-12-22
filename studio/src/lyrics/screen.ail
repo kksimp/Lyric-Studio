@@ -72,6 +72,8 @@ pub enum Msg
     # From the shell
     Due(job Job, generation int)
     Done(job Job, generation int, outcome Outcome)
+    ## The chat's reply so far, while the model writes it.
+    SoFar(job Job, generation int, text str)
 
 ## Handles `m` and returns what the shell should do. A change to the lyrics, by
 ## any message, is followed once by what the Swift app's `onChange(of: lyrics)`
@@ -127,6 +129,9 @@ pub fn Screen.update(mut self, m Msg) List[Effect]
                 fx.push(Effect.Next)
         Due(job, g) => self.due(job, g, mut fx)
         Done(job, g, o) => self.done(job, g, checked(o), mut fx)
+        SoFar(job, g, text) =>
+            if job == ChatAsk and g == self.chat.generation and self.chat.thinking
+                self.chat.so_far = text
     if self.file.lyrics != before
         self.lyrics_changed(before, false, mut fx)
     fx
