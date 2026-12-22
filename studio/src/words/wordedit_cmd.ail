@@ -8,6 +8,7 @@
 # {"event": "done", "wav", "timing", "start", "end", "changed", "regions"}.
 
 use std.audio
+use std.audio.pitch
 use afile
 
 ## Demucs stems are 44.1 kHz.
@@ -81,7 +82,7 @@ pub fn write_track(p str, t Track, sr int) ! fs.IoError
     fs.write_bytes(p, bytes.from_list(out))?
 
 # Time-stretches a piece so it lasts `want` frames, pitch kept (wordedit._stretch;
-# ffmpeg's atempo before, afile.stretch_to now).
+# ffmpeg's atempo before, std.audio.pitch.stretch now).
 fn stretch_piece(seg List[List[float]], want int, sr int) List[List[float]]
     n := seg[0].len()
     ratio := want.to_float() / n.to_float()
@@ -93,7 +94,7 @@ fn stretch_piece(seg List[List[float]], want int, sr int) List[List[float]]
     for i in 0..n
         for c in 0..ch
             x.push(seg[c][i])
-    y := afile.stretch_to(x, ch, sr, want)
+    y := pitch.stretch(x, ch, sr, want)
     [[y[i * ch + c] for i in 0..want] for c in 0..ch]
 
 ## Runs the wordedit command; returns the exit code.
