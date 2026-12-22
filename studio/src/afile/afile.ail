@@ -44,8 +44,20 @@ pub fn kind_of(data bytes) str
         return "mp3"
     ""
 
-## The audio in `data` (any kind `kind_of` names that std.audio can decode).
+## The audio in `data` (any kind `kind_of` names that std.audio can decode). A damaged
+## file is an error: the decoders run as a task, since some damage traps them.
 pub fn decode(data bytes, name str) audio.Clip ! Fail
+    t := spawn decode_any(data, name)
+    c := t.wait() else err
+        match err
+            Fail => return err
+            Trapped => return Fail(msg: "{name}: the file is damaged")
+    # one wrong byte can say 1 Hz, and resampling that fills the memory
+    if c.rate < 1000 or c.rate > 1000000
+        return Fail(msg: "{name}: the file is damaged (a sample rate of {c.rate})")
+    c
+
+fn decode_any(data bytes, name str) audio.Clip ! Fail
     k := kind_of(data)
     if k == "wav"
         c := audio.decode_wav(data) else err
@@ -257,6 +269,10 @@ pub fn info(file str) Info
     info_of(data)
 
 pub fn info_of(data bytes) Info
+    t := spawn info_any(data)
+    t.wait() else empty_info()
+
+fn info_any(data bytes) Info
     match kind_of(data)
         "wav" => wav_info(data)
         "flac" => flac_info(data)

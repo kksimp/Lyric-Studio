@@ -1,4 +1,5 @@
 use std.audio
+use std.audio.wav
 use std.audio.loudness
 use std.audio.limiter
 
@@ -247,3 +248,23 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
         assert(err.msg.starts_with("x.ogg: ogg: no Vorbis"))
         return
     assert_eq(audio.frames(e), -1)
+
+## Damaged files that trap std.audio's decoders: a number too big for a FLAC frame, an M4A
+## whose sample table runs past its end (std.media.mp4).
+@test @needs(fs) fn a_damaged_file_is_an_error_not_a_crash() !
+    for name in ["damaged.flac", "damaged.m4a"]
+        f := path.join("src/afile/testdata", name)
+        got := read(f) else err
+            assert_eq(err.msg, "{name}: the file is damaged")
+            continue
+        assert_eq((name, audio.frames(got)), (name, -1))
+    assert_eq(info("src/afile/testdata/damaged.m4a").seconds, 0.0)
+
+# One stray byte can give a header a sample rate of 1 Hz, and a second of sound then fills the memory.
+@test fn a_wav_with_an_impossible_sample_rate_is_an_error()
+    for rate in [1, 999, 2000000000]
+        b := wav.encode(audio.Clip(rate: rate, channels: 1, samples: [0.1, 0.2]), wav.Kind.Int16)
+        got := decode(b, "x.wav") else err
+            assert_eq(err.msg, "x.wav: the file is damaged (a sample rate of {rate})")
+            continue
+        assert_eq(got.rate, -1)
