@@ -196,7 +196,10 @@ fn separate_with(take str, out_dir str, split fn(str, str) ! ModelFailed) Map[st
     take_ms := (fs.metadata(take) else return ModelFailed(msg: "A file it needed isn't there: {take}")).modified_ms
     # a line was sung again: vocals.wav is the current vocal (words/split_cmd.ail), whatever the dates say
     resung := fs.exists(vocals) and fs.exists(path.join(stem_dir, "original/vocals.wav"))
-    stale := not resung and (not fs.exists(vocals) or modified(vocals) < take_ms)
+    # a score take's tracks are played from its score and its vocal is the one it was mixed
+    # from: splitting its mix again would only replace them with worse ones
+    from_score := fs.exists(path.join(path.dir(take), "{path.stem(take)}.score.json"))
+    stale := not fs.exists(vocals) or (not from_score and not resung and modified(vocals) < take_ms)
     if stale
         fs.make_dir(out_dir) else err
             return ModelFailed(msg: "couldn't make {out_dir}: {err}")

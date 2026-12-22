@@ -77,3 +77,57 @@ fn drum_point(t float, lane int)(float, float)
         _ => assert(false)
     assert_eq(p.act(f, kit.Act.Press(id: "sp:again")), [Request.TryAnother])
     assert_eq(p.act(f, kit.Act.Press(id: "sp:keep")), [Request.Keep])
+
+fn stale_frame(stale List[(int, int)]) Frame
+    mut f := page_frame()
+    f.stale = stale
+    f
+
+@test fn changed_words_offer_a_refit_of_their_bars()
+    ui := kit.Ui.new(false)
+    mut p := new_page()
+    p.view_w = 1200.0
+    p.view_h = 600.0
+    assert(not p.draw(page_frame(), ui).hits.any(|h| h.id == "sp:refit"))
+    f := stale_frame([(2, 3)])
+    c := p.draw(f, ui)
+    assert(c.hits.any(|h| h.id == "sp:refit"))
+    # one stretch: nothing to step through, no "all"
+    assert(not c.hits.any(|h| h.id == "sp:stale-next" or h.id == "sp:refit-all"))
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:refit")), [Request.Refit(bars: [(2, 3)])])
+    assert(p.act(page_frame(), kit.Act.Press(id: "sp:refit")).is_empty())
+
+@test fn several_changed_stretches_are_refitted_one_by_one_or_together()
+    ui := kit.Ui.new(false)
+    f := stale_frame([(1, 1), (5, 6)])
+    mut p := new_page()
+    p.view_w = 1200.0
+    p.view_h = 600.0
+    c := p.draw(f, ui)
+    assert(c.hits.any(|h| h.id == "sp:stale-next") and c.hits.any(|h| h.id == "sp:refit-all"))
+    assert(p.act(f, kit.Act.Press(id: "sp:stale-next")).is_empty())
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:refit")), [Request.Refit(bars: [(5, 6)])])
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:refit-all")), [Request.Refit(bars: [(1, 1), (5, 6)])])
+    # the rows sit lower by the strip, and a click still finds its note
+    x, y := drum_point(0.5, 1)
+    p.x0 = 0.0
+    _ := p.down(f, ui, x, y + STALE_H, false, false)
+    assert_eq(p.sel?.notes, [1])
+
+@test fn bars_are_named_from_one()
+    assert_eq(bars_text(4, 4), "bar 5")
+    assert_eq(bars_text(4, 7), "bars 5 to 8")
+
+# std.app.8: positive amounts move the content up and to the left, toward the end.
+@test fn scrolling_moves_the_rows_down_and_the_time_on()
+    f := page_frame()
+    mut p := new_page()
+    p.view_h = 130.0
+    p.scrolled(f, 0.0, 15.0)
+    assert_eq(p.scroll_y, 15.0)
+    p.scrolled(f, 0.0, -5.0)
+    assert_eq(p.scroll_y, 10.0)
+    p.scrolled(f, 120.0, 0.0)
+    assert_eq(p.x0, 2.0)
+    p.scrolled(f, -60.0, 0.0)
+    assert_eq(p.x0, 1.0)

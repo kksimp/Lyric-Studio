@@ -127,6 +127,24 @@ pub fn score_line(ref_in List[str], heard_in List[str]) LineScore
     by_letter := text_ratio(rs.join(""), heard.join(""))
     LineScore(score: r3(0.5 * by_word + 0.5 * by_letter), right: right)
 
+## Whether the words `want` (words the line didn't have before) are heard: each at least as
+## often as the line `ref_in` has it. Close spellings count, as in `score_line`.
+pub fn hears_words(want List[str], ref_in List[str], heard List[str]) bool
+    rs := ref_in.map(|w| norm(w)).filter(|w| w != "")
+    hs := heard.map(|w| norm(w)).filter(|w| w != "")
+    all := hs.join("")
+    for w0 in want
+        w := norm(w0)
+        if w == ""
+            continue
+        need := rs.count(|r| r == w)
+        got := hs.count(|h| h == w or similar(w, h) or (w.len() > 3 and text_ratio(w, h) >= 0.8))
+        # one word heard as two, or run into its neighbour
+        joined := need == 1 and w.len() > 4 and all.contains(w)
+        if got < need.max(1) and not joined
+            return false
+    true
+
 ## Stereo (or any channel count) audio as one list per channel.
 pub struct Track
     pub ch List[List[float]]
@@ -202,3 +220,11 @@ pub fn swap_vocal(mix Track, old_v Track, new_v Track, a int, b int, fade float,
     assert_eq(s.right, 2)
     full := score_line(["took", "her", "to", "the", "o"], ["took", "her", "to", "the", "o"])
     assert_eq(full.score, 1.0)
+
+@test fn a_changed_word_must_be_heard()
+    line := ["into", "master", "dreams"]
+    assert(hears_words(["dreams"], line, ["into", "master", "dream"]))
+    assert(not hears_words(["dreams"], line, ["into", "master", "plans"]))
+    assert(hears_words(["daydreams"], ["my", "daydreams"], ["my", "day", "dreams"]))
+    # "the" is in the line twice: the new one counts only when both are heard
+    assert(not hears_words(["the"], ["the", "end", "the"], ["the", "end"]))

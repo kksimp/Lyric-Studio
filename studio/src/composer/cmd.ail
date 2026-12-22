@@ -8,6 +8,9 @@
 #       writes one track again over bars A to B (both included) with another
 #       seed; every other track, and this track outside the bars, is untouched.
 #       Then plays only that track again (score.render with only: ID).
+#   score refit S --bars A-B [--timing T.words.json] [--no-render]
+#       fits bars A to B to the words as they are sung now (refit.ail): hand edits
+#       and everything outside the bars are untouched. Then plays the tracks it changed.
 #
 # The commands stay a guarded `score` line in glue/cli/cli.ail rather than arms of
 # score.render's score_cmd: the composer plays its scores through score.render,
@@ -16,6 +19,7 @@
 use pipeout
 use score
 use score.render as scorerender
+use timing
 
 fn ev(k str, v Json) JsonMember
     JsonMember(key: k, value: v)
@@ -249,16 +253,7 @@ pub fn rewrite_cmd(args List[str]) int
     lm0 := read_map(map_beside(sp)) else err
         return error_line("{err}")
     g := from_score_grid(sc.grid)
-    lm := LyricMap(
-        grid: g,
-        words: lm0.words,
-        gaps: lm0.gaps,
-        bars: lm0.bars,
-        sections: lm0.sections,
-        flow: lm0.flow,
-        intro: lm0.intro,
-        brief_source: lm0.brief_source,
-    )
+    lm := map_for(sc, lm0)
     home := path.dir(path.dir(path.dir(sp)))
     r := load_recipe(sc.recipe else "", home) else err
         return error_line("{err}")
@@ -298,6 +293,47 @@ pub fn rewrite_cmd(args List[str]) int
     ])
     0
 
+pub fn refit_cmd(args List[str]) int
+    t0 := time.mono_ns()
+    pos := positional(args, ["--bars", "--timing"])
+    range := parse_bars(opt(args, "--bars") else "")
+    if pos.is_empty() or range == none
+        io.eprint("usage: engine score refit S --bars A-B [--timing T.words.json] [--no-render]")
+        return 2
+    a, b := range else return 2
+    sp := pos[0]
+    sc := score.load_score(sp) else err
+        return error_line("{err}")
+    lm := read_map(map_beside(sp)) else err
+        return error_line("{err}")
+    r := load_recipe(sc.recipe else "", path.dir(path.dir(path.dir(sp)))) else err
+        return error_line("{err}")
+    base := map_beside(sp).strip_suffix(".lyricmap.json") else sp
+    tp := opt(args, "--timing") else "{base}.words.json"
+    tj := read_json(tp) else return error_line("Couldn't read the word timing ({tp}).")
+    t := timing.from_json(tj) else err
+        return error_line("The word timing file is missing something: {err}")
+    now := words_now(t, sc, lm) else err
+        return error_line("{err}")
+    progress("compose", "Fitting bars {a}-{b} to the words")
+    did := refit(sc, lm, r, now, a, b) else err
+        return error_line("{err}")
+    score.save_score(did.score, sp) else err
+        return error_line("{err}")
+    mut rendered := true
+    for id in did.changed
+        rendered = not args.contains("--no-render") and play(sp, id) and rendered
+    emit([
+        ev("event", Json.Str("done")),
+        ev("score", Json.Str(sp)),
+        ev("bars", Json.Arr([Json.Num(a.to_float()), Json.Num(b.to_float())])),
+        ev("changed", Json.Arr([Json.Str(id) for id in did.changed])),
+        ev("kept", Json.Num(did.kept.to_float())),
+        ev("rendered", Json.Bool(rendered)),
+        ev("seconds", Json.Num(r3(time.since_ms(t0).to_float() / 1000.0))),
+    ])
+    0
+
 ## "808=long,drums=sparse" -> {"808": "long", "drums": "sparse"}.
 fn parse_picks(text str) Map[str, str]
     mut out := Map[str, str]()
@@ -307,19 +343,20 @@ fn parse_picks(text str) Map[str, str]
             out[kv[0].trim()] = kv[1].trim()
     out
 
-## Is this `score write` or `score rewrite` (the composer's; the other `score`
+## Is this `score write`, `score rewrite` or `score refit` (the composer's; the other `score`
 ## commands are lane 1's and lane 3's)?
 pub fn handles(args List[str]) bool
-    args.len() > 0 and (args[0] == "write" or args[0] == "rewrite")
+    args.len() > 0 and ["write", "rewrite", "refit"].contains(args[0])
 
-## `engine score write|rewrite ...`; returns the exit status.
+## `engine score write|rewrite|refit ...`; returns the exit status.
 pub fn score_cli(args List[str]) int
     if args.is_empty()
-        io.eprint("usage: engine score write|rewrite ...")
+        io.eprint("usage: engine score write|rewrite|refit ...")
         return 2
     match args[0]
         "write" => write_cmd(args[1..])
         "rewrite" => rewrite_cmd(args[1..])
+        "refit" => refit_cmd(args[1..])
         _ =>
-            io.eprint("usage: engine score write|rewrite ...")
+            io.eprint("usage: engine score write|rewrite|refit ...")
             2

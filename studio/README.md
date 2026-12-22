@@ -39,7 +39,7 @@ The models run through [ail-llm](https://github.com/kksimp/Ail-LLM), found throu
 | `src/engine/` | the engine bridge: quick commands, section suggestions, render jobs streaming JSON lines, crash explanations, the one-big-job gate, stopping every engine process on quit. Commands run as `studio engine CMD` (the program in `LYRIC_STUDIO_BIN`, which `run.sh` sets; else studio finds itself). Nothing starts Python. `Config.lacks` tells Settings whether the engine folder has its models and ail-llm is there | `Engine.swift` |
 | `src/voicecopy/` | the voice copier, `studio engine voice prepare\|convert\|train\|list` (the same arguments and JSON lines as `engine.py voice`): picking the ~10 s reference from the recordings, the octave shift, the vocal cut into pieces, the converted pieces put back with the vocal polish (`src/vocalpolish/`), the vocal swapped into the take, training clips (`prep.ail`, `voice.ail`). The singing model, the dereverb model and the voice match run on ail-llm (`common.ail_llm`: `AIL_LLM`, the PATH, or Ail-LLM/build beside the music folder; `seedvc run`, `dereverb`, `seedvc sim`; `seedvc train`; a checkpoint is turned into ail-llm's weights once; `models.ail`). Without ail-llm a voice job says so. `tools/voice-e2e/run.sh` runs it and re-sing against the Python engine with stand-in models | `engine/voice.py`, `vc_run.py`, `vc_sim.py` (callers) |
 | `src/pipeout/` | sends each engine JSON line to the app at once; AIL holds printed lines back in a pipe (kksimp/ail#2952), so progress stood still and then jumped. Remove once AIL has a flush | (Python's `print(..., flush=True)`) |
-| `src/resing/` | `studio engine resing`: one lyric line sung again (ace-synth repaint under the memory guard, best of a few tries heard by Whisper, only the new voice kept, never worse than before); the region, request words, scoring and swap are `src/words/resing.ail` | `engine/resing.py` |
+| `src/resing/` | `studio engine resing`: one lyric line sung again (ace-synth repaint under the memory guard, best of a few tries heard by Whisper, only the new voice kept, never worse than before); `--text LINE --said WORDS` sings a changed line, kept only when those words are heard; the region, request words, scoring and swap are `src/words/resing.ail` | `engine/resing.py` |
 | `src/guard/` | the memory guard: runs a command, stops it (SIGTERM, then SIGKILL) past a footprint limit; `studio guard ... -- CMD` is guard.py's command line | `engine/guard.py`, `Guarded` in `engine/common.py` |
 | `src/glue/` | the engine's song scripts, run natively by `studio engine CMD ...` (the same arguments and JSON lines as `engine.py CMD ...`): `lyric2req` (.lyric to request), `render` (planner, music model, export, memory-guard retries), `suggest`, `polish`, `chat`, `check`, `compose` and `bake` (a take's layers: word edits, vocal effects, harmony stems, sound layers, song effects, the beat grid; then AI blends of the changed spots); `common` (modes, events, the guarded runner, the local AI child), `syllables`, and `py` (Python's json.dumps/loads, random and rounding, so output matches byte for byte). Tests compare with the Python engine's own output on six songs (`testdata/`, rewritten by `./run.sh goldens` from `.engine-version`); `tools/compose-e2e/run.sh` runs compose and bake against engine/compose.py on a synthetic take | `engine/lyric2req.py`, `render.py`, `suggest.py`, `polish.py`, `chat.py`, `common.py`, `compose.py`, `engine.py`, `tools.py` (`check`) |
 | `src/playback/` | the player (play, pause, seek, scrub, 0.25x to 2x with the pitch kept), WAV streaming from disk, heard-time delay math, transport labels | `Player` in `BeatView.swift`, `OutputDelay.swift` |
@@ -127,15 +127,24 @@ at the top of each file.
 ## No ffmpeg (afile)
 
 - `src/afile/` reads, writes and edits audio files in AIL on std.audio, in place of ffmpeg
-  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV, FLAC, MP3 and AAC (M4A, .aac)
-  decode, WAV/FLAC/MP3 encode, band-limited resampling, cuts, fades, the blend splice
-  (`acrossfade`), header info and durations, artist tags (ID3, FLAC, M4A) and loudness
+  and ffprobe (Kaleb 2026-12-19: all of the app in AIL): WAV, AIFF, FLAC, MP3, AAC and Apple
+  Lossless (M4A, .aac) and Ogg (Vorbis, Opus, FLAC) decode, WAV/FLAC/MP3 encode, band-limited resampling, cuts, fades, the blend splice
+  (`acrossfade`), header info and durations, artist tags (ID3, FLAC, M4A, Ogg, AIFF) and loudness
   normalising. Word edits stretch with `std.audio.pitch.stretch` (`atempo` before).
 - `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
   true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
   the gain is raised until the loudness is on target.
+  `loudnorm.ail` does it for whole songs: the same samples as std.audio's limiter, true peak
+  and loudness called in turn (`loudnorm_gives_the_samples_of_its_steps`), about 5x faster.
 - MP3 and AAC decode with `std.audio.mp3` and `std.audio.aac`, the encoder's delay and padding
-  left out. Still unreadable (ffmpeg read them): HE-AAC, Apple Lossless, AIFF, OGG and Opus.
+  left out. Still unreadable (ffmpeg read it): HE-AAC.
+- `src/ogg/` reads Ogg pages and tags, `src/vorbis/` decodes Vorbis (written from the Xiph
+  specification), and `src/aiff/` reads AIFF and AIFF-C (8 to 32-bit, float, mu-law, A-law).
+  Opus is `std.audio.opus`. `src/alac/` decodes Apple Lossless, a port of Apple's reference
+  source, the same samples as ffmpeg. Against ffmpeg 6.1 and the Xiph decoders: AIFF and FLAC are the same
+  samples, Vorbis is within 4e-7 (a 200 s stereo song in 0.75 s on 4 cores), and Opus matches
+  libopus to 16-bit rounding. Refused by name: Vorbis files from before 2002 (floor type 0),
+  Opus with more than two channels, Speex, and AIFF-C compression other than G.711.
 
 ## Lane 12 notes (engine bridge and playback)
 

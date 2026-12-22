@@ -7,10 +7,13 @@
 #
 #   resing <take> --line N --timing T.words.json --out DIR --name NAME
 #          [--tries 3] [--plan P.plan.json] [--style TEXT] [--seed N] [--force] [--limit-gb G]
+#          [--text "THE LINE AS IT SHOULD NOW BE SUNG" --said "WORDS THAT ARE NEW IN IT"]
 #
 # Only the new voice is kept: the result is mix - old vocal + new vocal over
 # the line, faded inside the pauses, and nothing is written unless a try is
-# heard better than the line as it is (kept_original), unless --force.
+# heard better than the line as it is (kept_original), unless --force. With --text the line's
+# words change, so the old singing can't be right: the best try that is heard to sing the new
+# words is used, and only when no try does is the line kept.
 use std.env
 use std.fs
 use std.path
@@ -192,6 +195,8 @@ struct Try
     score float
     right int
     heard str
+    ## Sings the changed words (always, when none changed).
+    said bool = true
 
 fn try_json(t Try) py.Val
     py.obj([py.kv("seed", py.int_(t.seed)), py.kv("score", py.num(t.score)), py.kv("words_right", py.int_(t.right)),
@@ -245,7 +250,11 @@ fn run(args List[str]) int ! Fail
         return failed("input", "{err}")
     r0 := span.start
     r1_ := span.end
-    lines := timing.lines()
+    mut lines := timing.lines()
+    text := (opt(args, "--text") else "").trim()
+    changed := (opt(args, "--said") else "").words()
+    if text != "" and line >= 0 and line < lines.len()
+        lines[line] = text
     reference_ := if line >= 0 and line < lines.len()
         words.ref_words(lines[line])
     else
@@ -321,20 +330,22 @@ fn run(args List[str]) int ! Fail
             progress(f0 + sp * 0.9, "Couldn't check the words ({err.msg.slice(0, err.msg.len().min(80))})")
             []
         s := words.score_line(reference_, heard)
-        t := Try(seed: seed + k, score: s.score, right: s.right, heard: heard.join(" "))
+        said := words.hears_words(changed, reference_, heard)
+        t := Try(seed: seed + k, score: s.score, right: s.right, heard: heard.join(" "), said: said)
         results.push(t)
-        if s.score > best.score
+        if k == 0 or (said and not best.said) or (said == best.said and s.score > best.score)
             best = t
             best_new = new_v
             pick = k
         words.remove_tree(sub)
-        if not reference_.is_empty() and (s.right >= reference_.len() or s.score >= 0.92)
+        if said and not reference_.is_empty() and (s.right >= reference_.len() or s.score >= 0.92)
             break
 
     secs := r1((time.mono_ns() - t_start).to_float() / 1.0e9)
     region := py.arr([py.num(r0), py.num(r1_)])
     res_json := py.arr([try_json(t) for t in results])
-    if not force and not was_heard.is_empty() and best.score <= was.score
+    kept := if text != "" then not best.said else not was_heard.is_empty() and best.score <= was.score
+    if not force and kept
         # never make it worse: none of the tries beat the line as it is, so nothing is written
         progress_done()
         common.emit([py.kv("event", py.str_("done")), py.kv("kept_original", py.bool_(true)), py.kv("file", py.str_(take)),

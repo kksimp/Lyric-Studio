@@ -1,0 +1,151 @@
+# `studio engine score carry S --to NEW.wav`: a line of a score take was sung again, which
+# made a new take from its mix (engine resing: the same mix, another voice on that line).
+# This makes the new take a score take too, so its beat stays notes you can change.
+#
+# The score, its lyric map and its track files come along as they are. The new vocal is
+# the old one plus what the re-sing changed: new mix - old mix, brought back from the
+# mix's level to the vocal's. Outside the line the two mixes are the same, so the vocal
+# there is the old one sample for sample. Then the mix is played again from the score.
+use dsp
+use score
+use mixing
+use afile
+use words
+
+## Mixes closer than this (about -74 dB) are the same: a mix read and written again
+## differs by a 16-bit step or two.
+SAME := 2.0e-4
+## Seconds kept (and faded) on each side of the change.
+EDGE := 0.02
+
+## The stretch where two signals differ, as (first, end) frames; none when they don't.
+pub fn changed_span(a dsp.Audio, b dsp.Audio)(int, int)?
+    n := a.frames().min(b.frames())
+    mut first := n
+    mut end := 0
+    for c in 0..a.channels().min(b.channels())
+        for i in 0..n
+            if (a.ch[c][i] - b.ch[c][i]).abs() > SAME
+                first = first.min(i)
+                end = end.max(i + 1)
+    if end <= first
+        return none
+    (first, end)
+
+## The mix's level against the sum it was made from, around frames a..b (the loudness gain
+## and what the limiter took there).
+fn level_of(mix dsp.Audio, sum dsp.Audio, a int, b int) float
+    mut ms := 0.0
+    mut ss := 0.0
+    for c in 0..2
+        for i in a..b.min(mix.frames()).min(sum.frames())
+            ms += mix.ch[c][i] * sum.ch[c][i]
+            ss += sum.ch[c][i] * sum.ch[c][i]
+    if ss <= 0.0 or ms <= 0.0 then 1.0 else ms / ss
+
+fn copy_file(from str, to str) ! Fail
+    if not fs.exists(from)
+        return
+    fs.make_dir(path.dir(to)) else err
+        return Fail(msg: "Couldn't make the folder for {to}: {err}")
+    fs.copy(from, to) else err
+        return Fail(msg: "Couldn't copy {from}: {err}")
+
+## What a carry did: the new score's paths and the stretch of the vocal that is new (seconds).
+pub struct Carried
+    pub paths Paths
+    pub start float
+    pub end float
+
+pub fn carry(file str, new_take str, o Options) Carried ! Fail
+    s := score.load_score(file)?
+    p := paths_of(file)
+    q := paths_of(path.join(path.dir(new_take), "{path.stem(new_take)}.score.json"))
+    if p.mix == q.mix
+        return Fail(msg: "The new take is the take the score is from.")
+    voice := s.track(VOCAL_ID) else return Fail(msg: "This score has no vocal track.")
+    rate := s.sample_rate
+    say(o, 0.1, "Taking the beat's notes to the new take")
+    # compared as the re-sing read and wrote them: at the new take's rate, 16-bit
+    fresh := afile.read(new_take)?
+    old_mix := quantize(planar(afile.read_at(p.mix, fresh.rate, 2)?))
+    new_mix := fit(planar(fresh), old_mix.frames())
+    vocal := path.join(p.stems, "vocals.wav")
+    old_vocal := afile.read_at(vocal, rate, 2)?
+    frames := (s.duration * rate.to_float()).round().to_int()
+    mut v := fit(planar(old_vocal), frames)
+    mut span := (0.0, 0.0)
+    if at := changed_span(old_mix, new_mix)
+        fr := fresh.rate.to_float()
+        pad := (EDGE * fr).to_int()
+        a := (at.0 - pad).max(0)
+        b := (at.1 + pad).min(old_mix.frames())
+        mut diff := dsp.silence(2, old_mix.frames())
+        for c in 0..2
+            for i in a..b
+                diff.ch[c][i] = new_mix.ch[c][i] - old_mix.ch[c][i]
+        d := fit(planar(afile.convert(interleaved(diff, fresh.rate), rate, 2)), frames)
+        k := rate.to_float() / fr
+        lo := ((a.to_float() * k).to_int() - pad).max(0)
+        hi := ((b.to_float() * k).to_int() + pad).min(frames)
+        mut sum := dsp.silence(2, frames)
+        for t in s.tracks
+            sum = sum.plus(read_audio(p.track_file(t.id), rate, frames)?)
+        mix := read_audio(p.mix, rate, frames)?
+        g := level_of(
+            mix,
+            sum,
+            (lo - rate).max(0),
+            (hi + rate).min(frames),
+        ) * dsp.db_to_gain(voice.gain_db)
+        for c in 0..2
+            for i in lo..hi
+                v.ch[c][i] += d.ch[c][i] / g
+        span = (a.to_float() / fr, b.to_float() / fr)
+    say(o, 0.4, "Putting the new voice under the beat")
+    # every file of the old take's tracks but the vocal's
+    for t in s.tracks
+        if t.id != VOCAL_ID
+            copy_file(p.track_file(t.id), q.track_file(t.id))?
+    for g in GROUPS
+        if g.0 != "vocals"
+            copy_file(path.join(p.stems, g.1), path.join(q.stems, g.1))?
+    write_wav(path.join(q.stems, "vocals.wav"), v, rate)?
+    copy_file(
+        path.join(p.dir, "{p.take}.lyricmap.json"),
+        path.join(q.dir, "{q.take}.lyricmap.json"),
+    )?
+    copy_file(p.score, q.score)?
+    _ := render(q.score, Options(
+        only: VOCAL_ID,
+        tones: o.tones,
+        lufs: o.lufs,
+        progress: o.progress,
+    ))?
+    # score takes are WAV only: the re-sing's MP3 would keep the mix from before every later change
+    mp3 := path.join(q.dir, "{q.take}.mp3")
+    if fs.exists(mp3)
+        fs.remove(mp3) else err
+            return Fail(msg: "Couldn't remove {mp3}: {err}")
+    Carried(paths: q, start: span.0, end: span.1)
+
+pub fn carry_cmd(args List[str]) int
+    t0 := time.mono_ns()
+    to := words.opt(args, "--to") else ""
+    if args.is_empty() or args[0].starts_with("--") or to == ""
+        words.emit([words.ev("event", Json.Str("error")), words.ev(
+            "message",
+            Json.Str("usage: score carry SCORE.json --to NEW_TAKE.wav"),
+        )])
+        return 2
+    c := carry(args[0], to, Options(progress: true)) else err
+        words.emit([words.ev("event", Json.Str("error")), words.ev("message", Json.Str(err.msg))])
+        return 1
+    words.emit([
+        words.ev("event", Json.Str("done")),
+        words.ev("take", Json.Str(c.paths.mix)),
+        words.ev("score", Json.Str(c.paths.score)),
+        words.ev("region", Json.Arr([Json.Num(words.r3(c.start)), Json.Num(words.r3(c.end))])),
+        words.ev("seconds", Json.Num(words.r1(time.since_ms(t0).to_float() / 1000.0))),
+    ])
+    0
