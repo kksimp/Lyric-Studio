@@ -364,12 +364,14 @@ fn meta_key(k str) app.Event
     # changed after it was picked: the render takes the new tempo range and directions
     store.save(profiles.Profile(name: "Rap mix", portrait: "Gritty trap with sliding 808s.", bpm_low: 120, bpm_high: 130,
         sections: {"verse": "whispered"}))?
-    m.queue.add(m.song_path, m.bt.file, m.bt.file.style, beat.RenderMode.Final, 1, time.now_ms())
+    # the style as it was queued, not as it is typed now
+    m.queue.add(m.song_path, m.bt.file, "queued piano", beat.RenderMode.Final, 1, time.now_ms())
     m.queue.start(none, time.now_ms())
     m.run_queue()
     run := m.queued_runs.last() else unreachable("a render")
     i := run.args.index_of("--style") else unreachable("--style")
     assert(run.args[i + 1].starts_with("Gritty trap with sliding 808s."))
+    assert(run.args[i + 1].contains("queued piano"))
     e := m.sh.lib.song_at(m.song_path) else unreachable("song")
     assert_eq(song.header_value(e.file, "bpm_range"), "120-130")
     assert_eq(song.header_value(e.file, "section_style"), "verse=whispered")
