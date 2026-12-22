@@ -28,6 +28,8 @@ pub struct VoiceApp
     pub job Mutex[engine.Job]
     pub runs Channel[Run]
     pub has_engine bool = false
+    ## Lines for the window's host (open a link), taken by `lines`.
+    out List[str] = []
 
 ## An engine command for the job task.
 pub struct Run
@@ -126,7 +128,7 @@ fn VoiceApp.run_effect(mut self, e Effect)
             if self.has_audio
                 self.player.stop()
         OpenUrl(url) =>
-            _ := proc.run("open", [url], none, none) else return
+            self.out.push(app.open_url(url))
         Close => return
         RunEngine(_, args, heavy) => self.start_job(args, heavy)
         CancelJob => self.eng.cancel(self.job)
@@ -257,6 +259,11 @@ impl app.App for VoiceApp
     fn size(self) app.WindowSize?
         app.WindowSize(w: WIDTH.to_int(), h: self.frame.height.to_int())
 
+    fn lines(mut self) List[str]
+        out := self.out
+        self.out = []
+        out
+
     fn measures(self) List[app.Measure]
         self.ui.measures(self.frame.c)
 
@@ -279,6 +286,13 @@ fn popup_answer(id str, text str) app.Event
     e.id = id
     e.text = text
     e
+
+@test fn links_go_to_the_windows_host()
+    mut a := new_app(demo("setup"))
+    a.screen.effects.push(Effect.OpenUrl(url: "https://example.com"))
+    a.run_effects()
+    assert_eq(a.lines(), [app.open_url("https://example.com")])
+    assert(a.lines().is_empty())
 
 @test fn clicks_reach_the_screen()
     mut s := demo("setup")
