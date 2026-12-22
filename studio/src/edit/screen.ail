@@ -24,6 +24,8 @@ pub enum JobKind
     Resing(line int)
     ## `studio engine resing --word`: sing one word of a line again.
     SingWord(word int, line int, text str)
+    ## "Change the beat here" on a take without notes: new music under line `line`.
+    NewBeat(line int)
     ## `engine.py resing --text`: sing the word's line with that word changed.
     Reword(swap WordSwap)
     ## Re-time just the re-sung line on the new take.
@@ -221,13 +223,13 @@ pub fn Screen.take_loaded(
 
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
         Beat(b) => b.quiet()
-        FindWords | Relearn | Resing | Reword | SingWord | Retime | Save | Bake | Harmonize | PickLineTake => false
+        FindWords | Relearn | Resing | Reword | SingWord | NewBeat | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
     self.emit(Effect.RunEngine(kind: kind, args: args, stdin: stdin))
@@ -661,6 +663,7 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         Resing(line) => self.resing_done(line, none, none, result, file, error_kind)
         Reword(s) => self.resing_done(s.line, s, none, result, file, error_kind)
         SingWord(_, line, text) => self.resing_done(line, none, text, result, file, error_kind)
+        NewBeat(line) => self.new_beat_done(line, file, err_, error_kind)
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none

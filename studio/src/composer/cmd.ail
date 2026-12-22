@@ -4,7 +4,7 @@
 #   score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick P=O,...] [--stems-dir D] [--no-render]
 #       makes "<Take> (new beat N)" beside TAKE: the score, the lyric map, the
 #       take's words and plan, and its vocal; then plays the score (score.render).
-#   score rewrite S --track ID --bars A-B [--seed N] [--no-render]
+#   score rewrite S --track ID|all --bars A-B [--seed N] [--no-render]
 #       writes one track again over bars A to B (both included) with another
 #       seed; every other track, and this track outside the bars, is untouched.
 #       Then plays only that track again (score.render with only: ID).
@@ -254,13 +254,39 @@ pub fn map_beside(score_path str) str
     ) else path.with_ext(score_path, "")
     "{base}.lyricmap.json"
 
+## `--track` value for the whole beat.
+pub ALL := "all"
+
+## `sc` with the notes of each override's track in [t0, t1) taken from `tracks`. With `skip`, a
+## track the recipe doesn't write (one added by hand) stays as it is; without, that is an error.
+pub fn put_fresh(
+    sc score.Score,
+    tracks Map[str, List[Note]],
+    overrides List[Override],
+    t0 float,
+    t1 float,
+    skip bool,
+) score.Score ! Fail
+    mut out := sc
+    mut put := 0
+    for o in overrides
+        fresh := tracks.get(o.track) else
+            if skip
+                continue
+            return Fail(msg: "This beat's recipe doesn't write a track \"{o.track}\".")
+        out = swap_notes(out, o.track, t0, t1, fresh, o)?
+        put += 1
+    if put == 0
+        return Fail(msg: "This beat has no written tracks to write again.")
+    out
+
 pub fn rewrite_cmd(args List[str]) int
     t0 := time.mono_ns()
     pos := positional(args, ["--track", "--bars", "--seed"])
     id := opt(args, "--track") else ""
     range := parse_bars(opt(args, "--bars") else "")
     if pos.is_empty() or id == "" or range == none
-        io.eprint("usage: engine score rewrite S --track ID --bars A-B [--seed N] [--no-render]")
+        io.eprint("usage: engine score rewrite S --track ID|all --bars A-B [--seed N] [--no-render]")
         return 2
     a, b := range else return 2
     sp := pos[0]
@@ -282,9 +308,10 @@ pub fn rewrite_cmd(args List[str]) int
     if given := opt(args, "--seed")
         seed = given.to_int() else return error_line("--seed takes a whole number.")
     key := parse_key(sc.key else "") else Key(tonic: 2, minor: true)
-    o := Override(track: id, from_bar: a, to_bar: b, seed: seed)
-    mut overrides := earlier
-    overrides.push(o)
+    # "all": every track the score has as notes (the vocal is a recording, so it stays)
+    ids := if id == ALL then [t.id for t in sc.tracks if not t.is_audio()] else [id]
+    fresh_ones := [Override(track: x, from_bar: a, to_bar: b, seed: seed) for x in ids]
+    overrides := earlier.concat(fresh_ones)
     p := Plan(
         seed: base_seed,
         aware: sc.lyric_aware,
@@ -292,14 +319,14 @@ pub fn rewrite_cmd(args List[str]) int
         overrides: overrides,
         force: forced_of(sc),
     )
-    progress("compose", "Writing {id} again over bars {a}-{b} (seed {seed})")
+    what := if id == ALL then "the beat" else id
+    progress("compose", "Writing {what} again over bars {a + 1}-{b + 1} (seed {seed})")
     beat := compose(lm, r, p)
-    fresh := beat.tracks.get(id) else return error_line("The recipe {r.name} doesn't write a track \"{id}\".")
-    out := swap_notes(sc, id, g.bar_start(a), g.bar_start(b + 1), fresh, o) else err
+    out := put_fresh(sc, beat.tracks, fresh_ones, g.bar_start(a), g.bar_start(b + 1), id == ALL) else err
         return error_line("{err}")
     score.save_score(out, sp) else err
         return error_line("{err}")
-    rendered := not args.contains("--no-render") and play(sp, id)
+    rendered := not args.contains("--no-render") and play(sp, if id == ALL then "" else id)
     emit([
         ev("event", Json.Str("done")),
         ev("score", Json.Str(sp)),
