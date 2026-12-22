@@ -6,7 +6,7 @@
 TOOLS := r"""
     You can use these actions (JSON objects). WHERE picks a moment, RANGE picks a stretch of time.
 
-    WHERE: {"here": true} (the playhead) | {"time": 76.4} | {"line": 24} (start of lyric line 24)
+    WHERE: {"here": true} (the playhead) | {"time": 76.4} (seconds: 1:16 = 76, 0:45 = 45) | {"line": 24} (start of lyric line 24)
            | {"section": "Chorus", "occurrence": 2} (start of the 2nd chorus) | {"word": "Kankakee", "occurrence": 1}
     RANGE: {"word": "shit", "occurrence": "all"} (just that word, every time it's sung; or a number for one time)
            | {"phrase": "took her to the O", "word": "O", "occurrence": "all"} (only the word "O" inside that
@@ -23,9 +23,9 @@ TOOLS := r"""
        Use "where" for a start point (patterns then run for "bars", default 4), or "range" to fill a stretch
        (e.g. "from the drop until the next verse" = {"from": {"time": <drop>}, "to": {"section": <next verse>, "occurrence": 1}}).
        fade_out_seconds fades the end. match_bass_at tunes an 808/kick/bassdrop to the bass note heard at that moment.
-       A riser ends at WHERE (it builds into it). volume_db optional (default -6).
+       A riser ends at WHERE (it builds into it) and is always pattern "one". volume_db optional (default -6).
     2. {"type": "add_vocal_effect", "effect": E, "range": RANGE, "amount_db": A, "size": 0..1, "interval": I}
-       E: reverb, echo, double, ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
+       E: reverb, echo, double (your own vocal twice, thicker: "double my vocal"), ai_harmonies (the AI sings real backing vocals; use this for "backup vocals"),
           backup (quick pitch-shifted copies; only if the user asks for quick/robotic/pitch-shifted ones),
           radio (thin telephone/radio voice), vocal_gain (turn the vocal up/down: "gain_db": +4 or -4),
           autotune ("style": "hard" = robotic T-Pain, "natural" = subtle pitch fix; or "strength": 0..1),
@@ -99,7 +99,8 @@ LYRIC_TOOLS := r"""
     1. {"type": "replace_line", "line": 12, "text": "the new line"}
     2. {"type": "insert_after", "line": 12, "lines": ["new line", "another new line"]}   more lines for a section (line 0 = at the top)
     3. {"type": "delete_line", "line": 12}
-    4. {"type": "add_section", "before_line": 5, "section": "Chorus"}   a tag above lines that are already there
+    4. {"type": "add_section", "before_line": 5, "section": "Chorus"}   a tag above lines that are already there: before_line
+       is the first of them, one action a tag
        {"type": "add_section", "before_line": 5, "section": "Bridge", "lines": ["new line", "new line"]}   a NEW section with
        the lines you wrote; before_line is the line that comes after it, or the last line's number + 1 for the end of the song
 
@@ -136,6 +137,6 @@ LYRIC_EXAMPLES := [
     (r"""REQUEST: write a 2 line pre-chorus before the chorus""", r"""{"reply": "A pre-chorus that counts down to the chorus.", "actions": [{"type": "add_section", "before_line": 5, "section": "Pre-Chorus", "lines": ["Clock on the wall keep on staring at me", "Two more hours and I'm finally free"]}]}"""),
     (r"""REQUEST: add 2 more lines to the verse""", r"""{"reply": "Two more lines at the end of the verse.", "actions": [{"type": "insert_after", "line": 4, "lines": ["Feet on fire and my eyes going red", "Everybody I love is asleep in their bed"]}]}"""),
     (r"""REQUEST: end it with a short outro""", r"""{"reply": "A two-line outro after the last line.", "actions": [{"type": "add_section", "before_line": 7, "section": "Outro", "lines": ["Sun coming up", "I'm clocking out"]}]}"""),
-    (r"""REQUEST: lines 1 and 2 are really the intro""", r"""{"reply": "Lines 1 and 2 are the intro now.", "actions": [{"type": "add_section", "before_line": 1, "section": "Intro"}, {"type": "add_section", "before_line": 3, "section": "Verse 1"}]}"""),
+    (r"""REQUEST: tag the first two lines as the intro""", r"""{"reply": "Lines 1 and 2 are tagged Intro.", "actions": [{"type": "add_section", "before_line": 1, "section": "Intro"}]}"""),
     (r"""REQUEST: is it any good?""", r"""{"reply": "It paints a real night at work, and the chorus is easy to sing back. Line 3 could hit harder.", "actions": []}"""),
 ]

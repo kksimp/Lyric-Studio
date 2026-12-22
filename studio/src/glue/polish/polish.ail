@@ -248,16 +248,22 @@ pub fn partner(lines List[Line], n int, book sounds.Book) int?
         return i
     [n - 1, n + 1].find(|i| i >= 0 and i < lines.len() and not syl.sung_words(lines[i].text).is_empty())
 
-# One worked answer for each goal, so the 4B model rewrites the line instead of adding to it.
+# Worked answers for each goal, so the 4B model rewrites the line instead of adding to it.
 FIT_EXAMPLE := (
-    "THE LINE (18 syllables): I been walking round the city with my hood up and my headphones on all night\nWrite 6 different versions of THE LINE. Same meaning, same voice and slang. Each is ONE line of about 9 syllables (6 to 9 words), so drop the words that matter least.",
+    "THE LINE (18 syllables): I been walking round the city with my hood up and my headphones on all night\nWrite 6 different versions of THE LINE. Same meaning, same voice and slang. Each is ONE short line of about 9 syllables (6 to 9 words), so drop the words that matter least.",
     "Hood up, walking the city all night\nHeadphones on, been walking all night\nAll night in the city, hood up\nWalked the whole city with my hood up\nHood up, headphones on, city at night\nBeen round the city, headphones all night",
 )
 
-RHYME_EXAMPLE := (
-    "Line after it (don't change it): Counting every dollar till the stove went cold\nTHE LINE (9 syllables): Grew up with nothing but a dream\nWrite 6 different versions of THE LINE that end on a rhyme for \"cold\". Same meaning, same voice and slang. Each is ONE line of about 9 syllables (6 to 9 words). Change the end of the line so its LAST word is one of these or another rhyme: gold, old, hold, told, sold, fold. Never end on \"cold\".",
-    "Grew up with a dream and no gold\nHad a dream, that was all I could hold\nNothing but a dream at ten years old\nBroke with a dream that I never sold\nAll I had was a dream, truth be told\nRaised on a dream and I never fold",
-)
+RHYME_EXAMPLES := [
+    (
+        "The line it must rhyme with: Counting every dollar till the stove went cold\nTHE LINE: Grew up with nothing but a dream\nWrite 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"cold\", like gold, old, hold, told, sold, fold. Each is ONE short line of about 9 syllables (6 to 9 words) that makes sense, the way a person would say it. Start them differently.",
+        "Had a dream and nothing else to hold\nBroke as hell at seven years old\nAll I owned was a dream, never sold\nDreams are free, that's what I was told\nNo money, just a dream I won't fold\nEmpty pockets but my dreams were gold\nOne big dream in a house with mold\nRaised on dreams, now watch it unfold",
+    ),
+    (
+        "The line it must rhyme with: Neighbors heard the music through the floor\nTHE LINE: They told me I should turn it down\nWrite 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"floor\", like door, more, before, ignore, store, wore. Each is ONE short line of about 8 syllables (5 to 8 words) that makes sense, the way a person would say it. Start them differently.",
+        "So they came and beat on my door\nTurn it down? I turned it up more\nSame complaint as the night before\nThat's a knock I'm gonna ignore\nCalled the cops like they did before\nSaid they can't take it anymore\nAnother fist against my door\nQuiet down is all they came for",
+    ),
+]
 
 ## The question behind `--fix N`: new versions of line n that keep its meaning.
 ## It asks for more than the app shows: `fix_result` keeps the best three.
@@ -271,33 +277,38 @@ pub fn fix_ask(lines List[Line], n int, goal str, style str, book sounds.Book) F
     mut q := List[str]()
     if style != ""
         q.push("Song style: {style}")
-    if n > 0
+    if n > 0 and mate != n - 1
         q.push("Line before it (don't change it): {info[n - 1].text}")
-    if n + 1 < info.len()
+    if n + 1 < info.len() and mate != n + 1
         q.push("Line after it (don't change it): {info[n + 1].text}")
-    q.push("THE LINE ({row.syllables} syllables): {row.text}")
+    q.push(if rhyme_with != "" then "THE LINE: {row.text}" else "THE LINE ({row.syllables} syllables): {row.text}")
     swear := if has_swear(row.text) then " Keep the swearing: every version has a swear word in it." else ""
-    size := "Each is ONE line of about {target} syllables ({(target * 2 / 3).max(2)} to {target.max(3)} words)"
+    size := "Each is ONE short line of about {target} syllables ({(target * 2 / 3).max(2)} to {target.max(3)} words)"
+    mut msgs := [common.Message(role: "system", content: IDEAS_SYSTEM)]
     if rhyme_with != ""
         own := syl.clean(last_word(row.text))
-        words := [w for w in book.like(rhyme_with, 9) if w != own].take(8)
-        some := if words.is_empty() then "Change the end of the line." else "Change the end of the line so its LAST word is one of these or another rhyme: {words.join(", ")}."
-        q.push("Write 6 different versions of THE LINE that end on a rhyme for \"{rhyme_with}\". Same meaning, same voice and slang.{swear} {size}. {some} Never end on \"{rhyme_with}\".")
+        words := [w for w in book.common(rhyme_with, 7) if w != own].take(6)
+        like := if words.is_empty() then "" else ", like {words.join(", ")}"
+        q.insert(if style != "" then 1 else 0, "The line it must rhyme with: {lines[(mate else n)].text}")
+        q.push("Write 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"{rhyme_with}\"{like}.{swear} {size} that makes sense, the way a person would say it. Start them differently.")
+        for ex in RHYME_EXAMPLES
+            msgs.push(common.Message(role: "user", content: ex.0))
+            msgs.push(common.Message(role: "assistant", content: ex.1))
     else
         shorter := if row.syllables >= target + 3 then ", so drop the words that matter least" elif row.syllables + 3 <= target then ", so add a detail" else ""
         q.push("Write 6 different versions of THE LINE. Same meaning, same voice and slang.{swear} {size}{shorter}.")
-    eq, ea := if rhyme_with != "" then RHYME_EXAMPLE else FIT_EXAMPLE
-    msgs := [
-        common.Message(role: "system", content: IDEAS_SYSTEM),
-        common.Message(role: "user", content: eq),
-        common.Message(role: "assistant", content: ea),
-        common.Message(role: "user", content: q.join("\n")),
-    ]
-    Fix(ask: common.Ask(messages: msgs, max_tokens: 220, sampler: "lyrics"), n: n, original: row.text, goal: goal, target: target,
+        msgs.push(common.Message(role: "user", content: FIT_EXAMPLE.0))
+        msgs.push(common.Message(role: "assistant", content: FIT_EXAMPLE.1))
+    msgs.push(common.Message(role: "user", content: q.join("\n")))
+    Fix(ask: common.Ask(messages: msgs, max_tokens: 240, sampler: "lyrics"), n: n, original: row.text, goal: goal, target: target,
         rhyme: rhyme_with, song: [l.text for l in lines], book: book)
 
 fn plain(s str) str
     [syl.clean(w) for w in s.words() if syl.clean(w) != ""].join(" ")
+
+fn all_but_last(s str) List[str]
+    ws := plain(s).split(" ")
+    ws[..ws.len() - 1]
 
 ## How far `o` is from what was asked: 0 is right, 5 or more is wrong.
 fn misses(f Fix, o str) float
@@ -307,6 +318,9 @@ fn misses(f Fix, o str) float
         p += 5.0
     if f.goal == "rhyme" and f.rhyme != ""
         p += [6.0, 1.5, 0.5, 0.0][f.book.how_well(o, f.rhyme)]
+    # the old line with only its last word swapped reads like nonsense more often than not
+    if f.goal == "rhyme" and all_but_last(o) == all_but_last(f.original)
+        p += 2.0
     if has_swear(f.original) and not has_swear(o)
         p += 5.0
     p

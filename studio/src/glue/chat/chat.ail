@@ -218,6 +218,17 @@ pub fn parse(text str) py.Val
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
 
+## The answer for a request: `parse`, and for a clean version of a line in the
+## lyric chat, without the suggestions that still swear (when others are left).
+pub fn answered(req Json, text str) py.Val
+    v := parse(text)
+    said := " {(req.str("message") else "").to_lower()} "
+    if (req.str("mode") else "") != "lyrics" or not [" clean", " radio", " censor", " no swear", " without swear", " no curs"].any(|w| said.contains(w))
+        return v
+    acts := py.items(py.get(v, "actions"))
+    fine := acts.filter(|a| not polish.has_swear(if t := py.get(a, "text") then py.py_str(t) else ""))
+    if fine.is_empty() then v else py.obj([py.kv("reply", py.get(v, "reply") else py.str_("")), py.kv("actions", py.arr(fine))])
+
 ## The question behind a chat request: the lyric chat's when its "mode" is "lyrics",
 ## else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
 ## 800 tokens for both: edits were cut off at 500.
@@ -232,7 +243,7 @@ pub fn chat_main(limit_gb float) int ! Fail
         return Fail(msg: "the chat request isn't JSON: {err}")
     text := common.answer(question(req), limit_gb) else
         return Fail(msg: "The local AI isn't installed or stopped early. It needs ail-llm and the Qwen3.5 4B model.")
-    print(py.dumps(parse(text)))
+    print(py.dumps(answered(req, text)))
     0
 
 # ---- Tests ----------------------------------------------------------------------
@@ -256,6 +267,12 @@ pub fn chat_main(limit_gb float) int ! Fail
     last := msgs.last()?.content
     for part in ["REQUEST: add a bass drop at 1:16", "Chorus #1: lines 4-7", "L24 76.4 one line", "808 at 1:16 (on), hi-hat (off)", "Presets: Big hook"]
         assert(last.contains(part))
+
+@test fn a_clean_version_is_clean()
+    text := """\{"reply": "Clean.", "actions": [\{"type": "replace_line", "line": 1, "text": "I don't give a damn"}, \{"type": "replace_line", "line": 1, "text": "I don't care"}]}"""
+    req := |m str| Json.Obj([JsonMember(key: "mode", value: Json.Str("lyrics")), JsonMember(key: "message", value: Json.Str(m))])
+    assert_eq(py.items(py.get(answered(req("clean version of line 1"), text), "actions")).len(), 1)
+    assert_eq(py.items(py.get(answered(req("3 options for line 1"), text), "actions")).len(), 2)
 
 @needs(fs) @test fn the_lyric_chat_counts_for_the_model()
     book := sounds.read(fs.read_text("data/rhymes.txt")?)

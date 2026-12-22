@@ -130,13 +130,21 @@ pub fn Book.how_well(self, a str, b str) int
 ## Common words that rhyme with `word`: full rhymes first.
 ## Up to `n`, everyday and short words first; rare words only when little else is a full rhyme.
 pub fn Book.like(self, word str, n int) List[str]
+    self.alike(word, n, true)
+
+## `like` without the rare words, for a question to the model: it forces an odd
+## word ("bleaker") in where it makes no sense.
+pub fn Book.common(self, word str, n int) List[str]
+    self.alike(word, n, false)
+
+fn Book.alike(self, word str, n int, any_word bool) List[str]
     me := syl.clean(word)
     s := self.end_of(word)
     mut out := List[str]()
     if s == ""
         return out
     for want, rare in [(3, false), (3, true), (2, false), (1, false)]
-        if (rare and out.len() >= 5) or (want == 1 and out.len() >= 4)
+        if (rare and (out.len() >= 5 or not any_word)) or (want == 1 and out.len() >= 4)
             continue
         mut everyday := List[str]()
         mut less := List[str]()
@@ -175,6 +183,7 @@ LIST := "AY-T\tlight night|bite|trite\nAY-D\tride side||\nAY-M\ttime||\nAY-N\tfi
     assert_eq(b.sound("hmm"), "")
     assert_eq(b.like("night", 2), ["light", "bite"])
     assert_eq(b.like("night", 9), ["light", "bite", "trite"])
+    assert_eq(b.common("night", 9), ["light", "bite"])
 
 @needs(fs) @test fn the_shipped_list_reads()
     b := read(fs.read_text("data/rhymes.txt")?)
