@@ -309,6 +309,12 @@ pub fn Screen.resize(mut self, i int, end_edge bool, t float)
     if self.model.resize(i, end_edge, t, self.now_ms)
         self.saved()
 
+## The panel's volume − and +: the selected word `d` dB up or down.
+pub fn Screen.word_volume(mut self, d float)
+    i := self.model.selected else return
+    self.model.set_word_volume(i, self.model.word_volume(i) + d, self.now_ms)
+    self.saved()
+
 pub fn Screen.undo(mut self)
     self.model.undo()
     self.saved()
@@ -1029,6 +1035,7 @@ pub fn Screen.timing_reloaded(mut self, take str, t timing.WordTiming)
     mut e := timing.edits(t)
     apply_changes(mut e, self.model.stack.words.filter(|c| c.i < t.words.len()))
     self.model.edits = e
+    self.model.loosen_word_fx()
 
 ## `resing-pick`: switch a line to another of its takes (the take reloads after).
 pub fn Screen.pick_line_take(mut self, line int, id str)

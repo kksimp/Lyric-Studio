@@ -123,6 +123,7 @@ pub fn EditModel.open(mut self, take str?, stack layers.LayerStack, t timing.Wor
         self.word_timing = tt
         self.edits = e
         self.group_of = group_map(self.stack.words)
+        self.loosen_word_fx()
         self.note = load_note(tt)
     else
         self.word_timing = none
@@ -184,6 +185,81 @@ pub fn EditModel.set_edits(mut self, e timing.WordEdits, now_ms int)
     self.edits = e
     if self.loaded_take == self.take
         self.stack.words = layer_changes(e, self.group_of)
+        self.place_word_fx()
+    self.commit(before, now_ms)
+
+# ---- One word's volume ------------------------------------------------------
+
+## The most the panel turns one word up or down, dB.
+pub WORD_VOLUME_MAX := 12.0
+
+## Where an effect on word `i` alone goes: its span now, and where the next sung word starts.
+fn word_spot(t timing.WordTiming, e timing.WordEdits, i int) List[float]
+    s := e.spans[i]
+    mut out := [s.start, s.end]
+    mut next := -1.0
+    for j in 0..e.spans.len().min(t.words.len())
+        at := e.spans[j].start
+        if j != i and not t.words[j].is_skipped() and at > s.start + 0.03 and (next < 0.0 or at < next)
+            next = at
+    if next >= 0.0
+        out.push(next)
+    out
+
+fn word_target(w timing.Word) str
+    "“{w.display_text()}”"
+
+## The word effects go where their words are now.
+fn EditModel.place_word_fx(mut self)
+    t := self.word_timing else return
+    e := self.edits else return
+    for mut f in self.stack.vocal_fx
+        i := f.word else continue
+        if i < 0 or i >= e.spans.len()
+            continue
+        spot := word_spot(t, e, i)
+        f.start = spot[0]
+        f.end = spot[1]
+        f.ranges = [spot]
+
+## A word effect whose word isn't that word any more (the words were learned again) stays
+## where it is and no longer follows one.
+fn EditModel.loosen_word_fx(mut self)
+    t := self.word_timing else return
+    for mut f in self.stack.vocal_fx
+        i := f.word else continue
+        if i < 0 or i >= t.words.len() or f.target != word_target(t.words[i])
+            f.word = none
+
+## How far the panel turned word `i` up or down, dB (0 = as sung, or its layer is off).
+pub fn EditModel.word_volume(self, i int) float
+    f := self.stack.vocal_fx.find(|f| f.word == i and f.kind == layers.FxKind.VocalGain) else return 0.0
+    if f.enabled then f.amount else 0.0
+
+## Turn word `i` to `db` against how it was sung, as one effect layer; 0 takes the layer away.
+pub fn EditModel.set_word_volume(mut self, i int, db float, now_ms int)
+    t := self.word_timing else return
+    e := self.edits else return
+    if i < 0 or i >= t.words.len() or i >= e.spans.len()
+        return
+    to := db.max(-WORD_VOLUME_MAX).min(WORD_VOLUME_MAX)
+    before := self.stack
+    kind := layers.FxKind.VocalGain
+    has := self.stack.vocal_fx.any(|f| f.word == i and f.kind == kind)
+    if to.abs() < 0.01
+        self.stack.vocal_fx = self.stack.vocal_fx.filter(|f| f.word != i or f.kind != kind)
+    elif has
+        for mut f in self.stack.vocal_fx
+            if f.word == i and f.kind == kind
+                f.amount = to
+                f.enabled = true
+    else
+        mut f := layers.new_fx(kind, e.spans[i].start, e.spans[i].end)
+        f.amount = to
+        f.word = i
+        f.target = word_target(t.words[i])
+        self.stack.vocal_fx.push(f)
+    self.place_word_fx()
     self.commit(before, now_ms)
 
 ## After any change to the stack: record an undo step (one per drag), drop the redo
@@ -303,6 +379,7 @@ pub fn EditModel.toggle_word_layer(mut self, group int, now_ms int)
         apply_changes(mut e, back)
         self.edits = e
         self.stack.words = layer_changes(e, self.group_of)
+    self.place_word_fx()
     self.commit(before, now_ms)
 
 ## Remove a word-edit layer, shown or hidden.
@@ -317,6 +394,7 @@ pub fn EditModel.delete_word_layer(mut self, group int, now_ms int)
             _ := self.group_of.remove(c.i)
         self.edits = e
         self.stack.words = layer_changes(e, self.group_of)
+        self.place_word_fx()
     self.commit(before, now_ms)
 
 ## Drag word `i`'s start or end edge to `t`. False when no pause is close enough to
@@ -504,7 +582,9 @@ pub fn layer_rows(
         mut rows := List[LayerRow]()
         for f in st.vocal_fx
             mark := chat_made.contains(f.id)
-            where := if tg := f.target
+            where := if f.word != none
+                "on {f.target else "one word"}"
+            elif tg := f.target
                 n := if r := f.ranges then r.len() else 0
                 "on {tg} ({n}×)"
             else
@@ -512,7 +592,7 @@ pub fn layer_rows(
             rows.push(LayerRow(
                 kind: RowKind.Effect(id: f.id),
                 title: "{if mark then "✨ " else ""}{f.title()}",
-                subtitle: "{where} · {f.amount:.0} dB",
+                subtitle: if f.kind == layers.FxKind.VocalGain then "{where} · {f.amount:+.0} dB" else "{where} · {f.amount:.0} dB",
                 icon: if layers.kind_is_song(f.kind) then "dial.medium" else "music.mic",
                 dot: "teal",
                 enabled: f.enabled,

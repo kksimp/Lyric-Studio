@@ -115,7 +115,11 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
         badge_ok: ok,
         has_confidence: t.has_confidence(),
     )
-    word := lines.word_info(inp, sc.model.selected)
+    mut word := lines.word_info(inp, sc.model.selected)
+    if w := word
+        mut turned := w
+        turned.volume = sc.model.word_volume(w.index)
+        word = turned
     line := if l := self.page.inspected_line then l elif w := word then w.line else none
     entry := if l := line then (if lt := self.takes then lt.lines.get(l) else none) else none
     busy := sc.model.busy == "lock" or sc.model.busy == "lines"
@@ -231,6 +235,7 @@ pub fn LinesHost.apply(
                 if i := sc.model.selected
                     if e := sc.model.edits
                         sc.resize(i, true, e.spans[i].end + d)
+            Volume(d) => sc.word_volume(d)
             Confirm => sc.confirm_word()
             Shift(d) => sc.shift_word(d)
             SingWord =>
