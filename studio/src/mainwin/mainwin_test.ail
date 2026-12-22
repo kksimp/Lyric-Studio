@@ -522,7 +522,7 @@ fn meta_key(k str) app.Event
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
 
-@needs(fs) @test fn a_scroll_with_no_position_scrolls_what_is_under_the_pointer()
+@needs(fs) @test fn a_scroll_scrolls_what_is_under_the_pointer()
     mut m := demo_main("library")
     m.update(meta_key("2"))
     assert_eq(m.pane, Pane.Beat)
@@ -533,13 +533,11 @@ fn meta_key(k str) app.Event
     m.update(r)
     _ := m.ops()
     cx, cy, cw, ch := m.sh.content()
-    mut mv := app.event(app.EventKind.Move)
-    mv.x = cx + cw / 2.0
-    mv.y = cy + ch / 2.0
-    m.update(mv)
-    # the hosts send a scroll with only its id and deltas
+    # the hosts send the pointer's place with a scroll (std.app.5)
     mut s := app.event(app.EventKind.Scroll)
     s.id = "main"
+    s.x = cx + cw / 2.0
+    s.y = cy + ch / 2.0
     s.dy = 120.0
     m.update(s)
     _ := m.ops()
@@ -641,7 +639,49 @@ fn meta_key(k str) app.Event
     p := m.popup() else unreachable("no take menu")
     # the hosts show it over the window's one canvas
     assert_eq(p.id, "main")
-    assert_eq((m.raw_popup() else unreachable("menu")).id, "take")
+    assert_eq(m.ed.ui.popup_for, "take")
+    mut pick := app.event(app.EventKind.Popup)
+    pick.id = "main"
+    pick.text = p.items[0]
+    m.update(pick)
+    assert(m.popup() == none)
+
+## Right-clicks the first `id` hit at (x, y) in the window, as the host sends it.
+fn right_click(mut m Main, x float, y float)
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Up]
+        mut e := app.event(k)
+        e.id = "main"
+        e.x = x
+        e.y = y
+        e.text = if k == app.EventKind.Move then "" else "right"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+
+## The host names the window's canvas in its answer; the text boxes' menus still get it.
+@needs(fs) @test fn the_text_boxes_menus_take_their_answer()
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    _ := m.ops()
+    ox, oy := m.origin()
+    mut all := app.event(app.EventKind.Popup)
+    all.id = "main"
+    all.text = "Select All"
+    # the lyrics
+    box := m.lyr.frame().editor
+    right_click(mut m, ox + box.x + 40.0, oy + box.y + 20.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert(m.lyr.editor.doc.selected_text() != "")
+    # the assistant's box
+    m.lyr.screen.chat.input = "more bass"
+    r := m.lyr.frame().canvas.rect_of("chat-input") else unreachable("no chat box")
+    right_click(mut m, ox + r.x + 10.0, oy + r.y + r.h / 2.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert_eq(m.lyr.chat_field.doc.selected_text(), "more bass")
 
 @needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
     mut m := demo_main("library")
