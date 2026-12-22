@@ -13,8 +13,7 @@
 #               mlx-community/whisper-large-v3-turbo ($HF_HUB_CACHE, $HF_HOME/hub
 #               or ~/.cache/huggingface/hub), else <engine>/models/whisper-large-v3-turbo
 #   vocabulary  multilingual.tiktoken in the model folder, else
-#               $AIL_LLM_WHISPER_VOCAB, else the copy in the engine's mlx_whisper
-#               package (read as a file; no Python runs)
+#               $AIL_LLM_WHISPER_VOCAB, else the app's own copy (studio/data)
 use glue.common
 use afile
 
@@ -48,14 +47,13 @@ pub fn whisper_model(engine str) str?
     if fs.exists(path.join(d, "config.json")) then d else none
 
 ## Whisper's byte-pair vocabulary, or none.
-pub fn whisper_vocab(engine str, model str) str?
+pub fn whisper_vocab(model str) str?
     beside := path.join(model, "multilingual.tiktoken")
     if fs.exists(beside)
         return beside
     if p := file_env("AIL_LLM_WHISPER_VOCAB")
         return p
-    found := fs.glob(path.join(engine, ".venv-llm/lib/python3*/site-packages/mlx_whisper/assets/multilingual.tiktoken")).sorted()
-    found.first()
+    common.app_file("multilingual.tiktoken")
 
 ## ail-llm's arguments for one file. `words`: align._whisper_words's call (word
 ## times, hallucination silence 2 s, no no-speech skipping); else lyric_score's
@@ -77,8 +75,8 @@ pub fn run_whisper(engine str, wav str, words bool, temperature float?) Json ! S
         return StepFailed(what: "Whisper", code: 127, tail: "needs ail-llm: build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it")
     model := whisper_model(engine) else
         return StepFailed(what: "Whisper", code: 2, tail: "the model (mlx-community/whisper-large-v3-turbo) isn't downloaded; set AIL_LLM_WHISPER to its folder")
-    vocab := whisper_vocab(engine, model) else
-        return StepFailed(what: "Whisper", code: 2, tail: "multilingual.tiktoken isn't there; set AIL_LLM_WHISPER_VOCAB to it")
+    vocab := whisper_vocab(model) else
+        return StepFailed(what: "Whisper", code: 2, tail: "its word list (data/multilingual.tiktoken, part of the app) isn't there; set AIL_LLM_WHISPER_VOCAB to it")
     out := proc.run(exe, whisper_args(model, vocab, wav, words, temperature), none, none)?
     if out.status != 0
         return StepFailed(what: "Whisper", code: out.status, tail: last_lines(out.err, 3))
@@ -119,3 +117,18 @@ pub fn whisper_heard(j Json, offset float) List[Heard]
         ["whisper", "/m", "a.wav", "--json", "--vocab", "/v", "--language", "en", "--no-condition", "--words", "--hallucination-silence", "2.0"])
     assert_eq(whisper_args("/m", "/v", "a.wav", true, 0.0).slice(12, 14), ["--temperature", "0.0"])
     assert_eq(whisper_args("/m", "/v", "a.wav", false, none).slice(9, 11), ["--no-speech-threshold", "0.6"])
+
+## The word list is the model's own copy, else the app's: beside the repository's
+## build/studio, or in the bundle's Resources. (Tests run from studio/.)
+@needs(fs) @test fn the_word_list_is_the_apps_own()
+    here := path.abs("data/multilingual.tiktoken")
+    assert_eq(common.app_file_near(path.abs("build/studio"), "multilingual.tiktoken"), here)
+    assert_eq((fs.read_text(here)?).trim().lines().len(), 50257)
+    dir := test.temp_dir()
+    app := path.join(dir, "Contents/MacOS/studio")
+    assert_eq(common.app_file_near(app, "multilingual.tiktoken"), none)
+    fs.make_dir(path.join(dir, "Contents/Resources/data"))?
+    fs.write_text(path.join(dir, "Contents/Resources/data/multilingual.tiktoken"), "")?
+    assert_eq(common.app_file_near(app, "multilingual.tiktoken"), path.join(dir, "Contents/Resources/data/multilingual.tiktoken"))
+    fs.write_text(path.join(dir, "multilingual.tiktoken"), "")?
+    assert_eq(whisper_vocab(dir), path.join(dir, "multilingual.tiktoken"))

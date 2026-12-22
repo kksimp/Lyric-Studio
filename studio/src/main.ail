@@ -50,12 +50,17 @@ USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light
 
 fn main() !
     args := env.args()
-    # The engine bridge runs the ported engine commands as `studio engine CMD`
+    # The engine bridge runs the engine commands as `studio engine CMD`
     # (src/engine): tell it where studio is. run.sh sets it on macOS; on Linux
     # /proc says (std has no "this program's path" yet: env.executable, kksimp/ail#2835).
     if (env.get("LYRIC_STUDIO_BIN") else "") == "" and fs.exists("/proc/self/exe")
         me := fs.read_link("/proc/self/exe") else ""
         if me != ""
+            env.set("LYRIC_STUDIO_BIN", me)
+    if (env.get("LYRIC_STUDIO_BIN") else "") == ""
+        # macOS without run.sh or the bundle: the path this was started with
+        me := path.abs(env.program())
+        if fs.exists(me)
             env.set("LYRIC_STUDIO_BIN", me)
     if args.is_empty()
         print(USAGE)

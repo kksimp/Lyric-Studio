@@ -362,6 +362,14 @@ def main():
     log = open(os.path.join(WORK, "ail-llm.log")).read()
     check(d.get("event") == "done" and d.get("trained") and f"seedvc run {model} " in log,
           "ail-llm route: convert with the model seedvc train wrote")
+    # no ail-llm: a clear error of kind "missing", never the PyTorch workers standing in engine/.venv-vc
+    e = env_for("ail")
+    e.pop("AIL_LLM"); e["PATH"] = os.environ.get("PATH", ""); e["HOME"] = WORK
+    for args in (["voice", "convert", "@/songs/take.wav", "--voice", "@/voice", "--out-dir", "@/no", "--name", "t"],
+                 ["voice", "train", "@/voice", "--steps", "30"]):
+        d, _ = run("ail", args, env=e)
+        check(d.get("event") == "error" and d.get("kind") == "missing" and "ail-llm" in d.get("message", ""),
+              f"without ail-llm, voice {args[1]} says so: {d}")
     print("PASS" if not FAILS else f"{len(FAILS)} FAILED")
     sys.exit(1 if FAILS else 0)
 

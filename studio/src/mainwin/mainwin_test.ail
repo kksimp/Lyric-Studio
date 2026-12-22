@@ -298,14 +298,13 @@ fn meta_key(k str) app.Event
     assert(m.ed.screen.model.stack.vocal_fx.any(|f| f.id == fx.id))
 
 @needs(fs, proc) @test fn a_quick_call_sends_its_input_on_stdin()
-    # a stand-in engine whose Python echoes its standard input
+    # a stand-in studio that echoes its standard input
     root := path.join(fs.temp_dir(), "fake-engine-{time.now_ms()}")
-    py := path.join(root, ".venv-llm/bin/python")
-    fs.make_dir(path.dir(py))?
-    fs.write_text(py, "#!/bin/sh\ncat\n")?
-    fs.write_text(path.join(root, "engine.py"), "")?
-    fs.set_mode(py, 493)?                          # rwxr-xr-x
-    e := engine.Engine.new(engine.Config(folder: root, python_only: true))
+    bin := path.join(root, "studio")
+    fs.make_dir(root)?
+    fs.write_text(bin, "#!/bin/sh\ncat\n")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    e := engine.Engine.new(engine.Config(folder: root, studio: bin))
     j := e.quick_input(["chat"], "\{\"reply\": \"hi\"}\n") else unreachable("the call failed")
     assert_eq(j.text("reply", ""), "hi")
 

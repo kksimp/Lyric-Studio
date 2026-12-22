@@ -67,6 +67,7 @@ case "${1:-}" in
         cp macos/Info.plist "$app/Contents/Info.plist"
         cp macos/launcher.sh "$app/Contents/MacOS/LyricStudioAIL"
         cp build/studio "$app/Contents/MacOS/studio"
+        cp -R data "$app/Contents/Resources/data"      # Whisper's word list, the artist names (common.app_file)
         cp -R "$root/tools/app-host/macos/build/AIL App Host.app" "$app/Contents/Helpers/"
         cp "$root/tools/audio-host/macos/build/ail-audio-host" "$app/Contents/Helpers/"
         [ -f macos/icon.png ] && cp macos/icon.png "$app/Contents/Resources/icon.png"

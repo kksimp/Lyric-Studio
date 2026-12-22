@@ -349,24 +349,21 @@ fn gathered(t MicTap, x List[float])
     assert(not a.screen.checking)
     assert(not a.live.recording)
 
-## A fake engine.py for the job tests: `voice prepare` and `voice convert`
-## answer as engine.py does; `voice train` fails.
+## A stand-in studio for the job tests: `engine voice prepare` and `convert`
+## answer as the real ones do; `train` fails as it does without ail-llm.
 FAKE_ENGINE := """
-case "$2" in
+case "$3" in
   prepare) echo '\{"event": "progress", "overall": 0.5, "message": "Picking your best takes"}'; echo '\{"event": "done", "file": "/v/ref.wav", "ref_seconds": 21.0, "talking_seconds": 40.0}' ;;
   convert) echo '\{"event": "done", "wav": "/out/preview.wav", "shift": -12, "breaths": 2}' ;;
-  train) echo "Traceback (most recent call last):" >&2; echo "ModuleNotFoundError: No module named 'torch'" >&2; exit 1 ;;
+  train) echo '\{"event": "error", "message": "The voice copier needs ail-llm.", "kind": "missing"}'; exit 1 ;;
 esac
 """
 
 fn fake_engine(dir str) engine.Config ! fs.IoError | proc.ProcError
-    fs.make_dir(path.join(dir, ".venv-llm"))?
-    fs.make_dir(path.join(dir, ".venv-llm/bin"))?
-    py := path.join(dir, ".venv-llm/bin/python")
-    fs.write_text(py, "#!/bin/sh\nexec sh \"$@\"\n")?
-    fs.set_mode(py, 493)?                          # rwxr-xr-x
-    fs.write_text(path.join(dir, "engine.py"), FAKE_ENGINE)?
-    engine.Config(folder: dir, home: dir)
+    bin := path.join(dir, "studio")
+    fs.write_text(bin, "#!/bin/sh\n{FAKE_ENGINE}")?
+    fs.set_mode(bin, 493)?                         # rwxr-xr-x
+    engine.Config(folder: dir, home: dir, studio: bin)
 
 ## Runs the job the screen just asked for to its end, as the window would.
 fn run_queued(mut a VoiceApp)
@@ -393,7 +390,7 @@ fn run_queued(mut a VoiceApp)
     a.run_effects()
     run_queued(mut a)
     assert_eq(a.screen.job?.error_kind, "missing")
-    assert(a.screen.job?.error.contains("torch"))
+    assert(a.screen.job?.error.contains("ail-llm"))
 
 @needs(fs) @needs(proc) @test fn a_quick_test_plays_what_the_engine_made()
     dir := test.temp_dir()

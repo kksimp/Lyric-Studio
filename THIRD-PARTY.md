@@ -27,11 +27,11 @@ Each runs locally. "How it runs" is what `main` does today.
 | HTDemucs (`adefossez/HTDemucs`) | Splitting vocals, drums, bass and other | MIT (Demucs) | ail-llm |
 | LAION CLAP (`laion/larger_clap_general`) | Instrument, sound and mood words for profiles and deep listen | Apache-2.0 | ail-llm |
 | dereverb_room (anvuew, BS-RoFormer ONNX) | Removing room sound before the voice copier | GPL-3.0 weights; the audio it makes is yours | ail-llm |
-| Whisper large-v3-turbo | Hearing which words were sung | MIT | `mlx_whisper` Python (`studio/bridge/words_models.py`, MIT). Moves to `ail-llm whisper` with PR 86. |
+| Whisper large-v3-turbo | Hearing which words were sung | MIT | ail-llm (`ail-llm whisper`) |
 | wav2vec2 base 960h (`facebook/wav2vec2-base-960h`) | Putting words on their syllables | Apache-2.0 | ail-llm (`fa-serve`). The old engine used torchaudio's copy, recorded as MIT. |
 | FLUX.2 klein 4B | Album art and TikTok backgrounds | Apache-2.0 | `mflux` Python (MIT). Moves to `ail-llm flux` with PR 86. |
 | Real-ESRGAN x4plus | Sharpening covers to 3000x3000 | BSD-3-Clause | `realesrgan-ncnn-vulkan` (MIT). Moves to `ail-llm esrgan` with PR 86. |
-| Seed-VC (singing DiT, BigVGAN, CAMPPlus, RMVPE, Whisper-small encoder) | Singing a take in your own voice | GPL-3.0 code and weights; the songs are yours to sell, but giving the model to others carries GPL terms | Converting runs on ail-llm when it's set up, else PyTorch; teaching it your voice is still PyTorch (Seed-VC's scripts). PR 85 drops PyTorch from the weight conversion. |
+| Seed-VC (singing DiT, BigVGAN, CAMPPlus, RMVPE, Whisper-small encoder) | Singing a take in your own voice | GPL-3.0 code and weights; the songs are yours to sell, but giving the model to others carries GPL terms | ail-llm (`seedvc weights`, `run`, `sim`, `train`) |
 
 Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial), MiniMax-Music
 (revenue cap), MMS_FA (non-commercial).
@@ -40,6 +40,7 @@ Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial), Mi
 
 | Piece | Used for | Licence | Notes |
 |---|---|---|---|
+| Whisper's word list (`studio/data/multilingual.tiktoken`, OpenAI) | Turning what Whisper hears into words | MIT (`multilingual.tiktoken.LICENSE` beside it) | Shipped with the app, unchanged from openai-whisper 20250625 |
 | CMU Pronouncing Dictionary (optional, not shipped) | Lyric map stress (`--dict`, off by default) | BSD-style; keep its copyright notice with any copy | `studio/src/lyricmap/dict.ail` |
 | Arial Black, Arial Bold Italic (macOS system fonts) | Lettering on covers and TikTok clips | Apple's macOS licence; read from the system, not shipped | Text drawn into an image is fine for personal and commercial art. Linux falls back to DejaVu Sans (free licence). |
 | Lora, cut to ASCII (`studio/src/release/testdata/lora-ascii.ttf`) | The cover lettering test only | SIL OFL 1.1 (`OFL.txt` beside it) | Not used by the app. |
