@@ -100,6 +100,8 @@ if os.environ.get("REQ_DUMP"):
     open(os.path.join(os.environ["REQ_DUMP"], "req%d.json" % r["seed"]), "w").write(open(req).read())
 for k in range(1, 6):
     print(f"[DiT] Step {k * 10}/50", flush=True)
+if os.environ.get("STANDIN_SINGS"):               # another melody everywhere, not a scaled copy
+    x = x + 0.2 * np.sin(np.arange(len(x)) * 2 * np.pi * 311 / sr)[:, None]
 wavio.write16(os.path.join(os.path.dirname(req), "request0.wav"), x * (0.5 + 0.1 * (r["seed"] % 4)), sr)
 '''
 
@@ -360,7 +362,7 @@ def main():
     # one word again (AIL only): "the", word 5 (6.0 to 6.4 s) with its neighbours 0.1 s away; every sample outside it is kept
     one = ["resing", "@/songs/take.wav", "--word", "5", "--timing", "@/songs/take.words.json", "--out", "@/rw", "--name", "w",
            "--plan", "@/songs/take.plan.json", "--seed", "5"]
-    d, _ = run("ail", one, env=dict(env_for("ail"), STANDIN_HEARS="through the night"))
+    d, _ = run("ail", one, env=dict(env_for("ail"), STANDIN_HEARS="through the night", STANDIN_SINGS="1"))
     check(d.get("event") == "done" and d.get("wav") == "@/rw/w.wav" and d.get("line") == 1, f"resing, one word: {d}")
     if d.get("wav"):
         x, sr = read(os.path.join(DATA, "ail/songs/take.wav")); y, _ = read(os.path.join(DATA, "ail/rw/w.wav"))
