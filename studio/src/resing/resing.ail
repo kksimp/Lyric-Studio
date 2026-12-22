@@ -8,12 +8,16 @@
 #   resing <take> --line N --timing T.words.json --out DIR --name NAME
 #          [--tries 3] [--plan P.plan.json] [--style TEXT] [--seed N] [--force] [--limit-gb G]
 #          [--text "THE LINE AS IT SHOULD NOW BE SUNG" --said "WORDS THAT ARE NEW IN IT"]
+#          [--word I]     (counted over the whole timing; the line is its line)
 #
 # Only the new voice is kept: the result is mix - old vocal + new vocal over
 # the line, faded inside the pauses, and nothing is written unless a try is
 # heard better than the line as it is (kept_original), unless --force. With --text the line's
 # words change, so the old singing can't be right: the best try that is heard to sing the new
-# words is used, and only when no try does is the line kept.
+# words is used, and only when no try does is the line kept. With --word only that word is
+# swapped: the model sings a little more around it, and a try is heard as the old line with the
+# new word in it, so a word that got cut or doesn't fit counts against it. Another way to sing a
+# word that was right is what was asked for, so a try as good as the word there now is used.
 use std.env
 use std.fs
 use std.path
@@ -220,7 +224,8 @@ pub fn resing_cmd(args List[str]) int
 fn run(args List[str]) int ! Fail
     t_start := time.mono_ns()
     take := args[0]
-    line := (opt(args, "--line") else "-1").to_int() else -1
+    mut line := (opt(args, "--line") else "-1").to_int() else -1
+    word := (opt(args, "--word") else "-1").to_int() else -1
     timing_p := opt(args, "--timing") else return fail("--timing is needed")
     out_dir := opt(args, "--out") else return fail("--out is needed")
     name := opt(args, "--name") else return fail("--name is needed")
@@ -232,6 +237,10 @@ fn run(args List[str]) int ! Fail
     seed_arg := (opt(args, "--seed") else "-1").to_int() else -1
     timing := words.load_timing(timing_p) else err
         return fail("{err}")
+    if word >= timing.words.len()
+        return failed("input", "The take has no word {word}.")
+    if word >= 0
+        line = timing.words[word].line
     fs.make_dir(out_dir) else err
         return fail("{err}")
     work := path.join(out_dir, "resing-{proc.pid()}-{time.now_ms()}")
@@ -239,7 +248,8 @@ fn run(args List[str]) int ! Fail
         return fail("{err}")
     defer words.remove_tree(work)
 
-    progress(0.02, "Finding the line")
+    what := if word >= 0 then "word" else "line"
+    progress(0.02, "Finding the {what}")
     src := path.join(work, "source.wav")
     afile.write(src, afile.read_at(take, SR, 2)?, 16)?
     mix := read_take(src)?
@@ -248,6 +258,13 @@ fn run(args List[str]) int ! Fail
         return failed("input", "{err}")
     r0 := span.start
     r1_ := span.end
+    # what is swapped, and what the model sings again: the line, or one word and a bit around it
+    mut swap := span
+    mut sung := span
+    if word >= 0
+        swap = words.word_region(timing.words, word, total) else err
+            return failed("input", "{err}")
+        sung = words.sung_region(swap, total)
     mut lines := timing.lines()
     text := (opt(args, "--text") else "").trim()
     changed := (opt(args, "--said") else "").words()
@@ -264,6 +281,9 @@ fn run(args List[str]) int ! Fail
     ww1 := (w1 * srf).round().to_int()
     rr0 := (r0 * srf).round().to_int()
     rr1 := (r1_ * srf).round().to_int()
+    s0 := (swap.start * srf).round().to_int()
+    s1 := (swap.end * srf).round().to_int().min(mix.frames())
+    fade := if word >= 0 then words.WORD_FADE else words.FADE
     z0 := ww0.max(rr0 - (words.ZONE_PAD * srf).to_int())
     z1 := ww1.min(rr1 + (words.ZONE_PAD * srf).to_int())
     win := path.join(work, "window.wav")
@@ -274,7 +294,7 @@ fn run(args List[str]) int ! Fail
     caption := clean_caption(if caption0 != "" then caption0 else "same song, same style and mix")
     told := words.window_lyrics(timing.words, lines, w0, w1)
     lyrics := if told != "" then told elif line >= 0 and line < lines.len() then lines[line] else ""
-    base_req := request(caption, lyrics, r0, r1_, w0, w1, plan)
+    base_req := request(caption, lyrics, sung.start, sung.end, w0, w1, plan)
 
     # the old vocal of the stretch, split the same way the new one will be (so they subtract cleanly)
     progress(0.06, "Listening to the line as it is now")
@@ -295,7 +315,7 @@ fn run(args List[str]) int ! Fail
         f0 := 0.1 + 0.8 * k.to_float() / tries.to_float()
         sp := 0.8 / tries.to_float()
         label := if tries > 1 then "try {k + 1} of {tries}" else "one try"
-        progress(f0, "Singing the line again ({label})")
+        progress(f0, "Singing the {what} again ({label})")
         sub := path.join(work, "try{k}")
         fs.make_dir(sub) else err
             return fail("{err}")
@@ -304,7 +324,7 @@ fn run(args List[str]) int ! Fail
         fs.write_text(req_path, py.dumps_indent(py.obj(req), 1)) else err
             return fail("{err}")
         run_ := synth(["--models", common.models_dir(), "--src-audio", win, "--ref-audio", win, "--request", req_path], limit_gb, log,
-            |l| on_dit(l, f0, sp, label),
+            |l| on_dit(l, f0, sp, what, label),
             || common.emit([py.kv("event", py.str_("retry")), py.kv("stage", py.str_("resing")),
                 py.kv("message", py.str_("Out of memory: singing it again in smaller pieces."))]))
         peak = peak.max(run_.peak)
@@ -324,7 +344,12 @@ fn run(args List[str]) int ! Fail
         nz := separate_vocal(zone_new, sub, "new")?
         new_v := placed(mix, nz, z0, nz.frames().min(z1 - z0))
         progress(f0 + sp * 0.85, "Checking the words")
-        heard := hear(new_v.cut(rr0, rr1), sub, "line") else err
+        sings := if word >= 0
+            line_with, _ := words.swap_vocal(track(old_v), track(old_v), track(new_v), s0, s1, fade, SR, true)
+            audio(line_with)
+        else
+            new_v
+        heard := hear(sings.cut(rr0, rr1), sub, "line") else err
             progress(f0 + sp * 0.9, "Couldn't check the words ({err.msg.slice(0, err.msg.len().min(80))})")
             []
         s := words.score_line(reference_, heard)
@@ -340,9 +365,12 @@ fn run(args List[str]) int ! Fail
             break
 
     secs := r1((time.mono_ns() - t_start).to_float() / 1.0e9)
-    region := py.arr([py.num(r0), py.num(r1_)])
+    region := py.arr([py.num(swap.start), py.num(swap.end)])
     res_json := py.arr([try_json(t) for t in results])
-    kept := if text != "" then not best.said else not was_heard.is_empty() and best.score <= was.score
+    kept := if text != ""
+        not best.said
+    else
+        not was_heard.is_empty() and (best.score < was.score or (word < 0 and best.score == was.score))
     if not force and kept
         # never make it worse: none of the tries beat the line as it is, so nothing is written
         progress_done()
@@ -354,7 +382,7 @@ fn run(args List[str]) int ! Fail
             py.kv("peak_gb", py.num(gb(peak)))])
         return 0
     progress(0.93, "Putting the new voice on the original beat")
-    out, gain := words.swap_vocal(track(mix), track(old_v), track(best_new), rr0, rr1, words.FADE, SR, true)
+    out, gain := words.swap_vocal(track(mix), track(old_v), track(best_new), s0, s1, fade, SR, true)
     out_wav := path.join(out_dir, "{name}.wav")
     write_take(out_wav, audio(out))?           # every sample outside the line is the very same number
     mp3 := path.join(out_dir, "{name}.mp3")
@@ -373,9 +401,9 @@ fn run(args List[str]) int ! Fail
         py.kv("gain", py.num(r2(gain))), py.kv("seconds", py.num(secs)), py.kv("peak_gb", py.num(gb(peak)))])
     0
 
-fn on_dit(line str, f0 float, sp float, label str)
+fn on_dit(line str, f0 float, sp float, what str, label str)
     if s := dit_step(line)
-        progress(f0 + sp * 0.6 * s.0.to_float() / s.1.to_float(), "Singing the line again ({label})")
+        progress(f0 + sp * 0.6 * s.0.to_float() / s.1.to_float(), "Singing the {what} again ({label})")
 
 @test fn request_keeps_the_engine_order()
     plan := parse_json("\{\"bpm\": 120, \"keyscale\": \"\", \"caption\": \"x\"}")?
