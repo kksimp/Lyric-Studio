@@ -98,7 +98,7 @@ pub enum Effect
     EditSound(layer layers.SoundLayer?)
     EditEffect(fx layers.VocalFX?)
     ## Copy the take's plan next to a new take.
-    CopyPlan(to str)
+    CopyPlan(from str, to str)
     ## Write the score take's score (`model.score`) to `file` (`<Take>.score.json`). The
     ## score itself isn't carried: the shell writes what the model holds when it runs this.
     SaveScore(file str)
@@ -776,7 +776,8 @@ fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[fl
                 regions,
             )))
     if not bake
-        self.emit(Effect.CopyPlan(to: path.join(self.folder, "{name}.plan.json")))
+        if from := self.model.take
+            self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json")))
     said := saved_note(name, bake)
     if self.model.score != none
         # blended by the AI, or effects on the whole mix: the notes aren't what sounds there

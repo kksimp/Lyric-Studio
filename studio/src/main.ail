@@ -166,7 +166,7 @@ fn window(demo str, step str, area str)
         if prefs.adopt_swift(library.swift_external())
             prefs.save()
     # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
-    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
+    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else shell.engine_default(home))
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
         library.open_library(prefs),
         eng_folder,
@@ -209,6 +209,7 @@ fn window(demo str, step str, area str)
     g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
     # the screens' engine calls and renders
     a.worker = true
+    mainwin.sweep_mixes()
     g.add(spawn engine.serve_assist(a.eng.assist, engine.IDLE_MS))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
@@ -234,4 +235,5 @@ fn window(demo str, step str, area str)
     a.vc.eng.cancel(a.vc.job)
     a.vc.eng.stop_all()
     a.eng.assist.quit()
+    a.drop_mixes()
     g.wait_all() else return
