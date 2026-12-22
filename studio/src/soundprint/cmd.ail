@@ -89,7 +89,7 @@ fn matched(a Asked) List[JsonMember] ! Fail
     mp3 := path.join(dir, "{name}.mp3")
     afile.mp3_file(wav, mp3, 320)?
     changed := in_words(t, after.lufs - before.lufs)
-    keep_facts(a.file, dir, name, wav, Json.Obj([
+    keep_facts(a.file, dir, name, wav, heard_as(name, aim, after), Json.Obj([
         kv("profile", Json.Str(aim.profile)),
         kv("from", Json.Str(stem)),
         kv("changed", Json.Str(changed)),
@@ -108,6 +108,24 @@ fn matched(a Asked) List[JsonMember] ! Fail
         kv("missing", Json.Arr([Json.Str(m) for m in aim.missing])),
     ]
 
+## What a take's plan says about how close it is: `take` names the take that was measured,
+## because edited takes start with a copy of their source's plan.
+fn heard_as(take str, aim Aim, p Print) Json
+    Json.Obj([
+        kv("take", Json.Str(take)),
+        kv("profile", Json.Str(aim.profile)),
+        kv("distance", Json.Num(distance(p, aim.print))),
+    ])
+
+fn unsaid(_ str)
+    return
+
+## How close the take in `file`, to be called `take`, is to the profile in `profile_file`.
+pub fn hear(file str, take str, profile_file str) Json ! Fail
+    aim := aim_of(profile_file, unsaid)?
+    p := measure(afile.read(file)?) else return Fail(msg: "That take is too short or too quiet to measure.")
+    heard_as(take, aim, p)
+
 fn free_name(dir str, name str) str
     mut n := name
     mut k := 2
@@ -118,10 +136,11 @@ fn free_name(dir str, name str) str
 
 ## The new take's plan (with what was matched) and its word times: the same words at the same
 ## times. Its tracks are split again when the Edit step needs them.
-fn keep_facts(take str, dir str, name str, wav str, matched Json) ! Fail
+fn keep_facts(take str, dir str, name str, wav str, heard Json, matched Json) ! Fail
     base := path.join(path.dir(take), path.stem(take))
     mut plan := parse_json(fs.read_text("{base}.plan.json") else "") else Json.Obj([])
     plan.set("mix_match", matched)
+    plan.set("sound_match", heard)
     fs.write_text(path.join(dir, "{name}.plan.json"), plan.pretty(1)) else err
         return Fail(msg: "Couldn't write the new take's plan: {err}")
     words := fs.read_text("{base}.words.json") else return
