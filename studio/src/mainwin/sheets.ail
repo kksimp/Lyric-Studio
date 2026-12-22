@@ -285,8 +285,8 @@ fn Main.export_action(mut self, a export.Action)
             self.save_export_prefs()
             self.close_sheet()
         PrefsChanged => self.save_export_prefs()
-        Reveal(p) => settings.reveal(p)
-        OpenFile(p) => settings.open_url(p)
+        Reveal(p) => self.sh.reveal(p)
+        OpenFile(p) => self.sh.open_url(p)
         Run(kind, _, args, heavy, _) => self.sheet_run(kind, args, heavy)
         CancelJob =>
             if self.sheet_running
@@ -369,7 +369,7 @@ fn Main.queue_action(mut self, a beat.Action)
         QueueSkip =>
             if self.rendering and self.render_queue_id != ""
                 self.eng.cancel(self.render)
-        ShowInFinder(p) => settings.reveal(p)
+        ShowInFinder(p) => self.sh.reveal(p)
         _ => return
 
 ## A quick call that was a sheet's; false when it wasn't.
@@ -431,14 +431,10 @@ pub fn Main.sheet_job_changed(mut self)
 
 # ---- Keeping the Mac awake ------------------------------------------------------------
 
-## While the queue runs the Mac doesn't sleep (the Swift app's `beginActivity`): `caffeinate -i`
-## runs beside it, and stops with it. Elsewhere nothing is done.
+## While the queue runs the Mac doesn't sleep (the Swift app's `beginActivity`): the window's
+## host holds it awake, and lets go when it ends.
 pub fn Main.keep_awake(mut self)
     want := self.queue.wants_awake()
-    if want and self.awake_pid == 0
-        if fs.exists("/usr/bin/caffeinate")
-            # -w: it also ends if the app quits
-            self.awake_pid = proc.start_detached("/usr/bin/caffeinate", ["-i", "-w", "{proc.pid()}"], proc.options()) else return
-    elif not want and self.awake_pid > 0
-        _ := proc.terminate(self.awake_pid)
-        self.awake_pid = 0
+    if want != self.awake
+        self.awake = want
+        self.sh.keep_awake(want, "Rendering the queue")

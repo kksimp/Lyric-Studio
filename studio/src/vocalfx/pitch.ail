@@ -2,7 +2,7 @@
 # (claude/project-thread-iqdd3z).
 #
 # Auto-tune tracks pitch with WORLD's DIO + StoneMask (std.audio.pitch), as the Python does through
-# pyworld, and moves it with PSOLA (psola.ail), formants kept, where the Python ran Rubber
+# pyworld, and moves it with PSOLA (`pitch.retune`), formants kept, where the Python ran Rubber
 # Band's R3 engine (no outside program).
 use dsp
 use std.stats
@@ -121,6 +121,12 @@ fn runs(flags List[bool]) List[(int, int)]
             i += 1
     out
 
+# std's retune on one list per channel.
+fn retune(x dsp.Audio, sr int, t wpitch.Track, semis List[float]) dsp.Audio
+    chans := x.channels()
+    y := wpitch.retune([x.ch[c][i] for i in 0..x.frames() for c in 0..chans], chans, sr, t, semis)
+    dsp.Audio(ch: [[y[i * chans + c] for i in 0..x.frames()] for c in 0..chans])
+
 ## Snap the vocal's pitch to the key's notes. strength 1 = instant (hard, robotic), lower =
 ## slower retune (natural pitch fixing). Only the moments that are actually off pitch are
 ## changed; everywhere else the original vocal passes through untouched.
@@ -186,7 +192,7 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     need := [sm[i].abs() > 0.04 and (use_[i] or sm[i].abs() > 0.1) for i in 0..nf]   # > 4 cents off on a note
     if not need.any(|v| v)
         return x
-    shifted := retune(x, sr, f0, sm, period)
+    shifted := retune(x, sr, wpitch.Track(f0: f0, times: t), sm)
     # mask: shifted audio only where a fix is needed (40 ms fades, kept on through short gaps)
     hop := (period / 1000.0 * sr.to_float()).to_int()
     n := x.frames()
@@ -212,3 +218,12 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     f0 := track_f0(x, sr)
     mid := f0[f0.len() / 2]
     assert((mid - 220.0).abs() < 1.0)
+
+@test fn a_semitone_up_moves_both_channels()
+    sr := 16000
+    x := [0.5 * (2.0 * float.PI * 200.0 * i.to_float() / sr.to_float()).sin() for i in 0..sr]
+    t := wpitch.Track(f0: [200.0 for _ in 0..201], times: [k.to_float() * 0.005 for k in 0..201])
+    y := retune(dsp.Audio(ch: [x, dsp.zeros(sr)]), sr, t, [1.0 for _ in 0..201])
+    got := track_f0(y.ch[0], sr)
+    assert((got[got.len() / 2] - 200.0 * (2.0).pow(1.0 / 12.0)).abs() < 2.0)
+    assert(y.ch[1].all(|v| v == 0.0))

@@ -6,7 +6,6 @@
 use std.app
 use std.fs
 use std.path
-use std.proc
 use std.time
 use std.kit
 use std.kit.controls
@@ -297,6 +296,8 @@ pub fn View.picker(self) app.Picker?
 pub struct Window
     pub view View
     pub prefs library.Prefs
+    ## Lines for the window's host (show in Finder, open a link), taken by `lines`.
+    pub out List[str] = []
 
 impl app.App for Window
     fn update(mut self, ev app.Event)
@@ -309,6 +310,11 @@ impl app.App for Window
 
     fn title(self) str
         "Lyric Studio Settings"
+
+    fn lines(mut self) List[str]
+        out := self.out
+        self.out = []
+        out
 
     fn measures(self) List[app.Measure]
         self.view.ui.measures(self.view.cv)
@@ -335,20 +341,9 @@ pub fn Window.carry_out(mut self, a Action)
         EngineFolder(f) =>
             self.prefs.engine_folder = f
             self.prefs.save()
-        Reveal(p) => reveal(p)
-        OpenUrl(u) => open_url(u)
+        Reveal(p) => self.out.push(app.reveal(p))
+        OpenUrl(u) => self.out.push(app.open_url(u))
         AskNotifications => return
-
-## Selects `p` in Finder (xdg-open its folder elsewhere).
-pub fn reveal(p str)
-    if fs.exists("/System/Library/CoreServices/Finder.app")
-        _ := proc.run("open", ["-R", p], none, 5000) else return
-    else
-        _ := proc.run("xdg-open", [path.dir(p)], none, 5000) else return
-
-pub fn open_url(u str)
-    if fs.exists("/System/Library/CoreServices/Finder.app")
-        _ := proc.run("open", [u], none, 5000) else return
 
 ## Opens the Settings window on the prefs file.
 pub fn run_window(prefs_file str, dark bool) ! app.AppError
