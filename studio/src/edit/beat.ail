@@ -8,6 +8,7 @@
 # No I/O here, as in the rest of the screen: runs and saves are `Effect`s for the shell.
 
 use score
+use timing
 
 ## Which beat run a job is.
 pub enum BeatStep
@@ -126,8 +127,68 @@ pub fn Screen.rewrite_bars(mut self, track str, bars str)
     if not self.idle()
         return
     self.rewrite_before = before
-    self.model.note = "Rewriting bars {bars} of {track}…"
+    self.model.note = "Rewriting {bars_said(bars)} of {track_said(track)}…"
     self.run(JobKind.Beat(BeatStep.Rewrite(track: track, bars: bars)), ["score", "rewrite", file, "--track", track, "--bars", bars], "")
+
+## `rewrite_bars` track for the whole beat (`score rewrite --track all`).
+pub WHOLE_BEAT := "all"
+
+fn track_said(track str) str
+    if track == WHOLE_BEAT then "the beat" else track
+
+## "0-1" (counted from 0, as the engine does) as "bars 1 to 2".
+fn bars_said(bars str) str
+    ends := [(x.to_int() else 0) + 1 for x in bars.split("-")]
+    a := ends[0]
+    b := ends[ends.len() - 1]
+    if a == b then "bar {a}" else "bars {a} to {b}"
+
+## The Lines page's "Change the beat here": other music under line `line` (`from` to `to` seconds,
+## whole bars when the take has a tempo), the vocal kept. A written beat has those bars of every
+## track written again, in place and undoable; any other take gets new music from the AI, as a new take.
+pub fn Screen.change_beat(mut self, line int, from float, to float, files List[str], stems List[str])
+    take := self.model.take else return
+    t := self.model.word_timing else return
+    if not self.idle()
+        return
+    if s := self.model.score
+        if s.mode == "written" and s.grid.bar > 0.0
+            # a bar the line only touches at its edge isn't its bar
+            a := s.grid.bar_at(from + 0.05).max(0)
+            b := s.grid.bar_at(to - 0.05).max(a)
+            self.emit(Effect.Pause)
+            self.rewrite_bars(WHOLE_BEAT, "{a}-{b}")
+            return
+    self.emit(Effect.SaveTiming(take: take, t: t))
+    self.emit(Effect.Pause)
+    self.model.note = "Making new music under line {line + 1}. Your vocal stays as it is."
+    name := free_name("{self.take_name()} + line {line + 1} new beat", files, stems)
+    mut args := ["newbeat", take, "--from", "{from:.3}", "--to", "{to:.3}", "--timing", timing.url_for(take), "--out", self.folder, "--name", name, "--style", self.song.style]
+    if p := self.plan
+        args.extend(["--plan", p])
+    self.model.busy = "resing"
+    self.run(JobKind.NewBeat(line: line), args, "")
+
+## New music was made under a line: the vocal, so its word timing, is the old one.
+fn Screen.new_beat_done(mut self, line int, file str, err_ str, error_kind str)
+    self.model.busy = none
+    if file == ""
+        self.model.note = if error_kind == "cancelled" then "Cancelled. Nothing was saved." else "Couldn't change the beat under line {line + 1}: {err_}"
+        return
+    take := take_of(file)
+    if t0 := self.model.word_timing
+        mut t := t0
+        t.take = take
+        t.stems = none
+        self.emit(Effect.SaveTiming(take: take, t: t))
+    mut said := "Line {line + 1} has new music under it. Your vocal is untouched, and the take you started from is still under Take. Tap again for another beat."
+    if self.model.score != none
+        said = "{said} It is audio only: the beat's notes stay in the take you made it from."
+    if self.model.stack.has_active_changes()
+        said = "{said} Your layers stay on that take."
+    self.model.pending_note = said
+    self.add_render(take)
+    self.pick(take)
 
 ## A new take was made from this score take (a line sung again, or its layers saved): bring
 ## the beat's notes along.
@@ -228,9 +289,9 @@ pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_ki
         Rewrite(track, bars) =>
             if failed
                 self.rewrite_before = none
-                self.model.note = if error_kind == "cancelled" then "Cancelled." else "Couldn't rewrite {track}: {err_}"
+                self.model.note = if error_kind == "cancelled" then "Cancelled." else "Couldn't rewrite {track_said(track)}: {err_}"
                 return
-            self.model.note = "Rewrote bars {bars} of {track}. ⌘Z puts them back."
+            self.model.note = "Rewrote {bars_said(bars)} of {track_said(track)}. ⌘Z puts it back."
             if take := self.model.take
                 self.emit(Effect.ReloadScore(take: take))
             self.reload_player()
