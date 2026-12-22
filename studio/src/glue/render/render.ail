@@ -24,6 +24,7 @@ use glue.lyric2req as l2r
 use safety
 use listen
 use afile
+use safefile
 
 ## Planner models to try, best first: after a memory-guard kill the next, lighter one runs.
 pub fn planner_attempts(m common.Mode) List[str]
@@ -153,7 +154,7 @@ fn caption_for(style str?, lyrics str) str?
     assert_eq(caption_for("dark trap", "[Verse]\none"), "dark trap")
 
 fn write_json(p str, v py.Val) ! Fail
-    fs.write_text(p, py.dumps_indent(v, 1)) else err
+    safefile.write_text(p, py.dumps_indent(v, 1)) else err
         return Fail(msg: "{err}")
 
 fn retry_event(stage str, message str)
@@ -174,6 +175,7 @@ pub fn render(a Args) int
     gpu := common.synth_gpu(exe)
     fs.make_dir(a.out) else err
         return common.fail("Couldn't make the output folder: {err}", none, "input")
+    common.sweep(a.out)
     work := path.join(a.out, "render-{proc.pid()}-{time.now_ms()}")
     fs.make_dir(work) else err
         return common.fail("Couldn't make the work folder: {err}", none, "input")

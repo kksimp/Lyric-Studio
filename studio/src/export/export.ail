@@ -6,6 +6,8 @@
 # Ported from the Swift app's ExportView.swift at claude/project-thread-iqdd3z 8461078
 # (2026-12-19); the sheet is drawn in view.ail.
 
+use safefile
+
 
 ## A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
 ## (which would hide it in Finder), never empty.
@@ -218,16 +220,31 @@ pub fn Sheet.make_release_folder(mut self, parent str)
     self.show("Release folder ready: {path.base(dest)}", false)
 
 ## Moves the current cover into "Old covers" (Cover 1.jpg, Cover 2.jpg...) so replacing it never
-## loses a good one.
-pub fn Sheet.archive_cover(self)
+## loses a good one. Where it went: none when it couldn't be moved, "" when there is no cover.
+pub fn Sheet.archive_cover(self) str?
     if not fs.exists(self.cover())
-        return
+        return ""
     olds := path.join(self.out(), "Old covers")
-    fs.make_dir(olds) else return
+    fs.make_dir(olds) else return none
     mut k := 1
     while fs.exists(path.join(olds, "Cover {k}.jpg"))
         k += 1
-    fs.rename(self.cover(), path.join(olds, "Cover {k}.jpg")) else return
+    to := path.join(olds, "Cover {k}.jpg")
+    fs.rename(self.cover(), to) else return none
+    to
+
+## Makes `picture` (a file made for this, moved from wherever it is) the cover, the old one
+## in "Old covers". `false`, with the reason shown and the old cover still in place, when it can't.
+pub fn Sheet.place_cover(mut self, picture str) bool
+    old := self.archive_cover() else
+        self.show("Couldn't move the old cover into “Old covers”, so your current cover is unchanged.", true)
+        return false
+    safefile.move_file(picture, self.cover()) else err
+        if old != ""
+            quiet_rename(old, self.cover())
+        self.show("Couldn't save the cover: {err}", true)
+        return false
+    true
 
 # ---- 2 · Song file ----------------------------------------------------------------
 
@@ -245,11 +262,7 @@ pub fn Sheet.quick_is_copy(self) bool
 
 ## Copies the take next to `dest` first, then over it, so a failed copy never costs the old file.
 pub fn Sheet.copy_take(mut self, dest str)
-    tmp := path.join(path.dir(dest), ".{time.mono_ns()}.tmp")
-    fs.copy(self.take, tmp) else err
-        self.show("Couldn't save: {err}", true)
-        return
-    fs.rename(tmp, dest) else err
+    safefile.copy(self.take, dest) else err
         self.show("Couldn't save: {err}", true)
         return
     self.show("Saved {path.base(dest)}", false)
@@ -310,11 +323,9 @@ pub fn Sheet.art_done(mut self, tmp str, r Json) bool
             true,
         )
         return false
-    self.archive_cover()
-    quiet_remove(self.plain_cover())
-    fs.rename(tmp, self.cover()) else err
-        self.show("Couldn't save the cover: {err}", true)
+    if not self.place_cover(tmp)
         return false
+    quiet_remove(self.plain_cover())
     if plain := r.str("plain")
         quiet_rename(plain, self.plain_cover())
     else
@@ -326,10 +337,10 @@ fn quiet_remove(p str)
         fs.remove(p) else return
 
 fn quiet_rename(a str, b str)
-    fs.rename(a, b) else return
+    safefile.move_file(a, b) else return
 
 fn quiet_copy(a str, b str)
-    fs.copy(a, b) else return
+    safefile.copy(a, b) else return
 
 pub fn art_done_title(r Json) str
     "Album art ready (3000×3000, seed {r.int("seed") else 0})"
@@ -555,6 +566,30 @@ fn sheet() Sheet
     assert_eq(tiktok_done_title(r), "1 TikTok video ready")
     assert_eq(allow_args(["A", "B"]), [["safety", "allow", "A"], ["safety", "allow", "B"]])
 
+fn cover_sheet(renders str) Sheet
+    open(path.join(renders, "Final 1.wav"), "O", "/x.lyric", "", renders, Prefs(artist: "FA"))
+
+@needs(fs) @test fn new_art_from_another_disk_becomes_the_cover()
+    renders := test.temp_dir()
+    fs.write_text(path.join(renders, "Cover.jpg"), "old")?
+    mut s := cover_sheet(renders)
+    far := if fs.exists("/dev/shm") then "/dev/shm" else fs.temp_dir()       # a disk of its own on Linux
+    tmp := path.join(far, "art-{time.mono_ns()}.jpg")
+    fs.write_text(tmp, "new")?
+    assert(s.art_done(tmp, Json.Obj([])))
+    assert_eq(fs.read_text(path.join(renders, "Cover.jpg"))?, "new")
+    assert_eq(fs.read_text(path.join(renders, "Old covers/Cover 1.jpg"))?, "old")
+
+@needs(fs) @test fn a_cover_that_cant_be_put_away_is_not_replaced()
+    renders := test.temp_dir()
+    fs.write_text(path.join(renders, "Cover.jpg"), "old")?
+    fs.write_text(path.join(renders, "Old covers"), "a file where the folder should be")?
+    mut s := cover_sheet(renders)
+    tmp := path.join(renders, "art.jpg")
+    fs.write_text(tmp, "new")?
+    assert(not s.art_done(tmp, Json.Obj([])))
+    assert_eq(fs.read_text(path.join(renders, "Cover.jpg"))?, "old")
+
 @needs(fs) @test fn release_folder_carries_the_cover_and_remembers()
     root := test.temp_dir()
     renders := path.join(root, "Songs/O/Renders")
@@ -575,8 +610,8 @@ fn sheet() Sheet
     assert(not fs.exists(path.join(renders, "Cover.jpg")))
     assert(s.has_cover())
     assert_eq(s.art_button_title(), "Make new album art")
-    s.archive_cover()
-    s.archive_cover()
+    _ := s.archive_cover()
+    _ := s.archive_cover()
     assert(fs.exists(path.join(dest, "Old covers/Cover 1.jpg")))
     again := open(
         path.join(renders, "Final 1.wav"),

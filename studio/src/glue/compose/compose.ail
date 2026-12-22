@@ -29,6 +29,7 @@ use words
 use synth
 use fxcmd
 use afile
+use safefile
 
 
 ## A changed stretch of the song, in seconds. fx: an audio effect, which already sounds
@@ -47,7 +48,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 fn read_any(p str) (dsp.Audio, int) ! Fail
@@ -82,15 +83,8 @@ fn mix_in(mix dsp.Audio, layer str, offset_s float, gain_db float, work str) dsp
     mixing.mix_add(mix, lay, offset_s, gain_db, MIX_SR)
 
 fn move_file(src str, dst str) ! Fail
-    fs.rename(src, dst) else
-        return copy_then_remove(src, dst)
-
-fn copy_then_remove(src str, dst str) ! Fail
-    b := fs.read_bytes(src) else err
+    safefile.move_file(src, dst) else err
         return Fail(msg: "{err}")
-    fs.write_bytes(dst, b) else err
-        return Fail(msg: "{err}")
-    fs.remove(src) else return
 
 fn new_dir(parent str, prefix str) str ! Fail
     d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
@@ -436,8 +430,10 @@ pub fn bake_cmd(a BakeArgs) int
     fs.make_dir(a.out) else err
         return error_event("Couldn't make the output folder: {err}")
     bake_progress(0.01, "Building the mix")
+    common.sweep(a.out)
     work := new_dir(a.out, "bake-") else err
         return error_event(err.msg)
+    defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
     all := compose(a.spec, cur) else err
         return error_event("Couldn't build the mix: {err.msg}")
@@ -467,9 +463,8 @@ pub fn bake_cmd(a BakeArgs) int
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
-        fs.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
+        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
             return error_event("{err}")
-    render.remove_tree(work)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.int_(1)),
         py.kv("overall", py.int_(1)), py.kv("message", py.str_("Done"))])
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),

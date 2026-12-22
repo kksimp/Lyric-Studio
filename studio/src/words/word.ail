@@ -5,6 +5,8 @@
 # A word's keys are kept exactly: flags are written only when true, optional
 # numbers only when known, and keys this code doesn't know are carried over.
 
+use safefile
+
 ## One sung word of a take.
 pub struct Word
     ## Lyric line (sung lines only); for an added word, the line it resembles.
@@ -206,9 +208,7 @@ pub fn load_timing(path str) Timing ! JsonError | fs.IoError
 
 ## Writes the file whole, through a temporary file, so a reader never sees half of it.
 pub fn save_timing(t Timing, path str) ! fs.IoError
-    tmp := "{path}.tmp"
-    fs.write_text(tmp, t.to_text())?
-    fs.rename(tmp, path)?
+    safefile.write_text(path, t.to_text())?
 
 @test fn word_json_round_trip_keeps_unknown_keys()
     j := parse_json(r"""{"line": 2, "index": -1, "word": "yeah", "start": 1.5, "end": 1.75, "matched": true, "extra": true, "color": "red", "note": null}""")?
