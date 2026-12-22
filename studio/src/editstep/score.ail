@@ -7,6 +7,7 @@ use edit
 use lyrics
 use scorepage
 use score
+use score.render as scorerender
 use timing
 use tracks
 use std.fs
@@ -23,6 +24,9 @@ pub struct ScoreHost
     ## Where each word is now against where the beat has it, worked out again when the
     ## words, their edits or the score's refits change.
     pub fit Fit? = none
+    ## Why the take has no notes of its own, read once per take.
+    pub audio scorerender.AudioOnly? = none
+    audio_for str = ""
 
 ## The lyric map and the recipe a written beat came from.
 pub struct Origin
@@ -57,6 +61,7 @@ pub fn ScoreHost.frame(self, sc edit.Screen) scorepage.Frame
         has_tracks: take != "" and split_done(sc, if sc.has_score() then source else take),
         time: if sc.model.take != none then sc.time else none,
         duration: sc.duration,
+        audio_only: if a := self.audio then scorepage.AudioOnly(from: path.stem(a.from), why: a.why) else none,
         stale: if f := self.fit then (if sc.model.score != none and f.file == (sc.model.score_file else "") then f.stale else []) else [],
     )
 
@@ -93,6 +98,18 @@ fn words_now(m edit.EditModel) timing.WordTiming?
         duration: t.duration,
         take: t.take,
     )
+
+## Reads why a take without a score has none (a Bake, or effects on the whole mix).
+pub fn ScoreHost.check_audio(mut self, sc edit.Screen)
+    take := if sc.model.score == none then (sc.model.take else "") else ""
+    if take == self.audio_for
+        return
+    self.audio_for = take
+    self.audio = none
+    if take != ""
+        if a := scorerender.audio_only(take)
+            if fs.exists(a.from)
+                self.audio = a
 
 ## Looks where the words no longer are what the beat was written to (a written beat only).
 pub fn ScoreHost.check_words(mut self, sc edit.Screen)
@@ -195,6 +212,7 @@ pub fn ScoreHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     if take != self.shown_for
         self.shown_for = take
         self.page.reset()
+    self.check_audio(sc)
     self.at = r
     self.page.view_w = r.w
     self.page.view_h = r.h
@@ -253,6 +271,9 @@ pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request
             Rewrite(track, bars) => sc.rewrite_bars(track, bars)
             Refit(bars) => self.refit(mut sc, bars)
             Change(ch) => sc.change_score(ch.score, ch.what)
+            OpenNotes =>
+                if a := self.audio
+                    sc.pick(a.from)
             Seek(t) => sc.seek_for(t)
 
 ## A written beat's own copy of the lyric map it was written from.
