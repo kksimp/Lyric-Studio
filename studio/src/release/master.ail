@@ -27,10 +27,10 @@ pub fn master(take str, out str, lufs float) Mastered ! Fail
     src := afile.read(take)?
     if audio.frames(src) < src.rate / 2
         return Fail(msg: "Couldn't measure the loudness.")
-    before := afile.level(src).lufs
+    before := afile.lufs(src)
     done := afile.convert(afile.loudnorm(src, lufs, -1.0), 48000, src.channels.min(2))
     if out.ends_with(".mp3")
         afile.write(out, done, 16, kbps: 320)?
     else
         afile.write16(out, done)?
-    Mastered(lufs_before: listen.round_to(before, 2), lufs_after: level(done).lufs)
+    Mastered(lufs_before: listen.round_to(before, 2), lufs_after: listen.round_to(afile.lufs(done), 1))

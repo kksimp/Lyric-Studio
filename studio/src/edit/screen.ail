@@ -411,7 +411,7 @@ pub fn Screen.save(mut self, bake bool, quality str, files List[str], stems List
     if not bake
         dest := path.join(self.folder, "{name}.wav")
         self.model.busy = "Saving…"
-        self.run(JobKind.Save(name: name, dest: dest), ["compose", "-", "--out", dest], self.spec())
+        self.run(JobKind.Save(name: name, dest: dest), ["compose", "-", "--out", dest, "--parts"], self.spec())
         return
     self.model.busy = "bake"
     self.emit(Effect.Pause)
@@ -723,7 +723,18 @@ fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[fl
             )))
     if not bake
         self.emit(Effect.CopyPlan(to: path.join(self.folder, "{name}.plan.json")))
-    self.model.pending_note = saved_note(name, bake)
+    said := saved_note(name, bake)
+    if self.model.score != none
+        # blended by the AI, or effects on the whole mix: the notes aren't what sounds there
+        if not regions.is_empty() or self.model.stack.changes_the_beat()
+            self.model.pending_note = "{said} It is audio only: the beat's notes stay in the take you made it from."
+            self.model.note = self.model.pending_note
+            self.add_render(take)
+            self.pick(take)
+            return
+        if self.carry_score(take, said)
+            return
+    self.model.pending_note = said
     self.model.note = self.model.pending_note
     self.add_render(take)
     self.pick(take)

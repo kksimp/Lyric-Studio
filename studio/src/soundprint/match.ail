@@ -1,0 +1,76 @@
+# Matching a take's mix to a sound: a gentle tone curve and a level, from the difference of two
+# sound prints. The take's own file is never touched; the command writes a new take.
+use std.audio
+use std.audio.loudness
+use dsp
+use afile
+use keepbeat.tone as tonem
+
+## How far the match goes: 1 is all the way.
+pub STRENGTH := 0.7
+## The most a band is turned up (less over 2 kHz, where a boost gets harsh) and down, in dB.
+MAX_UP := 4.5
+MAX_UP_HIGH := 3.0
+MAX_DOWN := 5.0
+## The loudest a match goes (LUFS), and the peaks' ceiling (dBTP).
+pub LOUDEST := -8.5
+pub CEILING := -1.0
+## The most the level moves, in dB.
+MAX_LEVEL := 6.0
+
+## The tone curve that takes a mix like `from` towards one like `to`.
+pub fn curve(from Print, to Print, strength float = 0.7) tonem.Tone
+    # smoothed over its neighbours, so the curve is broad and never rings
+    gap := smooth_gap(from, to)
+    mut db := List[float]()
+    for k in 0..gap.len()
+        g := strength * gap[k]
+        most := if BANDS[k] < 36.0 then 0.0 elif BANDS[k] >= 2000.0 then MAX_UP_HIGH else MAX_UP
+        db.push(dsp.clip(g, -MAX_DOWN, most))
+    tonem.Tone(hz: BANDS, db: db)
+
+## The level a match goes to: the sound's, but at most MAX_LEVEL away and never past LOUDEST.
+pub fn level_for(from Print, to Print, strength float = 0.7) float
+    shift := dsp.clip((to.lufs - from.lufs) * strength, -MAX_LEVEL, MAX_LEVEL)
+    aim := from.lufs + shift
+    # a take already louder than LOUDEST isn't turned down for it
+    if shift > 0.0 then aim.min(LOUDEST.max(from.lufs)) else aim
+
+## `c` through the tone curve and brought to `lufs`, peaks under CEILING.
+pub fn apply(c audio.Clip, t tonem.Tone, lufs float) audio.Clip
+    shaped := tonem.apply_tone(to_channels(c), t, c.rate)
+    afile.loudnorm(from_channels(shaped, c.rate), lufs, CEILING)
+
+fn to_channels(c audio.Clip) dsp.Audio
+    n := c.samples.len() / c.channels
+    dsp.Audio(ch: [[c.samples[i * c.channels + k] for i in 0..n] for k in 0..c.channels])
+
+fn from_channels(x dsp.Audio, rate int) audio.Clip
+    chans := x.channels()
+    mut out := dsp.zeros(x.frames() * chans)
+    for k in 0..chans
+        for i in 0..x.frames()
+            out[i * chans + k] = x.ch[k][i]
+    audio.Clip(rate: rate, channels: chans, samples: out)
+
+## What the match changed, in plain words: "more sub bass, less harshness, 2 dB louder".
+pub fn in_words(t tonem.Tone, level float) str
+    parts := [
+        ("sub bass", 36.0, 70.0),
+        ("bass", 70.0, 180.0),
+        ("low mids", 180.0, 500.0),
+        ("mids", 500.0, 2000.0),
+        ("bite", 2000.0, 6000.0),
+        ("air", 6000.0, 13000.0),
+    ]
+    mut out := List[str]()
+    for p in parts
+        ks := [k for k in 0..t.hz.len() if t.hz[k] >= p.1 and t.hz[k] < p.2]
+        g := [t.db[k] for k in ks].sum() / ks.len().to_float()
+        if g > 0.8
+            out.push("more {p.0}")
+        elif g < -0.8
+            out.push("less {p.0}")
+    if level.abs() >= 0.5
+        out.push("{level.abs():.1} dB {if level > 0.0 then "louder" else "quieter"}")
+    if out.is_empty() then "hardly a change" else out.join(", ")

@@ -46,6 +46,7 @@ pub fn demo(name str, dark bool) Page?
                 delivery: "rapped",
                 effects: ["stutter", "autotune"],
             )]
+        p.catalog = ["Night Ride (demo)", "Low Lights (demo)", "Static (demo)"]
         p.profiles = [rap, Profile(name: "Late night R&B"), Profile(name: "Rock hooks")]
         p.open(rap)
         if name != "open"
@@ -74,6 +75,15 @@ pub fn demo(name str, dark bool) Page?
     assert(p.draft.effects.contains("stutter"))
     p.press("forget0")
     assert(p.draft.measured.is_empty())
+
+@test fn catalog_chips_pick_the_songs_the_mix_aims_for()
+    mut p := demo("measured", false) else unreachable("no demo")
+    assert_eq(p.draft.sound_songs(), ["Night Ride (demo)"])
+    p.press("aim1")
+    assert_eq(p.draft.sound_from, ["Night Ride (demo)", "Low Lights (demo)"])
+    p.press("aim0")
+    assert_eq(p.draft.sound_from, ["Low Lights (demo)"])
+    assert(not p.saved)
 
 @test fn tempo_and_key_fields_read_numbers_and_words()
     mut p := demo("open", false) else unreachable("no demo")

@@ -54,6 +54,7 @@ The models run through [ail-llm](https://github.com/kksimp/Ail-LLM), found throu
 | `src/fields/` | demos of `std.kit.field` (one line or a box that grows to `max_lines` rows then scrolls) and `std.kit.editor` with the lyric gutter and style chips: `./run.sh demo fields [dark]`, `--demo editor` | SwiftUI `TextField`, `LyricTextView.swift` |
 | `src/layers/` | a take's layers (sounds, vocal and song effects, word edits; `<take>.layers.json`, engine spec) and effect presets | `Layers.swift`, `Presets.swift` (data) |
 | `src/profiles/` | sound profiles: model, store (`Profiles/*.json`), merged style, tempo range and keys synced into the song; the Sound profiles tab with the learned-taste box and the Beat step's profile picker (`view.ail`); `studio sheet-demo profiles empty\|open\|measured\|bottom [dark]` | `Profiles.swift` |
+| `src/soundprint/` | how a mix sounds in numbers (27 bands of tone, loudness, dynamics, stereo width, hits a second) and matching a take's mix to its sound profile: `studio engine tone read FILE`, `tone compare TAKE --profile P.json`, `tone match TAKE --profile P.json [--strength 0.7]` (writes a new take, `<Take> + mix like <profile>`; the original stays). A profile aims for the songs in its `soundFrom` (picked under "Sounds like these songs"), else its measured ones, read from My Catalog once and kept as numbers only in `Profiles/Prints/`. Limits: at most +4.5 dB and -5 dB a band, loudness within 6 dB and never past -8.5 LUFS, peaks under -1 dB | new |
 | `src/taste/` | the taste index (`Taste.json`): ratings, liked and skipped phrases, usual tempo | `Taste.swift` |
 | `src/sounds/` | the Add-a-sound sheet: kinds, patterns, knob defaults, snapping, layer and engine arguments; the window (`view.ail`); `studio sheet-demo sound pattern\|hit\|layer\|blending [dark]` | `SoundEditorView.swift` |
 | `src/fxedit/` | the effect editor: per-effect defaults, range rules, knob labels, AI harmonies, presets; the window with the Presets menu (`view.ail`); `studio sheet-demo fx reverb\|echo\|spots\|harmonies\|pan\|name [dark]` | `VocalFXEditorView.swift` |
@@ -134,6 +135,8 @@ at the top of each file.
 - `loudnorm` is one gain to the target, as ffmpeg's linear mode; where that would push the
   true peak over -1 dBTP (ffmpeg then went dynamic) a look-ahead limiter holds the peaks and
   the gain is raised until the loudness is on target.
+  `loudnorm.ail` does it for whole songs: the same samples as std.audio's limiter, true peak
+  and loudness called in turn (`loudnorm_gives_the_samples_of_its_steps`), about 5x faster.
 - MP3 and AAC decode with `std.audio.mp3` and `std.audio.aac`, the encoder's delay and padding
   left out. Still unreadable (ffmpeg read it): HE-AAC.
 - `src/ogg/` reads Ogg pages and tags, `src/vorbis/` decodes Vorbis (written from the Xiph

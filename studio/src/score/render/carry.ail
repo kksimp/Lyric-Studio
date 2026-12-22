@@ -6,6 +6,11 @@
 # the old one plus what the re-sing changed: new mix - old mix, brought back from the
 # mix's level to the vocal's. Outside the line the two mixes are the same, so the vocal
 # there is the old one sample for sample. Then the mix is played again from the score.
+#
+# A Save (or a Bake of effects only) changes more than the vocal: words moved, and sounds
+# and vocal effects laid on top. `engine compose --parts` leaves those two apart in the
+# new take's track folder (WORDS_PART, LAYERS_PART): the words go into the vocal as above,
+# the layers become an audio track of their own ("Added layers"), beside the beat's notes.
 use dsp
 use score
 use mixing
@@ -51,6 +56,48 @@ fn copy_file(from str, to str) ! Fail
     fs.copy(from, to) else err
         return Fail(msg: "Couldn't copy {from}: {err}")
 
+## The mix with only its words moved, and everything added on top of it, both at the mix's
+## level. Written by `engine compose --parts`, used up by the carry.
+pub WORDS_PART := "part-words.wav"
+pub LAYERS_PART := "part-layers.wav"
+
+## The score of the take at `take`, when it is a score take.
+pub fn score_beside(take str) str?
+    f := path.join(path.dir(take), "{path.stem(take)}.score.json")
+    if fs.exists(f) then f else none
+
+fn sum_of(s score.Score, p Paths, rate int, frames int) dsp.Audio ! Fail
+    mut sum := dsp.silence(2, frames)
+    for t in s.tracks
+        sum = sum.plus(read_audio(p.track_file(t.id), rate, frames)?)
+    sum
+
+## The take's vocal as loud as it is in the take's mix. A score take's `vocals.wav` is the
+## voice as it was recorded, and its mix is the sum of the tracks brought to the song's
+## loudness: taking the first out of the second would leave a ghost of the old line. Made
+## once per mix (`score/vocal-in-mix.wav`).
+pub fn vocal_in_mix(file str) str ! Fail
+    s := score.load_score(file)?
+    p := paths_of(file)
+    out := path.join(p.stems, "score/vocal-in-mix.wav")
+    if fs.exists(out)
+        a := fs.metadata(out) else err
+            return Fail(msg: "{err}")
+        b := fs.metadata(p.mix) else err
+            return Fail(msg: "{err}")
+        if a.modified_ms > b.modified_ms
+            return out
+    frames := (s.duration * s.sample_rate.to_float()).round().to_int()
+    sum := sum_of(s, p, s.sample_rate, frames)?
+    mix := read_audio(p.mix, s.sample_rate, frames)?
+    g := level_of(mix, sum, 0, frames)
+    write_wav(
+        out,
+        read_audio(p.track_file(VOCAL_ID), s.sample_rate, frames)?.scale(g),
+        s.sample_rate,
+    )?
+    out
+
 ## What a carry did: the new score's paths and the stretch of the vocal that is new (seconds).
 pub struct Carried
     pub paths Paths
@@ -67,7 +114,11 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
     rate := s.sample_rate
     say(o, 0.1, "Taking the beat's notes to the new take")
     # compared as the re-sing read and wrote them: at the new take's rate, 16-bit
-    fresh := afile.read(new_take)?
+    words_part := path.join(q.stems, WORDS_PART)
+    layers_part := path.join(q.stems, LAYERS_PART)
+    # with parts, the new take's mix holds more than the voice: only the words' part is it
+    from := if fs.exists(words_part) then words_part elif fs.exists(layers_part) then p.mix else new_take
+    fresh := afile.read(from)?
     old_mix := quantize(planar(afile.read_at(p.mix, fresh.rate, 2)?))
     new_mix := fit(planar(fresh), old_mix.frames())
     vocal := path.join(p.stems, "vocals.wav")
@@ -88,9 +139,7 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
         k := rate.to_float() / fr
         lo := ((a.to_float() * k).to_int() - pad).max(0)
         hi := ((b.to_float() * k).to_int() + pad).min(frames)
-        mut sum := dsp.silence(2, frames)
-        for t in s.tracks
-            sum = sum.plus(read_audio(p.track_file(t.id), rate, frames)?)
+        sum := sum_of(s, p, rate, frames)?
         mix := read_audio(p.mix, rate, frames)?
         g := level_of(
             mix,
@@ -107,6 +156,9 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
     for t in s.tracks
         if t.id != VOCAL_ID
             copy_file(p.track_file(t.id), q.track_file(t.id))?
+            # an audio track's own sound, when it is kept with the take
+            if t.is_audio() and path.dir(t.file_in(p.stems)) == p.stems
+                copy_file(t.file_in(p.stems), t.file_in(q.stems))?
     for g in GROUPS
         if g.0 != "vocals"
             copy_file(path.join(p.stems, g.1), path.join(q.stems, g.1))?
@@ -115,7 +167,10 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
         path.join(p.dir, "{p.take}.lyricmap.json"),
         path.join(q.dir, "{q.take}.lyricmap.json"),
     )?
-    copy_file(p.score, q.score)?
+    if fs.exists(layers_part)
+        score.save_score(with_layers(s, p, q, layers_part, frames)?, q.score)?
+    else
+        copy_file(p.score, q.score)?
     _ := render(q.score, Options(
         only: VOCAL_ID,
         tones: o.tones,
@@ -127,7 +182,81 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
     if fs.exists(mp3)
         fs.remove(mp3) else err
             return Fail(msg: "Couldn't remove {mp3}: {err}")
+    for f in [words_part, layers_part]
+        if fs.exists(f)
+            fs.remove(f) else err
+                return Fail(msg: "Couldn't remove {f}: {err}")
     Carried(paths: q, start: span.0, end: span.1)
+
+## `s` with the layers as an audio track of their own, its file in the new take's folder.
+fn with_layers(s score.Score, p Paths, q Paths, part str, frames int) score.Score ! Fail
+    rate := s.sample_rate
+    x := read_audio(part, rate, frames)?
+    # from the mix's level to the tracks'
+    g := level_of(read_audio(p.mix, rate, frames)?, sum_of(s, p, rate, frames)?, 0, frames)
+    mut peak := 0.0
+    for ch in x.ch
+        for v in ch
+            peak = peak.max(v.abs() / g)
+    # louder than a file can hold: kept lower in the file, and brought back by the track's level
+    room := if peak > 0.99 then 0.99 / peak else 1.0
+    mut n := 1
+    mut id := "layers"
+    while s.track(id) != none
+        n += 1
+        id = "layers-{n}"
+    write_wav(path.join(q.stems, "{id}.wav"), x.scale(room / g), rate)?
+    mut t := score.audio_track(
+        id,
+        if n == 1 then "Added layers" else "Added layers {n}",
+        "{id}.wav",
+    )
+    t.gain_db = -20.0 * room.log10()
+    # built new, never changed through a copy of `s` (kksimp/ail#2886)
+    score.Score(
+        version: s.version,
+        source_take: s.source_take,
+        mode: s.mode,
+        sample_rate: s.sample_rate,
+        duration: s.duration,
+        grid: s.grid,
+        key: s.key,
+        sections: [y for y in s.sections],
+        recipe: s.recipe,
+        seed: s.seed,
+        lyric_aware: s.lyric_aware,
+        tracks: s.tracks.concat([t]),
+        rest: [m for m in s.rest],
+    )
+
+# ---- Takes that are audio only ----
+
+## Why a take made from a score take has no notes of its own, kept beside it
+## (`<Take>.audio-only.json`) for the Beat page to say.
+pub struct AudioOnly
+    ## The take that still has the notes.
+    pub from str
+    ## "bake" (the AI played those parts again) or "song-effects" (effects on the whole mix).
+    pub why str
+
+fn audio_only_file(take str) str
+    path.join(path.dir(take), "{path.stem(take)}.audio-only.json")
+
+pub fn mark_audio_only(take str, from str, why str) ! Fail
+    text := Json
+        .Obj([
+            mem("version", Json.Num(1.0)),
+            mem("from", Json.Str(path.base(from))),
+            mem("why", Json.Str(why)),
+        ])
+        .to_text()
+    fs.write_text(audio_only_file(take), text) else err
+        return Fail(msg: "Couldn't write {audio_only_file(take)}: {err}")
+
+pub fn audio_only(take str) AudioOnly?
+    text := fs.read_text(audio_only_file(take)) else return none
+    j := parse_json(text) else return none
+    AudioOnly(from: path.join(path.dir(take), j.str("from")?), why: j.str("why") else "")
 
 pub fn carry_cmd(args List[str]) int
     t0 := time.mono_ns()

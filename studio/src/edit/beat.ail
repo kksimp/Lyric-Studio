@@ -21,8 +21,8 @@ pub enum BeatStep
     Render(track str)
     ## `score rewrite S --track TRACK --bars A-B`.
     Rewrite(track str, bars str)
-    ## `score carry S --to TAKE`: a line was sung again on a score take; the new take gets
-    ## its notes too. `summary` is the note for when it opens.
+    ## `score carry S --to TAKE`: a line was sung again on a score take, or its layers were
+    ## saved; the new take gets its notes too. `summary` is the note for when it opens.
     Carry(take str, summary str)
 
 ## Runs that make a take or ask the language model go through the one-big-job gate, so
@@ -129,13 +129,14 @@ pub fn Screen.rewrite_bars(mut self, track str, bars str)
     self.model.note = "Rewriting bars {bars} of {track}…"
     self.run(JobKind.Beat(BeatStep.Rewrite(track: track, bars: bars)), ["score", "rewrite", file, "--track", track, "--bars", bars], "")
 
-## A line of this score take was sung again into `take`: bring the beat's notes along.
+## A new take was made from this score take (a line sung again, or its layers saved): bring
+## the beat's notes along.
 ## False when this take has no score (the new take then opens as it is).
 fn Screen.carry_score(mut self, take str, summary str) bool
     file := self.model.score_file else return false
     if self.model.score == none
         return false
-    self.model.note = "Putting the new line on this beat's notes…"
+    self.model.note = "Keeping the beat's notes with the new take…"
     self.model.busy = "words"
     self.run(JobKind.Beat(BeatStep.Carry(take: take, summary: summary)), ["score", "carry", file, "--to", take], "")
     true

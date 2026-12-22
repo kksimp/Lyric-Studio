@@ -1,0 +1,539 @@
+# The two-pass loudness step (ffmpeg's `loudnorm` as one gain plus a true-peak
+# limiter), made for whole songs: the samples std.audio's gain, limiter, true
+# peak and loudness give when called one after another each pass, for about a
+# tenth of the work. A pass only changes the gain and the ceiling, so
+#   - a frame's peak and a block's true peak before the gain are found once;
+#   - the limiter's gain is worked out only near frames over the ceiling;
+#   - only blocks the limiter touched are oversampled again. The block that
+#     decides the peak is then summed the way std.audio does it, so the number
+#     the next pass is steered by is std.audio's own;
+#   - the take is measured piece by piece on every core, and written out once,
+#     when the loudness is on target.
+use std.audio
+use std.audio.loudness
+
+## Frames per block of the true-peak map.
+BLOCK := 512
+TAPS := 129
+## The limiter's envelope runs on a 32-frame grid.
+HOP := 32
+
+## ffmpeg's two-pass `loudnorm=I=lufs:TP=tp:linear=true`: one gain that puts
+## `c` at `lufs`. Where that gain would push the true peak over `tp` (ffmpeg
+## then turns to its dynamic mode), the peaks are held under `tp` by a
+## look-ahead limiter and the gain is raised again until the loudness is on
+## target, so the result is at `lufs` and at or under `tp`.
+pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
+    before := loudness.lufs(c)
+    if before <= -70.0
+        return c
+    mut gain := lufs - before
+    m := song_map(c)
+    open := Shape(g: db(gain), grid: [], gain: [])
+    if to_db(exact_peak(m, open, m.block, open.g)) <= tp
+        return audio.gain(c, open.g)
+    # the limiter takes some of each extra dB back, so the gain steps grow
+    # by how much of the last step came through
+    mut ceiling := tp - 0.1
+    mut last_gain := gain
+    mut last_now := 0.0 - float.INF
+    mut last := open
+    for _ in 0..16
+        last = limiter_shape(m, db(gain), db(ceiling))
+        meas := measure(m, last)
+        peak := to_db(meas.0)
+        now := meas.1
+        if peak > tp
+            ceiling -= peak - tp + 0.05
+            continue
+        if (now - lufs).abs() <= 0.05
+            break
+        mut slope := 1.0
+        if last_now > -1000.0 and gain != last_gain and now != last_now
+            slope = ((now - last_now) / (gain - last_gain)).max(0.1).min(1.0)
+        last_gain = gain
+        last_now = now
+        gain += (lufs - now) / slope
+    write_out(m, last)
+
+## std.audio.loudness.true_peak_db's number, worked out several times faster.
+pub fn true_peak_db(c audio.Clip) float
+    if audio.frames(c) == 0
+        return loudness.true_peak_db(c)
+    m := song_map(c)
+    to_db(exact_peak(m, Shape(g: 1.0, grid: [], gain: []), m.block, 1.0))
+
+fn db(x float) float
+    (10.0).pow(x / 20.0)
+
+fn to_db(p float) float
+    if p <= 0.0 then 0.0 - float.INF else 20.0 * p.log10()
+
+# ---------------------------------------------------------------- the song
+
+## A clip taken apart, and what no gain changes about it.
+struct SongMap
+    rate int
+    n int
+    ## The samples, interleaved, `k` to a frame.
+    x List[float]
+    k int
+    ## The largest absolute sample of each frame, and of each block.
+    frame List[float]
+    loud List[float]
+    ## The true peak of each block over all channels, to within rounding.
+    block List[float]
+    ## The oversampling filter: `per` taps for each of `factor` phases.
+    h List[float]
+    factor int
+    per int
+
+fn song_map(c audio.Clip) SongMap
+    n := audio.frames(c)
+    k := c.channels
+    x := c.samples
+    factor := if c.rate < 96000 then 4 elif c.rate < 192000 then 2 else 1
+    blocks := (n + BLOCK - 1) / BLOCK
+    mut frame := [0.0 for _ in 0..n]
+    par for i in 0..n
+        mut top := 0.0
+        for q in 0..k
+            v := x[i * k + q].abs()
+            top = if v > top then v else top
+        frame[i] = top
+    loud := [largest(frame, b * BLOCK, ((b + 1) * BLOCK).min(n)) for b in 0..blocks]
+    m := SongMap(
+        rate: c.rate,
+        n: n,
+        x: x,
+        k: k,
+        frame: frame,
+        loud: loud,
+        block: [],
+        h: interp_filter(factor),
+        factor: factor,
+        per: (TAPS + factor - 1) / factor,
+    )
+    open := Shape(g: 1.0, grid: [], gain: [])
+    parts := [[block_peak(m, open, b) for b in p.0..p.1] par for p in cuts(blocks, 64)]
+    SongMap(
+        rate: c.rate,
+        n: n,
+        x: x,
+        k: k,
+        frame: frame,
+        loud: loud,
+        block: joined(parts, blocks),
+        h: m.h,
+        factor: factor,
+        per: m.per,
+    )
+
+# 0..n cut into about `pieces` even spans
+fn cuts(n int, pieces int) List[(int, int)]
+    [(q * n / pieces, (q + 1) * n / pieces) for q in 0..pieces]
+
+fn joined(parts List[List[float]], n int) List[float]
+    mut out := List[float]()
+    out.reserve(n)
+    for p in parts
+        out.extend(p)
+    out
+
+fn largest(x List[float], a int, b int) float
+    mut top := 0.0
+    for i in a..b
+        top = if x[i] > top then x[i] else top
+    top
+
+# ---------------------------------------------------------------- one pass
+
+## One pass's gain over the song: `g`, times the limiter's gain per frame.
+struct Shape
+    g float
+    ## The limiter's release on its 32-frame grid (empty: no limiter).
+    grid List[float]
+    ## The limiter's attack per frame, for each block it acts in (else empty).
+    gain List[List[float]]
+
+## The limiter's gain at frames a..b (std.audio.limiter's envelope).
+fn env_at(s Shape, a int, b int) List[float]
+    mut out := [1.0 for _ in a..b]
+    if s.grid.is_empty()
+        return out
+    for j in a / HOP..(b + HOP - 1) / HOP
+        cur := s.grid[j]
+        lo := (j * HOP).max(a)
+        hi := (j * HOP + HOP).min(b)
+        att := s.gain[j * HOP / BLOCK]
+        if att.is_empty()
+            if (cur - 1.0).abs() >= 0.0000001
+                for i in lo..hi
+                    out[i - a] = cur.min(1.0)
+        else
+            at := j * HOP / BLOCK * BLOCK
+            for i in lo..hi
+                v := att[i - at]
+                e := if cur < v then cur else v
+                out[i - a] = if (e - 1.0).abs() < 0.0000001 then 1.0 else e
+    out
+
+## Frames a..b of channel `q` (silence before the song) as the pass makes them.
+fn shaped(m SongMap, s Shape, q int, a int, b int) List[float]
+    lo := a.max(0)
+    mut out := [0.0 for _ in a..lo]
+    if s.grid.is_empty()
+        out.extend([m.x[i * m.k + q] * s.g for i in lo..b])
+        return out
+    env := env_at(s, lo, b)
+    out.extend([m.x[(lo + i) * m.k + q] * s.g * env[i] for i in 0..b - lo])
+    out
+
+## The whole song as the pass makes it.
+fn write_out(m SongMap, s Shape) audio.Clip
+    k := m.k
+    mut out := [0.0 for _ in 0..m.n * k]
+    blocks := m.block.len()
+    par for b in 0..blocks
+        lo := b * BLOCK
+        env := env_at(s, lo, (lo + BLOCK).min(m.n))
+        for i in 0..env.len()
+            for q in (lo + i) * k..(lo + i) * k + k
+                out[q] = m.x[q] * s.g * env[i]
+    audio.Clip(rate: m.rate, channels: k, samples: out)
+
+# ---------------------------------------------------------------- measuring
+
+## The true peak and the loudness (LUFS) of a pass.
+fn measure(m SongMap, s Shape)(float, float)
+    blocks := m.block.len()
+    parts := [
+        [(if untouched(s, b) then m.block[b] * s.g else block_peak(m, s, b)) for b in p.0..p.1] par
+        for p in cuts(blocks, 64)
+    ]
+    (exact_peak(m, s, joined(parts, blocks), 1.0), shaped_lufs(m, s))
+
+## Whether the limiter leaves block `b`, and what its filter reaches back to, alone.
+fn untouched(s Shape, b int) bool
+    if s.grid.is_empty()
+        return true
+    if not s.gain[b].is_empty() or (b > 0 and not s.gain[b - 1].is_empty())
+        return false
+    for j in ((b * BLOCK - TAPS) / HOP).max(0)..((b + 1) * BLOCK / HOP).min(s.grid.len())
+        if (s.grid[j] - 1.0).abs() >= 0.0000001
+            return false
+    true
+
+## The true peak of one block over all channels, to within rounding.
+fn block_peak(m SongMap, s Shape, b int) float
+    lo := b * BLOCK
+    hi := (lo + BLOCK).min(m.n)
+    len := hi - lo
+    pad := m.per - 1
+    mut best := 0.0
+    for q in 0..m.k
+        # the block with the `pad` frames before it
+        w := shaped(m, s, q, lo - pad, hi)
+        # phase 0 is the samples themselves
+        best = best.max(peak_of(w, pad, len + pad))
+        for p in 1..m.factor
+            mut acc := [0.0 for _ in 0..len]
+            # four taps a pass; the last tap (phase 0's alone) is left out
+            for u in 0..(m.per - 1) / 4
+                t := 4 * u
+                g0 := m.h[t * m.factor + p]
+                g1 := m.h[(t + 1) * m.factor + p]
+                g2 := m.h[(t + 2) * m.factor + p]
+                g3 := m.h[(t + 3) * m.factor + p]
+                o0 := pad - t
+                o1 := o0 - 1
+                o2 := o0 - 2
+                o3 := o0 - 3
+                for i in 0..len
+                    acc[i] += w[i + o0] * g0 + w[i + o1] * g1 + w[i + o2] * g2 + w[i + o3] * g3
+            best = best.max(peak_of(acc, 0, len))
+    best
+
+# the largest absolute value of x[a..b], four running maxima at a time
+fn peak_of(x List[float], a int, b int) float
+    mut p0 := 0.0
+    mut p1 := 0.0
+    mut p2 := 0.0
+    mut p3 := 0.0
+    k := (b - a) / 4
+    for i in 0..k
+        v0 := x[a + 4 * i].abs()
+        p0 = if v0 > p0 then v0 else p0
+        v1 := x[a + 4 * i + 1].abs()
+        p1 = if v1 > p1 then v1 else p1
+        v2 := x[a + 4 * i + 2].abs()
+        p2 = if v2 > p2 then v2 else p2
+        v3 := x[a + 4 * i + 3].abs()
+        p3 = if v3 > p3 then v3 else p3
+    for i in a + 4 * k..b
+        v := x[i].abs()
+        p0 = if v > p0 then v else p0
+    p0.max(p1).max(p2.max(p3))
+
+## The true peak from the blocks' peaks to within rounding (`near` times `g`):
+## the blocks that could be the largest are summed as std.audio.loudness does.
+fn exact_peak(m SongMap, s Shape, near List[float], g float) float
+    mut top := 0.0
+    for v in near
+        top = top.max(v)
+    mut best := 0.0
+    for b in 0..near.len()
+        if near[b] >= top * (1.0 - 1.0e-9)
+            best = best.max(exact_block_peak(m, s, b))
+    best
+
+fn exact_block_peak(m SongMap, s Shape, b int) float
+    lo := b * BLOCK
+    hi := (lo + BLOCK).min(m.n)
+    from := (lo - m.per).max(0)
+    mut best := 0.0
+    for q in 0..m.k
+        w := shaped(m, s, q, from, hi)
+        for i in lo..hi
+            best = best.max(w[i - from].abs())
+            if m.factor > 1
+                reach := (i + 1).min(m.per)
+                for p in 0..m.factor
+                    mut acc := 0.0
+                    for t in 0..reach
+                        acc += w[i - from - t] * m.h[t * m.factor + p]
+                    best = best.max(acc.abs())
+    best
+
+## std.audio.loudness's oversampling filter (a Kaiser-windowed sinc).
+fn interp_filter(factor int) List[float]
+    per := (TAPS + factor - 1) / factor
+    mut h := [0.0 for _ in 0..per * factor]
+    half := (TAPS - 1).to_float() / 2.0
+    beta := 8.0
+    i0b := bessel_i0(beta)
+    for j in 0..TAPS
+        mm := j.to_float() - half
+        x := mm * 3.141592653589793 / factor.to_float()
+        s := if mm.abs() < 0.000001 then 1.0 else x.sin() / x
+        r := mm / half
+        h[j] = s * bessel_i0(beta * (1.0 - r * r).sqrt()) / i0b
+    h
+
+## std.audio.loudness.lufs of the pass, for the channels std.audio gives a
+## weight of 1 (one to three, where an app's takes end). Each piece starts its
+## filters a quarter second early: by then the high-pass (38 Hz) has forgotten
+## what came before to far below rounding.
+fn shaped_lufs(m SongMap, s Shape) float
+    if m.k > 3
+        return loudness.lufs(write_out(m, s))
+    step := m.rate / 10
+    segs := m.n / step
+    if step == 0 or segs < 4
+        return -70.0
+    parts := [segment_powers(m, s, step, p.0, p.1) par for p in cuts(segs, 64)]
+    mut z := [0.0 for _ in 0..segs - 3]
+    for k in 0..m.k
+        p := joined([x[k] for x in parts], segs)
+        for j in 0..z.len()
+            z[j] += 0.25 * (p[j] + p[j + 1] + p[j + 2] + p[j + 3])
+    # absolute gate, then the relative gate 10 LU under the mean of what passed
+    abs_gate := (10.0).pow((-70.0 + 0.691) / 10.0)
+    first := z.filter(|v| v > abs_gate)
+    if first.is_empty()
+        return -70.0
+    rel_gate := first.fold(0.0, |a, v| a + v) / first.len().to_float() * 0.1
+    second := first.filter(|v| v > rel_gate)
+    if second.is_empty()
+        return -70.0
+    -0.691 + 10.0 * (second.fold(0.0, |a, v| a + v) / second.len().to_float()).log10()
+
+## The K-weighted mean squares of segments from..to, a list per channel.
+fn segment_powers(m SongMap, s Shape, step int, from int, to int) List[List[float]]
+    fs := m.rate.to_float()
+    # stage 1: the high shelf (head effects); stage 2: the RLB high-pass
+    k1 := (3.141592653589793 * 1681.974450955533 / fs).tan()
+    q1 := 0.7071752369554196
+    vh := (10.0).pow(3.999843853973347 / 20.0)
+    vb := vh.pow(0.4996667741545416)
+    d1 := 1.0 + k1 / q1 + k1 * k1
+    b0 := (vh + vb * k1 / q1 + k1 * k1) / d1
+    b1 := 2.0 * (k1 * k1 - vh) / d1
+    b2 := (vh - vb * k1 / q1 + k1 * k1) / d1
+    a1 := 2.0 * (k1 * k1 - 1.0) / d1
+    a2 := (1.0 - k1 / q1 + k1 * k1) / d1
+    k2 := (3.141592653589793 * 38.13547087602444 / fs).tan()
+    q2 := 0.5003270373238773
+    d2 := 1.0 + k2 / q2 + k2 * k2
+    c1 := 2.0 * (k2 * k2 - 1.0) / d2
+    c2 := (1.0 - k2 / q2 + k2 * k2) / d2
+    mut all := List[List[float]]()
+    warm := from * step - (from * step - m.rate / 4).max(0)
+    start := from * step - warm
+    for q in 0..m.k
+        w := shaped(m, s, q, start, to * step)
+        mut out := [0.0 for _ in from..to]
+        mut s1 := 0.0
+        mut s2 := 0.0
+        mut t1 := 0.0
+        mut t2 := 0.0
+        for j in -1..to - from
+            lo := if j < 0 then 0 else warm + j * step
+            hi := warm + (j + 1) * step
+            mut acc := 0.0
+            for i in lo..hi
+                # transposed direct form II
+                v0 := w[i]
+                y := b0 * v0 + s1
+                s1 = b1 * v0 - a1 * y + s2
+                s2 = b2 * v0 - a2 * y
+                v := y + t1
+                t1 = -2.0 * y - c1 * v + t2
+                t2 = y - c2 * v
+                acc += v * v
+            if j >= 0
+                out[j] = acc / step.to_float()
+        all.push(out)
+    all
+
+# ---------------------------------------------------------------- the limiter
+
+## std.audio.limiter's envelope (5 ms ahead, 80 ms release) for the song times
+## `g` under `ceiling`, worked out only in blocks near a frame over it.
+fn limiter_shape(m SongMap, g float, ceiling float) Shape
+    n := m.n
+    blocks := m.loud.len()
+    la := (5.0 / 1000.0 * m.rate.to_float()).to_int().max(1)
+    # each frame takes the least gain within `la` frames either side
+    reach := la / BLOCK + 1
+    over := [v * g > ceiling for v in m.loud]
+    near := [any_in(over, b - reach, b + reach) for b in 0..blocks]
+    held := joined_lists([
+        [(if near[b] then held_block(m, g, ceiling, la, b) else []) for b in p.0..p.1] par
+        for p in cuts(blocks, 64)
+    ])
+    # attack: a box average of `la` frames (frames outside count as 1), never
+    # above `held`, by running sums (each block's own list of them)
+    wide := [any_in(near, b - 2 * reach, b + 2 * reach) for b in 0..blocks]
+    mut sums := List[List[float]]()
+    mut s := 0.0
+    for b in 0..blocks
+        len := BLOCK.min(n - b * BLOCK)
+        if wide[b]
+            mut pre := [s for _ in 0..len + 1]
+            if near[b]
+                h := held[b]
+                for i in 0..len
+                    s += h[i]
+                    pre[i + 1] = s
+            else
+                for i in 0..len
+                    s += 1.0
+                    pre[i + 1] = s
+            sums.push(pre)
+        else
+            s = add_ones(s, len)
+            sums.push([])
+    gain := joined_lists([
+        [
+            (if any_in(near, b - reach, b + reach) then attack(held[b], sums, la, b, n) else [])
+            for b in p.0..p.1
+        ] par
+        for p in cuts(blocks, 64)
+    ])
+    # release: back toward 1 along an exponential, on a 32-frame grid
+    a2 := (0.0 - HOP.to_float() / (80.0 / 1000.0 * m.rate.to_float())).exp()
+    mut grid := List[float]()
+    grid.reserve(n / HOP + 1)
+    mut cur := 1.0
+    for j in 0..n / HOP + 1
+        start := j * HOP
+        mut lo := 1.0
+        if start < n
+            att := gain[start / BLOCK]
+            if not att.is_empty()
+                at := start % BLOCK
+                for i in at..(at + HOP).min(att.len())
+                    lo = lo.min(att[i])
+        cur = if lo <= cur then lo else 1.0 - (1.0 - cur) * a2
+        grid.push(cur)
+    Shape(g: g, grid: grid, gain: gain)
+
+fn any_in(flags List[bool], a int, b int) bool
+    for i in a.max(0)..(b + 1).min(flags.len())
+        if flags[i]
+            return true
+    false
+
+fn joined_lists(parts List[List[List[float]]]) List[List[float]]
+    mut out := List[List[float]]()
+    for p in parts
+        for x in p
+            out.push(x)
+    out
+
+## s + 1.0, `k` times over, as repeated adding rounds it: adding 1 is exact
+## until the sum reaches a power of two.
+fn add_ones(s float, k int) float
+    mut top := 1.0
+    while top <= s
+        top *= 2.0
+    if s + k.to_float() < top
+        return s + k.to_float()
+    mut t := s
+    for _ in 0..k
+        t += 1.0
+    t
+
+## The least gain any frame within `la` of each frame of block `b` needs.
+fn held_block(m SongMap, g float, ceiling float, la int, b int) List[float]
+    a := b * BLOCK
+    z := (a + BLOCK).min(m.n)
+    hi := (z + la).min(m.n)
+    mut out := [1.0 for _ in a..z]
+    mut q := List[int]() # frames over the ceiling, their needs rising
+    mut need := List[float]()
+    mut head := 0
+    mut next := (a - la).max(0)
+    for i in a..z
+        while next < hi and next <= i + la
+            pk := m.frame[next] * g
+            if pk > ceiling
+                v := ceiling / pk
+                while need.len() > head and need[need.len() - 1] >= v
+                    _ := need.pop()
+                    _ := q.pop()
+                q.push(next)
+                need.push(v)
+            next += 1
+        while head < q.len() and q[head] < i - la
+            head += 1
+        if head < q.len()
+            out[i - a] = need[head]
+    out
+
+fn attack(held List[float], sums List[List[float]], la int, b int, n int) List[float]
+    a := b * BLOCK
+    len := BLOCK.min(n - a)
+    # the running sums from `la` frames before the block to `la` after it
+    c0 := (la - 1) / 2
+    from := (a + c0 - la + 1).max(0)
+    to := (a + len + c0).min(n)
+    mut pre := List[float]()
+    pre.reserve(to - from + 1)
+    mut i := from
+    while i <= to
+        k := (i / BLOCK).min(sums.len() - 1)
+        lo := i - k * BLOCK
+        hi := (to + 1 - k * BLOCK).min(sums[k].len())
+        pre.extend(sums[k][lo..hi])
+        i = k * BLOCK + hi
+    mut out := [1.0 for _ in 0..len]
+    for j in 0..len
+        lo := (a + j + c0 - la + 1).max(0)
+        hi := (a + j + c0).min(n - 1)
+        ones := (la - (hi - lo + 1)).to_float()
+        avg := (pre[hi + 1 - from] - pre[lo - from] + ones) / la.to_float()
+        h := if held.is_empty() then 1.0 else held[j]
+        out[j] = if avg < h then avg else h
+    out
