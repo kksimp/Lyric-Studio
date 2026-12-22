@@ -54,12 +54,17 @@ fn override_json(o Override) Json
         mem("seed", num(o.seed.to_float())),
     ])
 
-## The recipe's instrument, with `over` (the song's 808 sound) laid on top.
+## The settings the song picked for a track: the 808's sound, a melodic track's.
+pub fn sound_for(spec TrackSpec, rd Reading) List[JsonMember]
+    if spec.kind == "bass" then rd.sound else rd.track_sound.get(spec.id) else []
+
+## The recipe's instrument, with `over` (the song's own sound) laid on top.
 pub fn instrument_of(j Json, over List[JsonMember]) score.Instrument
     mut settings := List[JsonMember]()
     for m in j.as_obj() else []
-        # a named sound (preset) is the whole sound: the recipe's own settings make way
-        if m.key != "type" and not over.any(|o| o.key == m.key or o.key == "preset")
+        # a named sound (preset, patch) is the whole sound: the recipe's own settings make way
+        if m.key != "type"
+            and not over.any(|o| o.key == m.key or o.key == "preset" or o.key == "patch")
             settings.push(m)
     for o in over
         settings.push(o)
@@ -69,7 +74,7 @@ pub fn instrument_of(j Json, over List[JsonMember]) score.Instrument
 ## the 808 (the recipe's gains assume 14 and 3.5 dB under it).
 pub fn track_gain(spec TrackSpec, rd Reading) float
     if spec.kind == "keys" or spec.kind == "lead"
-        return r3(spec.gain_db + BASE_MUSIC_UNDER - rd.music_under)
+        return r3(spec.gain_db + BASE_MUSIC_UNDER - rd.music_under + (rd.track_db.get(spec.id) else 0.0))
     if spec.kind == "bass"
         return r3(spec.gain_db + rd.bass_db)
     if spec.kind == "drums"
@@ -81,11 +86,14 @@ pub fn written_score(w Written, r Recipe, beat Beat) score.Score
     mut tracks := List[score.Track]()
     for spec in r.tracks
         notes := beat.tracks.get(spec.id) else []
+        # a guitar no section asked for isn't an empty row in the editor
+        if spec.id == "guitar" and notes.is_empty()
+            continue
         mut t := score.note_track(
             spec.id,
             spec.name,
             spec.kind,
-            instrument_of(spec.instrument, if spec.kind == "bass" then beat.reading.sound else []),
+            instrument_of(spec.instrument, sound_for(spec, beat.reading)),
             [to_score_note(spec.kind, x) for x in notes],
         )
         t.gain_db = track_gain(spec, beat.reading)

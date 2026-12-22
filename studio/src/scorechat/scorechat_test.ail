@@ -43,7 +43,7 @@ fn tiny_map() composer.LyricMap
     )
 
 fn picks() Map[str, str]
-    {"808": "punchy", "drums": "steady", "music": "pluck", "brightness": "medium", "intro": "music-alone"}
+    {"808": "punchy", "drums": "steady", "music": "pluck", "brightness": "medium", "intro": "music-alone", "guitar": "none"}
 
 fn ctx() Ctx
     Ctx(map: tiny_map(), recipe: composer.builtin(), labels: ["Intro", "Verse 1", "Chorus"])
@@ -159,6 +159,26 @@ CHORUS := (12.5, 16.5)
     assert_eq(ins.text("preset", ""), want)
     assert(refusal(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm", "section": "chorus"}""").contains("whole song"))
     assert(refusal(s, """\{"type": "score_pick", "part": "music", "option": "kazoo"}""").contains("pad, pluck"))
+
+@test fn a_melodic_sound_pick_changes_the_sound_not_the_notes()
+    s := written()
+    a := run(s, """\{"type": "score_pick", "part": "keys sound", "option": "electric piano"}""")
+    assert_eq(a.changed, ["keys"])
+    assert_eq(track(a.score, "keys").notes, track(s, "keys").notes)
+    ins := track(a.score, "keys").instrument else unreachable("keys")
+    assert_eq(ins.text("patch", ""), "keys")
+    others_same(s, a.score, ["keys"])
+
+@test fn a_guitar_pick_brings_its_track_only_where_asked()
+    s := written()
+    assert(s.track("guitar") == none)
+    a := run(s, """\{"type": "score_pick", "part": "guitar", "option": "stabs", "section": "chorus"}""")
+    g := track(a.score, "guitar").notes
+    assert(not g.is_empty() and g.all(|n| n.t >= CHORUS.0 - 1e-6))
+    others_same(s, a.score, ["guitar"])
+    # and taking it away again leaves an empty row, not an error
+    b := run(a.score, """\{"type": "score_pick", "part": "guitar", "option": "none"}""")
+    assert(track(b.score, "guitar").notes.is_empty())
 
 @test fn rewriting_the_drums_in_the_verse_leaves_the_rest()
     s := written()

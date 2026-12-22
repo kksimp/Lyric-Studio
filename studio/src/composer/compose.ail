@@ -66,7 +66,7 @@ pub struct Beat
     ## What the song's reading chose and why (read.ail), for the score file and the done line.
     pub reading Reading
 
-TRACK_IDS := ["drums", "bass", "keys", "pad", "lead", "fx"]
+TRACK_IDS := ["drums", "bass", "keys", "pad", "lead", "guitar", "fx"]
 
 # --- seeded choices ---------------------------------------------------------------
 
@@ -239,7 +239,7 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
     mut sec_start := List[int]()
     for i in 0..n
         sec_start.push(if i == 0 or (p.aware and bars[i].starts_section) then i else sec_start[i - 1])
-    rd := read_song(m, r, p)
+    mut rd := read_song(m, r, p)
     # the chord under each bar
     mut chords := List[Chord]()
     for i in 0..n
@@ -452,13 +452,32 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
                     ))
         if role.pad
             pseed := seed_at(p, "pad", b.bar)
-            for k, note in ch.enumerate()
+            mut held := ch
+            if (sr.chosen.get("chords") else "") == "sevenths"
+                held.push(seventh(p.key, chord, ch))
+            for k, note in held.enumerate()
                 out["pad"].push(tone(
                     t0,
                     stop.to_float() * S * 0.98,
                     note,
                     human(r, pseed, "pad", b.bar, k, 0.45),
                 ))
+        # --- the distorted guitar, where a section asks for one
+        gseed := seed_at(p, "guitar", b.bar)
+        if p.aware and guitar_plays(role, sr)
+            for x in guitar_bar(
+                r,
+                p,
+                b,
+                chord,
+                t0,
+                S,
+                stop,
+                gseed,
+                sr.style("guitar", gseed, p.seed),
+                dense,
+            )
+                out["guitar"].push(x)
         # --- the bell on the hook: one long note, or a note and an answer on a stressed word
         if role.lead
             lseed := seed_at(p, "lead", b.bar)
@@ -550,6 +569,12 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
         bass_out[id].push(x)
     for id, ns in bass_out
         out[id] = ns
+    # a sound picked for a track that plays nothing is no reason for anything
+    for part, id in SOUND_PARTS
+        if out[id].is_empty()
+            rd.picks = [x for x in rd.picks if x.part != part]
+    if out["pad"].is_empty()
+        rd.picks = [x for x in rd.picks if x.part != "chords"]
     for id, _ in out
         sorted[id] = out[id].sorted(by: |x| ((x.t * 1000000.0).round().to_int(), x.name, (x.p * 1000.0).round().to_int()))
     Beat(tracks: sorted, reading: rd)
@@ -613,6 +638,62 @@ fn long_bar(
         last = pitch
     out
 
+## A guitar plays only over the beat: never in an intro or outro, nor where the
+## words asked for no music.
+fn guitar_plays(role Role, sr SectionRead) bool
+    role.drums and role.bass and (sr.chosen.get("music") else "") != "none" and not [
+        "intro",
+        "outro",
+    ].any(|x| sr.tags.contains(x))
+
+## One bar of power chords (root, fifth, octave, in a guitar's low register):
+## stabs on the downbeat and two stressed words, palm-muted 8ths, or one held chord.
+fn guitar_bar(
+    r Recipe,
+    p Plan,
+    b MapBar,
+    c Chord,
+    t0 float,
+    S float,
+    stop int,
+    seed int,
+    style str,
+    dense bool,
+) List[Note]
+    # E2..D#3: a guitar's own lowest octave
+    root := 40 + ((p.key.tonic + c.offset - 40) % 12 + 12) % 12
+    mut hits := List[(int, float, float)]()
+    if style == "stabs"
+        hits.push((0, 3.0, 0.85))
+        for s in b.stress_steps
+            if s >= 4 and hits.len() < (if dense then 2 else 3) and s - hits[hits.len() - 1].0 >= 3
+                hits.push((s, 1.6, 0.75))
+        if hits.len() == 1 and draw(seed, "guitar-push", b.bar, 0) < 0.7
+            hits.push((10, 1.6, 0.7))
+    elif style == "chugs"
+        hits.push((0, 1.9, 0.9))
+        mut s := 2
+        while s < 16
+            # under fast words only the pushes between the beats stay
+            if not dense or s % 4 == 2
+                hits.push((s, 0.8, if s % 8 == 0 then 0.75 else 0.6))
+            s += 2
+    elif style == "ring"
+        hits.push((0, 15.5, 0.75))
+    mut out := List[Note]()
+    for s, len, v in hits
+        if s >= stop
+            continue
+        d := len.min((stop - s).to_float() * 0.98) * S
+        for up in [0, 7, 12]
+            out.push(tone(
+                t0 + s.to_float() * S,
+                d,
+                root + up,
+                human(r, seed, "guitar", b.bar, s, v),
+            ))
+    out
+
 ## Is time `t` inside a sung word?
 fn sung_at(words List[MapWord], t float) bool
     for w in words
@@ -667,7 +748,7 @@ fn lyric_touches(
             for j, t in ts.enumerate()
                 out["keys"].push(tone(t, S * 1.6, run[j], human(r, kseed, "answer", b.bar, j, kv)))
     if r.on("duck_keys")
-        for id in ["keys", "lead"]
+        for id in ["keys", "lead", "guitar"]
             out[id] = [
                 if sung_at(words, x.t) then Note(
                     t: x.t,

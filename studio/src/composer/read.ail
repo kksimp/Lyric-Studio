@@ -52,6 +52,10 @@ pub struct Reading
     pub main_sound str = ""
     pub sound_settings Map[str, List[JsonMember]] = {}
     pub sound_db Map[str, float] = {}
+    ## The melodic tracks' sounds ("keys", "pad", "lead"): the settings the song picked
+    ## for each, and how much each moves its track's level.
+    pub track_sound Map[str, List[JsonMember]] = {}
+    pub track_db Map[str, float] = {}
     ## How far under the 808 the music and the drums sit, dB.
     ## The 808 sound's own level trim (its option's "level_db"), so every sound
     ## sits at the level the track gains assume.
@@ -330,7 +334,7 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
             song_w[t] = (song_w.get(t) else 0.0) + count.to_float() / n.to_float()
         mut chosen := Map[str, str]()
         mut fits := Map[str, List[str]]()
-        for part in ["808", "drums", "music", "brightness"]
+        for part in ["808", "drums", "music", "brightness", "chords", "guitar"]
             if c := choose(r, part, w, brief, p.force, p.seed, name, mut picks)
                 chosen[part] = c.0
                 fits[part] = c.1
@@ -459,6 +463,14 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
                 value: own,
                 why: "its 808 plays {sections[i].chosen.get("808") else ""}: its own sound, on its own track ({bass_track(own, sound_name)})",
             ))
+    # the melodic tracks' sounds, one each for the whole song
+    mut track_sound := Map[str, List[JsonMember]]()
+    mut track_db := Map[str, float]()
+    for part, id in SOUND_PARTS
+        c := choose(r, part, song_w, song_brief, p.force, p.seed, "", mut picks) else continue
+        o := opt_named(r.options(part), c.0) else continue
+        track_sound[id] = sound_of(o, g)
+        track_db[id] = o.num("level_db", 0.0)
     sustained := main_style == "long" or main_style == "gliding"
     mut intro := "full"
     if p.aware and sections.any(|s| r.role_name(s.name) == "intro")
@@ -491,11 +503,32 @@ pub fn read_song(m LyricMap, r Recipe, p Plan) Reading
         main_sound: sound_name,
         sound_settings: sound_settings,
         sound_db: sound_db,
+        track_sound: track_sound,
+        track_db: track_db,
         bass_db: bass_db,
         music_under: music_under,
         drums_under: drums_under,
         picks: picks,
     )
+
+## The palette parts that pick a melodic track's sound, and the track.
+pub SOUND_PARTS := [("keys sound", "keys"), ("pad sound", "pad"), ("bell sound", "lead")]
+
+## A sound option as instrument settings: its level trim taken out, an echo given in
+## 16ths ("echo_steps") turned into the song's seconds.
+pub fn sound_of(o Opt, g Grid) List[JsonMember]
+    mut out := List[JsonMember]()
+    for m in o.settings
+        if m.key == "level_db"
+            continue
+        if m.key == "echo_steps"
+            out.push(JsonMember(
+                key: "echo_time",
+                value: Json.Num(r4((m.value.as_num() else 3.0) * g.step())),
+            ))
+        else
+            out.push(m)
+    out
 
 ## The track an 808 sound plays on: "bass" for the song's main sound, else "bass-NAME".
 pub fn bass_track(sound str, main str) str

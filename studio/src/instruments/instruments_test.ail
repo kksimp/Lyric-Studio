@@ -113,8 +113,11 @@ fn ends_on_a_fade(a dsp.Audio, ms float) bool
 @test fn every_voice_ends_on_a_fade() !
     one := [Note(t: 0.05, d: 0.4, pitch: 45.0, v: 1.0)]
     for patch in PATCHES
-        a := play(Opts(kind: "synth", texts: {"patch": patch}), one, RATE, RATE * 3)?
-        assert(ends_on_a_fade(a, 1.0), "{patch}")
+        dry := Opts(kind: "synth", texts: {"patch": patch}, nums: {"room": 0.0})
+        assert(ends_on_a_fade(play(dry, one, RATE, RATE * 3)?, 1.0), "{patch}")
+        # in its room it still ends, a few seconds later
+        wet := Opts(kind: "synth", texts: {"patch": patch})
+        assert(ends_on_a_fade(play(wet, one, RATE, RATE * 8)?, 1.0), "{patch} in its room")
     a := play(Opts(kind: "808"), [Note(t: 0.05, d: 0.4, pitch: 29.0, v: 1.0)], RATE, RATE * 3)?
     assert(ends_on_a_fade(a, 1.0), "808")
     for name in DRUMS
@@ -189,7 +192,9 @@ fn pitch_hz(x List[float], a int, b int) float
 
 @test fn a_note_added_or_taken_away_leaves_the_later_ones_alone() !
     for id in TRACKS
-        o, notes := demo(id)
+        mut o, notes := demo(id)
+        # the dry sound: a room still carries the note's tail (checked below)
+        o.nums["room"] = 0.0
         frames := demo_frames(2, RATE)
         a := play(o, notes, RATE, frames)?
         less := notes.slice(1, notes.len())
@@ -468,3 +473,103 @@ fn rms_in(x List[float], a int, b int) float
     assert(fall_db["warm"] < -2.0 and fall_db["warm"] > -10.0, "warm {fall_db["warm"]}")
     # colour: warm carries far more 2nd harmonic than the clean long one
     assert(h2_db["warm"] > h2_db["long"] + 4.0, "{h2_db}")
+
+fn synth_opts(patch str, nums Map[str, float]) Opts
+    Opts(kind: "synth", texts: {"patch": patch}, nums: nums)
+
+## The brightness centre (Hz) of frames a..b, from levels at 48 spots, 80 Hz to 8 kHz.
+fn centre(x List[float], a int, b int) float
+    mut up := 0.0
+    mut all := 0.0
+    for k in 0..48
+        hz := 80.0 * 100.0.pow(k.to_float() / 47.0)
+        l := level_at(x, a, b, hz)
+        up += l * hz
+        all += l
+    up / all.max(1e-12)
+
+@test fn every_melodic_sound_plays_its_phrase_with_headroom() !
+    for patch in PATCHES
+        a := play(synth_opts(patch, {}), sound_phrase(patch), RATE, demo_frames(4, RATE))?
+        p := peak_of(a)
+        assert(p < 0.9 and p > 0.08, "{patch} peaks at {p}")
+
+@test fn tone_and_room_do_what_they_say() !
+    one := [Note(t: 0.0, d: 0.8, pitch: 57.0, v: 0.8)]
+    for patch in PATCHES
+        dark := play(synth_opts(patch, {"tone": 0.4, "room": 0.0}), one, RATE, RATE * 2)?
+        light := play(synth_opts(patch, {"tone": 2.5, "room": 0.0}), one, RATE, RATE * 2)?
+        assert(centre(light.ch[0], 0, 22050) > centre(dark.ch[0], 0, 22050), "{patch}")
+        # the room rings on after the note, and not before it
+        wet := play(
+            synth_opts(patch, {"tone": 0.4, "room": 0.8, "release": 0.05}),
+            one,
+            RATE,
+            RATE * 2,
+        )?
+        gone := play(
+            synth_opts(patch, {"tone": 0.4, "room": 0.0, "release": 0.05}),
+            one,
+            RATE,
+            RATE * 2,
+        )?
+        assert(peak_in(wet.ch[0], 44100, 66150) > 0.001, "{patch} room")
+        assert(peak_in(gone.ch[0], 44100, 66150) < 1e-9, "{patch} dry")
+
+@test fn an_echo_comes_back_on_time_and_quieter() !
+    one := [Note(t: 0.1, d: 0.1, pitch: 69.0, v: 1.0)]
+    nums := {"room": 0.0, "decay": 0.05, "release": 0.03, "echo": 0.6, "echo_time": 0.5}
+    x := play(synth_opts("pluck", nums), one, RATE, RATE * 2)?.ch[0]
+    first := peak_in(x, 4410, 11025)
+    assert(peak_in(x, 13230, 26000) < 0.01 * first)
+    back := peak_in(x, 26460, 33000)
+    assert(back > 0.03 * first and back < 0.7 * first, "{back} of {first}")
+
+@test fn width_zero_is_mono() !
+    for patch in PATCHES
+        a := play(synth_opts(patch, {"width": 0.0}), sound_phrase(patch), RATE, RATE)?
+        for i in 0..RATE
+            assert((a.ch[0][i] - a.ch[1][i]).abs() < 1e-9, patch)
+
+@test fn the_pad_keeps_its_level_in_mono_and_stays_off_the_808() !
+    for patch in ["pad", "choir", "strings"]
+        a := play(synth_opts(patch, {}), sound_phrase(patch), RATE, demo_frames(4, RATE))?
+        n := a.frames()
+        mid := [0.5 * (a.ch[0][i] + a.ch[1][i]) for i in 0..n]
+        side := [0.5 * (a.ch[0][i] - a.ch[1][i]) for i in 0..n]
+        # wide, but a phone's one speaker loses little
+        assert(rms_in(mid, 0, n) > 0.75 * rms_in(side, 0, n), "{patch}")
+        assert(rms_in(side, 0, n) > 0.3 * rms_in(mid, 0, n), "{patch}")
+    low := play(
+        synth_opts("pad", {}),
+        [Note(t: 0.0, d: 2.0, pitch: 45.0, v: 1.0)],
+        RATE,
+        RATE * 2,
+    )?.ch[0]
+    assert(level_at(low, 22050, 66150, 55.0) < 0.05 * level_at(low, 22050, 66150, 110.0))
+
+@test fn a_power_chord_is_one_strum_through_one_amp() !
+    root := Note(t: 0.0, d: 1.0, pitch: 40.0, v: 0.8)
+    fifth := Note(t: 0.0, d: 1.0, pitch: 47.0, v: 0.8)
+    later := Note(t: 0.5, d: 0.5, pitch: 47.0, v: 0.8)
+    assert_eq([s.len() for s in strums([root, fifth, later])], [2, 1])
+    o := synth_opts("distorted", {"room": 0.0})
+    both := play(o, [root, fifth], RATE, RATE)?.ch[0]
+    a := play(o, [root], RATE, RATE)?.ch[0]
+    b := play(o, [fifth], RATE, RATE)?.ch[0]
+    apart := [a[i] + b[i] for i in 0..RATE]
+    # one amp squeezes both strings together; two amps would just add up
+    assert(peak_of(dsp.Audio(ch: [both, both])) < 0.8 * peak_of(dsp.Audio(ch: [apart, apart])))
+
+@test fn plucked_strings_are_in_tune() !
+    for m in [40.0, 52.0, 64.0, 76.0]
+        x := play(
+            synth_opts("guitar", {"room": 0.0, "tone": 0.4}),
+            [Note(t: 0.0, d: 1.9, pitch: m, v: 0.7)],
+            RATE,
+            RATE * 2,
+        )?.ch[0]
+        f := midi_hz(m)
+        on := level_at(x, 8820, 74970, f)
+        for c in [-15.0, 15.0]
+            assert(on > level_at(x, 8820, 74970, f * cents(c)), "{m} at {c} cents")
