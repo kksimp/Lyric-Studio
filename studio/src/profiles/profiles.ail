@@ -28,6 +28,15 @@ pub fn measured_of(file str, r Json) Measured
         effects: r.strs("effects"),
     )
 
+## The songs the profile's mix aims for: the picked ones, else the measured ones.
+pub fn Profile.sound_songs(self) List[str]
+    if self.sound_from.is_empty() then [m.file for m in self.measured] else self.sound_from
+
+## Picks or drops one of those songs.
+pub fn Profile.toggle_sound(mut self, song str)
+    have := self.sound_songs()
+    self.sound_from = if have.contains(song) then have.filter(|s| s != song) else have.concat([song])
+
 ## The profile with `m` first among its measured songs, in place of an older measure of it.
 pub fn with_measured(p Profile, m Measured) Profile
     mut out := p
@@ -57,6 +66,9 @@ pub struct Profile
     pub portrait str = ""
     ## One short direction per kind of part: "verse" => "aggressive rap".
     pub sections Map[str, str] = Map[str, str]()
+    ## The My Catalog songs (file names without extension) whose mix this sound aims for;
+    ## empty = the measured ones. Only numbers about their mix are read (src/soundprint).
+    pub sound_from List[str] = []
 
 ## The kinds of song part a profile can direct, in song order.
 pub SECTION_KINDS := ["verse", "pre-chorus", "chorus", "bridge"]
@@ -260,6 +272,8 @@ pub fn Profile.to_json(self) Json
     for k in self.sections.keys().sorted()
         secs.set(k, Json.Str(self.sections[k]))
     o.set("sections", secs)
+    if not self.sound_from.is_empty()
+        o.set("soundFrom", self.sound_from.to_json())
     o.set("style", Json.Str(self.style))
     o
 
@@ -284,6 +298,7 @@ pub fn profile_from_json(j Json) Profile ! str
         effects: j.strs("effects") else [],
         portrait: j.text("portrait", ""),
         sections: secs,
+        sound_from: j.strs("soundFrom") else [],
     )
 
 # ---- The store ----------------------------------------------------------------
@@ -442,6 +457,16 @@ pub fn render_style(s song.Song, store Store) str
 @test fn no_tempo_range_without_data()
     assert_eq(Profile(name: "Empty").tempo_range(), none)
     assert_eq(Profile(name: "Old", bpm: 117).tempo_range(), (109, 125))
+
+@test fn the_sound_comes_from_picked_songs_else_measured_ones()
+    mut p := Profile(name: "Mix", measured: [Measured(file: "A"), Measured(file: "B")])
+    assert_eq(p.sound_songs(), ["A", "B"])
+    assert(p.to_json().get("soundFrom") == none)
+    p.toggle_sound("C")
+    p.toggle_sound("A")
+    assert_eq(p.sound_songs(), ["B", "C"])
+    again := profile_from_json(p.to_json()) else unreachable("profile")
+    assert_eq(again.sound_from, ["B", "C"])
 
 @test fn file_name_is_safe()
     assert_eq(file_name("Rap/Rock: mix"), "Rap-Rock- mix.json")

@@ -403,6 +403,28 @@ fn meta_key(k str) app.Event
     p := store.load("AA mix") else unreachable("profile")
     assert_eq(p.measured[0].words, ["bright"])
 
+@needs(fs) @test fn matching_a_mix_needs_a_profile_and_makes_a_take()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := (m.bt.takes.first() else unreachable("take")).path
+    m.bt.menu_take = take
+    m.beat_action(beat.Action.MatchMix(take))
+    assert(m.bt.take_note.starts_with("Pick a sound profile"))
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "Rap mix"))?
+    m.pick_profile("Rap mix")
+    m.beat_action(beat.Action.MatchMix(take))
+    q := m.sent.last() else unreachable("the call")
+    assert_eq(q.args, ["tone", "match", take, "--profile", path.join(store.folder, "Rap mix.json")])
+    assert(m.bt.take_busy)
+    m.answered("{q.id}\nfail\nNo songs picked.")
+    assert_eq(m.bt.take_note, "No songs picked.")
+    assert(not m.bt.take_busy)
+    m.beat_action(beat.Action.MatchMix(take))
+    q2 := m.sent.last() else unreachable("the call")
+    m.answered("{q2.id}\nok\n\{\"changed\": \"more sub bass\"}")
+    assert(m.bt.take_note.starts_with("Made a new take with more sub bass."))
+
 @needs(fs) @test fn the_effect_editor_hands_its_layer_to_the_edit_step()
     mut m := demo_main("library")
     m.update(meta_key("3"))
