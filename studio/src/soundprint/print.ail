@@ -1,0 +1,270 @@
+# A sound print: what a song's mix is like, as a handful of numbers. How the power is spread
+# over the bands from sub bass to air, how loud and how dynamic it is, how wide, and how busy
+# the hits are. No melody, words or audio: a song can't be rebuilt from it, so it may be kept
+# for reference songs too (Kaleb's rule: words and numbers only).
+#
+# Plan: /mnt/project-files/music-plan/10-sound-match-ideas.md, ideas 6 to 8 (2026-12-18).
+use std.audio
+use std.audio.fft
+use std.audio.loudness
+use dsp
+
+## Third-octave band centres, 31.5 Hz to 12.5 kHz (above that MP3s are cut off).
+pub BANDS := [
+    31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0,
+    1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0, 8000.0, 10000.0, 12500.0,
+]
+
+N_FFT := 8192
+HOP := 4096
+
+pub struct Print
+    ## Each band's level in dB, against all the bands together.
+    pub bands List[float]
+    ## Loudness (LUFS).
+    pub lufs float
+    ## dB between the loud and the quiet moments (95th and 10th percentile of 0.4 s levels).
+    pub dynamics float
+    ## The sides against the middle, in dB over 200 Hz (-60 is mono).
+    pub width float
+    ## Drum and note hits a second.
+    pub hits float
+
+## The seconds a song is measured over: the whole, or some of its parts.
+pub struct Span
+    pub start float
+    pub end float
+
+## Measures `c`, or only `spans` of it. None for less than a second of sound.
+pub fn measure(c audio.Clip, spans List[Span] = []) Print?
+    part := if spans.is_empty() then c else joined(c, spans)
+    n := part.samples.len() / part.channels
+    if n < part.rate
+        return none
+    left := channel(part, 0)
+    right := if part.channels > 1 then channel(part, 1) else left
+    levels := block_levels(left, right, part.rate)
+    top := levels.max() else -120.0
+    if top < -70.0
+        return none
+    loud := [v for v in levels if v > top - 40.0]
+    frames := 1 + (n - N_FFT).max(0) / HOP
+    plan := fft.real_plan(N_FFT)
+    win := fft.hann(N_FFT)
+    edges := band_edges(part.rate)
+    # each frame: the bands' power, then the middle's and the sides' power over 200 Hz
+    rows := [frame_power(plan, win, left, right, f * HOP, edges, part.rate) par for f in 0..frames]
+    floor := top - 40.0
+    mut sums := [0.0 for _ in 0..BANDS.len() + 2]
+    for f in 0..frames
+        # frames in silence or a fade say nothing about the mix
+        at := (f * HOP + N_FFT / 2) * 5 / (2 * part.rate)
+        if at < levels.len() and levels[at] < floor
+            continue
+        for k in 0..sums.len()
+            sums[k] += rows[f][k]
+    nb := BANDS.len()
+    total := sums[0..nb].sum() + 1e-15
+    Print(
+        bands: [r2(db_of(sums[k] / total)) for k in 0..nb],
+        lufs: r2(loudness.lufs(part)),
+        dynamics: r2(dsp.percentile(loud, 95.0) - dsp.percentile(loud, 10.0)),
+        width: r2(db_of(sums[nb + 1] / (sums[nb] + 1e-15)).max(-60.0)),
+        hits: r2(hits_of(left, right, part.rate)),
+    )
+
+fn r2(v float) float
+    (v * 100.0).round() / 100.0
+
+fn db_of(p float) float
+    10.0 * (p + 1e-9).log10()
+
+fn channel(c audio.Clip, k int) List[float]
+    [c.samples[i * c.channels + k] for i in 0..c.samples.len() / c.channels]
+
+fn joined(c audio.Clip, spans List[Span]) audio.Clip
+    n := c.samples.len() / c.channels
+    mut out := List[float]()
+    for s in spans
+        a := (s.start * c.rate.to_float()).to_int().max(0).min(n)
+        b := (s.end * c.rate.to_float()).to_int().max(a).min(n)
+        out.extend(c.samples[a * c.channels..b * c.channels])
+    audio.Clip(rate: c.rate, channels: c.channels, samples: out)
+
+## The level in dB of every 0.4 s.
+pub fn block_levels(left List[float], right List[float], rate int) List[float]
+    size := rate * 2 / 5
+    mut out := List[float]()
+    for b in 0..(left.len() / size)
+        mut s := 0.0
+        for i in b * size..(b + 1) * size
+            s += left[i] * left[i] + right[i] * right[i]
+        out.push(10.0 * (s / (2 * size).to_float() + 1e-12).log10())
+    out
+
+## The first bin of each band, and one past the last band's.
+fn band_edges(rate int) List[int]
+    hz := rate.to_float() / N_FFT.to_float()
+    mut out := List[int]()
+    for b in BANDS
+        out.push(((b / 1.122462) / hz).round().to_int().max(1))
+    out.push(((BANDS[BANDS.len() - 1] * 1.122462) / hz).round().to_int().min(N_FFT / 2))
+    out
+
+fn windowed(win List[float], x List[float], at int) List[float]
+    mut out := dsp.zeros(N_FFT)
+    for i in 0..N_FFT.min((x.len() - at).max(0))
+        out[i] = x[at + i] * win[i]
+    out
+
+fn frame_power(
+    plan fft.RealPlan,
+    win List[float],
+    left List[float],
+    right List[float],
+    at int,
+    edges List[int],
+    rate int,
+) List[float]
+    l := fft.rfft_at(plan, windowed(win, left, at), 0)
+    r := fft.rfft_at(plan, windowed(win, right, at), 0)
+    nb := BANDS.len()
+    mut out := dsp.zeros(nb + 2)
+    from := (200.0 * N_FFT.to_float() / rate.to_float()).to_int()
+    for b in 0..nb
+        for k in edges[b]..edges[b + 1].min(l.re.len())
+            out[b] += l.re[k] * l.re[k] + l.im[k] * l.im[k] + r.re[k] * r.re[k] + r.im[k] * r.im[k]
+            if k >= from
+                out[nb] += (l.re[k] + r.re[k]).pow(2.0) + (l.im[k] + r.im[k]).pow(2.0)
+                out[nb + 1] += (l.re[k] - r.re[k]).pow(2.0) + (l.im[k] - r.im[k]).pow(2.0)
+    out
+
+## Hits a second: how often the sound jumps up, over 1024-sample frames.
+fn hits_of(left List[float], right List[float], rate int) float
+    size := 1024
+    hop := 512
+    n := left.len()
+    frames := (n - size) / hop
+    if frames < 8
+        return 0.0
+    plan := fft.real_plan(size)
+    win := fft.hann(size)
+    # the log level of 12 wide bands a frame, so a hit in the bass counts as one in the hats
+    rows := [wide_bands(plan, win, left, right, f * hop, size) par for f in 0..frames]
+    mut rise := dsp.zeros(frames)
+    for f in 1..frames
+        for k in 0..rows[f].len()
+            rise[f] += (rows[f][k] - rows[f - 1][k]).max(0.0)
+    # a hit is a local peak well over the 0.5 s around it
+    half := (rate / hop / 4).max(4)
+    mut pre := dsp.zeros(frames + 1)
+    for f in 0..frames
+        pre[f + 1] = pre[f] + rise[f]
+    mut count := 0
+    mut last := -100
+    for f in 1..frames - 1
+        a := (f - half).max(0)
+        b := (f + half).min(frames)
+        around := (pre[b] - pre[a]) / (b - a).to_float()
+        if rise[f] > 1.9 * around + 1.0 and rise[f] >= rise[f - 1] and rise[f] > rise[f + 1] and f - last > 4
+            count += 1
+            last = f
+    count.to_float() * rate.to_float() / n.to_float()
+
+fn wide_bands(plan fft.RealPlan, win List[float], left List[float], right List[float], at int, size int) List[float]
+    mut x := dsp.zeros(size)
+    for i in 0..size
+        x[i] = 0.5 * (left[at + i] + right[at + i]) * win[i]
+    s := fft.rfft_at(plan, x, 0)
+    mut out := List[float]()
+    mut a := 1
+    while a < size / 2
+        b := (a * 3 / 2).max(a + 1).min(size / 2)
+        mut p := 0.0
+        for k in a..b
+            p += s.re[k] * s.re[k] + s.im[k] * s.im[k]
+        out.push((1.0 + 100.0 * p.sqrt()).ln())
+        a = b
+    out
+
+# ---- Several prints --------------------------------------------------------------
+
+## The middle of several songs' prints: each number's mean. None for no songs.
+pub fn mean_of(ps List[Print]) Print?
+    if ps.is_empty()
+        return none
+    n := ps.len().to_float()
+    Print(
+        bands: [r2([p.bands[k] for p in ps].sum() / n) for k in 0..BANDS.len()],
+        lufs: r2([p.lufs for p in ps].sum() / n),
+        dynamics: r2([p.dynamics for p in ps].sum() / n),
+        width: r2([p.width for p in ps].sum() / n),
+        hits: r2([p.hits for p in ps].sum() / n),
+    )
+
+## How much each band counts: less at the very bottom and top, where small speakers and MP3s
+## make the numbers shaky.
+pub fn band_weight(k int) float
+    f := BANDS[k]
+    if f < 40.0 or f > 11000.0 then 0.3 elif f < 50.0 or f > 9000.0 then 0.6 else 1.0
+
+## Each band of `to` minus `from`, in dB, with the overall level left out.
+pub fn band_gap(from Print, to Print) List[float]
+    mut s := 0.0
+    mut w := 0.0
+    for k in 0..BANDS.len()
+        s += band_weight(k) * (to.bands[k] - from.bands[k])
+        w += band_weight(k)
+    [to.bands[k] - from.bands[k] - s / w for k in 0..BANDS.len()]
+
+## `band_gap` smoothed over two bands each side: the notes a song's bass happens to play make
+## one third-octave jump and the next one sink, and that is its key, not its tone.
+pub fn smooth_gap(from Print, to Print) List[float]
+    g := band_gap(from, to)
+    n := g.len()
+    mut out := List[float]()
+    for k in 0..n
+        mut s := 0.0
+        mut w := 0.0
+        for d in -2..=2
+            j := k + d
+            if j >= 0 and j < n
+                c := (3 - d.abs()).to_float() * band_weight(j)
+                s += c * g[j]
+                w += c
+        out.push(s / w)
+    out
+
+## How far apart two mixes' tones are: the typical difference of a band in dB. 0 is the same
+## tone; two songs of one style are often 2 to 4 apart.
+pub fn tone_gap(a Print, b Print) float
+    g := smooth_gap(a, b)
+    mut s := 0.0
+    mut w := 0.0
+    for k in 0..g.len()
+        s += band_weight(k) * g[k] * g[k]
+        w += band_weight(k)
+    r2((s / w).sqrt())
+
+# ---- JSON ------------------------------------------------------------------------
+
+pub fn Print.to_json(self) Json
+    Json.Obj([
+        JsonMember(key: "lufs", value: Json.Num(self.lufs)),
+        JsonMember(key: "dynamics", value: Json.Num(self.dynamics)),
+        JsonMember(key: "width", value: Json.Num(self.width)),
+        JsonMember(key: "hits", value: Json.Num(self.hits)),
+        JsonMember(key: "bands", value: Json.Arr([Json.Num(b) for b in self.bands])),
+    ])
+
+pub fn print_from_json(j Json) Print?
+    bands := [v.as_num() else 0.0 for v in j.arr("bands")?]
+    if bands.len() != BANDS.len()
+        return none
+    Print(
+        bands: bands,
+        lufs: j.num("lufs")?,
+        dynamics: j.num("dynamics")?,
+        width: j.num("width")?,
+        hits: j.num("hits")?,
+    )
