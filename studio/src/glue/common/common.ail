@@ -37,12 +37,20 @@ pub fn llm_dir() str
 ## The music model's programs (`ace-lm`, the planner, and `ace-synth`, the
 ## renderer) are ail-llm's ports of acestep.cpp's, with the same command lines,
 ## request JSON, progress lines and WAV files: `ail-llm ace-lm ARGS`. On a Mac the
-## renderer's DiT runs on the GPU (`--device MTL0`, as the planner's call gives).
+## renderer runs on the device `synth_device` names; the planner's call names its own.
 pub fn ace_args(tool str, args List[str], mac bool) List[str]
     mut a := [tool].concat(args)
     if tool == "ace-synth" and mac and not args.contains("--device")
-        a.extend(["--device", "MTL0"])
+        a.extend(["--device", synth_device(env.get("LYRIC_STUDIO_SYNTH_GPU") else "")])
     a
+
+## The renderer's device on a Mac: the CPU, or the GPU when `flag`
+## (LYRIC_STUDIO_SYNTH_GPU) is 1. On Kaleb's 8 GB M2 (2026-12-21) a 30 s Draft
+## peaked at 12.04 GB on the GPU, past the app's 7 GB stop, and at 1.14 GB on the
+## CPU, which was also faster (96.6 against 126 s). Make the GPU the default again
+## once kksimp/Ail-LLM#498 (the whole step on the GPU) is in and measured.
+fn synth_device(flag str) str
+    if flag == "1" then "MTL0" else "CPU"
 
 ## Why the music engine can't run (ail-llm isn't built), or none.
 pub fn ace_missing() str?
@@ -402,6 +410,8 @@ pub fn stamp() str
     assert(a.contains("--presence-penalty") and a.contains("mlx") and not a.contains("--gpu-token"))
     assert_eq(llm_args("/m", "/f", 10, "greedy", "", false), ["/m", "--chat", "--messages", "/f", "--no-think", "-n", "10"])
     assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35"])
-    assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "MTL0"])
+    assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "CPU"])
+    assert_eq([synth_device(f) for f in ["", "0", "1"]], ["CPU", "CPU", "MTL0"])
+    assert_eq(ace_args("ace-synth", ["--device", "MTL0"], true), ["ace-synth", "--device", "MTL0"])
     assert_eq(ace_args("ace-lm", ["--device", "MTL0"], true), ["ace-lm", "--device", "MTL0"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], false), ["ace-synth", "--request", "r.json"])
