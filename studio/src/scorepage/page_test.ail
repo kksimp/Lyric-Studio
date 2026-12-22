@@ -131,3 +131,12 @@ fn stale_frame(stale List[(int, int)]) Frame
     assert_eq(p.x0, 2.0)
     p.scrolled(f, -60.0, 0.0)
     assert_eq(p.x0, 1.0)
+
+@test fn an_audio_only_take_says_why_and_opens_the_one_with_the_notes()
+    ui := kit.Ui.new(false)
+    mut p := new_page()
+    f := Frame(take_name: "b", audio_only: AudioOnly(from: "a (new beat 1)", why: "bake"))
+    assert(p.draw(f, ui).hits.any(|h| h.id == "sp:open-notes"))
+    assert_eq(p.act(f, kit.Act.Press(id: "sp:open-notes")), [Request.OpenNotes])
+    assert_eq(f.audio_only?.line(), "This take is audio only: the AI played the baked spots again, beat and all. The notes are in “a (new beat 1)”.")
+    assert(not p.draw(Frame(take_name: "b"), ui).hits.any(|h| h.id == "sp:open-notes"))
