@@ -17,6 +17,25 @@ pub struct Measured
     pub delivery str? = none
     pub effects List[str]? = none
 
+## What `engine reference` answered about a song file.
+pub fn measured_of(file str, r Json) Measured
+    Measured(
+        file: path.stem(file),
+        words: r.strs("words") else [],
+        bpm: r.int("bpm"),
+        key: r.str("key"),
+        delivery: r.str("delivery"),
+        effects: r.strs("effects"),
+    )
+
+## The profile with `m` first among its measured songs, in place of an older measure of it.
+pub fn with_measured(p Profile, m Measured) Profile
+    mut out := p
+    mut list := [m]
+    list.extend(p.measured.filter(|x| x.file != m.file))
+    out.measured = list
+    out
+
 pub struct Profile
     pub name str
     ## Comma-separated words, added in front of the song's own style.
