@@ -50,12 +50,18 @@ USAGE := "usage: studio --window [--demo NAME] | FILE.lyric | --gallery [--light
 
 fn main() !
     args := env.args()
-    # The engine bridge runs the ported engine commands as `studio engine CMD`
+    from_bundle()
+    # The engine bridge runs the engine commands as `studio engine CMD`
     # (src/engine): tell it where studio is. run.sh sets it on macOS; on Linux
     # /proc says (std has no "this program's path" yet: env.executable, kksimp/ail#2835).
     if (env.get("LYRIC_STUDIO_BIN") else "") == "" and fs.exists("/proc/self/exe")
         me := fs.read_link("/proc/self/exe") else ""
         if me != ""
+            env.set("LYRIC_STUDIO_BIN", me)
+    if (env.get("LYRIC_STUDIO_BIN") else "") == ""
+        # macOS without run.sh or the bundle: the path this was started with
+        me := path.abs(env.program())
+        if fs.exists(me)
             env.set("LYRIC_STUDIO_BIN", me)
     if args.is_empty()
         print(USAGE)
@@ -128,6 +134,22 @@ fn main() !
         _ =>
             s := song.parse(fs.read_text(args[0])?)
             print("{s.title}: {song.summary(song.stats(s))}")
+
+## Started from Lyric Studio AIL.app (AIL's app host in launcher mode, std.app.46): the
+## bundle's own studio runs the engine commands, its audio host plays and records, and
+## Homebrew's tools (ffmpeg, rubberband), which a Finder launch leaves off the PATH, are found.
+fn from_bundle()
+    bundle := env.get("AIL_APP_BUNDLE") else return
+    if bundle == ""
+        return
+    if (env.get("LYRIC_STUDIO_BIN") else "") == ""
+        env.set("LYRIC_STUDIO_BIN", path.join(bundle, "Contents/MacOS/studio"))
+    audio := path.join(bundle, "Contents/Helpers/ail-audio-host")
+    if (env.get("AIL_AUDIO_HOST") else "") == "" and fs.exists(audio)
+        env.set("AIL_AUDIO_HOST", audio)
+    inherited := env.get("PATH") else "/usr/bin:/bin:/usr/sbin:/sbin"
+    if not inherited.contains("/opt/homebrew/bin")
+        env.set("PATH", "/opt/homebrew/bin:/usr/local/bin:{inherited}")
 
 fn window(demo str, step str, area str)
     home := env.get("HOME") else "."

@@ -30,7 +30,8 @@ BUTTON_GAP := 8.0
 pub LIBRARY_NOTE := "Your songs live here as plain .lyric files. Renders, backups and releases are kept next to this folder."
 pub NOTIFY_NOTE := "Lyric Studio tells you when a render queue finishes, even if you have switched to another app."
 pub ENGINE_FOUND := "Engine found."
-pub ENGINE_MISSING := "Engine not found in that folder (needs engine.py and .venv-llm)."
+pub NO_MODELS := "No music models in that folder (it should have models/gguf)."
+pub NO_AIL_LLM := "Models found, but not ail-llm, which runs them. Build Ail-LLM next to the music folder."
 ## macOS's Notifications pane.
 pub NOTIFY_URL := "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
 
@@ -52,7 +53,8 @@ pub struct View
     pub library str
     ## The engine folder in use (the setting, else the default).
     pub engine_folder str
-    pub engine_found bool
+    ## What the engine there lacks, or none.
+    pub engine_lacks engine.Lack? = none
     ## Whether the host can post notifications. std.app has no notifications
     ## yet, so the button is disabled, as the Swift app's is without a bundle.
     pub can_notify bool = false
@@ -69,7 +71,7 @@ pub fn open(library_folder str, engine_folder str, dark bool) View
     mut v := View(
         library: library_folder,
         engine_folder: engine_folder,
-        engine_found: engine.Config(folder: engine_folder).is_installed(),
+        engine_lacks: engine.Config(folder: engine_folder).lacks(),
         ui: theme.new_ui(dark),
         cv: kit.Canvas.new(),
     )
@@ -89,7 +91,7 @@ pub fn View.actions(mut self) List[Action]
 ## Another engine folder: shows it and checks for the engine there.
 pub fn View.set_engine(mut self, folder str)
     self.engine_folder = folder
-    self.engine_found = engine.Config(folder: folder).is_installed()
+    self.engine_lacks = engine.Config(folder: folder).lacks()
 
 # ---- Drawing ---------------------------------------------------------------
 
@@ -118,7 +120,7 @@ enum Row
 
 fn View.sections(self) List[(str, List[Row])]
     p := self.ui.p
-    engine_color := if self.engine_found then p.secondary else p.orange
+    engine_color := if self.engine_lacks == none then p.secondary else p.orange
     [
         (
             "Library folder",
@@ -134,8 +136,8 @@ fn View.sections(self) List[(str, List[Row])]
                 Row.Labeled(label: "Music engine", value: self.engine_folder),
                 Row.Buttons(items: [("engine-finder", "Show in Finder", true), ("engine-choose", "Choose…", true)]),
                 Row.Note(
-                    text: if self.engine_found then ENGINE_FOUND else ENGINE_MISSING,
-                    icon: if self.engine_found then "checkmark.circle.fill" else "exclamationmark.triangle.fill",
+                    text: if self.engine_lacks == none then ENGINE_FOUND elif self.engine_lacks == engine.Lack.Models then NO_MODELS else NO_AIL_LLM,
+                    icon: if self.engine_lacks == none then "checkmark.circle.fill" else "exclamationmark.triangle.fill",
                     color: engine_color,
                 ),
             ],

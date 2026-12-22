@@ -11,7 +11,6 @@ python3 tools/words-e2e/make_fixture.py "$work" "$rev"
 ./run.sh build >/dev/null
 eng="$work/engine"
 ( cd "$work" && PYTHONPATH="$eng/stub" python3 "$eng/align.py" take.wav --lyrics song.lyric --stems-dir py-stems --out py.words.json >py.log 2>&1 ) || { cat "$work/py.log"; exit 1; }
-export LYRIC_STUDIO_BRIDGE="$PWD/bridge"
 export AIL_LLM_DEMUCS="$work/htdemucs.safetensors"
 export AIL_LLM="$work/engine/ail-llm/build/ail-llm"
 studio="$PWD/build/studio"
