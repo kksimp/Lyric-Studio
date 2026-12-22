@@ -1,0 +1,303 @@
+# A song's parts, heard from its vocal: which stretches are the hook (they come back with the
+# same vocal), which are verses, when the vocals first come in, and where the beat drops out.
+# Times and levels only; no words, melody or audio are kept.
+#
+# Plan: /mnt/project-files/music-plan/10-sound-match-ideas.md, idea 8 (2026-12-18).
+use std.audio.fft
+
+## Frames a second the vocal is compared at.
+pub FPS := 10
+
+pub struct Part
+    pub start float
+    pub end float
+
+pub struct Parts
+    pub hooks List[Part]
+    pub verses List[Part]
+    ## Seconds until the vocals come in.
+    pub vocals_at float?
+    ## Where the bass and kick stop for a moment and come back.
+    pub drops List[Part]
+
+BANDS := 24
+## A stretch counts as repeated from this likeness of the vocal, 6 seconds at a time.
+pub REPEATED := 0.55
+WINDOW := 60
+## A repeat comes at least this long after the first time (frames), so a held note or a line
+## said twice isn't a hook.
+MIN_LAG := 120
+
+## Hears the parts of a song from its vocal and its whole mix, both mono at `rate`.
+pub fn parts(vocal List[float], mix List[float], rate int) Parts
+    level := levels(vocal, rate)
+    sung := active(level)
+    hook := joined_up(repeated(features(vocal, rate), sung), 40)
+    verse := joined_up([sung[t] and not hook[t] for t in 0..sung.len()], 30)
+    Parts(
+        hooks: runs(hook, 60),
+        verses: runs([verse[t] and not hook[t] for t in 0..verse.len()], 60),
+        vocals_at: first_vocal(sung),
+        drops: beat_drops(mix, rate),
+    )
+
+## The stretches of `x` in `where`, one after another.
+pub fn only(x List[float], rate int, where List[Part]) List[float]
+    mut out := List[float]()
+    for p in where
+        a := (p.start * rate.to_float()).to_int().max(0).min(x.len())
+        b := (p.end * rate.to_float()).to_int().max(a).min(x.len())
+        out.extend(x[a..b])
+    out
+
+fn power_db(x List[float]) float
+    mut s := 0.0
+    for v in x
+        s += v * v
+    10.0 * (s / x.len().max(1).to_float() + 1e-12).log10()
+
+## How much louder the hooks are than the verses, in dB; none without both.
+pub fn hook_lift(mix List[float], rate int, p Parts) float?
+    if p.hooks.is_empty() or p.verses.is_empty()
+        return none
+    round_to(power_db(only(mix, rate, p.hooks)) - power_db(only(mix, rate, p.verses)), 1)
+
+## "0:07"
+fn clock(s float) str
+    t := s.round().to_int()
+    sec := t % 60
+    "{t / 60}:{if sec < 10 then "0" else ""}{sec}"
+
+## What was heard, for people: "Verses rapped, hooks sung and 2.1 dB louder. Vocals start at
+## 0:16. The beat drops out at 1:02." `verse` and `hook` are deliveries (`delivery`).
+pub fn parts_line(p Parts, verse str?, hook str?, lift float?) str
+    mut out := List[str]()
+    if p.hooks.is_empty()
+        out.push("No hook that comes back was found.")
+    elif p.verses.is_empty()
+        out.push("The same part repeats all through, so there are no separate verses.")
+    else
+        louder := if d := lift then (if d >= 1.0 then " and {d:.1} dB louder" elif d <= -1.0 then " and {0.0 - d:.1} dB quieter" else "") else ""
+        v := if x := verse then short_delivery(x) else "too quiet to tell"
+        h := if x := hook then short_delivery(x) else "too quiet to tell"
+        out.push(if v == h then "Verses and hooks are both {v}{if louder == "" then "" else ", hooks{louder.replace(" and", "")}"}." else "Verses {v}, hooks {h}{louder}.")
+    if t := p.vocals_at
+        out.push("Vocals start at {clock(t)}.")
+    if not p.drops.is_empty()
+        out.push("The beat drops out at {[clock(d.start) for d in p.drops.take(4)].join(", ")}.")
+    out.join(" ")
+
+fn short_delivery(d str) str
+    match d
+        "rapped vocals" => "rapped"
+        "sung vocals" => "sung"
+        _ => "half rapped, half sung"
+
+## The direction for a part performed like that, as a section tag takes it.
+pub fn direction(delivery str) str
+    match delivery
+        "rapped vocals" => "rap"
+        "sung vocals" => "melodic sung"
+        _ => "melodic rap"
+
+fn hop_of(rate int) int
+    rate / FPS
+
+## dB of each tenth of a second.
+fn levels(x List[float], rate int) List[float]
+    hop := hop_of(rate)
+    mut out := List[float]()
+    for t in 0..x.len() / hop
+        mut s := 0.0
+        for i in t * hop..(t + 1) * hop
+            s += x[i] * x[i]
+        out.push(10.0 * (s / hop.to_float() + 1e-12).log10())
+    out
+
+## The frames with a voice in them: within 25 dB of the loud ones, breaths between words filled.
+fn active(level List[float]) List[bool]
+    if level.is_empty()
+        return []
+    top := level.sorted()[(level.len() - 1) * 95 / 100]
+    joined_up([v > top - 25.0 and v > -60.0 for v in level], 10)
+
+## Each frame's vocal colour: 24 bands from 150 Hz to 6 kHz, the level taken out, length 1.
+fn features(x List[float], rate int) List[float]
+    hop := hop_of(rate)
+    size := 2048
+    st := fft.stft_mag(x, fft.hanning(size), hop, fft.Pad.Off)
+    n := x.len() / hop
+    mut edges := List[int]()
+    for b in 0..=BANDS
+        hz := 150.0 * (40.0).pow(b.to_float() / BANDS.to_float())
+        edges.push((hz * size.to_float() / rate.to_float()).to_int())
+    mut out := [0.0 for _ in 0..n * BANDS]
+    for t in 0..n.min(st.frames)
+        for b in 0..BANDS
+            mut s := 1e-9
+            to := edges[b + 1].max(edges[b] + 1).min(st.bins)
+            for k in edges[b]..to
+                s += st.re[t * st.bins + k] * st.re[t * st.bins + k]
+            out[t * BANDS + b] = (s / (to - edges[b]).max(1).to_float()).ln()
+    # each band against its own usual level, then each frame against its mean
+    for b in 0..BANDS
+        mut m := 0.0
+        for t in 0..n
+            m += out[t * BANDS + b]
+        m /= n.max(1).to_float()
+        for t in 0..n
+            out[t * BANDS + b] -= m
+    for t in 0..n
+        mut m := 0.0
+        for b in 0..BANDS
+            m += out[t * BANDS + b]
+        m /= BANDS.to_float()
+        mut s := 1e-12
+        for b in 0..BANDS
+            v := out[t * BANDS + b] - m
+            out[t * BANDS + b] = v
+            s += v * v
+        s = s.sqrt()
+        for b in 0..BANDS
+            out[t * BANDS + b] /= s
+    out
+
+## The frames whose vocal comes back later (or came before).
+fn repeated(f List[float], sung List[bool]) List[bool]
+    n := sung.len()
+    mut out := [false for _ in 0..n]
+    for lag in MIN_LAG..(n - WINDOW).max(MIN_LAG)
+        mut run := 0.0
+        mut both := 0
+        like := [likeness(f, t, t + lag) for t in 0..n - lag]
+        for t in 0..n - lag
+            run += like[t]
+            both += if sung[t] and sung[t + lag] then 1 else 0
+            if t >= WINDOW
+                run -= like[t - WINDOW]
+                both -= if sung[t - WINDOW] and sung[t - WINDOW + lag] then 1 else 0
+            if t >= WINDOW - 1 and both * 10 >= WINDOW * 6 and run >= REPEATED * WINDOW.to_float()
+                # not the ends of the stretch where the two already part
+                for i in t + 1 - WINDOW..=t
+                    if like[i] >= REPEATED or near(like, i) >= REPEATED * 0.7
+                        out[i] = true
+                        out[i + lag] = true
+    out
+
+## The likeness over the second around frame `i`.
+fn near(like List[float], i int) float
+    part := like[(i - 5).max(0)..(i + 6).min(like.len())]
+    part.sum() / part.len().max(1).to_float()
+
+fn likeness(f List[float], a int, b int) float
+    mut s := 0.0
+    for k in 0..BANDS
+        s += f[a * BANDS + k] * f[b * BANDS + k]
+    s
+
+## Gaps of up to `gap` frames between two marked stretches are marked too.
+fn joined_up(m List[bool], gap int) List[bool]
+    mut out := m
+    mut last := -1
+    for t in 0..m.len()
+        if m[t]
+            if last >= 0 and t - last - 1 <= gap
+                for i in last + 1..t
+                    out[i] = true
+            last = t
+    out
+
+## The marked stretches of at least `least` frames, in seconds.
+fn runs(m List[bool], least int) List[Part]
+    mut out := List[Part]()
+    mut from := -1
+    for t in 0..=m.len()
+        on := t < m.len() and m[t]
+        if on and from < 0
+            from = t
+        elif not on and from >= 0
+            if t - from >= least
+                out.push(Part(start: from.to_float() / FPS.to_float(), end: t.to_float() / FPS.to_float()))
+            from = -1
+    out
+
+## The start of the first two seconds that are mostly voice.
+fn first_vocal(sung List[bool]) float?
+    for t in 0..(sung.len() - 20).max(0)
+        if sung[t] and sung[t..t + 20].filter(|v| v).len() >= 14
+            return t.to_float() / FPS.to_float()
+    none
+
+## Where everything under 150 Hz falls 15 dB for one to twelve seconds and then comes back.
+fn beat_drops(mix List[float], rate int) List[Part]
+    a := 1.0 - (-6.283185 * 150.0 / rate.to_float()).exp()
+    mut l1 := 0.0
+    mut l2 := 0.0
+    mut low := List[float]()
+    for v in mix
+        l1 += a * (v - l1)
+        l2 += a * (l1 - l2)
+        low.push(l2)
+    lv := levels(low, rate)
+    if lv.len() < 100
+        return []
+    usual := lv.sorted()[lv.len() * 6 / 10]
+    # held for 0.8 s, so the space between two kicks isn't a drop
+    held := [lv[(t - 4).max(0)..(t + 4).min(lv.len())].max() else -120.0 for t in 0..lv.len()]
+    playing := [t for t in 0..held.len() if held[t] > usual - 6.0]
+    first := playing.first() else return []
+    last := playing.last() else return []
+    runs([t > first and t < last and held[t] < usual - 15.0 for t in 0..held.len()], 5)
+        .filter(|p| p.end - p.start <= 12.0)
+        .map(|p| Part(start: (p.start - 0.4).max(0.0), end: p.end + 0.4))
+
+# ---- Tests ----------------------------------------------------------------------------
+
+## A made-up "vocal": 0.3 s tones whose pitches follow `seed`.
+fn babble(seed int, seconds float, rate int) List[float]
+    mut out := List[float]()
+    mut r := seed
+    for _ in 0..(seconds / 0.3).round().to_int()
+        r = (r * 1103515245 + 12345) % 2147483648
+        hz := 200.0 + (r / 65536 % 1800).to_float()
+        for i in 0..rate * 3 / 10
+            x := i.to_float() * 6.283185 * hz / rate.to_float()
+            out.push(0.2 * x.sin() + 0.1 * (2.0 * x).sin())
+    out
+
+@test fn the_part_that_comes_back_is_the_hook()
+    sr := 11025
+    gap := [0.0 for _ in 0..sr * 5]
+    hook := babble(7, 12.0, sr)
+    v := gap.concat(babble(1, 15.0, sr)).concat(hook).concat(babble(2, 15.0, sr)).concat(hook)
+    p := parts(v, v, sr)
+    assert_eq(p.hooks.len(), 2)
+    assert((p.hooks[0].start - 20.0).abs() < 2.0)
+    assert((p.hooks[1].start - 47.0).abs() < 2.0)
+    assert_eq(p.verses.len(), 2)
+    assert(((p.vocals_at else 0.0) - 5.0).abs() < 0.3)
+
+@test fn a_song_with_nothing_repeated_has_no_hook()
+    sr := 11025
+    v := babble(1, 40.0, sr)
+    assert(parts(v, v, sr).hooks.is_empty())
+
+@test fn a_beat_that_stops_and_comes_back_is_a_drop()
+    sr := 11025
+    mut x := List[float]()
+    for i in 0..sr * 30
+        t := i.to_float() / sr.to_float()
+        beat := if t > 14.0 and t < 17.0 then 0.0 else 0.5
+        x.push(beat * (6.283185 * 60.0 * t).sin() + 0.05 * (6.283185 * 900.0 * t).sin())
+    d := beat_drops(x, sr)
+    assert_eq(d.len(), 1)
+    assert((d[0].start - 14.0).abs() < 0.6)
+    assert((d[0].end - 17.0).abs() < 0.6)
+
+@test fn the_parts_read_as_a_sentence()
+    p := Parts(hooks: [Part(start: 30.0, end: 50.0)], verses: [Part(start: 16.0, end: 30.0)], vocals_at: 16.4, drops: [Part(start: 62.0, end: 64.0)])
+    assert_eq(parts_line(p, "rapped vocals", "sung vocals", 2.1),
+        "Verses rapped, hooks sung and 2.1 dB louder. Vocals start at 0:16. The beat drops out at 1:02.")
+    assert_eq(parts_line(Parts(hooks: [], verses: [], vocals_at: none, drops: []), none, none, none), "No hook that comes back was found.")
+    assert_eq(parts_line(p, "rapped vocals", "rapped vocals", 1.5),
+        "Verses and hooks are both rapped, hooks 1.5 dB louder. Vocals start at 0:16. The beat drops out at 1:02.")
