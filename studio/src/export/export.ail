@@ -7,6 +7,7 @@
 # (2026-12-19); the sheet is drawn in view.ail.
 
 use safefile
+use kept
 
 
 ## A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
@@ -38,6 +39,28 @@ pub struct Prefs
     pub genre str = ""
     ## TikTok videos to make, 1 to 6.
     pub hook_count int = 3
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+PREF_KEYS := [
+    "export.streaming",
+    "export.bits",
+    "export.mp3",
+    "release.artist",
+    "release.writers",
+    "release.producer",
+    "release.genre",
+    "tiktok.count",
+]
+
+## The choices as the prefs file keeps the Swift app's: each one's text by its key.
+pub fn prefs_from_texts(t Map[str, str]) Prefs
+    mut o := Json.Obj([])
+    for k in PREF_KEYS
+        v := t.get(k) else continue
+        # a flag or a number was written as JSON; an artist called "50" stays text
+        o.set(k, if k.starts_with("release.") then Json.Str(v) else (parse_json(v) else Json.Null))
+    prefs_from_json(o)
 
 pub fn Prefs.to_json(self) Json
     mut o := Json.Obj([])
@@ -49,7 +72,7 @@ pub fn Prefs.to_json(self) Json
     o.set("release.producer", Json.Str(self.producer))
     o.set("release.genre", Json.Str(self.genre))
     o.set("tiktok.count", Json.Num(self.hook_count.to_float()))
-    o
+    kept.with_rest(o, self.rest)
 
 pub fn prefs_from_json(j Json) Prefs
     d := Prefs()
@@ -62,6 +85,7 @@ pub fn prefs_from_json(j Json) Prefs
         producer: j.text("release.producer", d.producer),
         genre: j.text("release.genre", d.genre),
         hook_count: j.int("tiktok.count") else d.hook_count,
+        rest: kept.rest(j, PREF_KEYS),
     )
 
 ## One line of the Amuse checklist from `release.py`.
@@ -483,6 +507,9 @@ pub fn Sheet.save_meta(self)
     if r := self.release
         o.set("folder", Json.Str(r))
     fs.make_dir(path.dir(self.meta_file())) else return
+    was := parse_json(fs.read_text(self.meta_file()) else "") else Json.Null
+    o = kept.with_rest(o, kept.rest(was, ["title", "prompt", "hook_text", "folder"]))
+    kept.set_aside_if_unreadable(self.meta_file()) else return
     fs.write_atomic(self.meta_file(), o.pretty(2)) else return
 
 # ---- Tests (ExportUITests.swift and more) ----------------------------------------------
@@ -623,3 +650,12 @@ fn cover_sheet(renders str) Sheet
     )
     assert_eq(again.release, dest)
     assert(not again.should_ask_for_folder())
+
+@needs(fs) @test fn what_this_app_does_not_know_is_kept()
+    mut s := sheet()
+    s.folder = test.temp_dir()
+    fs.write_text(s.meta_file(), r"""{"title":"T","isrc":"X1"}""")?
+    s.save_meta()
+    assert_eq(parse_json(fs.read_text(s.meta_file())?)?.str("isrc"), "X1")
+    p := prefs_from_json(parse_json(r"""{"release.artist":"A","release.label":"L"}""")?)
+    assert_eq(p.to_json().str("release.label"), "L")

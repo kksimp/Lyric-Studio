@@ -46,6 +46,40 @@ pub fn from_plist(data bytes) Prefs
                     p.external.push(t)
     p
 
+# The settings this app keeps too. Not `release.genre`: it starts empty here (Kaleb, 2026-12-19).
+CHOICE_KEYS := [
+    "voice.name",
+    "export.streaming",
+    "export.bits",
+    "export.mp3",
+    "release.artist",
+    "release.writers",
+    "release.producer",
+    "tiktok.count",
+]
+CHOICES_SEEN := "swiftChoicesSeen"
+
+## Takes over the Swift app's voice name and ranges and its export and release choices, once;
+## what was chosen here stays. True when anything changed (then save).
+pub fn Prefs.adopt_choices(mut self, data bytes) bool
+    if self.others.contains(CHOICES_SEEN)
+        return false
+    doc := plist.parse(data) else return false
+    self.others[CHOICES_SEEN] = "1"
+    for m in doc.as_obj() else []
+        if self.others.contains(m.key) or not (CHOICE_KEYS.contains(m.key) or m.key.starts_with("voice.range."))
+            continue
+        text := m.value.as_str() else m.value.to_text()
+        if not (m.key.contains("\n") or m.key.contains("="))
+            self.others[m.key] = text.replace("\n", " ")
+    true
+
+## `adopt_choices` from the Swift app's preferences file, when there is one.
+pub fn Prefs.adopt_swift_choices(mut self) bool
+    home := env.get("HOME") else return false
+    data := fs.read_bytes(swift_prefs_file(home)) else return false
+    self.adopt_choices(data)
+
 @test
 fn reads_the_swift_settings()
     text := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>NSWindow Frame main</key>\n\t<string>0 0 800 600</string>\n\t<key>engineFolder</key>\n\t<string>/Users/k/Documents/Projects/music/engine</string>\n\t<key>externalSongs</key>\n\t<array>\n\t\t<string>/Users/k/Desktop/A &amp; B.lyric</string>\n\t\t<string>/Users/k/x.lyric</string>\n\t</array>\n\t<key>lastSong</key>\n\t<string>/Users/k/Music/Lyric Studio/Songs/Rising.lyric</string>\n\t<key>loadTakeAt</key>\n\t<real>12.5</real>\n\t<key>libraryFolder</key>\n\t<string>/Volumes/SSD/Songs</string>\n</dict>\n</plist>\n"
@@ -80,3 +114,25 @@ fn reads_the_binary_file_macos_writes()
     assert_eq(p.external, ["/a.lyric"])
     assert_eq(p.last_song, "/s.lyric")
     assert_eq(p.library_folder, "/l")
+
+CHOICES := r"""<plist version="1.0"><dict><key>voice.name</key><string>Me &amp; co</string><key>voice.range.Me &amp; co</key><string>43.5,64.0</string><key>export.streaming</key><false/><key>export.bits</key><integer>24</integer><key>release.artist</key><string>Test Artist</string><key>release.genre</key><string>Hip-Hop/Rap</string><key>NSWindow Frame main</key><string>0 0</string></dict></plist>"""
+
+@needs(fs) @test
+fn choices_come_over_once_even_when_this_app_has_run_before()
+    f := path.join(test.temp_dir(), "prefs")
+    fs.write_text(f, "libraryFolder=/mine\nlastSong=\nrelease.artist=Mine\nfuture=kept=yes\n")?
+    mut p := load_prefs(f)
+    assert(p.adopt_choices(CHOICES.to_bytes()))
+    p.save()
+    now := load_prefs(f)
+    assert_eq(now.others["voice.name"], "Me & co")
+    assert_eq(now.others["voice.range.Me & co"], "43.5,64.0")
+    assert_eq((now.others["export.streaming"], now.others["export.bits"]), ("false", "24"))
+    assert_eq(now.others["release.artist"], "Mine")           # chosen here already
+    assert(not now.others.contains("release.genre"))          # starts empty here (Kaleb, 2026-12-19)
+    assert(not now.others.contains("NSWindow Frame main"))
+    assert_eq(now.others["future"], "kept=yes")               # a newer version's setting stays
+    mut again := now
+    again.others["voice.name"] = "Changed here"
+    assert(not again.adopt_choices(CHOICES.to_bytes()))
+    assert_eq(again.others["voice.name"], "Changed here")
