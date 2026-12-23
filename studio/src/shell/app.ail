@@ -148,10 +148,44 @@ fn in_library(file str, folder str) str
         return path.join(folder, path.base(file))
     file
 
-## The folder with every link resolved (`pwd -P`), or "".
+## The folder with every link in its path followed, or "" when it isn't there.
 fn real_dir(dir str) str
-    r := proc.run("/bin/sh", ["-c", "cd \"$1\" && pwd -P", "sh", dir], none, 2000) else return ""
-    if r.status == 0 then r.out.trim() else ""
+    if not dir.starts_with("/") or not fs.exists(dir)
+        return ""
+    mut left := dir.split("/").reversed()             # the next name to look at is the last one
+    mut out := ""
+    mut links := 0
+    while not left.is_empty()
+        name := left.remove_at(left.len() - 1)
+        if name == "" or name == "."
+            continue
+        if name == ".."
+            out = if out == "" then "" else path.dir(out)
+            out = if out == "/" then "" else out
+            continue
+        to := fs.read_link("{out}/{name}") else ""
+        if to == ""
+            out = "{out}/{name}"
+            continue
+        links += 1
+        if links > 40                                 # links that go round in a circle
+            return ""
+        if to.starts_with("/")
+            out = ""
+        left.extend(to.split("/").reversed())
+    if out == "" then "/" else out
+
+@test @needs(fs) @needs(proc) fn a_folder_is_the_same_through_any_link() !
+    root := real_dir(test.temp_dir())
+    deep := path.join(path.join(root, "a"), "b")
+    fs.make_dir(path.join(root, "a"))?
+    fs.make_dir(deep)?
+    for l in [["a/b", "near"], [deep, "far"], ["../a/b", "a/up"], ["near", "twice"]]
+        proc.run("ln", ["-s", l[0], path.join(root, l[1])], none, 2000)?
+    for l in ["near", "far", "a/up", "twice", "a/../near", "a//./b/"]
+        assert_eq(real_dir(path.join(root, l)), deep)
+    assert_eq(real_dir(path.join(root, "missing")), "")
+    assert_eq(real_dir("/"), "/")
 
 pub fn Shell.select(mut self, song_path str?)
     if prev := self.lib.selection

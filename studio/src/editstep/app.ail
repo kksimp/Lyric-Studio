@@ -18,9 +18,6 @@ pub struct EditApp
     pub ui kit.Ui
     pub w float = 1680.0
     pub h float = 900.0
-    ## The take's files and stems folder, for save and re-sing.
-    pub files List[str] = []
-    pub stems List[str] = []
     ## The last frame drawn (`refresh`): what the window shows and what clicks are matched to.
     ## none until the first one.
     cv kit.Canvas? = none
@@ -88,7 +85,7 @@ fn EditApp.own_down(mut self, hits List[kit.Hit], x float, y float)
 
 fn EditApp.page_apply(mut self, reqs List[lines.Request])
     f := self.host.frame(self.screen) else return
-    self.host.apply(mut self.screen, f, reqs, self.files, self.stems)
+    self.host.apply(mut self.screen, f, reqs, self.screen.files, self.screen.stems)
 
 ## Handles the raw events the kit leaves to the Edit step; false when the kit's turn is over.
 @allow("expr.match.3") fn EditApp.raw(mut self, ev app.Event, c kit.Canvas) bool
@@ -153,8 +150,8 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
                 ev.text,
                 ev.meta,
                 ev.shift,
-                self.files,
-                self.stems,
+                self.screen.files,
+                self.screen.stems,
             )
             return false
         Scroll =>
@@ -185,10 +182,10 @@ fn EditApp.act(mut self, a kit.Act, page Set[str])
     if page.contains(id)
         f := self.host.frame(self.screen) else return
         reqs := self.host.page.act(f, a)
-        self.host.apply(mut self.screen, f, reqs, self.files, self.stems)
+        self.host.apply(mut self.screen, f, reqs, self.screen.files, self.screen.stems)
         return
     match a
-        Press(i) => edit.press(mut self.screen, mut self.view, i, self.files, self.stems)
+        Press(i) => edit.press(mut self.screen, mut self.view, i, self.screen.files, self.screen.stems)
         Toggle(i, on) =>
             if i == "follow"
                 self.view.follow = on
