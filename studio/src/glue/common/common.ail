@@ -342,21 +342,25 @@ pub fn sampler_args(sampler str) List[str]
         _ => []
 
 ## Positions of the assistant's GPU cache (32 KB each; ail-llm's own default is 4,096).
-LLM_CTX := 8192
+LLM_CTX := 12288
 
 ## Whether the assistant may run on the GPU for `sampler`: on a Mac, unless
 ## LYRIC_STUDIO_LLM_GPU=0. Greedy asks also need an ail-llm that lists `q35-greedy`:
 ## earlier builds answer them with "!!!!" on the GPU.
 fn llm_gpu(exe str, sampler str) bool
-    on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
+    llm_keeps_reading()
         and (not sampler_args(sampler).is_empty() or has_feature(exe, "q35-greedy"))
+
+## Whether a kept assistant goes on from what it has read (the GPU path does).
+pub fn llm_keeps_reading() bool
+    on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
 
 ## The ail-llm command line for one answer: the model's own chat template over
 ## `messages_file` with thinking off (mlx-lm's `enable_thinking=False`), then
 ## `prefill`. With `gpu` (`llm_gpu`) the whole token runs on the GPU (`--gpu-token q35`,
 ## greedy tokens the same as mlx-lm's), with room for LLM_CTX positions: ail-llm moves
 ## a prompt and answer that don't fit to its much slower CPU path, and the edit chat's
-## prompt alone is over 3,300 tokens.
+## prompt alone is 4,300 to 6,700 tokens and grows with the song and the chat.
 pub fn llm_args(model str, messages_file str, max_tokens int, sampler str, prefill str, gpu bool) List[str]
     mut a := [model, "--chat", "--messages", messages_file, "--no-think", "-n", "{max_tokens}"]
     if prefill != ""
@@ -562,7 +566,7 @@ fn stop_child(pid int, stop Channel[str], cancelled Atomic[bool]) bool
 ## itself). A folder whose program still runs is left alone, and a failed
 ## render's for a day, because the app shows the log in it.
 pub fn sweep(dir str)
-    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render|mix)-(\d+)-\d+$") else return
+    work := regex.compile(r"^\.?(resing|newbeat|voice|blend|harm|bake|sep|prep|render|mix)-(\d+)-\d+$") else return
     for name in fs.list_dir(dir) else []
         m := work.captures(name) else continue
         pid := (m.groups[2] else "").to_int() else continue
@@ -608,7 +612,7 @@ pub fn remove_tree(p str)
 @test @needs(fs) @needs(proc) fn leftover_work_folders_are_swept() !
     dir := test.temp_dir()
     dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
-    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "voice-memo-{dead}", "Take 1"]
+    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "newbeat-{dead}-1", "voice-memo-{dead}", "Take 1"]
         fs.make_dir(path.join(dir, name))?
         fs.write_text(path.join(dir, "{name}/x.wav"), "x")?
     fs.write_text(path.join(dir, "blend-{dead}-1"), "a file")?
@@ -733,7 +737,7 @@ pub fn stamp() str
     assert_eq(a[7..9], ["--prefill", "Here:"])
     assert(a.contains("--presence-penalty") and a.contains("mlx") and not a.contains("--gpu-token"))
     assert_eq(llm_args("/m", "/f", 10, "greedy", "", false), ["/m", "--chat", "--messages", "/f", "--no-think", "-n", "10"])
-    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35", "--gpu-ctx", "8192"])
+    assert_eq(llm_args("/m", "/f", 10, "greedy0", "", true)[7..], ["--gpu-token", "q35", "--gpu-ctx", "12288"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], true), ["ace-synth", "--request", "r.json", "--device", "MTL0"])
     assert_eq(ace_args("ace-lm", ["--device", "MTL0"], true), ["ace-lm", "--device", "MTL0"])
     assert_eq(ace_args("ace-synth", ["--request", "r.json"], false), ["ace-synth", "--request", "r.json"])

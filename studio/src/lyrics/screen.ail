@@ -118,11 +118,15 @@ pub fn Screen.update(mut self, m Msg) List[Effect]
         ChatUse(c) =>
             if card := self.chat.cards.get(c)
                 self.chat_use(card)
-        ChatUseAll => self.chat_use_all()
+            self.chat.made = self.file.lyrics
+        ChatUseAll =>
+            self.chat_use_all()
+            self.chat.made = self.file.lyrics
         ChatDismiss => self.chat.cards.clear()
         ChatUndo =>
             if prev := self.chat.undo.pop()
                 self.file.lyrics = prev
+            self.chat.made = self.file.lyrics
         ChatFocus(on) => self.editing = not on
         Next =>
             if not song.lyric_lines(self.file).is_empty()
@@ -132,6 +136,10 @@ pub fn Screen.update(mut self, m Msg) List[Effect]
         SoFar(job, g, text) =>
             if job == ChatAsk and g == self.chat.generation and self.chat.thinking
                 self.chat.so_far = text
+    # the chat's undo puts back the whole text as it was before a card: once the lyrics were
+    # changed any other way, that would drop what was typed since, so those steps are let go
+    if self.file.lyrics != before and self.file.lyrics != self.chat.made
+        self.chat.undo.clear()
     if self.file.lyrics != before
         self.lyrics_changed(before, false, mut fx)
     fx

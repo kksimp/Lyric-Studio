@@ -8,7 +8,7 @@
 #   backup  harmony copies pitched by an interval (3rd, 5th, octave...), quieter and spread wide
 #   swell   a reverse-reverb rush that builds up *into* the range (the classic swell before a word)
 # and, replacing the vocal in the range instead of adding to it:
-#   radio, vocal_gain, pitch (another note: "semitones"), autotune (snap to the song's key; hard = robotic, soft = natural),
+#   radio, distort (distort.ail: warm, gritty or fuzz, "strength" 0..1), vocal_gain, pitch (another note: "semitones"), autotune (snap to the song's key; hard = robotic, soft = natural),
 #   stutter (the first 16th repeated, "s-s-s-stop"), pan (place or auto-pan the vocal), tone
 #
 # All effects work on a time range with short fades, and return stereo audio at the stem's
@@ -241,7 +241,7 @@ pub fn tone(x dsp.Audio, sr int, bass float, treble float) dsp.Audio
 
 ## Effects that replace the vocal in the range instead of adding a wet layer on top of it.
 pub fn replaces(kind str) bool
-    ["radio", "vocal_gain", "pitch", "autotune", "stutter", "pan", "tone"].contains(kind)
+    ["radio", "distort", "vocal_gain", "pitch", "autotune", "stutter", "pan", "tone"].contains(kind)
 
 ## Effects that sound *before* the range (they lead into it).
 pub fn leads_in(kind str) bool
@@ -255,6 +255,7 @@ pub fn run_effect(kind str, seg dsp.Audio, sr int, p Json) dsp.Audio?
         "double" => double(seg, sr)
         "backup" => backup(seg, sr, p.str("interval") else "third-up")
         "radio" => radio(seg, sr)
+        "distort" => distort(seg, sr, p.str("character") else "warm", num(p, "strength", 0.5))
         "vocal_gain" => vocal_gain(seg, num(p, "gain_db", 3.0))
         "pitch" => shift_note(seg, sr, num(p, "semitones", 0.0))
         "autotune" => autotune(seg, sr, p.str("key") else "", num(p, "strength", 0.8))

@@ -6,6 +6,7 @@
 # Written by `engine.py tracks split` next to the take, in `.stems/<Take>/`
 # (docs/plan/09-track-layout.md). Every field is optional: a missing or odd key never stops a
 # file from loading, it just leaves that part out (as the Swift decoders do).
+use moved
 
 ## The beat grid: beat k is at `beat_phase + k * beat`, bar b starts at
 ## `bar_phase + b * beats_per_bar * beat`. Build with `beat_grid(...)`, which keeps
@@ -218,7 +219,8 @@ pub fn LineTakes.count(self, line int) int
 ## The track folder of a take: `timing_tracks` (words.json's `tracks`) when it
 ## exists, else `<renders>/.stems/<take name>/`.
 pub fn folder(take str, timing_tracks str?) str
-    if p := timing_tracks
+    if p0 := timing_tracks
+        p := moved.here(p0, path.dir(take))
         if p != "" and fs.exists(p)
             return p
     path.join(path.join(path.dir(take), ".stems"), path.stem(take))

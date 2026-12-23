@@ -1,0 +1,36 @@
+# Opening a written beat's take in Edit asks for its tracks (`tracks split`). They are the
+# score's own: nothing of them may be made again from the mix.
+use score
+use words
+
+fn its_tracks(take str, stems_dir str) Map[str, str] ! Fail
+    mut m := Map[str, str]()
+    for s in ["vocals", "drums", "bass", "other"]
+        m[s] = path.join(stems_dir, "{path.stem(take)}/{s}.wav")
+    m
+
+@needs(fs) @test fn splitting_a_written_beat_keeps_what_the_score_wrote() !
+    mut s := test_score("")
+    s.grid = score.Grid(bpm: 120.0, bar0: 0.3, bar: 2.0)
+    file := setup("split", s)
+    r := render(file, tones())?
+    made := [path.join(r.paths.stems, f) for f in [
+        "tracks.json",
+        "rows.json",
+        "vocals.wav",
+        "drums.wav",
+        "bass.wav",
+        "other.wav",
+    ]]
+    before := [bytes_of(f) for f in made]
+    # the times a real song gets: the group files, the rows, then (seconds of mastering later) the mix
+    # and tracks.json
+    now := (fs.metadata(made[0])?).modified_ms
+    for f in made[2..]
+        fs.set_modified(f, now - 9000)?
+    fs.set_modified(made[1], now - 6000)?
+    fs.set_modified(r.paths.mix, now - 3000)?
+    d := words.split_take(r.paths.mix, path.dir(r.paths.stems), none, its_tracks)?
+    assert(d.skipped)
+    for i in 0..made.len()
+        assert(bytes_of(made[i]) == before[i], "{path.base(made[i])} was written again")

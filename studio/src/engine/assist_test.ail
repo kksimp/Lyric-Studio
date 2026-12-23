@@ -32,6 +32,8 @@ SERVE := r"""
 if [ "$1" = features ]; then for f in $FEATURES; do echo "$f"; done; exit 0; fi
 [ "$1" = serve ] || exit 2
 while read -r line; do
+  echo "$line" >> "$0.read"
+  case "$line" in *slow*) exec sleep 60 ;; esac
   id=$(echo "$line" | sed 's/.*"id": *\([0-9]*\).*/\1/')
   case "$line" in *'"think":false'*'"prefill":"P"'*|*'"think": false'*'"prefill": "P"'*) ;; *) echo "{\"id\": $id, \"error\": \"$line\"}"; continue ;; esac
   echo "{\"id\": $id, \"token\": \"pid \"}"
@@ -120,6 +122,66 @@ fn asked(e Engine) str ! EngineError
     d.assist.quit()
     h.wait_all()?
 
+fn about(e Engine, text str) Ask
+    hi := Json.Obj([JsonMember(key: "role", value: Json.Str("user")), JsonMember(key: "content", value: Json.Str(text))])
+    Ask(dir: e.cfg.dir(), messages: Json.Arr([hi]), max_tokens: 1, sampler: "greedy0", prefill: "P")
+
+fn was_read(e Engine) List[str]
+    text := fs.read_text(path.join(e.cfg.dir(), "ail-llm/build/ail-llm.read")) else ""
+    [if l.contains("one") then "one" elif l.contains("two") then "two" elif l.contains("slow") then "slow" else "ask" for l in text.lines()]
+
+fn wait_read(e Engine, n int)
+    start := time.mono_ns()
+    while was_read(e).len() < n and time.since_ms(start) < 20000
+        time.sleep_ms(10)
+
+@test @needs(fs, proc) fn it_reads_ahead_of_the_first_question()
+    e := Engine.new(stand_ins(ALL)?)
+    mut g := TaskGroup()
+    assert(not e.assist.ahead([about(e, "one")]))       # nothing keeps it yet
+    g.add(spawn serve_assist(e.assist, 60000))
+    wait_open(e)
+    assert(e.assist.ahead([about(e, "one"), about(e, "two")]))
+    wait_read(e, 2)
+    p := e.assist.pid.load()
+    assert(p > 0)
+    # the first question goes to the same process, and what was read isn't again
+    assert_eq(asked(e)?, "pid {p}")
+    assert(e.assist.ahead([about(e, "one"), about(e, "two")]))
+    assert_eq(asked(e)?, "pid {p}")
+    assert_eq(was_read(e), ["one", "two", "ask", "ask"])
+    e.assist.quit()
+    g.wait_all()?
+
+@test @needs(fs, proc) fn a_big_job_doesnt_wait_for_the_reading()
+    e := Engine.new(stand_ins(ALL)?)
+    mut g := TaskGroup()
+    g.add(spawn serve_assist(e.assist, 60000))
+    wait_open(e)
+    assert(e.assist.ahead([about(e, "slow"), about(e, "two")]))
+    wait_read(e, 1)
+    p := e.assist.pid.load()
+    start := time.mono_ns()
+    e.assist.hold()
+    assert(time.since_ms(start) < 10000)
+    assert(not proc.alive(p))
+    assert(not e.assist.ahead([about(e, "one")]))
+    e.assist.release()
+    assert_eq(was_read(e), ["slow"])
+    # and a question that waited behind the reading when the job came runs alone
+    assert(e.assist.ahead([about(e, "slow")]))
+    wait_read(e, 2)
+    parts := e.assist.say(about(e, "one"))
+    e.assist.hold()
+    said := parts.recv() else unreachable("an end")
+    alone := match said
+        No => true
+        _ => false
+    assert(alone)
+    e.assist.release()
+    e.assist.quit()
+    g.wait_all()?
+
 @test @needs(fs, proc) fn the_text_shows_while_it_is_written()
     e := Engine.new(stand_ins(ALL)?)
     mut g := TaskGroup()
@@ -144,6 +206,8 @@ fn asked(e Engine) str ! EngineError
     assert(not j.flag("think", true))
     greedy := parse_json(request(1, Ask(dir: "/e", messages: Json.Arr([]), max_tokens: 5, sampler: "greedy0")))?
     assert_eq(greedy.num("temperature"), none)
+    assert_eq(greedy.get("seed"), none)
+    assert(j.get("seed") != none)
 
 @test fn big_and_unknown_commands_get_the_memory()
     assert(is_light(["chat"]) and is_light(["score", "render", "x"]) and is_light(["tracks", "rows"]))

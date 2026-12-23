@@ -1,0 +1,340 @@
+# The takes of one lyric line, and `studio engine resing-pick`: switch a line to another of them.
+#
+# When a line is sung again, the new take keeps what it took: beside the take, in
+# `.stems/<Take>/lines/`, the stretch of the song that was swapped is saved once as it was
+# ("original") and once for every try the model sang ("t1", "t2", ...). `lines.json` lists them
+# (the file the Lines page reads as tracks.LineTakes) and says which one is in the take now.
+#
+# Each clip is the finished mix over the swapped stretch, not a vocal. So switching is a paste:
+# no model runs, nothing is subtracted or levelled again, the samples outside the stretch are the
+# very same numbers, and going back to a take gives back exactly what it was. It is also what
+# you hear when you play a clip before choosing.
+#
+#   resing-pick <take.wav> --line N --take-id ID [--stems-dir DIR]
+use std.fs
+use std.path
+use dsp
+use mixing
+use afile
+use safefile
+use glue.py
+use glue.common
+
+## One take of a line: `file` is its clip, in the lines folder.
+pub struct LineTake
+    pub id str
+    pub file str
+    pub seed int? = none
+    pub score float? = none
+    pub words_right int? = none
+    pub words int? = none
+    pub heard str? = none
+    pub made str? = none
+
+## A line's takes. The clips cover the song's frames `at .. at + frames` (at SR).
+pub struct LineEntry
+    pub active str = "original"
+    pub start float = 0.0
+    pub end float = 0.0
+    pub at int = 0
+    pub frames int = 0
+    pub takes List[LineTake] = []
+
+## The folder of a take's line takes: `<stems>/<Take>/lines`, `stems` being `.stems` beside the take.
+pub fn lines_dir(take str, stems_dir str?) str
+    stems := if s := stems_dir then (if s != "" then s else path.join(path.dir(take), ".stems")) else path.join(path.dir(take), ".stems")
+    path.join(path.join(stems, path.stem(take)), "lines")
+
+fn take_of(t Json) LineTake
+    LineTake(
+        id: t.str("id") else "original",
+        file: t.str("file") else "",
+        seed: t.int("seed"),
+        score: t.num("score"),
+        words_right: t.int("words_right"),
+        words: t.int("words"),
+        heard: t.str("heard"),
+        made: t.str("made"),
+    )
+
+## lines.json in `dir`; empty when there is none or it can't be read.
+pub fn load_entries(dir str) Map[int, LineEntry]
+    mut out := Map[int, LineEntry]()
+    text := fs.read_text(path.join(dir, "lines.json")) else return out
+    j := parse_json(text) else return out
+    obj := j.get("lines") else return out
+    for m in obj.as_obj() else []
+        n := m.key.trim().to_int() else continue
+        e := m.value
+        out[n] = LineEntry(
+            active: e.str("active") else "original",
+            start: e.num("start") else 0.0,
+            end: e.num("end") else 0.0,
+            at: e.int("at") else 0,
+            frames: e.int("frames") else 0,
+            takes: [take_of(t) for t in (e.arr("takes") else [])],
+        )
+    out
+
+fn take_json(t LineTake) py.Val
+    mut m := [py.kv("id", py.str_(t.id)), py.kv("file", py.str_(t.file))]
+    if v := t.seed
+        m.push(py.kv("seed", py.int_(v)))
+    if v := t.score
+        m.push(py.kv("score", py.num(v)))
+    if v := t.words_right
+        m.push(py.kv("words_right", py.int_(v)))
+    if v := t.words
+        m.push(py.kv("words", py.int_(v)))
+    if v := t.heard
+        m.push(py.kv("heard", py.str_(v)))
+    if v := t.made
+        m.push(py.kv("made", py.str_(v)))
+    py.obj(m)
+
+pub fn entries_text(entries Map[int, LineEntry]) str
+    mut keys := entries.keys()
+    keys.sort()
+    mut lines := List[py.Member]()
+    for k in keys
+        e := entries[k]
+        lines.push(py.kv("{k}", py.obj([
+            py.kv("active", py.str_(e.active)),
+            py.kv("start", py.num(e.start)),
+            py.kv("end", py.num(e.end)),
+            py.kv("at", py.int_(e.at)),
+            py.kv("frames", py.int_(e.frames)),
+            py.kv("takes", py.arr([take_json(t) for t in e.takes])),
+        ])))
+    py.dumps_indent(py.obj([py.kv("version", py.int_(1)), py.kv("lines", py.obj(lines))]), 1)
+
+fn save_entries(dir str, entries Map[int, LineEntry]) ! Fail
+    safefile.write_text(path.join(dir, "lines.json"), entries_text(entries)) else err
+        return Fail(msg: "{err}")
+
+## A new take of a line, as `keep` gets it: the mix over the stretch, and what the listener said.
+pub struct NewTake
+    pub clip dsp.Audio
+    pub seed int
+    pub score float
+    pub words_right int
+    pub words int
+    pub heard str
+
+## After line `line` of `from_take` was sung again into `new_take`: the new take's line takes.
+## The other lines' takes come along (the song under them is the same). This line keeps the
+## takes it had when they cover the same stretch, and gets `original` (the stretch as it was in
+## `from_take`) when it had none; `tries` are added, and number `picked` (from 0) is in use.
+pub fn keep(
+    from_take str,
+    new_take str,
+    line int,
+    start float,
+    end float,
+    at int,
+    original dsp.Audio,
+    tries List[NewTake],
+    picked int,
+    sr int,
+) ! Fail
+    src := lines_dir(from_take, none)
+    dst := lines_dir(new_take, none)
+    fs.make_dir(dst) else err
+        return Fail(msg: "{err}")
+    mut entries := load_entries(src)
+    # the other lines' clips, and this line's when they still fit
+    frames := original.frames()
+    mut mine := LineEntry(start: start, end: end, at: at, frames: frames)
+    # tries kept in the take they were made for (none was better, so no new take was written)
+    in_place := src == dst
+    if old := entries.get(line)
+        if old.at == at and old.frames == frames and not old.takes.is_empty()
+            mine = old
+        elif in_place and old.active != "original"
+            # another take of another stretch is in the song: its way back to the original stays
+            return
+    entries[line] = mine
+    for _, e in entries
+        for t in e.takes
+            if not in_place and t.file != "" and fs.exists(path.join(src, t.file))
+                safefile.copy(path.join(src, t.file), path.join(dst, t.file)) else err
+                    return Fail(msg: "{err}")
+    if not mine.takes.any(|t| t.id == "original")
+        f := "L{line}-original.wav"
+        write_clip(path.join(dst, f), original, sr)?
+        mine.takes.insert(0, LineTake(id: "original", file: f))
+    mut n := 0
+    for t in mine.takes
+        if num := t.id.strip_prefix("t")
+            n = n.max(num.to_int() else 0)
+    for k, t in tries.enumerate()
+        id := "t{n + k + 1}"
+        f := "L{line}-{id}.wav"
+        write_clip(path.join(dst, f), t.clip, sr)?
+        mine.takes.push(LineTake(
+            id: id,
+            file: f,
+            seed: t.seed,
+            score: t.score,
+            words_right: t.words_right,
+            words: t.words,
+            heard: t.heard,
+        ))
+        if k == picked
+            mine.active = id
+    entries[line] = mine
+    save_entries(dst, entries)?
+
+fn write_clip(p str, x dsp.Audio, sr int) ! Fail
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
+        return Fail(msg: "{err}")
+
+fn read_wav(p str) (dsp.Audio, int) ! Fail
+    b := fs.read_bytes(p) else err
+        return Fail(msg: "{err}")
+    got := mixing.read_take(b) else err
+        return Fail(msg: "{p}: {err}")
+    got
+
+## `resing-pick ARGS`: the exit status.
+pub fn pick_cmd(args List[str]) int
+    if args.is_empty() or args[0].starts_with("--")
+        io_usage()
+        return 2
+    code := pick(args) else err
+        return failed("crash", err.msg)
+    code
+
+fn io_usage()
+    common.emit([py.kv("event", py.str_("error")), py.kv("kind", py.str_("input")),
+        py.kv("message", py.str_("usage: resing-pick TAKE.wav --line N --take-id ID [--stems-dir DIR]"))])
+
+fn pick(args List[str]) int ! Fail
+    take := args[0]
+    line := (opt(args, "--line") else "-1").to_int() else -1
+    id := opt(args, "--take-id") else return Fail(msg: "--take-id is needed")
+    dir := lines_dir(take, opt(args, "--stems-dir"))
+    mut entries := load_entries(dir)
+    mut e := entries.get(line) else
+        return failed("input", "Line {line + 1} has no other takes.")
+    want := e.takes.find(|t| t.id == id) else
+        return failed("input", "Line {line + 1} has no take “{id}”.")
+    region := py.arr([py.num(e.start), py.num(e.end)])
+    if e.active == id
+        common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(take)), py.kv("line", py.int_(line)),
+            py.kv("active", py.str_(id)), py.kv("region", region), py.kv("changed", py.bool_(false))])
+        return 0
+    wav := path.with_ext(take, "wav")
+    if not fs.exists(wav)
+        return failed("input", "Switching takes needs the take's WAV file, and it is gone.")
+    mix0, sr := read_wav(wav)?
+    clip, clip_sr := read_wav(path.join(dir, want.file))?
+    n := clip.frames()
+    if clip_sr != sr or n != e.frames or e.at < 0 or e.at + n > mix0.frames() or clip.channels() != mix0.channels()
+        return failed("input", "That take of line {line + 1} no longer fits this song.")
+    mut mix := mix0
+    for c in 0..mix.ch.len()
+        for i in 0..n
+            mix.ch[c][e.at + i] = clip.ch[c][i]
+    safefile.write_bytes(wav, mixing.wav16(mix, sr)) else err
+        return Fail(msg: "{err}")
+    mix = dsp.silence(2, 0)
+    mp3 := path.with_ext(take, "mp3")
+    if fs.exists(mp3)
+        afile.write(mp3, afile.read(wav)?, 16, kbps: 192)?
+    e.active = id
+    entries[line] = e
+    save_entries(dir, entries)?
+    common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("line", py.int_(line)),
+        py.kv("active", py.str_(id)), py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("changed", py.bool_(true))])
+    0
+
+@needs(fs) @test fn picking_a_take_pastes_it_and_going_back_gives_the_same_song() !
+    dir := test.temp_dir()
+    sr := 8000
+    from := path.join(dir, "A.wav")
+    new := path.join(dir, "B.wav")
+    base := dsp.Audio(ch: [[((i % 50).to_float() - 25.0) / 100.0 for i in 0..4000] for _ in 0..2])
+    write_clip(from, base, sr)?
+    orig := base.cut(1000, 1600)
+    t1 := dsp.Audio(ch: [[0.25 for _ in 0..600] for _ in 0..2])
+    t2 := dsp.Audio(ch: [[-0.5 for _ in 0..600] for _ in 0..2])
+    # the new take has try 2 in it
+    mut b := base
+    for c in 0..2
+        for i in 0..600
+            b.ch[c][1000 + i] = -0.5
+    write_clip(new, b, sr)?
+    tries := [
+        NewTake(clip: t1, seed: 1, score: 0.5, words_right: 2, words: 4, heard: "a b"),
+        NewTake(clip: t2, seed: 2, score: 0.9, words_right: 4, words: 4, heard: "a b c d"),
+    ]
+    keep(from, new, 3, 0.125, 0.2, 1000, orig, tries, 1, sr)?
+    got := load_entries(lines_dir(new, none))
+    assert_eq(got[3].active, "t2")
+    assert_eq([t.id for t in got[3].takes], ["original", "t1", "t2"])
+    with_t2 := fs.read_bytes(new)?
+    assert_eq(pick_cmd([new, "--line", "3", "--take-id", "original"]), 0)
+    assert_eq(fs.read_bytes(new)?, fs.read_bytes(from)?)   # the song as it was, to the sample
+    assert_eq(load_entries(lines_dir(new, none))[3].active, "original")
+    assert_eq(pick_cmd([new, "--line", "3", "--take-id", "t2"]), 0)
+    assert_eq(fs.read_bytes(new)?, with_t2)
+    assert_eq(pick_cmd([new, "--line", "3", "--take-id", "t9"]), 1)
+    assert_eq(pick_cmd([new, "--line", "5", "--take-id", "t1"]), 1)
+
+@needs(fs) @test fn tries_that_were_not_better_are_kept_in_the_same_take() !
+    dir := test.temp_dir()
+    sr := 8000
+    a := path.join(dir, "A.wav")
+    base := dsp.Audio(ch: [[((i % 50).to_float() - 25.0) / 100.0 for i in 0..2000] for _ in 0..2])
+    write_clip(a, base, sr)?
+    before := fs.read_bytes(a)?
+    clip := dsp.Audio(ch: [[0.1 for _ in 0..300] for _ in 0..2])
+    two := [
+        NewTake(clip: clip, seed: 1, score: 0.4, words_right: 1, words: 2, heard: "x"),
+        NewTake(clip: clip, seed: 2, score: 0.3, words_right: 1, words: 2, heard: "y"),
+    ]
+    # none is picked: the line stays as it is, and the tries can be heard and switched to
+    keep(a, a, 0, 0.0, 0.1, 100, base.cut(100, 400), two, -1, sr)?
+    got := load_entries(lines_dir(a, none))
+    assert_eq([t.id for t in got[0].takes], ["original", "t1", "t2"])
+    assert_eq(got[0].active, "original")
+    assert_eq(fs.read_bytes(a)?, before)
+    # again: the earlier tries stay, and their files are whole
+    keep(a, a, 0, 0.0, 0.1, 100, base.cut(100, 400), two, -1, sr)?
+    again := load_entries(lines_dir(a, none))
+    assert_eq([t.id for t in again[0].takes], ["original", "t1", "t2", "t3", "t4"])
+    assert(fs.read_bytes(path.join(lines_dir(a, none), "L0-t1.wav"))?.len() > 44)
+    # a try can be switched to, and back, to the sample
+    assert_eq(pick_cmd([a, "--line", "0", "--take-id", "t3"]), 0)
+    assert(fs.read_bytes(a)? != before)
+    # with another take in the song, tries for another stretch of the line change nothing
+    keep(a, a, 0, 0.0, 0.2, 100, base.cut(100, 700), two, -1, sr)?
+    assert_eq(load_entries(lines_dir(a, none))[0].takes.len(), 5)
+    assert_eq(pick_cmd([a, "--line", "0", "--take-id", "original"]), 0)
+    assert_eq(fs.read_bytes(a)?, before)
+
+@needs(fs) @test fn a_line_sung_again_twice_keeps_its_earlier_takes() !
+    dir := test.temp_dir()
+    sr := 8000
+    a := path.join(dir, "A.wav")
+    b := path.join(dir, "B.wav")
+    c := path.join(dir, "C.wav")
+    base := dsp.silence(2, 2000)
+    for f in [a, b, c]
+        write_clip(f, base, sr)?
+    clip := dsp.Audio(ch: [[0.1 for _ in 0..300] for _ in 0..2])
+    one := [NewTake(clip: clip, seed: 1, score: 0.5, words_right: 1, words: 2, heard: "x")]
+    d := path.join(dir, "D.wav")
+    write_clip(d, base, sr)?
+    keep(a, b, 0, 0.0, 0.1, 100, base.cut(100, 400), one, 0, sr)?
+    keep(b, c, 2, 0.1, 0.2, 900, base.cut(900, 1200), one, 0, sr)?
+    keep(c, d, 0, 0.0, 0.1, 100, base.cut(100, 400), one, 0, sr)?
+    got := load_entries(lines_dir(d, none))
+    assert_eq([t.id for t in got[0].takes], ["original", "t1", "t2"])
+    assert_eq(got[0].active, "t2")
+    assert_eq([t.id for t in got[2].takes], ["original", "t1"])      # the other line came along
+    assert(fs.exists(path.join(lines_dir(d, none), "L2-t1.wav")))
+    # another stretch (the timing moved): the old takes no longer fit, so the line starts again
+    keep(d, a, 0, 0.0, 0.1, 120, base.cut(120, 400), one, 0, sr)?
+    assert_eq([t.id for t in load_entries(lines_dir(a, none))[0].takes], ["original", "t1"])

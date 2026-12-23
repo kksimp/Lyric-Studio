@@ -26,6 +26,7 @@
 
 use song as songfile
 use listen
+use moved
 use std.audio.fft
 
 FPS := 10
@@ -505,7 +506,8 @@ pub fn check(take str, catalog str?, vocals str?, bpm float?, ears Ears, progres
 pub fn take_vocals(take str) str?
     t := "{take.slice(0, take.len() - path.ext(take).len() - (if path.ext(take) == "" then 0 else 1))}.words.json"
     j := parse_json(fs.read_text(t) else return none) else return none
-    v := j.get("stems")?.str("vocals") else return none
+    v0 := j.get("stems")?.str("vocals") else return none
+    v := moved.here(v0, path.dir(take))
     vm := fs.metadata(v) else return none
     tm := fs.metadata(take) else return none
     if vm.modified_ms >= tm.modified_ms then v else none

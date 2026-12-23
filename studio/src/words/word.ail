@@ -6,6 +6,7 @@
 # numbers only when known, and keys this code doesn't know are carried over.
 
 use safefile
+use moved
 
 ## One sung word of a take.
 pub struct Word
@@ -203,8 +204,26 @@ pub fn Timing.to_text(self) str
     d.pretty(1)
 
 ## Reads `<take>.words.json`.
-pub fn load_timing(path str) Timing ! JsonError | fs.IoError
-    parse_timing(fs.read_text(path)?)?
+## The take, its vocal and its track folder are the ones the file names, found where the song is
+## now (`moved`): the file may be from before its library folder was moved.
+pub fn load_timing(file str) Timing ! JsonError | fs.IoError
+    mut t := parse_timing(fs.read_text(file)?)?
+    t.doc = found_here(t.doc, path.dir(file))
+    t
+
+## A timing file's `take`, `tracks` and `stems` paths as they are now for the song in `dir`.
+pub fn found_here(doc Json, dir str) Json
+    mut out := doc
+    for key in ["take", "tracks"]
+        if p := doc.str(key)
+            out.set(key, Json.Str(moved.here(p, dir)))
+    if stems := doc.get("stems")
+        if ms := stems.as_obj()
+            out.set("stems", Json.Obj([
+                if p := m.value.as_str() then JsonMember(key: m.key, value: Json.Str(moved.here(p, dir))) else m
+                for m in ms
+            ]))
+    out
 
 ## Writes the file whole, through a temporary file, so a reader never sees half of it.
 pub fn save_timing(t Timing, path str) ! fs.IoError

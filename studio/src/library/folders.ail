@@ -102,6 +102,25 @@ fn Places.add(mut self, file str, shared bool)
     also := if n > 1 and shared then plain else ""
     self.list.push(Place(song: self.key(file), folder: folder, also: also))
 
+# The place of a song whose file is gone no longer answers to that file: a new song there isn't
+# it. It keeps its folders, and `adopt` finds it again when a song of its name comes back.
+fn Places.retire(mut self, file str)
+    key := self.key(file)
+    for i in 0..self.list.len()
+        if self.list[i].song == key
+            self.list[i].song = path.join(path.join(".gone", "{self.list.len()}-{i}"), path.base(file))
+
+# A folder for a song that was just made: one no song has, and that nothing is in yet (the
+# first song of a name left its takes in the plain folder before folders were remembered).
+fn Places.add_new(mut self, file str)
+    plain := file_name(file)
+    mut folder := plain
+    mut n := 2
+    while self.owner(folder) != none or fs.exists(path.join(path.join(self.root, "Renders"), folder)) or fs.exists(self.backups(folder))
+        folder = "{plain} ({n})"
+        n += 1
+    self.list.push(Place(song: self.key(file), folder: folder))
+
 fn lines_of(text str) List[str]
     mut out := List[str]()
     for l in song.lyric_lines(song.parse(text))

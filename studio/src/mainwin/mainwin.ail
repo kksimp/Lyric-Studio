@@ -125,6 +125,9 @@ pub struct Main
     pub mixes List[str] = []
     ## Whether the host was told to keep the Mac awake (while the queue runs).
     pub awake bool = false
+    ## Whether the kept assistant is asked ahead for the chats (ahead.ail), and what for.
+    pub asks_ahead bool = false
+    chat_seen ChatSeen? = none
     ## Settings, a window of its own (`serve_settings`).
     pub settings_asks Channel[str]
     settings_open bool = false
@@ -214,6 +217,8 @@ pub fn Main.sync_nav(mut self)
         self.park_edit()
     if self.pane == Pane.Voice
         self.vc.leave()
+    if self.pane == Pane.Profiles
+        self.pr.keep()
     self.pane = want
     self.song_path = p
     self.take = take
@@ -233,6 +238,10 @@ fn Main.entry_song(self) song.Song
     e.file
 
 fn Main.open_lyrics(mut self)
+    # answers and timers still on their way were the last Lyrics screen's: the new one counts
+    # its questions from the start, so an old answer could pass for a new question's
+    self.lyric_runs = []
+    self.timers = []
     mut w := lyrics.window(lyrics.screen(self.entry_song()))
     w.set_dark(self.dark)
     w.ui.widths = self.sh.ui.widths
@@ -308,7 +317,11 @@ fn Main.open_voice(mut self)
 fn Main.open_profiles(mut self)
     lib := self.sh.lib
     learned := taste.open(lib.app_data()).profile()
+    was := self.pr.selected else ""
     mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
+    # the profile that was open last time is open again
+    if again := p.profiles.find(|q| q.name == was)
+        p.open(again)
     p.ui.widths = self.sh.ui.widths
     p.busy = not self.measure_runs.is_empty()
     p.catalog = soundprint.catalog_songs(path.join(lib.app_data(), "My Catalog"))
@@ -713,6 +726,8 @@ fn Main.open_picked(mut self, ev app.Event)
             Down | Click | Up | Move | Leave | Scroll | Key | KeyUp =>
                 self.history_event(ev)
                 return
+            # the sheet has nothing to type in: pasted and composed text stops here, not in the pane under it
+            Paste | Compose => return
             _ => self.hist_open = self.hist_open
     match ev.kind
         Resize =>
@@ -862,6 +877,7 @@ impl app.App for Main
         # drawn once, after everything the event changed
         if self.pane == Pane.Edit
             self.ed.refresh()
+        self.look_at_chat(time.now_ms())
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.ops())

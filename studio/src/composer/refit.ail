@@ -465,21 +465,24 @@ fn known(s score.Score, wrote Map[str, List[Note]], inside fn(float) bool) ! Fai
 fn flag(k str, on bool) JsonMember
     mem(k, Json.Bool(on))
 
+fn word_json(w MapWord) Json
+    mut ms := [
+        mem("t", num(w.t)),
+        mem("end", num(w.end)),
+        mem("word", Json.Str(w.word)),
+        flag("stress", w.stress),
+        flag("rhyme", w.rhyme),
+        flag("hit", w.hit),
+    ]
+    if nt := w.note
+        ms.push(mem("note", num(nt)))
+    Json.Obj(ms)
+
 fn refit_json(f Refit) Json
     Json.Obj([
         mem("bars", Json.Arr([num(f.from_bar.to_float()), num(f.to_bar.to_float())])),
         mem("after", num(f.after.to_float())),
-        mem("words", Json.Arr([
-            Json.Obj([
-                mem("t", num(w.t)),
-                mem("end", num(w.end)),
-                mem("word", Json.Str(w.word)),
-                flag("stress", w.stress),
-                flag("rhyme", w.rhyme),
-                flag("hit", w.hit),
-            ])
-            for w in f.words
-        ])),
+        mem("words", Json.Arr([word_json(w) for w in f.words])),
         mem("gaps", Json.Arr([
             Json.Obj([mem("start", num(x.start)), mem("end", num(x.end))])
             for x in f.gaps
@@ -511,6 +514,7 @@ pub fn refits_of(s score.Score) List[Refit]
                 stress: w.flag("stress", false),
                 rhyme: w.flag("rhyme", false),
                 hit: w.flag("hit", false),
+                note: w.num("note"),
             ))
         mut bars := List[MapBar]()
         for b in j.arr("map") else []

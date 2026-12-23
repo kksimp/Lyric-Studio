@@ -218,11 +218,11 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
     ) + 12.0
     # the mic
     c.icon(
-        if v.mic.bluetooth then Icon.Warning else Icon.Mic,
+        if v.mic.bluetooth or v.mic.missing then Icon.Warning else Icon.Mic,
         x,
         y + 4.0,
         14.0,
-        if v.mic.bluetooth then p.orange else p.green,
+        if v.mic.bluetooth or v.mic.missing then p.orange else p.green,
     )
     c.text(x + 22.0, y + 3.0, "Mic:", kit.BODY, p.text, weight: 700)
     c.text(x + 26.0 + c.tw("Mic:", kit.BODY, weight: 700), y + 3.0, v.mic.name, kit.BODY, p.text)
@@ -249,6 +249,28 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
         small: true,
     )
     y += 22.0 + 12.0
+    if v.mic.missing
+        # the system reports a blocked microphone the same way as none at all
+        wa := c.button_w("Allow the microphone…", Look.Bordered, Icon.None, small: true)
+        h := c.para(
+            x,
+            y,
+            c.inner - wa - 12.0,
+            "If a microphone is connected, Lyric Studio may not be allowed to use it. Turn Lyric Studio on under Privacy & Security → Microphone, then press Check again.",
+            kit.CALLOUT,
+            p.orange,
+        )
+        _ := c.button(
+            "allow_mic",
+            x + c.inner - wa,
+            y,
+            "Allow the microphone…",
+            Look.Bordered,
+            true,
+            Icon.None,
+            small: true,
+        )
+        y += h.max(22.0) + 12.0
     if v.mic.bluetooth
         y += c.para(
             x,

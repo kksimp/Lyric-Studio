@@ -22,6 +22,7 @@ use playback
 use std.proc
 use std.audio
 use afile
+use glue.chat
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -150,6 +151,22 @@ fn meta_key(k str) app.Event
     assert(not m.hist_open)
     assert(not m.sh.show_history)
     assert_eq(m.pane, Pane.Lyrics)
+
+@needs(fs) @test fn text_pasted_over_the_history_sheet_stays_out_of_the_lyrics()
+    mut m := demo_main("library")
+    m.lyr.send(lyrics.Msg.Edited("changed\n"))
+    m.after_pane()
+    m.sh.press("history", 0.0, 0.0)
+    m.sync_nav()
+    assert(m.hist_open)
+    before := m.lyr.screen.file.lyrics
+    for kind in [app.EventKind.Paste, app.EventKind.Compose]
+        mut ev := app.event(kind)
+        ev.id = "main"
+        ev.text = "PASTED"
+        m.update(ev)
+    assert_eq(m.lyr.screen.file.lyrics, before)
+    assert(m.hist_open)
 
 # ---- The engine hookup -------------------------------------------------------
 
@@ -467,6 +484,37 @@ fn meta_key(k str) app.Event
     p := store.load("AA mix") else unreachable("profile")
     assert_eq(p.measured[0].words, ["bright"])
 
+@needs(fs) @test fn a_profile_changed_and_left_is_not_lost()
+    mut m := demo_main("library")
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "AA mix"))?
+    store.save(profiles.Profile(name: "BB mix"))?
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    m.pr.open(profiles.Profile(name: "BB mix"))
+    # a song is measured (minutes of work) and lands in the open profile
+    mut ev := app.event(app.EventKind.Picked)
+    ev.id = "measure"
+    ev.text = "/x/My Song.mp3"
+    m.update(ev)
+    q := m.sent.last() else unreachable("the call")
+    m.answered("{q.id}\nok\n\{\"words\": [\"dark\"], \"bpm\": 120}")
+    assert_eq(m.pr.draft.measured.len(), 1)
+    # the tab is left without pressing Save, and opened again
+    m.sh.area = shell.Area.Songs
+    m.sync_nav()
+    p := store.load("BB mix") else unreachable("profile")
+    assert_eq(p.measured.len(), 1)
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    assert_eq(m.pr.selected, "BB mix")              # and the same profile is open, not the first
+    assert_eq(m.pr.draft.measured.len(), 1)
+    # another profile is opened from the list: the one being changed is kept first
+    m.pr.draft.style = "warm tape"
+    m.pr.saved = false
+    m.pr.open(profiles.Profile(name: "AA mix"))
+    assert_eq((store.load("BB mix") else unreachable("profile")).style, "warm tape")
+
 @needs(fs) @test fn matching_a_mix_needs_a_profile_and_makes_a_take()
     mut m := demo_main("library")
     m.update(meta_key("2"))
@@ -529,6 +577,27 @@ fn meta_key(k str) app.Event
     m.update(app.external("quick-text", "{q.id}\nlate"))
     assert_eq(m.lyr.screen.chat.so_far, "")
 
+@needs(fs) @test fn an_answer_from_before_the_step_was_left_is_not_the_next_questions()
+    mut m := demo_main("library")
+    m.update(meta_key("1"))
+    m.lyr.send(lyrics.Msg.ChatInput("make it sad"))
+    m.lyr.send(lyrics.Msg.ChatSend)
+    m.lyrics_effects()
+    old := m.sent.filter(|x| x.args.first() == "chat").last() else unreachable("nothing was asked")
+    # the Beat step and back: the Lyrics step is a new screen
+    m.update(meta_key("2"))
+    m.update(meta_key("1"))
+    assert(not m.lyr.screen.chat.thinking)
+    m.lyr.send(lyrics.Msg.ChatInput("make it happy"))
+    m.lyr.send(lyrics.Msg.ChatSend)
+    m.lyrics_effects()
+    new := m.sent.filter(|x| x.args.first() == "chat").last() else unreachable("nothing was asked")
+    assert(new.id != old.id)
+    m.update(app.external("quick", "{old.id}\nok\n\{\"reply\": \"Sadder now.\", \"actions\": []}"))
+    assert(m.lyr.screen.chat.thinking)              # still waiting for its own answer
+    m.update(app.external("quick", "{new.id}\nok\n\{\"reply\": \"Happier now.\", \"actions\": []}"))
+    assert_eq((m.lyr.screen.chat.messages.last() else unreachable("reply")).text, "Happier now.")
+
 @needs(fs) @test fn the_edit_chat_shows_its_reply_while_it_is_written()
     mut m := demo_main("library")
     m.update(meta_key("3"))
@@ -543,6 +612,45 @@ fn meta_key(k str) app.Event
     m.update(app.external("quick", "{q.id}\nbusy\n"))
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
+
+@needs(fs) @test fn turning_to_a_chat_asks_the_assistant_ahead() !
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    # the lyrics step, once it has been open a moment
+    assert(not m.turned_to_chat(1000))
+    assert(not m.turned_to_chat(1200))
+    assert(m.turned_to_chat(9000))
+    assert(not m.turned_to_chat(9200))
+    # a message begun, but not each of its letters
+    m.lyr.chat_field.set_text("a")
+    assert(m.turned_to_chat(9400))
+    m.lyr.chat_field.set_text("ab")
+    assert(not m.turned_to_chat(9600))
+    asks := m.chat_so_far()
+    assert_eq(asks.len(), 2)
+    # both start alike, and the second is about this song
+    a := asks[0].messages.as_arr() else []
+    b := asks[1].messages.as_arr() else []
+    assert_eq(a[..a.len() - 1], b[..a.len() - 1])
+    title := m.lyr.screen.file.title
+    assert(not a.last()?.text("content", "").contains(title))
+    assert(b.last()?.text("content", "").contains(title))
+    # the Edit step: only when its chat box gets the focus
+    m.update(meta_key("3"))
+    assert(not m.turned_to_chat(20000))
+    assert(not m.turned_to_chat(30000))
+    m.ed.view.chat.set_focused(true)
+    assert(m.turned_to_chat(30200))
+    assert(not m.turned_to_chat(30400))
+    # what is read ahead is what the chat then asks, up to the request
+    whole := m.chat_so_far()[1].messages.as_arr() else []
+    m.ed.screen.send_chat("add a drop at 0:10")
+    m.edit_effects()
+    q := m.sent.last()?
+    assert_eq(q.args, ["chat"])
+    real := chat.question(parse_json(q.input)?).messages
+    assert_eq(real.len(), whole.len())
+    assert_eq("{whole.last()?.text("content", "")}add a drop at 0:10", real.last()?.content)
 
 @needs(fs) @test fn the_edit_chat_reads_the_models_answer()
     mut m := demo_main("library")
@@ -1064,6 +1172,23 @@ fn entry(m Main, id str) app.MenuEntry
     assert(fs.exists(path.join(dir, "Mix.v2.plan.json")))
     assert(not fs.exists(path.join(dir, "Mix.wav")))
     assert(not fs.exists(path.join(dir, "Mix.harmony-0a1b2c3d.wav")))
+
+@needs(fs) @test fn a_trashed_takes_tracks_dont_wait_for_the_next_take_of_that_name()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
+    for n in ["Mix.wav", "Mix.v2.wav"]
+        fs.write_text(path.join(dir, n), "x")?
+    # the take's split tracks and its lines' takes, and another take's
+    for t in ["Mix", "Mix.v2"]
+        fs.make_dir(path.join(dir, ".stems/{t}/lines"))?
+        fs.write_text(path.join(dir, ".stems/{t}/vocals.wav"), "x")?
+        fs.write_text(path.join(dir, ".stems/{t}/lines/lines.json"), "\{}")?
+    m.reload_takes()
+    m.trash_take(path.join(dir, "Mix.wav"))
+    # a later take named Mix would have sung with these, and offered their line takes
+    assert(not fs.exists(path.join(dir, ".stems/Mix")))
+    assert(fs.exists(path.join(dir, ".stems/Mix.v2/lines/lines.json")))
 
 @needs(fs) @test fn an_open_sheet_shows_its_job_without_the_pointer_moving()
     mut m := demo_main("library")

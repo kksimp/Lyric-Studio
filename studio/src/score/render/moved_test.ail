@@ -1,0 +1,63 @@
+# A written or kept beat after its library folder was moved or renamed: the score still names
+# its drum kit, the tracks it plays as sound and its source take by their old full paths.
+use dsp
+use score
+use mixing
+
+## A kept beat as keepbeat leaves it: a kit cut from the song in the take's track folder, the
+## music as the source take's own track, the source take beside it.
+fn kept_beat(dir str) str ! fs.IoError
+    p := paths_of(path.join(dir, "Src (kept beat).score.json"))
+    kit := path.join(p.stems, "kit")
+    fs.make_dir(kit)?
+    fs.make_dir(path.join(dir, ".stems/Src"))?
+    for name in ["kick", "snare", "hat"]
+        fs.write_bytes(path.join(kit, "{name}.wav"), mixing.wav16(sine(180.0, 0.1, 0.4), TEST_SR))?
+    fs.write_text(
+        path.join(kit, "kit.json"),
+        r"""{"version": 1, "name": "Src kit", "sample_rate": 8000, "onset": 0, "sounds": {"kick": "kick.wav", "snare": "snare.wav", "hat": "hat.wav"}}""",
+    )?
+    fs.write_bytes(
+        path.join(dir, ".stems/Src/other.wav"),
+        mixing.wav16(sine(110.0, 1.5, 0.2), TEST_SR),
+    )?
+    fs.write_bytes(path.join(dir, "Src.wav"), mixing.wav16(sine(110.0, 2.0, 0.2), TEST_SR))?
+    fs.write_bytes(path.join(p.stems, "vocals.wav"), mixing.wav16(sine(330.0, 2.0, 0.3), TEST_SR))?
+    mut s := score.Score(
+        source_take: path.join(dir, "Src.wav"),
+        mode: "kept",
+        sample_rate: TEST_SR,
+        duration: 2.0,
+        grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+    )
+    s.tracks.push(score.note_track("drums", "Drums", "drums", score.sampler(kit), [
+        score.hit(0.0, 0.0, "kick", 1.0),
+        score.hit(0.5, 0.0, "snare", 0.8),
+    ]))
+    s.tracks.push(score.audio_track("music", "Music", path.join(dir, ".stems/Src/other.wav")))
+    s.tracks.push(score.audio_track("vocals", "Vocal", "vocals.wav"))
+    score.save_score(s, p.score) else err
+        unreachable("save: {err}")
+    p.score
+
+@needs(fs) @test fn a_kept_beat_still_plays_after_its_folder_is_moved() !
+    old := path.join(test.temp_dir(), "Lyric Studio/Renders/Song")
+    first := render(kept_beat(old)?, Options())?
+    assert_eq(first.rendered, ["drums", "music", "vocals"])
+    new := path.join(test.temp_dir(), "Elsewhere/Renders/Song")
+    fs.make_dir(path.dir(new))?
+    fs.rename(old, new)?
+    file := path.join(new, "Src (kept beat).score.json")
+    # nothing changed: nothing is played again because the folder has another name
+    s := score.load_score(file)?
+    assert_eq(unplayed(file, s), [])
+    # a note is added: the kit, the music track and the source take's loudness are found here
+    mut s2 := s
+    s2.tracks[0].notes.push(score.hit(1.0, 0.0, "hat", 0.5))
+    score.save_score(s2, file)?
+    again := render(file, Options(only: "drums"))?
+    assert_eq(again.rendered, ["drums"])
+    assert((again.lufs - first.lufs).abs() < 0.01, "{again.lufs} was {first.lufs}")
+    # the whole beat again, the track that is another take's sound too
+    all := render(file, Options(only: "music"))?
+    assert_eq(all.rendered, ["music"])

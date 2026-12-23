@@ -8,7 +8,13 @@
 # process and waits until it is gone before a job that needs the memory
 # starts, and `release` allows it again after. It also ends after IDLE_MS
 # without an ask, and when the app quits.
+#
+# Loading the model and reading a chat's instructions take most of a first
+# answer, so the window asks ahead (`Assist.ahead`) when someone turns to a
+# chat: the process then reads the chat's question so far, and an ask that comes
+# later goes on from there. A job that needs the memory ends that at once.
 
+use std.os
 use glue.common
 
 ## An ask from an engine command (glue.common.ask_line).
@@ -30,6 +36,8 @@ pub enum Part
 
 enum Call
     Say(ask Ask, to Channel[Part])
+    ## Load the model and read these questions; nobody waits for an answer.
+    Ahead(asks List[Ask])
     ## End the process; answered once it is gone.
     End(gone Channel[int])
 
@@ -48,6 +56,12 @@ pub fn Assist.new() Assist
 
 ## How long it stays loaded with nothing asked.
 pub IDLE_MS := 180000
+
+## The same on a machine with 12 GB or more.
+ROOMY_IDLE_MS := 900000
+
+pub fn idle_ms() int
+    if os.memory() >= 12884901888 then ROOMY_IDLE_MS else IDLE_MS
 
 ## The longest wait for its next line (loading, or reading a long prompt).
 QUIET_MS := 120000
@@ -98,6 +112,15 @@ pub fn Assist.say(self, a Ask) Channel[Part]
         to.send(No)
     to
 
+## Loads the assistant and has it read `asks`, the first first, without waiting.
+## False when it can't now: a job has the memory, or many calls wait.
+pub fn Assist.ahead(self, asks List[Ask]) bool
+    if asks.is_empty() or not open()
+        return false
+    select
+        calls.send(Ahead(asks)) => return true
+        after 0 => return false
+
 ## The app quits: the process ends and `serve_assist` returns.
 pub fn Assist.quit(self)
     if on.load()
@@ -110,70 +133,83 @@ pub fn Assist.quit(self)
 ## The task that owns the process. `idle_ms`: how long it stays loaded unused.
 pub fn serve_assist(s Assist, idle_ms int)
     s.on.store(true)
-    mut got := s.calls.recv()
-    while c := got
-        got = s.next(s.turn(c, idle_ms))
+    # calls the last process left for the next one
+    mut left := List[Call]()
+    while true
+        if left.is_empty()
+            c := s.calls.recv() else return
+            left.push(c)
+        left = s.turn(left, idle_ms)
 
-fn Assist.turn(self, c Call, idle_ms int) Call?
-    match c
+## Handles the first of `cs`; the calls still to do.
+fn Assist.turn(self, cs List[Call], idle_ms int) List[Call]
+    rest := cs[1..]
+    match cs[0]
         End(gone) =>
             gone.send(0)
-            none
+            rest
+        # an ask that waited while a job took the memory, or the app quit, gets none
         Say(a, to) =>
-            # an ask that waited while a job took the memory, or the app quit, gets none
             if open()
-                return keep(a, to, idle_ms)
+                return keep(a.dir, cs, idle_ms)
             to.send(No)
-            none
+            rest
+        Ahead(asks) => if open() then keep(asks[0].dir, cs, idle_ms) else rest
 
-fn Assist.next(self, left Call?) Call?
-    if c := left
-        return c
-    calls.recv()
-
-## Starts the process for its first ask and answers asks until it is told to
-## end, sits idle, stops by itself, or an ask needs another engine folder (that
-## ask is returned, for a new process).
-fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
-    exe := common.ail_llm_for(first.dir) else
-        first_to.send(No)
-        return none
-    cmd := serve_args(first.dir, exe) else
-        first_to.send(No)
-        return none
+## Starts the process for the first of `cs` and answers calls until it is told to
+## end, sits idle, stops by itself, or a call needs another engine folder. The
+## calls it leaves for the next process.
+fn Assist.keep(self, dir str, cs List[Call], idle_ms int) List[Call]
+    mut waiting := cs
+    exe := common.ail_llm_for(dir) else return refused(waiting)
+    cmd := serve_args(dir, exe) else return refused(waiting)
     mut opts := proc.options()
     opts.memory_limit = 7 * 1073741824
     c := proc.start_with(exe, cmd, opts) else err
         io.eprint("assistant: couldn't start {exe}: {err}")
-        first_to.send(No)
-        return none
+        return refused(waiting)
     pid.store(c.pid)
     # its standard error is ail-llm's timings, and why it stopped if it fails
     e := spawn last_line(c.err)
     mut failed := false
-    mut left := none
-    mut a := first
-    mut to := first_to
+    mut to_read := List[Ask]()        # to read ahead
+    mut was_read := Set[str]()     # what was
     mut n := 0
-    while true
-        n += 1
-        c.stdin.send("{request(n, a)}\n")
-        if not answer(c.out, n, to)
-            to.send(No)
-            failed = true
+    while not failed
+        while more := calls.try_recv()
+            waiting.push(more)
+        if waiting.any(|x| ends(x))
             break
+        if not waiting.is_empty()
+            match waiting[0]
+                Say(a, to) =>
+                    if a.dir != dir
+                        break
+                    n += 1
+                    c.stdin.send("{request(n, a)}\n")
+                    if not answer(c.out, n, to)
+                        to.send(No)
+                        failed = true
+                Ahead(asks) =>
+                    if asks[0].dir != dir
+                        break
+                    to_read = asks
+                End(_) => break
+            waiting = waiting[1..]
+            continue
+        if not to_read.is_empty()
+            a := to_read[0]
+            to_read = to_read[1..]
+            if was_read.add(a.messages.to_text())
+                n += 1
+                c.stdin.send("{request(n, a)}\n")
+                failed = not read_ahead(c.out, n, mut waiting)
+            continue
         mut stay := false
         select
             call := calls.recv() =>
-                match call
-                    Say(b, bto) =>
-                        if b.dir == first.dir
-                            a = b
-                            to = bto
-                            stay = true
-                        else
-                            left = call
-                    End(_) => left = call
+                waiting.push(call)
+                stay = true
             after idle_ms => stay = false
             closed => stay = false
         if not stay
@@ -182,10 +218,42 @@ fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
     _ := proc.terminate(c.pid)
     _ := proc.wait(move c) else 1
     pid.store(0)
-    said := e.wait() else return left
+    said := e.wait() else return waiting
     if failed
         io.eprint("assistant: stopped without an answer: {said}")
-    left
+    waiting
+
+fn ends(c Call) bool
+    match c
+        End(_) => true
+        _ => false
+
+## The first of `cs` can't be done here; the others are still to do.
+fn refused(cs List[Call]) List[Call]
+    match cs[0]
+        Say(_, to) => to.send(No)
+        End(gone) => gone.send(0)
+        Ahead(_) => return cs[1..]
+    cs[1..]
+
+## Waits until question `id`, which nobody waits for, is read; calls that come
+## meanwhile go to `waiting`. True at once when one of them ends the process, and
+## false when the process stopped or says nothing.
+fn Assist.read_ahead(self, out Channel[str], id int, mut waiting List[Call]) bool
+    start := time.mono_ns()
+    while time.since_ms(start) < QUIET_MS
+        while more := calls.try_recv()
+            waiting.push(more)
+        if waiting.any(|x| ends(x))
+            return true
+        select
+            line := out.recv() =>
+                j := parse_json(line) else continue
+                if j.int("id") == id and (j.flag("done", false) or j.get("error") != none)
+                    return j.get("error") == none
+            after 50 => continue
+            closed => return false
+    false
 
 ## Reads all of `ch`; the last line with text on it.
 fn last_line(ch Channel[str]) str
@@ -203,7 +271,7 @@ fn serve_args(dir str, exe str) List[str]?
     model := common.llm_dir_in(dir)
     if not fs.exists(model)
         return none
-    gpu := common.on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
+    gpu := common.llm_keeps_reading()
     have := common.features(exe)
     if needs(gpu).any(|f| not have.contains(f))
         return none
@@ -221,8 +289,10 @@ pub fn request(id int, a Ask) str
     j.set("max_tokens", Json.Num(a.max_tokens.to_float()))
     if a.prefill != ""
         j.set("prefill", Json.Str(a.prefill))
-    # the clock picks the seed, as for a run of its own
-    j.set("seed", Json.Num((time.mono_ns() / 1000 % 1000000007).to_float()))
+    # the clock picks the seed, as for a run of its own; none for a greedy ask, because any
+    # sampling member, the seed too, makes ail-llm sample
+    if not common.sampler_args(a.sampler).is_empty()
+        j.set("seed", Json.Num((time.mono_ns() / 1000 % 1000000007).to_float()))
     j.to_text()
 
 ## Passes on the answer to request `id`; false when none came.

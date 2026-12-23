@@ -293,6 +293,18 @@ fn ready_screen() Screen ! fs.IoError
     v.press("step:3")
     assert_eq(v.step, Step.TrySong)
 
+@test fn a_mic_that_cant_be_opened_offers_the_privacy_settings()
+    mut s := fresh()
+    assert(not draw(s, theme.new_ui(true)).ids().contains("allow_mic"))
+    s.mic_changed(Mic(name: "No microphone found", bluetooth: false, missing: true))
+    for w in [680.0, 600.0]
+        f := draw(s, theme.new_ui(true), page_w: w)
+        assert(f.ids().contains("allow_mic"))
+        for h in f.c.hits
+            assert(h.x + h.w <= w)
+    s.press("allow_mic")
+    assert(s.take_effects().any(|e| e == Effect.OpenUrl(MIC_PRIVACY_URL)))
+
 @test fn the_page_gets_narrower_with_the_window()
     s := fresh()
     f := draw(s, theme.new_ui(true), page_w: 600.0)

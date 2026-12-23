@@ -122,6 +122,14 @@ pub struct Screen
     ## The window lists them when a take opens and when a run ends.
     pub files List[str] = []
     pub stems List[str] = []
+    ## Line take switches that Undo can take back, oldest first: (line, the take before, the take
+    ## after), for the take `line_picks_of`. A switch reloads the take, which empties the layers'
+    ## undo steps, so every step still there is newer than these.
+    pub line_picks List[(int, str, str)] = []
+    pub line_unpicks List[(int, str, str)] = []
+    pub line_picks_of str = ""
+    ## The switch that is running: what it is, and 0 for a new one, -1 for an undo, 1 for a redo.
+    line_pick_now ((int, str, str), int)? = none
     ## What the player has loaded, where it is and whether it plays (the shell reports).
     pub playing str? = none
     pub time float = 0.0
@@ -422,7 +430,21 @@ fn Screen.held(mut self, s Snapshot?) bool
     self.model.note = LOCKED_TEXT
     true
 
+## Whether Undo has something to take back: a layer step, or a line's switch to another take.
+pub fn Screen.can_undo(self) bool
+    self.model.can_undo() or self.has_line_picks(self.line_picks)
+
+pub fn Screen.can_redo(self) bool
+    self.model.can_redo() or self.has_line_picks(self.line_unpicks)
+
+fn Screen.has_line_picks(self, steps List[(int, str, str)]) bool
+    not steps.is_empty() and self.model.take == self.line_picks_of
+
 pub fn Screen.undo(mut self)
+    if not self.model.can_undo() and self.has_line_picks(self.line_picks)
+        step := self.line_picks.last() else return
+        self.switch_line_take(step.0, step.1, step, -1)
+        return
     if self.held(self.model.history.last())
         return
     self.model.undo()
@@ -430,6 +452,10 @@ pub fn Screen.undo(mut self)
     self.score_restored()
 
 pub fn Screen.redo(mut self)
+    if not self.model.can_redo() and self.has_line_picks(self.line_unpicks)
+        step := self.line_unpicks.last() else return
+        self.switch_line_take(step.0, step.2, step, 1)
+        return
     if self.held(self.model.future.last())
         return
     self.model.redo()
@@ -818,11 +844,64 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
             self.model.busy = none
             if err_ != ""
                 self.model.note = "Couldn't switch the take of line {line + 1}: {err_}"
+                self.line_pick_now = none
                 return
-            which := if id == "original" then "the original" else "another take"
-            self.model.pending_note = "Line {line + 1} now uses {which}. Only its vocal changed."
-            if t := self.model.take
+            which := if id == "original" then "the line as it was first sung" else "take {id.strip_prefix("t") else id}"
+            summary := "Line {line + 1} now uses {which}. Only its vocal changed. Undo goes back."
+            t := self.model.take else return
+            self.line_pick_done(t)
+            region := [x.as_num() else 0.0 for x in (result.arr("region") else [])]
+            if region.len() != 2 or self.model.word_timing == none
+                self.model.pending_note = summary
                 self.pick(t)
+                return
+            # another take sings the words at other moments: listen to the line again
+            self.model.busy = "words"
+            self.model.note = "Listening to the line…"
+            self.run(
+                JobKind.Retime(line: line, take: t, summary: summary),
+                [
+                    "words",
+                    t,
+                    "--lyrics",
+                    self.song_path,
+                    "--stems-dir",
+                    self.stems_dir(),
+                    "--out",
+                    timing.url_for(t),
+                    "--region",
+                    "{region[0]:.2}",
+                    "{region[1]:.2}",
+                ],
+                "",
+            )
+
+## A line's switch went through: Undo and Redo know about it.
+fn Screen.line_pick_done(mut self, take str)
+    now := self.line_pick_now else return
+    self.line_pick_now = none
+    if self.line_picks_of != take
+        self.line_picks = []
+        self.line_unpicks = []
+        self.line_picks_of = take
+    step, how := now
+    if how < 0
+        _ := self.line_picks.pop()
+        self.line_unpicks.push(step)
+    elif how > 0
+        _ := self.line_unpicks.pop()
+        self.line_picks.push(step)
+    elif step.1 != ""
+        self.line_picks.push(step)
+        self.line_unpicks = []
+
+## Plays one take of a line before you choose it: `file` is the line with that take in it.
+pub fn Screen.hear_line_take(mut self, file str)
+    if not self.idle()
+        return
+    self.line_stop = none
+    self.playing = file
+    self.emit(Effect.Play(path: file, from: 0.0, play: true))
 
 ## A Save or Bake made `take`: its timing follows the edits, and it opens.
 fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[float]])
@@ -871,9 +950,12 @@ fn Screen.resing_done(mut self, line int, swap WordSwap?, one str?, result Json,
         picked: result.int("picked") else 1,
         kept_original: result.flag("kept_original", false),
         was_right: result.int("was_right") else 0,
+        kept_tries: result.int("kept_tries") else 0,
     )
     if r.kept_original # never worse: nothing changed
         self.model.busy = none
+        if r.kept_tries > 0
+            self.tracks_read += 1                  # the line's Takes are read again
         self.model.note = if s := swap then reword_kept_note(s, r) else if w := one then word_kept_note(w, line, r) else resing_kept_note(line, r)
         return
     take := take_of(file)
@@ -955,10 +1037,14 @@ pub fn Screen.send_chat(mut self, text str)
     self.chat.so_far = ""
     self.chat.proposal = []
     self.chat.request = t
+    payload := self.chat_question(t)
+    self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
+
+## What the chat command reads for the message `t` about the song as it is now.
+pub fn Screen.chat_question(mut self, t str) Json
     self.chat.sync_score(self.model)
     ctx := self.chat.score_context(self.model, song_context(self.model, self.view()))
-    payload := chat_payload(self.chat, t, ctx, none)
-    self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
+    chat_payload(self.chat, t, ctx, none)
 
 ## The model answered (its stdout in `out`).
 fn Screen.chat_done(mut self, request str, out str, err_ str)
@@ -1170,11 +1256,17 @@ pub fn Screen.timing_reloaded(mut self, take str, t timing.WordTiming)
     self.model.edits = e
     self.model.loosen_word_fx()
 
-## `resing-pick`: switch a line to another of its takes (the take reloads after).
-pub fn Screen.pick_line_take(mut self, line int, id str)
+## The panel's take of a line: switch the line to it. `was` is the take the line uses now, so
+## Undo can go back. The engine pastes the take in (`resing-pick`); the take reloads after.
+pub fn Screen.pick_line_take(mut self, line int, id str, was str = "")
+    self.switch_line_take(line, id, (line, was, id), 0)
+
+fn Screen.switch_line_take(mut self, line int, id str, step (int, str, str), how int)
     take := self.model.take else return
-    if self.model.busy != none
+    if self.model.busy != none or id == ""
         return
+    self.line_pick_now = (step, how)
+    self.emit(Effect.Pause)
     self.emit(Effect.SaveSong)
     self.model.busy = "lines"
     self.model.note = "Switching line {line + 1} to another take…"

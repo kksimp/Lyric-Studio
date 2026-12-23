@@ -75,6 +75,11 @@ pub fn Editor.set_kind(mut self, k layers.FxKind)
                 self.fx.amount = -8.0
             if not ECHO_NOTES.contains(self.fx.note)
                 self.fx.note = "8th"
+        Distort =>
+            if self.fx.strength == none
+                self.fx.strength = layers.DISTORT_STRENGTH
+            if self.fx.character == none
+                self.fx.character = "warm"
         Reverb | Double | Backup | AiBackup | Radio | Autotune | Pan | Tone | FilterSweep | TapeStop | FadeIn | FadeOut =>
             if self.fx.amount > 0.0 or self.fx.amount < -24.0
                 self.fx.amount = -8.0
@@ -135,6 +140,11 @@ pub fn repeats_label(feedback float) str
 pub fn wash_label(wash float?) str
     w := wash else 0.0
     if w < 0.02 then "dry repeats" elif w < 0.6 then "reverb on repeats" else "big wash"
+
+## The distortion strength knob's label.
+pub fn rough_label(strength float?) str
+    s := strength else layers.DISTORT_STRENGTH
+    if s < 0.05 then "off" elif s < 0.35 then "a little" elif s < 0.7 then "rough" else "very rough"
 
 pub fn retune_label(strength float?) str
     s := strength else 0.8
@@ -223,7 +233,7 @@ pub fn Editor.amount_knob(self)(str, float, float, str)?
         BeatMute => ("Beat level", -60.0, 0.0, beat_level_label(a))
         BeatPump => ("Duck", -18.0, -2.0, db_label(a))
         Volume => ("Change", -12.0, 12.0, signed_db_label(a))
-        Radio | TapeStop | FadeIn | FadeOut | FilterSweep | Autotune | Stutter | Pan | Tone => none
+        Radio | Distort | TapeStop | FadeIn | FadeOut | FilterSweep | Autotune | Stutter | Pan | Tone => none
         Reverb | Echo | Double | Backup | AiBackup | Swell => ("Amount", -24.0, 0.0, db_label(a))
 
 # ---- AI harmonies, presets and saving ---------------------------------------------

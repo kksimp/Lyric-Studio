@@ -131,6 +131,8 @@ pub enum FxKind
     Backup
     AiBackup
     Radio
+    ## The vocal bent out of shape (`character`: warm, gritty or fuzz; `strength` 0..1).
+    Distort
     VocalGain
     ## The sung note moved up or down (`amount` is semitones), the voice kept.
     Pitch
@@ -160,6 +162,7 @@ pub VOCAL_KINDS := [
     FxKind.Pan,
     FxKind.Tone,
     FxKind.Radio,
+    FxKind.Distort,
     FxKind.VocalGain,
     FxKind.Pitch,
 ]
@@ -182,6 +185,7 @@ pub ALL_KINDS := [
     FxKind.Backup,
     FxKind.AiBackup,
     FxKind.Radio,
+    FxKind.Distort,
     FxKind.VocalGain,
     FxKind.Pitch,
     FxKind.Autotune,
@@ -207,6 +211,7 @@ pub fn kind_raw(k FxKind) str
         Backup => "backup"
         AiBackup => "aiBackup"
         Radio => "radio"
+        Distort => "distort"
         VocalGain => "vocalGain"
         Pitch => "pitch"
         Autotune => "autotune"
@@ -239,6 +244,7 @@ pub fn kind_title(k FxKind) str
         Backup => "Quick backup (robotic)"
         AiBackup => "AI backup vocals"
         Radio => "Radio voice"
+        Distort => "Distortion"
         VocalGain => "Vocal volume"
         Pitch => "Note change"
         Autotune => "Auto-tune"
@@ -274,6 +280,7 @@ pub fn kind_help(k FxKind) str
         Backup => "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
         AiBackup => "The AI sings real backing vocals for this part (base model, about a minute to make)."
         Radio => "Thin telephone / radio voice on this part."
+        Distort => "Roughs the vocal up: warm like tape, gritty like a small amp, or a broken fuzz. It gets rougher, not louder."
         Pitch => "Moves the vocal to a higher or lower note here, and keeps the voice sounding like the same person."
         VocalGain => "Turn the vocal up or down here (the beat stays the same)."
         BeatMute => "The beat drops out and leaves just the vocal, e.g. right before a drop."
@@ -298,6 +305,12 @@ pub fn kind_help(k FxKind) str
         Backup => "backing vocal harmonies"
         AiBackup => "backing vocal harmonies"
         _ => ""
+
+## How rough a new distortion is until it is changed.
+pub DISTORT_STRENGTH := 0.5
+
+## Distortion's characters: (engine name, picker title). The engine's are in vocalfx/distort.ail.
+pub DISTORT_CHARACTERS := [("warm", "Warm"), ("gritty", "Gritty"), ("fuzz", "Fuzz")]
 
 ## Backup harmony intervals: (engine name, picker title).
 pub INTERVALS := [
@@ -329,8 +342,10 @@ pub struct VocalFX
     pub to_hz float? = none
     pub interval str = "third-up"
     pub bpm float = 90.0
-    ## Auto-tune: 0 natural ... 1 hard.
+    ## Auto-tune: 0 natural ... 1 hard. Distortion: 0 clean ... 1 as rough as it goes.
     pub strength float? = none
+    ## Distortion: warm, gritty or fuzz.
+    pub character str? = none
     ## Pan: -1 left ... +1 right.
     pub position float? = none
     pub auto_pan bool? = none
@@ -354,7 +369,7 @@ pub struct VocalFX
     ## What the file has that this app doesn't know, written back as it was.
     pub rest List[JsonMember] = []
 
-FX_KEYS := ["id", "kind", "start", "end", "amount", "size", "note", "feedback", "wash", "delayMs", "fromHz", "toHz", "interval", "bpm", "strength", "position", "autoPan", "bass", "treble", "part", "enabled", "stemPath", "stemStart", "stemEnd", "ranges", "target", "stemRanges", "word"]
+FX_KEYS := ["id", "kind", "start", "end", "amount", "size", "note", "feedback", "wash", "delayMs", "fromHz", "toHz", "interval", "bpm", "strength", "character", "position", "autoPan", "bass", "treble", "part", "enabled", "stemPath", "stemStart", "stemEnd", "ranges", "target", "stemRanges", "word"]
 
 pub fn new_fx(kind FxKind, start float, end float) VocalFX
     VocalFX(id: new_id(), kind: kind, start: start, end: end)
@@ -439,6 +454,9 @@ fn ranges_from(j Json, key str) List[List[float]]?
             o.set("from_hz", Json.Num(self.from_hz else 300.0))
             o.set("to_hz", Json.Num(self.to_hz else 18000.0))
         Autotune => o.set("strength", Json.Num(self.strength else 0.8))
+        Distort =>
+            o.set("strength", Json.Num(self.strength else DISTORT_STRENGTH))
+            o.set("character", Json.Str(self.character else "warm"))
         Stutter =>
             o.set("note", Json.Str(self.note))
             o.set("bpm", Json.Num(self.bpm))
@@ -478,6 +496,7 @@ pub fn VocalFX.to_json(self) Json
     o.set("interval", Json.Str(self.interval))
     o.set("bpm", Json.Num(self.bpm))
     o = o.with_opt("strength", self.strength)
+    o = o.with_opt("character", self.character)
     o = o.with_opt("position", self.position)
     if a := self.auto_pan
         o.set("autoPan", Json.Bool(a))
@@ -516,6 +535,7 @@ pub fn fx_from_json(j Json) VocalFX?
         interval: j.text("interval", "third-up"),
         bpm: j.num("bpm") else 90.0,
         strength: j.num("strength"),
+        character: j.str("character"),
         position: j.num("position"),
         auto_pan: j.bool("autoPan"),
         bass: j.num("bass"),
@@ -539,7 +559,7 @@ PLACE := "place"
 
 fn swift_knows(kind str) bool
     k := kind_from_raw(kind) else return false
-    k != FxKind.Pitch
+    k != FxKind.Pitch and k != FxKind.Distort
 
 ## Puts a list of effects in `o`: the ones both apps know under `key`, the rest under `more`.
 pub fn set_effects(mut o Json, key str, more str, fx List[VocalFX], unknown List[Json])
@@ -793,6 +813,31 @@ fn hat() SoundLayer
     assert_eq(spec.num("position"), -0.6)
     assert_eq(spec.str("note"), "half")
     assert_eq(spec.bool("auto"), true)
+
+@test fn distortion_round_trips_and_stays_out_of_the_old_apps_list()
+    mut f := new_fx(FxKind.Distort, 2.0, 6.0)
+    f.character = "gritty"
+    f.strength = 0.7
+    back := fx_from_json(parse_json(f.to_json().to_text())?) else unreachable("kind")
+    assert_eq(back, f)
+    spec := f.engine_spec()
+    assert_eq(spec.str("kind"), "distort")
+    assert_eq(spec.str("character"), "gritty")
+    assert_eq(spec.num("strength"), 0.7)
+    # one nobody has set up yet is warm, at half strength
+    plain := new_fx(FxKind.Distort, 0.0, 1.0).engine_spec()
+    assert_eq(plain.str("character"), "warm")
+    assert_eq(plain.num("strength"), DISTORT_STRENGTH)
+    # the Swift app gives up on a file with an effect it doesn't know: it goes in the other list
+    mut o := Json.Obj([])
+    set_effects(mut o, "vocalFX", "moreFX", [new_fx(FxKind.Reverb, 0.0, 1.0), f], [])
+    assert_eq([x.text("kind", "") for x in o.arr("vocalFX")?], ["reverb"])
+    assert_eq([x.text("kind", "") for x in o.arr("moreFX")?], ["distort"])
+    fx, unknown := effects_from(o, "vocalFX", "moreFX")
+    assert_eq([x.kind for x in fx], [FxKind.Reverb, FxKind.Distort])
+    assert(unknown.is_empty())
+    # an effect without the new field is written as it always was
+    assert(not new_fx(FxKind.Reverb, 0.0, 1.0).to_json().to_text().contains("character"))
 
 @test fn engine_names_and_song_kinds()
     assert_eq(kind_engine_name(FxKind.BeatMute), "beat_mute")
