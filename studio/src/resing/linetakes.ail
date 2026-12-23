@@ -250,14 +250,23 @@ fn pick(args List[str]) int ! Fail
         was, was_sr := read_wav(path.join(dir, now.file))?
         if was_sr != sr or was.frames() != n
             return failed("input", "That take of line {line + 1} no longer fits this song.")
-        e.level = scorerender.swap_line(sf, was, clip, e.at, sr, e.level, scorerender.Options()) else err
+        e.level = scorerender.swap_line(sf, was, clip, e.at, sr, e.level) else err
             return Fail(msg: err.msg)
+        scorerender.replay_vocal(sf, scorerender.Options()) else err
+            # not played (a full disk, say): the vocal goes back, so it still agrees with the
+            # list of takes, which says the line is as it was
+            _ := scorerender.swap_line(sf, clip, was, e.at, sr, e.level) else 0.0
+            return failed("crash", "Line {line + 1} couldn't be switched: {err.msg}")
+        e.active = id
+        entries[line] = e
+        save_entries(dir, entries) else err
+            _ := scorerender.swap_line(sf, clip, was, e.at, sr, e.level) else 0.0
+            scorerender.replay_vocal(sf, scorerender.Options()) else _
+                return err
+            return err
         twin := path.with_ext(take, "mp3")
         if fs.exists(twin)
             afile.write(twin, afile.read(wav)?, 16, kbps: 192)?
-        e.active = id
-        entries[line] = e
-        save_entries(dir, entries)?
         common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("line", py.int_(line)),
             py.kv("active", py.str_(id)), py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("changed", py.bool_(true))])
         return 0
@@ -414,4 +423,16 @@ fn pick(args List[str]) int ! Fail
     mut most := 0.0
     for i in 0..16000
         most = most.max((back.ch[0][i] - mix.ch[0][i]).abs())
+    assert(most < 0.001, "{most}")
+    # a switch that can't be played (here the beat's sound is gone) leaves the line as it was:
+    # the vocal, the list and the take still agree
+    vocal1, _ := read_wav(path.join(stems, "vocals.wav"))?
+    fs.remove(music)?
+    fs.remove(scorerender.paths_of(sf).track_file("music"))?
+    assert_eq(pick_cmd([take, "--line", "2", "--take-id", "t1"]), 1)
+    assert_eq(load_entries(lines_dir(take, none))[2].active, "original")
+    vocal2, _ := read_wav(path.join(stems, "vocals.wav"))?
+    most = 0.0
+    for i in 0..16000
+        most = most.max((vocal2.ch[0][i] - vocal1.ch[0][i]).abs())
     assert(most < 0.001, "{most}")

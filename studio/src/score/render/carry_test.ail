@@ -74,7 +74,9 @@ fn new_line(at float) dsp.Audio
     at := 4000
     was := mix.cut(at, 8800)
     want := mix.plus(new_line(0.1)).cut(at, 8800)
-    g := swap_line(file, was, want, at, TEST_SR, 0.0, tones()) else err
+    g := swap_line(file, was, want, at, TEST_SR, 0.0) else err
+        unreachable("{err}")
+    replay_vocal(file, tones()) else err
         unreachable("{err}")
     assert(g > 0.0)
     switched := wav_of(vocal)
@@ -88,7 +90,9 @@ fn new_line(at float) dsp.Audio
         unreachable("{err}")
     assert(span_diff(wav_of(r.paths.mix), heard, 0.0, 2.0) < 0.001)
     # going back, at the level the switch found, gives the vocal back to within a 16-bit step
-    _ := swap_line(file, want, was, at, TEST_SR, g, tones()) else err
+    _ := swap_line(file, want, was, at, TEST_SR, g) else err
+        unreachable("{err}")
+    replay_vocal(file, tones()) else err
         unreachable("{err}")
     assert(span_diff(first, wav_of(vocal), 0.0, 2.0) < 0.0001, "{span_diff(first, wav_of(vocal), 0.0, 2.0)}")
     assert(span_diff(wav_of(r.paths.mix), mix, 0.0, 2.0) < 0.001)

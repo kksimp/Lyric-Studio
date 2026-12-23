@@ -194,12 +194,12 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
 ## A line of the score take at `file` goes over to another of its takes (`resing-pick`).
 ## `was` is the line's take in the song now and `want` the one asked for: the mix over the same
 ## stretch, from frame `at` on, at `clip_rate`. What differs between the two is voice alone, so
-## that difference goes into the take's vocal, at the vocal's level, and the mix is played
-## again from the score. Pasting the clip into the mix would not last: the next change to the
+## that difference goes into the take's vocal, at the vocal's level; `replay_vocal` then plays
+## the mix again from the score. Pasting the clip into the mix would not last: the next change to the
 ## beat plays the mix from the vocal again, and the clip has the beat as it was when the line
 ## was sung. `level` is the mix's level against its tracks as an earlier switch of this line
 ## found it (0: find it now); the one used is returned, so going back takes out what was put in.
-pub fn swap_line(file str, was dsp.Audio, want dsp.Audio, at int, clip_rate int, level float, o Options) float ! Fail
+pub fn swap_line(file str, was dsp.Audio, want dsp.Audio, at int, clip_rate int, level float) float ! Fail
     s := score.load_score(file)?
     p := paths_of(file)
     voice := s.track(VOCAL_ID) else return Fail(msg: "This score has no vocal track.")
@@ -229,8 +229,11 @@ pub fn swap_line(file str, was dsp.Audio, want dsp.Audio, at int, clip_rate int,
         for i in lo..hi
             v.ch[c][i] += d.ch[c][i] / g
     write_wav(vocal, v, rate)?
-    _ := render(file, Options(only: VOCAL_ID, tones: o.tones, lufs: o.lufs, progress: o.progress))?
     g
+
+## The take of the score at `file` played again after its vocal changed (`swap_line`).
+pub fn replay_vocal(file str, o Options) ! Fail
+    _ := render(file, Options(only: VOCAL_ID, tones: o.tones, lufs: o.lufs, progress: o.progress))?
 
 ## `s` with the layers as an audio track of their own, its file in the new take's folder.
 fn with_layers(s score.Score, p Paths, q Paths, part str, frames int) score.Score ! Fail
