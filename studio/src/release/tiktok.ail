@@ -34,6 +34,8 @@ pub struct Block
     pub loud float = 0.0
     pub text str = ""
     pub hook bool = false
+    ## how much louder it is than the four seconds before it, in dB (a drop)
+    pub lift float = 0.0
 
 ## A clip to make.
 pub struct Clip
@@ -98,11 +100,32 @@ pub fn candidates(t Timing, lyric_text str?, mono List[float], sr int) List[Bloc
             for i in a..z
                 s += mono[i] * mono[i]
             b.loud = 20.0 * ((s / (z - a).to_float()).sqrt() + 1e-9).log10()
+            # the run-up: at least two seconds of song before it
+            p := (a - 4 * sr).max(0)
+            if a - p >= 2 * sr
+                mut q := 0.0
+                for i in p..a
+                    q += mono[i] * mono[i]
+                b.lift = b.loud - 20.0 * ((q / (a - p).to_float()).sqrt() + 1e-9).log10()
         else
             b.loud = -99.0
         b.text = t.lines.slice(b.first_line.min(t.lines.len()), (b.last_line + 1).min(t.lines.len())).join(" / ")
         b.hook = hook.is_match(b.name)
+    # a part whose words come back is a hook whatever it is called (a song with no section names)
+    mut times := Map[str, int]()
+    for b in blocks
+        if b.end - b.start >= 4.0
+            key := letters_key(b.text)
+            times[key] = (times.get(key) else 0) + 1
+    for mut b in blocks
+        if (times.get(letters_key(b.text)) else 0) >= 2
+            b.hook = true
     blocks
+
+## How strong a part is as a clip: its loudness, more when the song lifts into it
+## (half of the lift, up to 3 dB: the drop people wait for).
+pub fn strength(b Block) float
+    b.loud + (0.5 * b.lift).max(0.0).min(3.0)
 
 ## The take's beat grid: (beat seconds, beat phase), from its plan's tempo; none
 ## if it has no tempo.
@@ -128,14 +151,14 @@ fn letters_key(s str) str
     t := [c for c in s.to_lower().chars() if c >= 'a' and c <= 'z'].join("")
     t.slice(0, t.len().min(120))
 
-## Hooks first (each different chorus text once, its loudest time), then the
-## loudest other parts. With the beat grid, a clip starts on the beat its
+## Hooks first (each different chorus text once, its strongest time), then the
+## strongest other parts (`strength`). With the beat grid, a clip starts on the beat its
 ## section starts on and ends one beat after a bar line, so it begins and ends
 ## with the music instead of mid-bar.
 pub fn pick(blocks List[Block], count int, min_len float, max_len float, total float, g (float, float)?) List[Clip]
     mut seen := Set[str]()
     mut chosen := List[Block]()
-    for b in blocks.sorted(by: |b| (if b.hook then 0 else 1, -b.loud))
+    for b in blocks.sorted(by: |b| (if b.hook then 0 else 1, -strength(b)))
         key := letters_key(b.text)
         if seen.contains(key) or b.end - b.start < 4.0
             continue
@@ -314,7 +337,7 @@ fn clip_json(c Clip) Json
 
 ## Draws one clip's frames over the background and encodes it (clip_render.ail).
 pub fn render(e Engine, c Clip, timing_file str, audio str, bg str, out str, artist str, title str, hook_text str) ! Fail
-    render_file(c, timing_file, audio, bg, out, artist, title, hook_text)?
+    render_file(c, timing_file, audio, bg, out, artist, title, hook_text, "classic", audio)?
 
 ## The hook candidates of a take, as `tiktok.py --list` gives them.
 pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len float, starts List[float]) List[Clip] ! str
@@ -347,7 +370,8 @@ pub struct Videos
     pub background str
 
 ## Makes the hook videos of a take in `out_dir`, with Post captions.txt.
-pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_text str?, clips List[Clip], bg str?, prompt str, artist str, title str, hook_text str, limit_gb float, progress fn(float, str)) Videos ! Fail
+## `style` is one of `STYLES` (clip_style.ail); anything else is the classic look.
+pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_text str?, clips List[Clip], bg str?, prompt str, artist str, title str, hook_text str, limit_gb float, style str, progress fn(float, str)) Videos ! Fail
     src := sources(take)
     tf := src.timing else return Fail(msg: "This take has no word timing yet: open it in Edit mix once to listen for the words.")
     if clips.is_empty()
@@ -378,7 +402,7 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
     mut first_err := ""
     if clips.len() > 0
         progress(0.35, "Making video 1 of {clips.len()} ({clips[0].name})")
-        v := video_file(clips[0], tf, picture, artist, title, hook_text) else err
+        v := video_file(clips[0], tf, picture, artist, title, hook_text, style, src.audio) else err
             first_err = err.msg
             empty_video()
         first.push(v)
@@ -392,7 +416,7 @@ pub fn make(e Engine, names Map[str, safety.Name], take str, out_dir str, lyric_
             v = first[0]
         else
             progress(listen.round_to(0.35 + 0.6 * k.to_float() / clips.len().to_float(), 3), "Making video {k + 1} of {clips.len()} ({c.name})")
-            v = video_file(c, tf, picture, artist, title, hook_text)?
+            v = video_file(c, tf, picture, artist, title, hook_text, style, src.audio)?
         wav := path.join(work, "clip{k}.wav")
         clip_audio(master, c.start, c.end, wav, c.fade_out)?
         out := path.join(out_dir, video_name(base, k, c))

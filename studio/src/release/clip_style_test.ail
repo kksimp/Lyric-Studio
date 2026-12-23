@@ -1,0 +1,214 @@
+# The lyric-video styles: when lines are on screen, the layouts, the picture's
+# color, the music's hits, and a whole small clip in every style.
+
+use std.audio
+use std.font
+use std.image
+use std.image.png
+use listen
+
+fn test_words() List[Word]
+    [
+        Word(word: "Hold", start: 1.0, end: 1.3, line: 0),
+        Word(word: "me", start: 1.3, end: 1.5, line: 0),
+        Word(word: "up,", start: 1.5, end: 1.9, line: 0),
+        Word(word: "when", start: 2.6, end: 2.8, line: 0),
+        Word(word: "I", start: 2.8, end: 2.9, line: 0),
+        Word(word: "fucking", start: 2.9, end: 3.3, line: 0),
+        Word(word: "fall", start: 3.3, end: 3.9, line: 0),
+        Word(word: "Never", start: 4.0, end: 4.4, line: 1),
+        Word(word: "letting", start: 4.4, end: 4.8, line: 1),
+        Word(word: "go", start: 4.8, end: 5.6, line: 1),
+        Word(word: "(yeah)", start: 5.0, end: 5.3, line: 1, adlib: true),
+        Word(word: "Later", start: 12.0, end: 12.5, line: 2),
+    ]
+
+fn test_font() font.Font ! str
+    data := fs.read_bytes("data/fonts/Anton-Regular.ttf") else return "no font"
+    f := font.parse(data) else return "bad font"
+    f
+
+fn test_show(style str, fw int) Show ! str
+    f := test_font()?
+    n := 300
+    show_of(style, captions(test_words()), still(n), f, f, f, 0xFF8A1EFF, fw, fw * 16 / 9, n)
+
+@test fn an_unknown_style_is_classic()
+    assert_eq(style_named(" Pop "), "pop")
+    assert_eq(style_named("sparkle"), "classic")
+    assert_eq(style_named(""), "classic")
+    assert_eq(STYLES[0], "classic")
+    for s in STYLES
+        assert(style_title(s) != "")
+        assert(style_note(s) != "")
+
+@test fn a_line_is_never_replaced_while_it_is_sung()
+    ls := lines_of(captions(test_words()), false)
+    assert_eq(ls.len(), 3)
+    # line 1 starts 0.1 s after line 0 ends: it comes on only once line 0 is sung
+    assert(ls[1].show >= ls[0].end)
+    assert(ls[1].show < ls[1].start)
+    assert_eq(ls[0].hide, ls[1].show)
+    assert(not ls[0].fades)
+    # a long gap: the line fades away and the next comes on a little early
+    assert(ls[1].fades)
+    assert((ls[1].hide - (ls[1].end + 0.7)).abs() < 1e-9)
+    assert((ls[2].show - (ls[2].start - 0.45)).abs() < 1e-9)
+    # at every moment a word is being sung, its own line is the one on screen
+    for li, l in ls.enumerate()
+        for w in l.words
+            assert_eq(line_on(ls, (w.start + w.end) / 2.0), li)
+
+@test fn words_are_shown_as_sung_swears_too()
+    ls := lines_of(captions(test_words()), true)
+    assert_eq([w.s for w in ls[0].words], ["HOLD", "ME", "UP", "WHEN", "I", "FUCKING", "FALL"])
+    plain := lines_of(captions(test_words()), false)
+    assert_eq(plain[0].words[2].s, "up,")
+    assert_eq(plain[0].words[5].s, "fucking")
+
+@test fn pop_shows_a_few_words_at_a_time()
+    gs := pop_groups(lines_of(captions(test_words()), true))
+    # the pause after "up" starts a new group; no group is over three words
+    assert_eq([w.s for w in gs[0].words], ["HOLD", "ME", "UP"])
+    assert_eq([w.s for w in gs[1].words], ["WHEN", "I", "FUCKING"])
+    for g in gs
+        assert(g.words.len() <= 3)
+        assert(g.show < g.start and g.hide > g.show)
+
+@needs(fs) @test fn every_layout_stays_inside_the_safe_width() !
+    for fw in [1080, 270]
+        u := fw.to_float() / 1080.0
+        for style in ["pop", "flow", "stack", "bars"]
+            sh := test_show(style, fw)?
+            assert(sh.lines.len() > 0)
+            for l in sh.lines
+                assert_eq(l.sizes.len(), l.bases.len())
+                for w in l.words
+                    assert(w.x >= 129.0 * u)
+                    assert(w.x + w.w <= fw.to_float() - 129.0 * u)
+                    assert(w.row < l.sizes.len())
+                for b in l.bases
+                    assert(b > 760.0 * u and b < 1250.0 * u)
+
+@needs(fs) @test fn every_frame_of_every_style_can_be_laid_out() !
+    for style in ["pop", "flow", "stack", "bars"]
+        sh := test_show(style, 1080)?
+        mut busy := 0
+        for f in 0..300
+            shot := shot_of(sh, f, f.to_float() / 30.0)
+            if shot.pieces.len() > 0
+                busy += 1
+            for p in shot.pieces
+                assert(p.alpha >= 0 and p.alpha <= 256)
+                assert(p.size > 0.0)
+        assert(busy > 100)
+    # the sung word is the picture's color in pop
+    sh := test_show("pop", 1080)?
+    shot := shot_of(sh, 39, 1.33)
+    assert(shot.pieces.any(|p| p.s == "ME" and p.color == sh.accent))
+    assert(shot.pieces.any(|p| p.s == "HOLD" and p.color == WHITE_INK))
+
+fn flat(r int, g int, b int) bytes
+    mut px := List[u8]()
+    for _ in 0..(32 * 32)
+        px.push(r.to_u8())
+        px.push(g.to_u8())
+        px.push(b.to_u8())
+        px.push(255)
+    bytes.from_list(px)
+
+fn luma(c int) float
+    0.2126 * ((c >> 24) & 255).to_float()
+        + 0.7152 * ((c >> 16) & 255).to_float()
+        + 0.0722 * ((c >> 8) & 255).to_float()
+
+@test fn the_accent_is_the_pictures_color_made_readable()
+    # no color to speak of: the classic yellow
+    assert_eq(accent_of(flat(90, 90, 90), 32, 32), 0xFFD60AFF)
+    assert_eq(accent_of(flat(10, 0, 0), 32, 32), 0xFFD60AFF)
+    orange := accent_of(flat(200, 100, 20), 32, 32)
+    assert(((orange >> 24) & 255) > 240 and ((orange >> 8) & 255) < 120)
+    # a deep blue is lightened until it reads on a dark picture
+    blue := accent_of(flat(10, 20, 200), 32, 32)
+    assert(((blue >> 8) & 255) == 255)
+    assert(luma(blue) >= 150.0)
+
+## A second of silence, then a 60 Hz thump every half second with a click on each.
+fn thumps(seconds int) List[float]
+    mut x := [0.0 for _ in 0..(BEAT_RATE * seconds)]
+    mut at := BEAT_RATE
+    while at + 2000 < x.len()
+        for i in 0..2000
+            x[at + i] = 0.8
+                * (2.0 * 3.141592653589793 * 60.0 * i.to_float() / BEAT_RATE.to_float()).sin()
+                * (-(i.to_float()) / 700.0).exp()
+        at += BEAT_RATE / 2
+    x
+
+@test fn kicks_are_found_where_they_are()
+    b := beat_of(thumps(4), BEAT_RATE, 120, 30)
+    assert_eq(b.kick.len(), 120)
+    assert_eq(b.bars.len(), 120 * BARS)
+    # nothing in the silence; a hit on each thump (frames 30, 45, 60...), fallen away before the next
+    for f in 0..27
+        assert_eq(b.kick[f], 0.0)
+    for f in [30, 45, 60, 75]
+        assert(b.kick[f - 1].max(b.kick[f]).max(b.kick[f + 1]) > 0.8)
+        assert(b.kick[f + 12] < 0.3)
+    for f in 0..120
+        assert(b.kick[f] >= 0.0 and b.kick[f] <= 1.0)
+        assert(b.sub[f] >= 0.0 and b.sub[f] <= 1.0)
+    # the thump is in the lowest bars, not the highest
+    assert(b.bars[31 * BARS] > 0.5)
+    assert(b.bars[31 * BARS + BARS - 1] < 0.5)
+
+@test fn no_music_moves_nothing()
+    b := beat_of([], BEAT_RATE, 10, 30)
+    assert_eq(b.kick, [0.0 for _ in 0..10])
+    quiet_song := beat_of([0.0 for _ in 0..(BEAT_RATE * 2)], BEAT_RATE, 60, 30)
+    assert_eq(quiet_song.kick.max() else 1.0, 0.0)
+    assert_eq(quiet_song.bars.max() else 1.0, 0.0)
+
+@needs(fs) @test fn a_small_clip_in_every_style_is_an_mp4() !
+    dir := path.join(fs.temp_dir(), "clip-style-test-{proc.pid()}")
+    fs.make_dir(dir)?
+    mut px := List[u8]()
+    for y in 0..300
+        for x in 0..200
+            px.push((x % 256).to_u8())
+            px.push((y % 256).to_u8())
+            px.push(90)
+            px.push(255)
+    img := image.image(200, 300, bytes.from_list(px))?
+    bg := path.join(dir, "bg.png")
+    fs.write_bytes(bg, png.encode(img)?)?
+    tone := audio.tone(440.0, 1000, 44100, 0.3)
+    mut st := List[float]()
+    for v in tone.samples
+        st.push(v)
+        st.push(v)
+    wav := path.join(dir, "clip.wav")
+    fs.write_bytes(wav, audio.encode_wav(audio.Clip(rate: 44100, channels: 2, samples: st)))?
+    t := read_timing("src/release/testdata/take.words.json")?
+    c := Clip(name: "Verse", start: 1.0, end: 2.0, text: "", loud: 0.0, fade_out: 0.5)
+    for style in ["pop", "flow", "stack", "bars"]
+        out := path.join(dir, "{style}.mp4")
+        render_sized(
+            c,
+            t,
+            none,
+            wav,
+            bg,
+            out,
+            "A",
+            "B",
+            "",
+            quiet,
+            272,
+            480,
+            Look(style: style, music: thumps(1)),
+        )?
+        data := fs.read_bytes(out)?
+        assert(data.len() > 2000)
+        assert_eq(bytes.from_list(data.to_list()[4..8]).to_str() else "", "ftyp")
+    listen.remove_tree(dir)

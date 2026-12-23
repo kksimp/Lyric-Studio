@@ -23,6 +23,8 @@ use std.image.png
 use std.lane
 use std.media.mp4
 use std.video.h264
+use glue.common
+use afile
 use listen
 use safefile
 
@@ -43,6 +45,9 @@ TAG := 0xFFFFFFEB
 ## (Y PSNR 52.7 dB against the drawn frames, a 15 s clip of about 4 MB).
 QP := 14.0
 
+## How much coarser the hardest-moving frames are coded (a style's punch on a kick).
+BUSY_QP := 8.0
+
 ## The fonts: Arial Black and Arial Bold Italic where the system has them (Mac, Windows), else DejaVu.
 pub BOLD_FONTS := [
     "/System/Library/Fonts/Supplemental/Arial Black.ttf",
@@ -56,6 +61,20 @@ pub ITALIC_FONTS := [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ]
+
+## The styles' own faces, shipped with the app (studio/data/fonts, SIL Open Font
+## License): a heavy narrow one for capitals, a bold one and its italic. Each
+## falls back to the classic fonts where the file is missing.
+STYLE_FONTS := ["Anton-Regular.ttf", "Poppins-ExtraBold.ttf", "Poppins-ExtraBoldItalic.ttf"]
+
+fn style_font(k int) font.Font ! Fail
+    name := "fonts/{STYLE_FONTS[k]}"
+    mut paths := List[str]()
+    if p := common.app_file(name)
+        paths.push(p)
+    paths.push("data/{name}")
+    paths.extend(if k == 2 then ITALIC_FONTS else BOLD_FONTS)
+    load_font(paths)?
 
 fn load_font(paths List[str]) font.Font ! Fail
     for p in paths
@@ -95,15 +114,22 @@ fn to_ycc(r int, g int, b int)(int, int, int)
 ## The picture filling 9:16, a little larger than the frame so it can slowly
 ## zoom, darkened so the lyric reads on anything (Pillow LANCZOS, brightness 0.62).
 fn background(file str, fw int, fh int) Planes ! Fail
+    planes_of(read_picture(file)?, fw, fh)?
+
+## The picture file, upright.
+fn read_picture(file str) image.Image ! Fail
     data := fs.read_bytes(file) else err
         return Fail(msg: "can't read {file}: {err}")
-    mut img := image.Image(width: 0, height: 0, pixels: bytes.from_list([]))
     if png.is_png(data)
-        img = png.decode(data) else err
+        img := png.decode(data) else err
             return Fail(msg: "can't open the picture {file}: {err}")
-    else
-        img = jpeg.decode_upright(data) else err
-            return Fail(msg: "can't open the picture {file}: {err}")
+        return img
+    jpg := jpeg.decode_upright(data) else err
+        return Fail(msg: "can't open the picture {file}: {err}")
+    jpg
+
+## `background` of a picture already read.
+fn planes_of(img image.Image, fw int, fh int) Planes ! Fail
     scale := (fw.to_float() / img.width.to_float()).max(fh.to_float() / img.height.to_float())
         * 1.12
     bw := (img.width.to_float() * scale).to_int() + 1
@@ -272,8 +298,36 @@ fn layer_of(inks List[Ink], fw int, fh int) Layer
     y1 = ((y1.min(fh) + 1) / 2) * 2
     if x1 <= x0 or y1 <= y0
         return empty_layer()
-    w := x1 - x0
-    h := y1 - y0
+    draw_inks(inks, x0, y0, x1 - x0, y1 - y0)
+
+## A layer of its own, not cut to a frame: its place is relative to the inks'
+## pen origin (even, so it can be put anywhere even). The styles' text.
+fn sprite_of(inks List[Ink]) Layer
+    mut x0 := 1 << 30
+    mut y0 := 1 << 30
+    mut x1 := -(1 << 30)
+    mut y1 := -(1 << 30)
+    for k in inks
+        if k.m.width == 0
+            continue
+        x0 = x0.min(k.x + k.m.left)
+        y0 = y0.min(k.y + k.m.top)
+        x1 = x1.max(k.x + k.m.left + k.m.width)
+        y1 = y1.max(k.y + k.m.top + k.m.height)
+    if x1 <= x0 or y1 <= y0
+        return empty_layer()
+    x0 = even_down(x0)
+    y0 = even_down(y0)
+    x1 = even_down(x1 + 1)
+    y1 = even_down(y1 + 1)
+    draw_inks(inks, x0, y0, x1 - x0, y1 - y0)
+
+## The even number at or below `v`.
+fn even_down(v int) int
+    if v >= 0 then (v / 2) * 2 else -(((1 - v) / 2) * 2)
+
+## The inks drawn into the box at (x0, y0), `w` by `h`.
+fn draw_inks(inks List[Ink], x0 int, y0 int, w int, h int) Layer
     mut px := [0 for _ in 0..(w * h * 4)]
     for k in inks
         ink := [(k.color >> 24) & 255, (k.color >> 16) & 255, (k.color >> 8) & 255, k.color & 255]
@@ -430,34 +484,63 @@ fn set16(mut v List[u8], at int, q int)
     v[at] = (q & 255).to_u8()
     v[at + 1] = ((q >> 8) & 255).to_u8()
 
-## Layer `l` over a row of values (64ths, the 16-bit row layout) starting at frame
-## column 0, row `y` of a plane `scale` times smaller than the frame (1 for Y, 2 for Cb/Cr).
-fn blend_row(mut v List[u8], l Layer, y int, chroma bool, which int)
-    if l.w == 0
+## A layer put in a frame: moved by (x, y) (even), faded (`alpha`, 256: as drawn) and
+## cut to the frame columns `x0`..`x1` and rows `y0`..`y1`.
+struct Placed
+    l Layer
+    x int = 0
+    y int = 0
+    alpha int = 256
+    x0 int = 0
+    y0 int = 0
+    x1 int = 1073741824
+    y1 int = 1073741824
+
+## A layer where it was drawn (the classic captions, the tag).
+fn fixed(l Layer) Placed
+    Placed(l: l)
+
+## Placed layer `p` over a row of values (64ths, the 16-bit row layout) starting at frame
+## column 0: row `y` of a plane `ow` wide, the frame's own (Y) or half its size (Cb/Cr).
+fn blend_row(mut v List[u8], p Placed, y int, ow int, chroma bool, which int)
+    l := p.l
+    if l.w == 0 or p.alpha <= 0
         return
     if chroma
-        ly := y - l.y / 2
-        if ly < 0 or ly >= l.h / 2
+        ly := y - (l.y + p.y) / 2
+        if ly < 0 or ly >= l.h / 2 or y < (p.y0 + 1) / 2 or y >= p.y1 / 2
             return
         cw := l.w / 2
-        x0 := l.x / 2
-        for i in 0..cw
-            a := l.ca[ly * cw + i]
+        x0 := (l.x + p.x) / 2
+        lo := (-x0).max((p.x0 + 1) / 2 - x0).max(0)
+        hi := cw.min(ow - x0).min(p.x1 / 2 - x0)
+        for i in lo..hi
+            mut a := l.ca[ly * cw + i]
             if a == 0
                 continue
-            p := if which == 1 then l.acb[ly * cw + i] else l.acr[ly * cw + i]
+            mut q := if which == 1 then l.acb[ly * cw + i] else l.acr[ly * cw + i]
+            if p.alpha < 256
+                a = (a * p.alpha) >> 8
+                q = (q * p.alpha) >> 8
             at := col_at(x0 + i)
-            set16(mut v, at, (p + get16(v, at) * (1020 - a) + 510) / 1020)
+            set16(mut v, at, (q + get16(v, at) * (1020 - a) + 510) / 1020)
     else
-        ly := y - l.y
-        if ly < 0 or ly >= l.h
+        ly := y - (l.y + p.y)
+        if ly < 0 or ly >= l.h or y < p.y0 or y >= p.y1
             return
-        for i in 0..l.w
-            a := l.a[ly * l.w + i]
+        x0 := l.x + p.x
+        lo := (-x0).max(p.x0 - x0).max(0)
+        hi := l.w.min(ow - x0).min(p.x1 - x0)
+        for i in lo..hi
+            mut a := l.a[ly * l.w + i]
             if a == 0
                 continue
-            at := col_at(l.x + i)
-            set16(mut v, at, (l.ay[ly * l.w + i] + get16(v, at) * (255 - a) + 127) / 255)
+            mut q := l.ay[ly * l.w + i]
+            if p.alpha < 256
+                a = (a * p.alpha) >> 8
+                q = (q * p.alpha) >> 8
+            at := col_at(x0 + i)
+            set16(mut v, at, (q + get16(v, at) * (255 - a) + 127) / 255)
 
 ## One plane of a frame: the zoomed crop of `src`, the layers, the fade (`k` in
 ## 256ths) and the rounding to 8 bits.
@@ -470,7 +553,7 @@ fn frame_plane(
     ow int,
     oh int,
     box (float, float, float, float),
-    layers List[Layer],
+    layers List[Placed],
     which int,
     k int,
 ) bytes
@@ -694,7 +777,7 @@ fn band_v(
     y0 int,
     y1 int,
     ow int,
-    layers List[Layer],
+    layers List[Placed],
     which int,
     k int,
     black int,
@@ -716,7 +799,7 @@ fn down_band(
     y0 int,
     y1 int,
     ow int,
-    layers List[Layer],
+    layers List[Placed],
     which int,
     k int,
     black int,
@@ -739,7 +822,7 @@ fn down_row(
     n int,
     lo int,
     y int,
-    layers List[Layer],
+    layers List[Placed],
     which int,
     k int,
     black int,
@@ -770,15 +853,47 @@ fn down_row(
                 s += get16(mid, f + j * rb + at) * w[kt + j]
             set16(mut v, at, (s + 8192) >> 14)
     for l in layers
-        blend_row(mut v, l, y, which > 0, which)
+        blend_row(mut v, l, y, runs * 32, which > 0, which)
     mut out := [0.to_u8() for _ in 0..(runs * 32)]
     lo8 := lane.I16x16.splat(0)
     hi8 := lane.I16x16.splat(255)
     r32 := lane.I16x16.splat(32)
-    if k >= 256
+    if k == 256
         for c in 0..runs
             e := lane.I16x16.load_u8(v, c * 64).wrapping_add(r32).shr(6).max(lo8).min(hi8)
             o := lane.I16x16.load_u8(v, c * 64 + 32).wrapping_add(r32).shr(6).max(lo8).min(hi8)
+            e.wrapping_add(o.shl(8)).store_u8(mut out, c * 32)
+    elif k > 256
+        # brighter (a flash on the beat): black + (v - black) * k / 256, as ((2d * 64k) >> 16) * 2,
+        # held to the 8-bit range
+        bl := lane.I16x16.splat(black)
+        kk := lane.I16x16.splat(k.min(511) * 64)
+        top := lane.I16x16.splat(255 * 64)
+        for c in 0..runs
+            e := lane.I16x16
+                .load_u8(v, c * 64)
+                .wrapping_sub(bl)
+                .shl(1)
+                .mulhi(kk)
+                .shl(1)
+                .wrapping_add(bl)
+                .min(top)
+                .wrapping_add(r32)
+                .shr(6)
+                .max(lo8)
+                .min(hi8)
+            o := lane.I16x16
+                .load_u8(v, c * 64 + 32)
+                .wrapping_sub(bl)
+                .shl(1)
+                .mulhi(kk)
+                .shl(1)
+                .wrapping_add(bl)
+                .min(top)
+                .wrapping_add(r32)
+                .shr(6)
+                .max(lo8)
+                .min(hi8)
             e.wrapping_add(o.shl(8)).store_u8(mut out, c * 32)
     else
         # black + (v - black) * k / 256, as (2d * 128k) >> 16
@@ -824,44 +939,163 @@ struct Drawer
     start float
     fade_in int
     fade_out int
+    ## the style's layout; none for the classic captions
+    show Show?
 
 ## One drawn frame: Y, Cb and Cr.
 struct Frame
     y bytes
     u bytes
     v bytes
+    ## how hard the whole picture is moving, 0 to 1 (a beat's punch or flash): such a frame
+    ## is on screen for an instant, so it is coded a little coarser
+    busy float
+
+## The styles' drawn text and boxes, kept while they repeat from frame to frame.
+struct Sprites
+    made Map[str, Layer]
+    ## pixels held; past `SPRITE_ROOM` everything is dropped and drawn again as needed
+    held int
+
+## About 130 MB of layers.
+SPRITE_ROOM := 6000000
+
+fn Sprites.get(mut self, key str) Layer?
+    self.made.get(key)
+
+fn Sprites.keep(mut self, key str, l Layer)
+    if self.held > SPRITE_ROOM
+        self.made = Map[str, Layer]()
+        self.held = 0
+    self.made[key] = l
+    self.held += l.w * l.h
+
+## A piece of text as a layer around its pen origin.
+fn piece_layer(sh Show, p Piece) Layer
+    m := sh.faces[p.face].f.mask(p.s, p.size)
+    mut inks := List[Ink]()
+    if p.stroke > 0.0
+        edge := font.stroke(m, p.stroke)
+        if p.shadow > 0
+            inks.push(Ink(m: edge, x: p.shadow, y: p.shadow, color: 0x00000078))
+        inks.push(Ink(m: edge, x: 0, y: 0, color: BLACK))
+    elif p.shadow > 0
+        inks.push(Ink(m: m, x: p.shadow, y: p.shadow, color: 0x00000078))
+    inks.push(Ink(m: m, x: 0, y: 0, color: p.color))
+    sprite_of(inks)
+
+## A box with round corners as a layer with its corner at (0, 0); the edge is smoothed.
+fn slab_layer(b Slab) Layer
+    w := ((b.w + 1) / 2) * 2
+    h := ((b.h + 1) / 2) * 2
+    if w <= 0 or h <= 0
+        return empty_layer()
+    r := b.radius.min(b.w / 2).min(b.h / 2).to_float()
+    hw := b.w.to_float() / 2.0
+    hh := b.h.to_float() / 2.0
+    ink := [(b.color >> 24) & 255, (b.color >> 16) & 255, (b.color >> 8) & 255]
+    mut px := [0 for _ in 0..(w * h * 4)]
+    for y in 0..b.h
+        dy := ((y.to_float() + 0.5 - hh).abs() - (hh - r)).max(0.0)
+        for x in 0..b.w
+            dx := ((x.to_float() + 0.5 - hw).abs() - (hw - r)).max(0.0)
+            cover := (0.5 - ((dx * dx + dy * dy).sqrt() - r)).max(0.0).min(1.0)
+            if cover <= 0.0
+                continue
+            i := (y * w + x) * 4
+            px[i] = ink[0]
+            px[i + 1] = ink[1]
+            px[i + 2] = ink[2]
+            px[i + 3] = (cover * (b.color & 255).to_float()).round().to_int()
+    to_layer(Canvas(x: 0, y: 0, w: w, h: h, px: px))
+
+fn even(v float) int
+    even_down(v.round().to_int())
+
+## A style's frame as placed layers, boxes under text.
+fn place(sh Show, shot Shot, mut sprites Sprites) List[Placed]
+    mut out := List[Placed]()
+    for b in shot.slabs
+        if b.alpha <= 0 or b.w <= 0 or b.h <= 0
+            continue
+        key := "box|{b.w}|{b.h}|{b.radius}|{b.color}"
+        mut l := empty_layer()
+        if got := sprites.get(key)
+            l = got
+        else
+            l = slab_layer(b)
+            sprites.keep(key, l)
+        out.push(Placed(l: l, x: even_down(b.x), y: even_down(b.y), alpha: b.alpha, y1: b.floor))
+    for p in shot.pieces
+        if p.alpha <= 0 or p.s == ""
+            continue
+        key := "{p.face}|{(p.size * 16.0).round().to_int()}|{p.color}|{(p.stroke * 8.0).round().to_int()}|{p.shadow}|{p.s}"
+        mut l := empty_layer()
+        if got := sprites.get(key)
+            l = got
+        else
+            l = piece_layer(sh, p)
+            sprites.keep(key, l)
+        x := even(p.x)
+        out.push(Placed(
+            l: l,
+            x: x,
+            y: even(p.base),
+            alpha: p.alpha.min(256),
+            x1: if p.cut < 0.0 then 1 << 30 else x + p.cut.round().to_int(),
+        ))
+    out
 
 ## Draws the frames in order into `out`, then closes it.
 fn draw_frames(d Drawer, out Channel[Frame])
     mut cache := Map[str, Layer]()
+    mut sprites := Sprites(made: Map[str, Layer](), held: 0)
     fw := d.fw
     fh := d.fh
     n := d.n
     mut draw_ns := 0
     mut send_ns := 0
+    mut text_ns := 0
     for f in 0..n
         t0 := time.mono_ns()
         tm := d.start + (f.to_float() + 0.5) / FPS.to_float()
-        z := 1.0 + 0.10 * f.to_float() / (n - 1).max(1).to_float()
+        along := f.to_float() / (n - 1).max(1).to_float()
+        mut z := 1.0 + 0.10 * along
+        mut layers := [fixed(d.over)]
+        if f < FPS * 3
+            layers.push(fixed(d.hook))
+        mut gain := 1.0
+        mut busy := 0.0
+        mut dx := 0.0
+        mut dy := 0.0
+        if sh := d.show
+            shot := shot_of(sh, f, tm)
+            # a gentler push in, from a little closer: room for the beat's punch and shake
+            z = (1.02 + 0.045 * along) * (1.0 + shot.zoom)
+            gain = shot.gain
+            shake := (shot.dx.abs() + shot.dy.abs()) / (8.0 * fw.to_float() / 1080.0)
+            busy = (shot.zoom * 25.0).max((shot.gain - 1.0) * 5.0).max(shake).min(1.0)
+            dx = shot.dx
+            dy = shot.dy
+            layers.extend(place(sh, shot, mut sprites))
+        else
+            st := caption_state(d.cap, tm)
+            key := state_key(st)
+            if not cache.contains(key)
+                if cache.len() > 400
+                    cache = Map[str, Layer]()
+                cache[key] = layer_of(caption_inks(d.cap, st, d.big, d.small, fw), fw, fh)
+            layers.push(fixed(cache[key]))
+        text_ns += time.mono_ns() - t0
         ch := fh.to_float() * 1.12 / z
         cw := ch * fw.to_float() / fh.to_float()
-        x0 := (d.base.w.to_float() - cw) / 2.0
-        y0 := (d.base.h.to_float() - ch) / 2.0
-        st := caption_state(d.cap, tm)
-        key := state_key(st)
-        if not cache.contains(key)
-            if cache.len() > 400
-                cache = Map[str, Layer]()
-            cache[key] = layer_of(caption_inks(d.cap, st, d.big, d.small, fw), fw, fh)
-        mut layers := [d.over]
-        if f < FPS * 3
-            layers.push(d.hook)
-        layers.push(cache[key])
+        x0 := ((d.base.w.to_float() - cw) / 2.0 + dx).max(0.0).min(d.base.w.to_float() - cw)
+        y0 := ((d.base.h.to_float() - ch) / 2.0 + dy).max(0.0).min(d.base.h.to_float() - ch)
         kf := (f.to_float() / d.fade_in.to_float())
             .min((n - 1 - f).to_float() / d.fade_out.to_float())
             .min(1.0)
             .max(0.0)
-        k := (kf * 256.0).to_int()
+        k := (kf * gain * 256.0).to_int()
         y := frame_plane(
             d.base.y,
             d.base.y2,
@@ -903,12 +1137,12 @@ fn draw_frames(d Drawer, out Channel[Frame])
             k,
         )
         t1 := time.mono_ns()
-        out.send(Frame(y: y, u: u, v: v))
+        out.send(Frame(y: y, u: u, v: v, busy: busy))
         draw_ns += t1 - t0
         send_ns += time.mono_ns() - t1
     out.close()
     if timed()
-        io.eprint("clip draw: {draw_ns / 1000000} ms drawing, {send_ns / 1000000} ms waiting for the encoder\n")
+        io.eprint("clip draw: {draw_ns / 1000000} ms drawing ({text_ns / 1000000} ms of it text), {send_ns / 1000000} ms waiting for the encoder\n")
 
 ## STUDIO_TIMES=1 prints where a clip render's time goes to stderr.
 fn timed() bool
@@ -931,7 +1165,7 @@ pub fn render_clip(
     hook_text str,
     progress fn(float, str),
 ) ! Fail
-    render_sized(c, t, vocal, audio, bg, out, artist, title, hook_text, progress, W, H)?
+    render_sized(c, t, vocal, audio, bg, out, artist, title, hook_text, progress, W, H, Look())?
 
 ## `render_clip` at another frame size (the text keeps its size; tests use small frames).
 fn render_sized(
@@ -947,9 +1181,16 @@ fn render_sized(
     progress fn(float, str),
     fw int,
     fh int,
+    look Look,
 ) ! Fail
-    v := video_sized(c, t, vocal, bg, artist, title, hook_text, progress, fw, fh)?
+    v := video_sized(c, t, vocal, bg, artist, title, hook_text, progress, fw, fh, look)?
     finish_clip(v, audio, out)?
+
+## How a clip looks: its style (clip_style.ail) and, for the styles that move with
+## the music, the clip's own music: mono at `BEAT_RATE`, from the clip's first frame.
+pub struct Look
+    pub style str = "classic"
+    pub music List[float] = []
 
 ## A clip's coded video, waiting for its audio (`finish_clip`). The video needs no audio, so
 ## the song's mastering can run while it is drawn and coded.
@@ -974,11 +1215,13 @@ fn video_sized(
     progress fn(float, str),
     fw int,
     fh int,
+    look Look,
 ) ClipVideo ! Fail
     t_start := time.mono_ns()
     dur := c.end - c.start
     n := (dur * FPS.to_float()).round().to_int()
-    base := background(bg, fw, fh)?
+    img := read_picture(bg)?
+    base := planes_of(img, fw, fh)?
     mut words := List[Word]()
     for w in shown_words(t)
         mut nw := w
@@ -989,8 +1232,24 @@ fn video_sized(
         words = refine_starts(words, v)
     mut cap := captions(words)
     cap.until = c.end - 0.1
-    bold := load_font(BOLD_FONTS)?
+    style := style_named(look.style)
+    mut bold := load_font(BOLD_FONTS)?
     italic := load_font(ITALIC_FONTS)?
+    mut show := List[Show]()
+    if style != "classic"
+        bold = style_font(1)?
+        show.push(show_of(
+            style,
+            cap,
+            beat_of(look.music, BEAT_RATE, n, FPS),
+            style_font(0)?,
+            bold,
+            style_font(2)?,
+            accent_of(img.pixels, img.width, img.height),
+            fw,
+            fh,
+            n,
+        ))
     big := pen(bold, 78.0, 7.0)
     small := pen(italic, 54.0, 5.0)
     tag_pen := pen(bold, 46.0, 5.0)
@@ -1012,6 +1271,7 @@ fn video_sized(
         start: c.start,
         fade_in: (0.25 * FPS.to_float()).to_int().max(1),
         fade_out: (c.fade_out * FPS.to_float()).to_int().max(1),
+        show: show.first(),
     )
     # frames are drawn in a task while the encoder codes the ones before them
     setup_ms := ms_since(t_start)
@@ -1027,6 +1287,7 @@ fn video_sized(
     mut code_ns := 0
     for fr in frames_ch
         t0 := time.mono_ns()
+        enc.qp = QP + BUSY_QP * fr.busy
         for cd in enc.encode(fr.y, fr.u, fr.v)
             mw.add_video(cd.data, cd.index, cd.key)
         code_ns += time.mono_ns() - t0
@@ -1077,7 +1338,8 @@ pub fn finish_clip(v ClipVideo, audio str, out str) ! Fail
     if timed()
         io.eprint("clip render: {v.times}, audio {audio_ms} ms, write {ms_since(t_write)} ms\n")
 
-## `render_clip` with the timing and vocal stem read from the take's words.json.
+## `render_clip` with the timing and vocal stem read from the take's words.json;
+## `take_audio` is the take's own audio, which the styles other than classic move to.
 pub fn render_file(
     c Clip,
     timing_file str,
@@ -1087,8 +1349,10 @@ pub fn render_file(
     artist str,
     title str,
     hook_text str,
+    style str,
+    take_audio str,
 ) ! Fail
-    v := video_file(c, timing_file, bg, artist, title, hook_text)?
+    v := video_file(c, timing_file, bg, artist, title, hook_text, style, take_audio)?
     finish_clip(v, audio, out)?
 
 ## The video half of `render_file`; `finish_clip` adds the audio.
@@ -1099,6 +1363,8 @@ pub fn video_file(
     artist str,
     title str,
     hook_text str,
+    style str,
+    take_audio str,
 ) ClipVideo ! Fail
     t := read_timing(timing_file) else err
         return Fail(msg: err)
@@ -1110,7 +1376,23 @@ pub fn video_file(
                 return Fail(msg: "can't read the vocal stem: {err}")
             vocal = w.mono()
             have = true
-    video_sized(c, t, if have then vocal else none, bg, artist, title, hook_text, quiet, W, H)?
+    mut look := Look(style: style_named(style))
+    if look.style != "classic"
+        # a take that can't be read again here still gets its video, with a still picture
+        look.music = afile.mono(take_audio, BEAT_RATE, c.start, c.end - c.start) else []
+    video_sized(
+        c,
+        t,
+        if have then vocal else none,
+        bg,
+        artist,
+        title,
+        hook_text,
+        quiet,
+        W,
+        H,
+        look,
+    )?
 
 fn quiet(f float, m str)
     return

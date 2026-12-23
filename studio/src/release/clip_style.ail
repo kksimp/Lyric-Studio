@@ -1,0 +1,766 @@
+# The looks a TikTok lyric video can have, beside the classic one
+# (clip_render.ail's own captions, which stay as they were):
+#
+#   pop    one to three words at a time, huge capitals; the word being sung
+#          jumps out in the picture's own color; the picture punches in on
+#          every kick
+#   flow   the line in a clean bold face, the color sweeping through each word
+#          as it is sung, the next line waiting small underneath
+#   stack  the line built up as a block of capitals that fills the width, each
+#          word slamming in as it is sung; the 808 shakes the frame
+#   bars   the word being sung on a colored tile that glides along the line,
+#          over a row of spectrum bars that follow the drums and the bass
+#
+# A style says, for each frame, what text and boxes are where (`Shot`);
+# clip_render.ail draws them. Sizes are for a 1080 wide frame and shrink with a
+# smaller one. No style changes a word: what is sung is shown, swears too.
+
+use std.font
+
+## The styles `studio tiktok --style` takes; the first is the default.
+pub STYLES := ["classic", "pop", "flow", "stack", "bars"]
+
+## What the export sheet calls each style, and one line on it.
+pub fn style_title(name str) str
+    match name
+        "pop" => "Pop"
+        "flow" => "Flow"
+        "stack" => "Stack"
+        "bars" => "Bars"
+        _ => "Classic"
+
+pub fn style_note(name str) str
+    match name
+        "pop" => "A few huge words at a time; the picture hits with every kick"
+        "flow" => "Color sweeps through each word as it's sung; the next line waits below"
+        "stack" => "Each line builds into a block of capitals; the 808 shakes the frame"
+        "bars" => "The sung word rides a colored tile over bars that follow the drums"
+        _ => "The whole line, the sung word in yellow"
+
+## `name` if it is a style, else the classic one.
+pub fn style_named(name str) str
+    if STYLES.contains(name.trim().to_lower()) then name.trim().to_lower() else "classic"
+
+DISPLAY := 0
+BODY := 1
+SLANT := 2
+
+## One piece of text in a frame.
+struct Piece
+    s str
+    ## `DISPLAY`, `BODY` or `SLANT`
+    face int
+    size float
+    color int
+    stroke float
+    ## how far down and right its shadow falls (0: none)
+    shadow int
+    x float
+    ## its baseline
+    base float
+    ## 256: as drawn
+    alpha int = 256
+    ## only this many pixels from its left end show (under 0: all of it)
+    cut float = -1.0
+
+## A filled box with round corners.
+struct Slab
+    x int
+    y int
+    w int
+    h int
+    radius int
+    color int
+    alpha int = 256
+    ## nothing shows from this row down (a bar stands on a line)
+    floor int = 1073741824
+
+## What one frame shows over the picture, and how the picture moves.
+struct Shot
+    ## extra zoom on the slow push in (0.05: 5% closer)
+    zoom float = 0.0
+    ## the picture's shake, in frame pixels
+    dx float = 0.0
+    dy float = 0.0
+    ## the picture's brightness (1: as it is)
+    gain float = 1.0
+    pieces List[Piece] = []
+    slabs List[Slab] = []
+
+## A font and its capital height (of the em).
+struct Face
+    f font.Font
+    cap float
+
+fn face_of(f font.Font) Face
+    m := f.mask("H", 200.0)
+    Face(f: f, cap: (m.height - 2).max(1).to_float() / 200.0)
+
+## A word as a style shows it, and where its line's layout put it.
+struct SWord
+    s str
+    start float
+    end float
+    x float = 0.0
+    w float = 0.0
+    row int = 0
+
+## A lyric line (for pop: a few words of one) and when it is on screen.
+struct SLine
+    words List[SWord]
+    start float
+    end float
+    show float = 0.0
+    hide float = 0.0
+    ## it leaves by fading (nothing takes its place at once)
+    fades bool = true
+    ## per row: the text size and the baseline
+    sizes List[float] = []
+    bases List[float] = []
+
+## Everything the frames of one clip are laid out from.
+struct Show
+    style str
+    faces List[Face]
+    accent int
+    lines List[SLine]
+    cap Captions
+    beat Beat
+    fw int
+    fh int
+    n int
+    ## frame width / 1080: every size is times this
+    u float
+
+WHITE_INK := 0xFFFFFFFF
+BLACK_INK := 0x000000FF
+DARK_INK := 0x141414FF
+ADLIB_INK := 0xD7BEFFFF
+
+fn ease(x float) float
+    c := 1.0 - x.max(0.0).min(1.0)
+    1.0 - c * c * c
+
+fn unit(x float) float
+    x.max(0.0).min(1.0)
+
+## A word without the comma or full stop after it, in capitals for the display face.
+fn shout(w str) str
+    mut s := w.trim()
+    while s.len() > 1
+        and (s.ends_with(",") or s.ends_with(".") or s.ends_with(";") or s.ends_with(":"))
+        s = s.slice(0, s.len() - 1)
+    s.to_upper()
+
+fn letters(s str) int
+    s.chars().count(|c| c.is_alnum())
+
+## The caption lines in the order they are sung, each with the time it comes on
+## (a little before its first word, never while the line before is still being
+## sung) and goes (after its last word, or when the next comes on).
+fn lines_of(cap Captions, upper bool) List[SLine]
+    mut ls := List[SLine]()
+    for _, ws in cap.main_lines
+        if ws.is_empty() or ws[0].start > cap.until
+            continue
+        mut sw := List[SWord]()
+        for w in ws
+            s := if upper then shout(w.word) else w.word.trim()
+            if s != ""
+                sw.push(SWord(s: s, start: w.start, end: w.end.max(w.start + 0.05)))
+        if sw.is_empty()
+            continue
+        mut last := 0.0
+        for w in sw
+            last = last.max(w.end)
+        ls.push(SLine(words: sw, start: sw[0].start, end: last))
+    ls = ls.sorted(by: |l| l.start)
+    time_lines(ls, 0.45, 0.7)
+
+## Sets `show`, `hide` and `fades` of lines in sung order: on `lead` seconds
+## early, held `hold` seconds after.
+fn time_lines(ls List[SLine], lead float, hold float) List[SLine]
+    mut out := ls
+    for i in 0..out.len()
+        prev_end := if i > 0 then out[i - 1].end else -1e9
+        out[i].show = (out[i].start - 0.06).min((out[i].start - lead).max(prev_end + 0.1))
+    for i in 0..out.len()
+        gone := out[i].end + hold
+        if i + 1 < out.len() and out[i + 1].show <= gone
+            out[i].hide = out[i + 1].show.max(out[i].show + 0.05)
+            out[i].fades = false
+        else
+            out[i].hide = gone
+            out[i].fades = true
+    out
+
+## The line on screen at `t` (the latest one on), or -1.
+fn line_on(ls List[SLine], t float) int
+    mut at := -1
+    for i, l in ls.enumerate()
+        if l.show <= t and t < l.hide
+            at = i
+    at
+
+## The word being sung at `t` (the latest one begun), or -1.
+fn word_on(l SLine, t float) int
+    mut at := -1
+    for k, w in l.words.enumerate()
+        if w.start <= t
+            at = k
+    at
+
+# ---------------------------------------------------------------- layouts
+
+## Rows of words that fit `width` at `size`, each row centred in the frame
+## (the classic wrap), around the height `mid`.
+fn wrap_rows(l SLine, f Face, size float, width float, fw int, mid float, pitch float) SLine
+    mut out := l
+    space := f.f.measure(" ", size)
+    mut rows := List[List[int]]()
+    mut row := List[int]()
+    mut x := 0.0
+    for k in 0..out.words.len()
+        out.words[k].w = f.f.measure(out.words[k].s, size)
+        tw := out.words[k].w
+        if row.len() > 0 and x + space + tw > width
+            rows.push(row)
+            row = []
+            x = 0.0
+        x += (if row.len() > 0 then space else 0.0) + tw
+        row.push(k)
+    if row.len() > 0
+        rows.push(row)
+    if rows.len() == 2
+        rows = even_rows(out.words, space)
+    top := mid - (rows.len() - 1).to_float() * pitch / 2.0 + f.cap * size / 2.0
+    out.sizes = []
+    out.bases = []
+    for r, ks in rows.enumerate()
+        mut total := space * (ks.len() - 1).to_float()
+        for k in ks
+            total += out.words[k].w
+        mut px := (fw.to_float() - total) / 2.0
+        for k in ks
+            out.words[k].x = px
+            out.words[k].row = r
+            px += out.words[k].w + space
+        out.sizes.push(size)
+        out.bases.push(top + r.to_float() * pitch)
+    out
+
+## Two rows of about the same width (no word left alone at an end): the break
+## that makes the wider row narrowest.
+fn even_rows(ws List[SWord], space float) List[List[int]]
+    mut total := space * (ws.len() - 1).to_float()
+    for w in ws
+        total += w.w
+    mut best := 1
+    mut best_w := 1e18
+    mut left := 0.0
+    for k in 1..ws.len()
+        left += ws[k - 1].w + (if k > 1 then space else 0.0)
+        wide := left.max(total - left - space)
+        if wide < best_w
+            best_w = wide
+            best = k
+    [[k for k in 0..best], [k for k in best..ws.len()]]
+
+## Pop: a line cut into groups of at most three words and about twelve
+## letters (a pause starts a new group), each a line of its own.
+fn pop_groups(ls List[SLine]) List[SLine]
+    mut out := List[SLine]()
+    for l in ls
+        mut g := List[SWord]()
+        mut n := 0
+        for w in l.words
+            pause := g.len() > 0 and w.start - g[g.len() - 1].end > 0.4
+            if g.len() > 0 and (g.len() >= 3 or n + letters(w.s) > 12 or pause)
+                out.push(group(g))
+                g = []
+                n = 0
+            g.push(w)
+            n += letters(w.s)
+        if g.len() > 0
+            out.push(group(g))
+    time_lines(out, 0.12, 0.55)
+
+fn group(ws List[SWord]) SLine
+    mut last := 0.0
+    for w in ws
+        last = last.max(w.end)
+    SLine(words: ws, start: ws[0].start, end: last)
+
+## One row as large as fits `width`, up to `size`.
+fn fit_row(l SLine, f Face, size float, width float, fw int, mid float) SLine
+    mut text_w := f.f.measure(" ", size) * (l.words.len() - 1).to_float()
+    for w in l.words
+        text_w += f.f.measure(w.s, size)
+    s := if text_w > width then size * width / text_w else size
+    wrap_rows(l, f, s, 1e9, fw, mid, 0.0)
+
+## Stack: the line as two to four rows of capitals, each row as large as fills
+## `width` (within limits), the block no taller than `height`.
+fn stack_rows(l SLine, f Face, width float, height float, fw int, mid float, u float) SLine
+    mut out := l
+    mut total := 0
+    for w in out.words
+        total += letters(w.s).max(1)
+    want := if total <= 9
+        or out.words.len() == 1 then 1 elif total <= 26 then 2 elif total <= 42 then 3 else 4
+    # words in order into `want` rows of about the same number of letters
+    mut rows := List[List[int]]()
+    mut row := List[int]()
+    mut n := 0
+    mut left := total
+    for k in 0..out.words.len()
+        c := letters(out.words[k].s).max(1)
+        rows_left := want - rows.len()
+        share := left.to_float() / rows_left.max(1).to_float()
+        if row.len() > 0 and rows_left > 1 and n.to_float() + c.to_float() / 2.0 > share
+            rows.push(row)
+            left -= n
+            row = []
+            n = 0
+        row.push(k)
+        n += c
+    if row.len() > 0
+        rows.push(row)
+    gap := 20.0 * u
+    mut sizes := List[float]()
+    mut tall := 0.0
+    for ks in rows
+        text := [out.words[k].s for k in ks].join(" ")
+        w100 := f.f.measure(text, 100.0).max(1.0)
+        s := (100.0 * width / w100).min(280.0 * u).max(60.0 * u)
+        sizes.push(s)
+        tall += f.cap * s
+    room := height - gap * (rows.len() - 1).to_float()
+    if tall > room
+        k := room / tall
+        sizes = [s * k for s in sizes]
+        tall = room
+    mut y := mid - (tall + gap * (rows.len() - 1).to_float()) / 2.0
+    out.sizes = sizes
+    out.bases = []
+    for r, ks in rows.enumerate()
+        s := sizes[r]
+        space := f.f.measure(" ", s)
+        mut row_w := space * (ks.len() - 1).to_float()
+        for k in ks
+            out.words[k].w = f.f.measure(out.words[k].s, s)
+            row_w += out.words[k].w
+        mut px := (fw.to_float() - row_w) / 2.0
+        for k in ks
+            out.words[k].x = px
+            out.words[k].row = r
+            px += out.words[k].w + space
+        y += f.cap * s
+        out.bases.push(y)
+        y += gap
+    out
+
+## Lays a clip out in `style`: `display` is the heavy narrow face, `body` the
+## bold one, `slant` the italic for ad-libs.
+fn show_of(
+    style str,
+    cap Captions,
+    beat Beat,
+    display font.Font,
+    body font.Font,
+    slant font.Font,
+    accent int,
+    fw int,
+    fh int,
+    n int,
+) Show
+    u := fw.to_float() / 1080.0
+    faces := [face_of(display), face_of(body), face_of(slant)]
+    width := fw.to_float() - 2.0 * 130.0 * u
+    mid := 1005.0 * u
+    mut lines := List[SLine]()
+    match style
+        "pop" =>
+            for l in pop_groups(lines_of(cap, true))
+                lines.push(fit_row(l, faces[DISPLAY], 190.0 * u, width, fw, mid))
+        "stack" =>
+            for l in lines_of(cap, true)
+                lines.push(stack_rows(l, faces[DISPLAY], width, 470.0 * u, fw, mid, u))
+        "bars" =>
+            for l in lines_of(cap, false)
+                lines.push(wrap_rows(
+                    l,
+                    faces[BODY],
+                    74.0 * u,
+                    width - 28.0 * u,
+                    fw,
+                    mid - 20.0 * u,
+                    108.0 * u,
+                ))
+        _ =>
+            for l in lines_of(cap, false)
+                lines.push(wrap_rows(
+                    l,
+                    faces[BODY],
+                    80.0 * u,
+                    width,
+                    fw,
+                    mid - 50.0 * u,
+                    102.0 * u,
+                ))
+    Show(
+        style: style,
+        faces: faces,
+        accent: accent,
+        lines: lines,
+        cap: cap,
+        beat: beat,
+        fw: fw,
+        fh: fh,
+        n: n,
+        u: u,
+    )
+
+# ---------------------------------------------------------------- frames
+
+## Frame `f` of the clip, `tm` seconds into the song.
+fn shot_of(sh Show, f int, tm float) Shot
+    t := tm + LEAD
+    i := f.min(sh.beat.kick.len() - 1).max(0)
+    kick := if sh.beat.kick.is_empty() then 0.0 else sh.beat.kick[i]
+    sub := if sh.beat.sub.is_empty() then 0.0 else sh.beat.sub[i]
+    mut out := Shot()
+    match sh.style
+        "pop" =>
+            out.zoom = 0.045 * kick
+            out.gain = 1.0 + 0.2 * kick
+            pop_shot(sh, t, mut out)
+        "stack" =>
+            out.zoom = 0.03 * kick
+            out.gain = 1.0 + 0.16 * kick
+            # a kick jolts the frame; the 808 rumbles it while it is at its loudest
+            deep := unit((sub - 0.55) / 0.45)
+            amp := (2.5 * deep * deep + 7.0 * kick * kick) * sh.u
+            turn := f.to_float() * 2.399963
+            out.dx = amp * turn.cos()
+            out.dy = amp * turn.sin()
+            stack_shot(sh, t, mut out)
+        "bars" =>
+            out.zoom = 0.02 * kick
+            out.gain = 1.0 + 0.12 * kick
+            bars_shot(sh, t, i, mut out)
+        _ =>
+            out.zoom = 0.018 * kick + 0.008 * sub
+            out.gain = 1.0 + 0.10 * kick
+            flow_shot(sh, t, mut out)
+    adlib_piece(sh, tm, mut out)
+    out
+
+## The ad-lib being sung, small and slanted at the foot of the caption area.
+fn adlib_piece(sh Show, tm float, mut out Shot)
+    st := caption_state(sh.cap, tm)
+    ad := st.adlib else return
+    text := adlib_text(ad.1)
+    size := 52.0 * sh.u
+    w := sh.faces[SLANT].f.measure(text, size)
+    out.pieces.push(Piece(
+        s: text,
+        face: SLANT,
+        size: size,
+        color: ADLIB_INK,
+        stroke: 5.0 * sh.u,
+        shadow: 0,
+        x: (sh.fw.to_float() - w) / 2.0,
+        base: 1236.0 * sh.u,
+    ))
+
+## How much of a line shows as it comes and goes: 0 to 1.
+fn presence(l SLine, t float, come float, go float) float
+    a := unit((t - l.show) / come)
+    if l.fades then a.min(unit((l.hide - t) / go)) else a
+
+fn pop_shot(sh Show, t float, mut out Shot)
+    li := line_on(sh.lines, t)
+    if li < 0
+        return
+    l := sh.lines[li]
+    f := sh.faces[DISPLAY]
+    u := sh.u
+    enter := unit((t - l.show) / 0.1)
+    a := presence(l, t, 0.1, 0.12)
+    size := l.sizes[0]
+    base := l.bases[0] + (1.0 - ease(enter)) * 20.0 * u
+    on := word_on(l, t)
+    for k, w in l.words.enumerate()
+        if k == on
+            continue
+        out.pieces.push(Piece(
+            s: w.s,
+            face: DISPLAY,
+            size: size,
+            color: WHITE_INK,
+            stroke: 9.0 * u,
+            shadow: (7.0 * u).round().to_int(),
+            x: w.x,
+            base: base,
+            alpha: ((if k > on then 0.5 else 1.0) * a * 256.0).to_int(),
+        ))
+    if on >= 0
+        w := l.words[on]
+        # the sung word jumps a fifth larger and settles in about a quarter second
+        grow := (0.22 * (-(t - w.start) / 0.08).exp() * 40.0).round() / 40.0
+        s := size * (1.0 + grow)
+        ws := f.f.measure(w.s, s)
+        out.pieces.push(Piece(
+            s: w.s,
+            face: DISPLAY,
+            size: s,
+            color: sh.accent,
+            stroke: 9.0 * u,
+            shadow: (7.0 * u).round().to_int(),
+            x: w.x + (w.w - ws) / 2.0,
+            base: base + grow * f.cap * size / 2.0,
+            alpha: (a * 256.0).to_int(),
+        ))
+
+fn stack_shot(sh Show, t float, mut out Shot)
+    # a line is up from its first word until the next line's first word
+    mut li := -1
+    for i, l in sh.lines.enumerate()
+        if l.start - 0.03 <= t and t < l.hide
+            li = i
+    if li < 0
+        return
+    l := sh.lines[li]
+    f := sh.faces[DISPLAY]
+    u := sh.u
+    a := if l.fades then unit((l.hide - t) / 0.15) else 1.0
+    last := l.words.len() - 1
+    for k, w in l.words.enumerate()
+        age := t - w.start
+        if age < 0.0
+            continue
+        size := l.sizes[w.row]
+        # each word lands a third larger and slams down to size
+        grow := (0.36 * (1.0 - ease(age / 0.13)) * 40.0).round() / 40.0
+        s := size * (1.0 + grow)
+        ws := f.f.measure(w.s, s)
+        out.pieces.push(Piece(
+            s: w.s,
+            face: DISPLAY,
+            size: s,
+            color: if k == last then sh.accent else WHITE_INK,
+            stroke: 8.0 * u,
+            shadow: (8.0 * u).round().to_int(),
+            x: w.x + (w.w - ws) / 2.0 + out.dx,
+            base: l.bases[w.row] + grow * f.cap * size / 2.0 + out.dy,
+            alpha: (unit(0.35 + age / 0.06) * a * 256.0).to_int(),
+        ))
+
+## The words of a line, plain: `alpha` of the whole line, `dim` for words not yet sung.
+fn line_pieces(l SLine, t float, face int, u float, alpha float, rise float, mut out Shot)
+    for w in l.words
+        sung := t >= w.start
+        out.pieces.push(Piece(
+            s: w.s,
+            face: face,
+            size: l.sizes[w.row],
+            color: WHITE_INK,
+            stroke: 6.0 * u,
+            shadow: (4.0 * u).round().to_int(),
+            x: w.x,
+            base: l.bases[w.row] + rise,
+            alpha: ((if sung then 1.0 else 0.45) * alpha * 256.0).to_int(),
+        ))
+
+fn flow_shot(sh Show, t float, mut out Shot)
+    u := sh.u
+    li := line_on(sh.lines, t)
+    if li < 0
+        return
+    l := sh.lines[li]
+    f := sh.faces[BODY]
+    enter := unit((t - l.show) / 0.22)
+    a := presence(l, t, 0.16, 0.2)
+    rise := (1.0 - ease(enter)) * 26.0 * u
+    # the line before leaves upward as this one arrives
+    if li > 0 and not sh.lines[li - 1].fades and enter < 1.0
+        line_pieces(
+            sh.lines[li - 1],
+            t,
+            BODY,
+            u,
+            (1.0 - enter) * 0.9,
+            -ease(enter) * 60.0 * u,
+            mut out,
+        )
+    on := word_on(l, t)
+    for k, w in l.words.enumerate()
+        size := l.sizes[w.row]
+        base := l.bases[w.row] + rise
+        out.pieces.push(Piece(
+            s: w.s,
+            face: BODY,
+            size: size,
+            color: WHITE_INK,
+            stroke: 6.0 * u,
+            shadow: (4.0 * u).round().to_int(),
+            x: w.x,
+            base: base,
+            alpha: ((if k < on then 1.0 else 0.45) * a * 256.0).to_int(),
+        ))
+        if k == on
+            # the color runs through the word while it is sung
+            part := unit((t - w.start) / (w.end - w.start).max(0.14).min(0.9))
+            out.pieces.push(Piece(
+                s: w.s,
+                face: BODY,
+                size: size,
+                color: sh.accent,
+                stroke: 6.0 * u,
+                shadow: 0,
+                x: w.x,
+                base: base,
+                alpha: (a * 256.0).to_int(),
+                cut: if part >= 1.0 then -1.0 else part * w.w + 6.0 * u,
+            ))
+    # the next line waits underneath, small, when it follows soon
+    if li + 1 < sh.lines.len() and not l.fades
+        nx := sh.lines[li + 1]
+        small := 50.0 * u
+        text := [w.s for w in nx.words].join(" ")
+        tw := f.f.measure(text, small)
+        if tw <= sh.fw.to_float() - 2.0 * 130.0 * u
+            rows := l.bases.len()
+            out.pieces.push(Piece(
+                s: text,
+                face: BODY,
+                size: small,
+                color: WHITE_INK,
+                stroke: 4.0 * u,
+                shadow: 0,
+                x: (sh.fw.to_float() - tw) / 2.0,
+                base: l.bases[rows - 1] + 96.0 * u,
+                alpha: (unit((t - l.show - 0.25) / 0.3) * 0.55 * 256.0).to_int(),
+            ))
+
+fn bars_shot(sh Show, t float, frame int, mut out Shot)
+    u := sh.u
+    # the bars: the low bands in the middle, mirrored outward
+    count := 24
+    pitch := (sh.fw.to_float() - 2.0 * 130.0 * u) / count.to_float()
+    bw := (pitch * 0.62).round().to_int().max(2)
+    foot := (1420.0 * u).round().to_int()
+    full := (150.0 * u).round().to_int()
+    for p in 0..count
+        half := if p < count / 2 then count / 2 - 1 - p else p - count / 2
+        mut v := 0.0
+        if sh.beat.bars.len() >= (frame + 1) * BARS
+            v = sh.beat.bars[frame * BARS + 2 * half].max(sh.beat.bars[frame * BARS + 2 * half + 1])
+        h := ((0.06 + 0.94 * v) * full.to_float()).round().to_int()
+        out.slabs.push(Slab(
+            x: (130.0 * u + pitch * p.to_float() + (pitch - bw.to_float()) / 2.0).round().to_int(),
+            y: foot - h,
+            w: bw,
+            h: full,
+            radius: bw / 2,
+            color: sh.accent,
+            alpha: 225,
+            floor: foot,
+        ))
+    li := line_on(sh.lines, t)
+    if li < 0
+        return
+    l := sh.lines[li]
+    f := sh.faces[BODY]
+    enter := unit((t - l.show) / 0.16)
+    a := presence(l, t, 0.16, 0.2)
+    rise := (1.0 - ease(enter)) * 18.0 * u
+    on := word_on(l, t)
+    if on >= 0
+        w := l.words[on]
+        size := l.sizes[w.row]
+        # the tile glides over from the word before it on the same row
+        mut x := w.x
+        mut wide := w.w
+        if on > 0 and l.words[on - 1].row == w.row
+            p := l.words[on - 1]
+            g := ease((t - w.start) / 0.09)
+            x = p.x + (w.x - p.x) * g
+            wide = p.w + (w.w - p.w) * g
+        pad := 14.0 * u
+        tall := f.cap * size + 2.0 * 18.0 * u
+        out.slabs.push(Slab(
+            x: (x - pad).round().to_int(),
+            y: (l.bases[w.row] + rise - f.cap * size - 18.0 * u).round().to_int(),
+            w: (wide + 2.0 * pad).round().to_int(),
+            h: tall.round().to_int(),
+            radius: (16.0 * u).round().to_int(),
+            color: sh.accent,
+            alpha: (a * 256.0).to_int(),
+        ))
+    for k, w in l.words.enumerate()
+        out.pieces.push(Piece(
+            s: w.s,
+            face: BODY,
+            size: l.sizes[w.row],
+            color: if k == on then DARK_INK else WHITE_INK,
+            stroke: if k == on then 0.0 else 6.0 * u,
+            shadow: if k == on then 0 else (4.0 * u).round().to_int(),
+            x: w.x,
+            base: l.bases[w.row] + rise,
+            alpha: ((if k <= on then 1.0 else 0.5) * a * 256.0).to_int(),
+        ))
+
+# ---------------------------------------------------------------- the picture's color
+
+## The color the styles light the sung word in: the picture's own strongest
+## color, made bright enough to read on it; yellow for a picture with no color
+## to speak of. `px` is RGBA.
+fn accent_of(px bytes, w int, h int) int
+    mut bins := [0.0 for _ in 0..36]
+    mut seen := 0
+    mut y := 0
+    while y < h
+        mut x := 0
+        while x < w
+            i := (y * w + x) * 4
+            r := px[i].to_float()
+            g := px[i + 1].to_float()
+            b := px[i + 2].to_float()
+            mx := r.max(g).max(b)
+            mn := r.min(g).min(b)
+            seen += 1
+            if mx > 90.0 and (mx - mn) / mx > 0.4
+                bins[(hue(r, g, b) / 10.0).to_int().min(35)] += (mx - mn) / mx * mx / 255.0
+            x += 4
+        y += 4
+    mut best := 0
+    for k in 1..36
+        if bins[k] > bins[best]
+            best = k
+    if seen == 0 or bins[best] < 0.012 * seen.to_float()
+        return 0xFFD60AFF
+    mut c := hsv(best.to_float() * 10.0 + 5.0, 0.8, 1.0)
+    # blues and purples are dark at full strength: lighten until it reads
+    mut tries := 0
+    while 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2 < 150.0 and tries < 12
+        c = (c.0 + (255.0 - c.0) * 0.15, c.1 + (255.0 - c.1) * 0.15, c.2 + (255.0 - c.2) * 0.15)
+        tries += 1
+    (c.0.round().to_int() << 24) | (c.1.round().to_int() << 16) | (c.2.round().to_int() << 8) | 255
+
+fn hue(r float, g float, b float) float
+    mx := r.max(g).max(b)
+    d := mx - r.min(g).min(b)
+    if d <= 0.0
+        return 0.0
+    h := if mx == r then (g - b) / d elif mx == g then 2.0 + (b - r) / d else 4.0 + (r - g) / d
+    if h < 0.0 then h * 60.0 + 360.0 else h * 60.0
+
+fn hsv(h float, s float, v float)(float, float, float)
+    c := v * s
+    hp := h / 60.0
+    x := c * (1.0 - ((hp - 2.0 * (hp / 2.0).floor()) - 1.0).abs())
+    m := v - c
+    rgb := if hp < 1.0 then (c, x, 0.0) elif hp < 2.0 then (x, c, 0.0) elif hp < 3.0 then (0.0, c, x) elif hp < 4.0 then (0.0, x, c) elif hp < 5.0 then (x, 0.0, c) else (c, 0.0, x)
+    ((rgb.0 + m) * 255.0, (rgb.1 + m) * 255.0, (rgb.2 + m) * 255.0)

@@ -8,6 +8,7 @@
 
 use safefile
 use kept
+use release as looks
 
 
 ## A name that is safe as one path component: no "/" or ":", no line breaks, no leading dots
@@ -39,6 +40,8 @@ pub struct Prefs
     pub genre str = ""
     ## TikTok videos to make, 1 to 6.
     pub hook_count int = 3
+    ## The look of the TikTok videos, one of `looks.STYLES`.
+    pub style str = "classic"
     ## What the file has that this app doesn't know, written back as it was.
     pub rest List[JsonMember] = []
 
@@ -51,6 +54,7 @@ PREF_KEYS := [
     "release.producer",
     "release.genre",
     "tiktok.count",
+    "tiktok.style",
 ]
 
 ## The choices as the prefs file keeps the Swift app's: each one's text by its key.
@@ -59,7 +63,7 @@ pub fn prefs_from_texts(t Map[str, str]) Prefs
     for k in PREF_KEYS
         v := t.get(k) else continue
         # a flag or a number was written as JSON; an artist called "50" stays text
-        o.set(k, if k.starts_with("release.") then Json.Str(v) else (parse_json(v) else Json.Null))
+        o.set(k, if k.starts_with("release.") or k == "tiktok.style" then Json.Str(v) else (parse_json(v) else Json.Null))
     prefs_from_json(o)
 
 pub fn Prefs.to_json(self) Json
@@ -72,6 +76,7 @@ pub fn Prefs.to_json(self) Json
     o.set("release.producer", Json.Str(self.producer))
     o.set("release.genre", Json.Str(self.genre))
     o.set("tiktok.count", Json.Num(self.hook_count.to_float()))
+    o.set("tiktok.style", Json.Str(self.style))
     kept.with_rest(o, self.rest)
 
 pub fn prefs_from_json(j Json) Prefs
@@ -85,6 +90,7 @@ pub fn prefs_from_json(j Json) Prefs
         producer: j.text("release.producer", d.producer),
         genre: j.text("release.genre", d.genre),
         hook_count: j.int("tiktok.count") else d.hook_count,
+        style: looks.style_named(j.text("tiktok.style", d.style)),
         rest: kept.rest(j, PREF_KEYS),
     )
 
@@ -157,6 +163,7 @@ pub fn open(take str, song_title str, lyric str, style str, folder str, prefs Pr
     if p.bits != 16 and p.bits != 24
         p.bits = 16
     p.hook_count = p.hook_count.max(1).min(6)
+    p.style = looks.style_named(p.style)
     mut s := Sheet(
         take: take,
         song_title: song_title,
@@ -462,6 +469,8 @@ pub fn Sheet.tiktok_args(self) List[str]
         "--title",
         self.clean_title(),
     ]
+    if self.prefs.style != "classic"
+        a.extend(["--style", self.prefs.style])
     if self.hook_text != ""
         a.extend(["--hook-text", self.hook_text])
     if self.tiktok_paints()
@@ -473,6 +482,20 @@ pub fn Sheet.tiktok_args(self) List[str]
             if fs.exists(self.plain_cover()) then self.plain_cover() else self.cover(),
         ])
     a
+
+## The looks to choose from, as the sheet names them, and which one is chosen.
+pub fn style_titles() List[str]
+    [looks.style_title(n) for n in looks.STYLES]
+
+pub fn Sheet.style_index(self) int
+    looks.STYLES.index_of(self.prefs.style) else 0
+
+pub fn Sheet.style_note(self) str
+    looks.style_note(self.prefs.style)
+
+pub fn Sheet.pick_style(mut self, i int)
+    if i >= 0 and i < looks.STYLES.len()
+        self.prefs.style = looks.STYLES[i]
 
 pub fn tiktok_done_title(r Json) str
     n := (r.arr("videos") else []).len()
