@@ -4,7 +4,7 @@ use layers
 use engine
 use std.kit
 
-pub DEMOS := ["reverb", "echo", "spots", "harmonies", "pan", "name"]
+pub DEMOS := ["reverb", "echo", "spots", "harmonies", "pan", "name", "distort"]
 
 ## "reverb" on a lyric line, "echo" with free timing, "spots" on every "yeah", "harmonies" while
 ## the AI makes them, "pan" sweeping, "name" naming a new preset.
@@ -26,6 +26,10 @@ pub fn demo(name str, dark bool) View?
         "pan" =>
             ed.set_kind(layers.FxKind.Pan)
             ed.set_auto_pan(true)
+        "distort" =>
+            ed.set_kind(layers.FxKind.Distort)
+            ed.fx.character = "gritty"
+            ed.fx.strength = 0.7
         _ => ed.fx.size = 0.8
     mut v := view_of(
         ed,
@@ -60,6 +64,19 @@ pub fn demo(name str, dark bool) View?
     assert_eq((v.ed.fx.start, v.ed.fx.end), (0.0, 184.0))
     v.press("line")
     assert_eq((v.ed.fx.start, v.ed.fx.end), (41.8, 45.9))
+
+@needs(fs) @test fn distortion_starts_warm_at_half_and_takes_its_two_controls()
+    mut v := demo("reverb", false) else unreachable("no demo")
+    v.ed.set_kind(layers.FxKind.Distort)
+    assert_eq(v.ed.fx.character?, "warm")
+    assert_eq(v.ed.fx.strength?, layers.DISTORT_STRENGTH)
+    assert(v.ed.amount_knob() == none)             # no loudness knob: it is never louder
+    v.act(kit.Act.Pick(id: "character", index: 2))
+    v.act(kit.Act.Value(id: "rough", v: 0.9, done: true))
+    assert_eq(v.ed.fx.character?, "fuzz")
+    assert_eq(v.ed.fx.strength?, 0.9)
+    assert_eq(rough_label(v.ed.fx.strength), "very rough")
+    assert_eq(rough_label(0.0), "off")
 
 @needs(fs) @test fn a_preset_goes_on_the_range_and_closes()
     mut v := demo("reverb", false) else unreachable("no demo")

@@ -581,6 +581,13 @@ FX_NAMES := {
     "ai_harmonies": "aiBackup",
     "harmonies": "aiBackup",
     "radio": "radio",
+    "telephone": "radio",
+    "phone": "radio",
+    "distort": "distort",
+    "distortion": "distort",
+    "saturation": "distort",
+    "overdrive": "distort",
+    "fuzz": "distort",
     "vocal_gain": "vocalGain",
     "pitch": "pitch",
     "beat_dropout": "beatMute",
@@ -862,6 +869,9 @@ fn resolve_effect(m EditModel, v SongView, a Json, bpm float) Step?
         Volume =>
             fx.amount = a.num("gain_db") else (a.num("amount_db") else 3.0)
             fx.part = if a.str("part") == "beat" then "beat" else "all"
+        Distort =>
+            fx.character = distort_character("{e} {a.str("character") else ""} {a.str("style") else ""}")
+            fx.strength = if x := a.num("strength") then x.max(0.0).min(1.0) else layers.DISTORT_STRENGTH
         Reverb | Double | Backup | AiBackup | Radio | TapeStop | FadeIn | FadeOut => fx.bpm = bpm # nothing more to set
     if iv := a.str("interval")
         if layers.INTERVALS.any(|p| p.0 == iv)
@@ -877,10 +887,20 @@ fn resolve_effect(m EditModel, v SongView, a Json, bpm float) Step?
             text: "Have the AI sing backing vocals on {rdesc}{times} (about {mins} min)",
             op: Op.Harmonize(fx: fx),
         )
+    how := if kind == layers.FxKind.Distort then "{fx.character else "warm"} " else ""
     Step(
-        text: "Add {fx.title().to_lower()}{washed} on {rdesc}{times}",
+        text: "Add {how}{fx.title().to_lower()}{washed} on {rdesc}{times}",
         op: Op.AddEffects(fx: [fx], focus: s),
     )
+
+## The distortion character in what the AI wrote (its effect name, "character" and "style").
+pub fn distort_character(said str) str
+    t := said.to_lower()
+    if ["fuzz", "broken", "blown", "destroy", "crush", "heavy", "extreme"].any(|w| t.contains(w))
+        return "fuzz"
+    if ["grit", "rasp", "dirty", "edge", "amp", "overdrive", "aggress", "harsh", "rough"].any(|w| t.contains(w))
+        return "gritty"
+    "warm"
 
 ## "apply_preset": the best-matching preset (`layers.find`) placed on the range, or on each
 ## word spot when the range names a word.

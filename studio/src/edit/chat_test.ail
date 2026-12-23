@@ -141,6 +141,34 @@ fn act(text str) Json
     assert_eq(h.text, "Have the AI sing backing vocals on Chorus #1 (about 1 min)")
     assert(resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"flange\", \"range\": \{\"line\": 1}}")) == none)
 
+@test fn the_chat_adds_distortion_and_sends_a_phone_voice_to_radio()
+    m := song_model()
+    v := view()
+    d := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"distort\", \"character\": \"gritty\", \"strength\": 0.8, \"range\": \{\"line\": 1}}"))?
+    assert(d.text.starts_with("Add gritty distortion on "), d.text)
+    match d.op
+        AddEffects(fx, _) =>
+            assert_eq(fx[0].kind, layers.FxKind.Distort)
+            assert_eq(fx[0].character?, "gritty")
+            assert_eq(fx[0].strength?, 0.8)
+        _ => assert(false)
+    # no character and no strength: warm, at half
+    plain := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"distortion\", \"range\": \{\"line\": 1}}"))?
+    match plain.op
+        AddEffects(fx, _) =>
+            assert_eq(fx[0].character?, "warm")
+            assert_eq(fx[0].strength?, layers.DISTORT_STRENGTH)
+        _ => assert(false)
+    assert_eq(distort_character("fuzz"), "fuzz")
+    assert_eq(distort_character("distort  blown out"), "fuzz")
+    assert_eq(distort_character("distort dirty "), "gritty")
+    assert_eq(distort_character("distort tape "), "warm")
+    # a telephone voice is the radio effect, not a fourth character
+    ph := resolve(m, v, act("\{\"type\": \"add_vocal_effect\", \"effect\": \"telephone\", \"range\": \{\"line\": 1}}"))?
+    match ph.op
+        AddEffects(fx, _) => assert_eq(fx[0].kind, layers.FxKind.Radio)
+        _ => assert(false)
+
 @test fn do_it_adds_layers_undo_takes_back_only_the_chats()
     mut m := song_model()
     mut c := ChatModel(request: "bass drop at line 2")
