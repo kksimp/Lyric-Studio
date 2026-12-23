@@ -331,6 +331,7 @@ fn run(args List[str]) int ! Fail
     mut best := Try(seed: 0, score: -1.0, right: 0, heard: "")
     mut pick := 0
     mut results := List[Try]()
+    mut line_takes := List[NewTake]()
     mut peak := 0
     log := path.join(work, "engine.log")
     for k in 0..tries
@@ -370,6 +371,10 @@ fn run(args List[str]) int ! Fail
         said := words.hears_words(changed, reference_, heard)
         t := Try(seed: seed + k, score: s.score, right: s.right, heard: heard.join(" "), said: said)
         results.push(t)
+        # the stretch as this try would leave it: one of the line's takes to switch to later (linetakes.ail)
+        mut would := mix.cut(s0, s1)
+        _ := words.swap_into(mut would.ch, track(old_v), track(new_v), 0, s1 - s0, fade, SR, true, from: z0 - s0)
+        line_takes.push(NewTake(clip: would, seed: t.seed, score: t.score, words_right: t.right, words: reference_.len(), heard: t.heard))
         if k == 0 or (said and not best.said) or (said == best.said and s.score > best.score)
             best = t
             best_new = new_v
@@ -396,6 +401,7 @@ fn run(args List[str]) int ! Fail
             py.kv("peak_gb", py.num(gb(peak)))])
         return 0
     progress(0.93, "Putting the new voice on the original beat")
+    as_it_was := mix.cut(s0, s1)
     gain := words.swap_into(mut mix.ch, track(old_v), track(best_new), s0, s1, fade, SR, true, from: z0)
     out_wav := path.join(out_dir, "{name}.wav")
     # the plan first: a take is never in the list without its tempo and key
@@ -403,6 +409,9 @@ fn run(args List[str]) int ! Fail
         safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
             return fail("{err}")
     write_take(out_wav, mix)?           # every sample outside the line is the very same number
+    # the line's takes: as it was, and every try, to play and switch between later
+    keep(take, out_wav, line, swap.start, swap.end, s0, as_it_was, line_takes, pick, SR) else err
+        io.eprint("the line's takes were not kept: {err.msg}")
     mix = dsp.silence(2, 0)
     mp3 := path.join(out_dir, "{name}.mp3")
     afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?

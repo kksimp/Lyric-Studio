@@ -4,7 +4,7 @@
 #
 # Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "note:-1" / "note:1" (a semitone),
 # "volume:-1" / "volume:1" (1 dB), "confirm",
-# "shift:-1" / "shift:1" (10 ms earlier or later), "reword", "reword_go", "reword_cancel", "sing_word", "word_effect", "pick:TAKE ID".
+# "shift:-1" / "shift:1" (10 ms earlier or later), "reword", "reword_go", "reword_cancel", "sing_word", "word_effect", "pick:TAKE ID", "hear_take:TAKE ID".
 use std.kit
 use std.kit.field
 use theme
@@ -259,7 +259,10 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
     for k, t in entry.listed().enumerate()
         in_use := t.id == entry.active
         detail := take_detail(t)
-        lines := if d := detail then wrap(ui, d, CAPTION_SIZE, 400, w - 20.0, 2) else []
+        # a take with its clip can be played before you choose it
+        can_hear := (t.file else "") != ""
+        room := if can_hear then 34.0 else 0.0
+        lines := if d := detail then wrap(ui, d, CAPTION_SIZE, 400, w - 20.0 - room, 2) else []
         th := 20.0 + lh(
             ui,
             CALLOUT,
@@ -283,7 +286,14 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
             self.text(x + 10.0, ty, l, CAPTION_SIZE, p.secondary, 400)
             ty += lh(ui, CAPTION_SIZE)
         if not dim
-            self.hit("pick:{t.id}", x, cy, w, th)
+            self.hit("pick:{t.id}", x, cy, w - room, th)
+        if can_hear
+            bx := x + w - 32.0
+            by := cy + (th - 24.0) / 2.0
+            self.round(bx, by, 24.0, 24.0, 12.0, p.text, 0.1)
+            self.icon("play.fill", bx + 7.5, by + 6.5, 11.0, if st.busy then p.secondary else p.text)
+            if not st.busy
+                self.hit("hear_take:{t.id}", bx - 2.0, cy, 34.0, th)
         cy += th + 8.0
     for l in wrap(
         ui,
@@ -333,7 +343,15 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
     ]
         assert(ids.contains(want))
     assert(not ids.contains("pick:t1")) # the take in use isn't offered again
+    assert(not ids.contains("hear_take:t1")) # nothing to play: this take has no clip
     assert_eq(step_name(none), "10 ms")
+    # takes with their clips can be played, the one in use too, and a play button doesn't choose
+    kept := tracks.Entry(active: "t1", takes: [tracks.Take(id: "original", file: "L1-original.wav"), tracks.Take(id: "t1", file: "L1-t1.wav")])
+    mut d2 := new_draw(theme.new_ui(false))
+    _ := d2.inspector(InspectorState(word: word, line: 1, entry: kept, grid: none), 0.0, 0.0, 280.0, 900.0, 0.0)
+    play := d2.c.hits.find(|x| x.id == "hear_take:original") else unreachable("no play button")
+    assert(d2.c.hits.any(|x| x.id == "hear_take:t1"))
+    assert_eq(d2.hit_at(play.x + play.w / 2.0, play.y + play.h / 2.0), "hear_take:original")
 
 @test fn a_busy_panel_offers_no_timing_or_take_changes()
     word := WordInfo(

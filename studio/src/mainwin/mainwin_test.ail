@@ -151,6 +151,22 @@ fn meta_key(k str) app.Event
     assert(not m.sh.show_history)
     assert_eq(m.pane, Pane.Lyrics)
 
+@needs(fs) @test fn text_pasted_over_the_history_sheet_stays_out_of_the_lyrics()
+    mut m := demo_main("library")
+    m.lyr.send(lyrics.Msg.Edited("changed\n"))
+    m.after_pane()
+    m.sh.press("history", 0.0, 0.0)
+    m.sync_nav()
+    assert(m.hist_open)
+    before := m.lyr.screen.file.lyrics
+    for kind in [app.EventKind.Paste, app.EventKind.Compose]
+        mut ev := app.event(kind)
+        ev.id = "main"
+        ev.text = "PASTED"
+        m.update(ev)
+    assert_eq(m.lyr.screen.file.lyrics, before)
+    assert(m.hist_open)
+
 # ---- The engine hookup -------------------------------------------------------
 
 @needs(fs) @test fn lyric_builder_runs_reach_the_engine_and_answer_back()

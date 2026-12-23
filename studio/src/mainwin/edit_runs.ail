@@ -184,6 +184,14 @@ fn Main.unpark_edit(mut self, renders List[str]) bool
 
 ## A run ended or answered: its result for the open Edit step, or for the one its song was left in.
 fn Main.with_edit_of(mut self, song_path str, kind edit.JobKind, result Json, file str, why str, error_kind str)
+    # a line switched to another take: the take's file changed in place, so its waveform is read again
+    if why == ""
+        match kind
+            PickLineTake(_, _) =>
+                if f := result.str("wav")
+                    _ := self.peaks.remove(f)
+                    _ := self.peaks_asked.remove(f)
+            FindWords | Relearn | Resing | SingWord | NewBeat | Reword | Retime | Mix | Save | Bake | BeatGrid | Tracks | BassNote | Harmonize | LockWord | Beat | Chat => self.ask = self.ask
     if self.pane == Pane.Edit and self.ed.screen.song_path == song_path
         self.list_names()
         self.ed.screen.job_done(kind, result, file, why, error_kind)
