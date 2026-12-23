@@ -541,7 +541,11 @@ fn Main.menu_answer(self, ev app.Event) app.Event
     e
 
 @allow("expr.match.3") fn Main.handle(mut self, input app.Event)
-    ev := self.menu_answer(input)
+    mut ev := self.menu_answer(input)
+    # Linux and Windows have Ctrl where macOS has ⌘: Ctrl+A selects all, Ctrl+C copies
+    if self.sh.right_buttons and ev.kind == app.EventKind.Key and ev.ctrl and not ev.meta and not ev.alt
+        ev.ctrl = false
+        ev.meta = true
     if self.ask != none
         match ev.kind
             Click =>
