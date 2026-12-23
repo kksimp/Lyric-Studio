@@ -48,11 +48,11 @@ pub fn scale_notes(key str) List[int]
 pub fn track_f0(mono List[float], sr int, hop_s float = 0.01, fmin float = 70.0, fmax float = 900.0) List[float]
     a_sr := 16000
     n_out := (mono.len().to_float() * a_sr.to_float() / sr.to_float()).to_int()
-    m := if n_out > 0
-        pos := dsp.linspace(0.0, (mono.len() - 1).to_float(), n_out)
-        [dsp.at(mono, p).to_f32().to_float() for p in pos]
-    else
-        List[float]()
+    mut m := dsp.zeros(n_out)
+    if n_out > 0
+        step := if n_out > 1 then (mono.len() - 1).to_float() / (n_out - 1).to_float() else 0.0
+        par for i in 0..n_out
+            m[i] = dsp.at(mono, i.to_float() * step).to_f32().to_float()
     W := 1024
     hop := (hop_s * a_sr.to_float()).to_int()
     tmin := (a_sr.to_float() / fmax).to_int()
@@ -63,49 +63,49 @@ pub fn track_f0(mono List[float], sr int, hop_s float = 0.01, fmin float = 70.0,
         return f0
     energy := [dsp.rms(m[k * hop..k * hop + W]) for k in 0..n]
     gate := 0.0001.max(dsp.percentile(energy, 60.0) * 0.15)
-    half := W / 2
     p2 := dsp.plan(2 * W)
-    for k in 0..n
-        if energy[k] <= gate
-            continue
-        fr := m[k * hop..k * hop + W]
-        # autocorrelation r(tau), tau < W/2, through a 2W FFT
-        F := dsp.rfft_with(p2, fr)
-        pw := dsp.Spec(re: [F.re[i] * F.re[i] + F.im[i] * F.im[i] for i in 0..F.re.len()], im: dsp.zeros(F.re.len()))
-        ac := dsp.irfft_with(p2, pw)
-        # difference function d(tau) = r(0) + r_tau(0) - 2 r(tau), with the window's energy
-        mut e := dsp.zeros(W)
-        mut run := 0.0
-        for i in 0..W
-            run += fr[i] * fr[i]
-            e[i] = run
-        e0 := e[W - 1]
-        mut cm := dsp.ones(half)
-        mut cum := 0.0
-        for tau in 1..half
-            d := e0 + (e0 - e[tau - 1]) - 2.0 * ac[tau]
-            cum += d
-            cm[tau] = d * tau.to_float() / cum.max(0.000000001)
-        mut t := -1
-        for i in tmin..tmax
-            if cm[i] < 0.15
-                t = i - tmin
-                break
-        if t < 0
-            continue
-        while t + 1 < tmax - tmin and cm[tmin + t + 1] < cm[tmin + t]
-            t += 1
-        mut T := (t + tmin).to_float()
-        ti := t + tmin
-        if 1 <= ti and ti < half - 1                        # parabolic refinement
-            a_ := cm[ti - 1]
-            b_ := cm[ti]
-            c_ := cm[ti + 1]
-            den := a_ - 2.0 * b_ + c_
-            if den.abs() > 0.000000001
-                T += 0.5 * (a_ - c_) / den
-        f0[k] = a_sr.to_float() / T
+    par for k in 0..n
+        if energy[k] > gate
+            f0[k] = yin(m[k * hop..k * hop + W], a_sr, tmin, tmax, p2)
     f0
+
+# The pitch of one frame (Hz, 0 = unvoiced), with lags of `tmin..tmax` samples; `p2` is the
+# plan for twice its length.
+fn yin(fr List[float], sr int, tmin int, tmax int, p2 dsp.Plan) float
+    W := fr.len()
+    # autocorrelation r(tau) through a 2W FFT
+    F := dsp.rfft_with(p2, fr)
+    pw := dsp.Spec(re: [F.re[i] * F.re[i] + F.im[i] * F.im[i] for i in 0..F.re.len()], im: dsp.zeros(F.re.len()))
+    ac := dsp.irfft_with(p2, pw)
+    mut e0 := 0.0
+    for v in fr
+        e0 += v * v
+    # difference function d(tau) = r(0) + r_tau(0) - 2 r(tau), with the window's energy; `run`
+    # is the energy of the frame's first tau samples
+    last := (tmax + 1).min(W / 2)
+    mut cm := dsp.ones(last)
+    mut cum := 0.0
+    mut run := 0.0
+    for tau in 1..last
+        run += fr[tau - 1] * fr[tau - 1]
+        d := e0 + (e0 - run) - 2.0 * ac[tau]
+        cum += d
+        cm[tau] = d * tau.to_float() / cum.max(0.000000001)
+    mut t := tmin
+    while t < tmax and cm[t] >= 0.15
+        t += 1
+    if t >= tmax
+        return 0.0
+    while t + 1 < tmax and cm[t + 1] < cm[t]
+        t += 1
+    mut T := t.to_float()
+    if t >= 1 and t + 1 < last                              # parabolic refinement
+        a := cm[t - 1]
+        c := cm[t + 1]
+        den := a - 2.0 * cm[t] + c
+        if den.abs() > 0.000000001
+            T += 0.5 * (a - c) / den
+    sr.to_float() / T
 
 # start..end of each run of true values
 fn runs(flags List[bool]) List[(int, int)]
