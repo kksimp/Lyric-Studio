@@ -1,0 +1,326 @@
+# Downloads the models into the engine folder, in place of engine/setup.sh and
+# the first-use downloads of the old Python engine: `studio engine setup`
+# (`./run.sh models`). Files already there are skipped, a broken download goes
+# on where it stopped, and every file is checked (SHA-256 where its host
+# publishes one) before it takes its name.
+#
+# The splitter's and the word aligner's weights are not listed: the app fetches
+# those itself the first time it needs them.
+use std.fs
+use std.hash
+use std.net
+use std.path
+use std.proc
+use std.time
+use glue.common
+use words
+
+pub error struct SetupError "{msg}"
+    pub msg str
+
+## One file to have: where it comes from and where it goes (relative to the
+## engine folder). `sha256` is "" when only the size is known.
+pub struct Want
+    pub url str
+    pub dest str
+    pub size int = 0
+    pub sha256 str = ""
+
+## Gets `url`, or the bytes `range` of it ("bytes=0-99"): (status, body).
+pub struct Web
+    pub get fn(str, str) (int, bytes) ! SetupError
+
+HUB := "https://huggingface.co"
+# The song models, pinned (name, SHA-256): the list engine/setup.sh had.
+GGUF_REPO := "Serveurperso/ACE-Step-1.5-GGUF"
+
+GGUF := [
+    ("acestep-5Hz-lm-0.6B-Q8_0.gguf", "bdaf9e292d4470f31c19cafeaca1b74936a114667e3a85e5d33b65247e9908ec"),
+    ("acestep-5Hz-lm-4B-Q6_K.gguf", "d39b8b5070fa617a0f57dcc26e710f8096a293c21721c5f714318bab7b40cfdb"),
+    ("acestep-v15-turbo-Q8_0.gguf", "288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b"),
+    ("acestep-v15-sft-Q8_0.gguf", "17f1984e48aaab27b3eb8ccbf0b754a6656e677884c60ea7003845cfc0059b70"),
+    ("acestep-v15-base-Q8_0.gguf", "10329f321010cedc3571c24b6371d002ce49238f48be47def4a1c76bf27ee150"),
+    ("Qwen3-Embedding-0.6B-Q8_0.gguf", "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321"),
+    ("vae-BF16.gguf", "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8"),
+]
+
+DEREVERB := "{HUB}/audiojs/dereverb-room/resolve/main/dereverb-room.fp16.onnx"
+
+ESRGAN_ZIP := "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip"
+
+## The folder in the engine folder that holds Real-ESRGAN's two model files.
+ESRGAN_DIR := "tools/realesrgan/models"
+
+## A Hugging Face repository to have files of. `into` is relative to the engine
+## folder; `files` empty means every file but the notes.
+struct Repo
+    name str
+    into str
+    files List[str] = []
+
+fn snapshot(cache str, repo str) str
+    "{cache}/models--{repo.replace("/", "--")}/snapshots/main"
+
+## The repositories the app's models come from, where each reader looks for them.
+fn repos() List[Repo]
+    ck := "seed-vc/checkpoints"
+    hf := "{ck}/hf_cache"
+    [
+        Repo(name: "mlx-community/Qwen3.5-4B-MLX-4bit", into: "models/llm/Qwen3.5-4B-MLX-4bit"),
+        Repo(name: "mflux-community/flux2-klein-4b-mflux-q4", into: "models/image/flux2-klein-4b-q4"),
+        Repo(name: "mlx-community/whisper-large-v3-turbo", into: "models/whisper-large-v3-turbo",
+            files: ["config.json", "weights.safetensors"]),
+        Repo(name: "laion/larger_clap_general", into: snapshot("models/hf/hub", "laion/larger_clap_general")),
+        Repo(name: "Plachta/Seed-VC", into: snapshot(ck, "Plachta/Seed-VC"), files: [
+            "DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
+            "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
+            "se_db.pt",
+        ]),
+        Repo(name: "funasr/campplus", into: snapshot(ck, "funasr/campplus"), files: ["campplus_cn_common.bin"]),
+        Repo(name: "lj1995/VoiceConversionWebUI", into: snapshot(ck, "lj1995/VoiceConversionWebUI"), files: ["rmvpe.pt"]),
+        Repo(name: "myshell-ai/OpenVoiceV2", into: snapshot(ck, "myshell-ai/OpenVoiceV2"),
+            files: ["converter/checkpoint.pth", "converter/config.json"]),
+        Repo(name: "nvidia/bigvgan_v2_44khz_128band_512x", into: snapshot(hf, "nvidia/bigvgan_v2_44khz_128band_512x"),
+            files: ["bigvgan_generator.pt", "config.json"]),
+        Repo(name: "openai/whisper-small", into: snapshot(hf, "openai/whisper-small"),
+            files: ["config.json", "model.safetensors", "preprocessor_config.json"]),
+    ]
+
+## Whether `dest` is in the engine folder `eng`. A file of a snapshot counts in
+## any revision's folder, as the readers look for it.
+pub fn have(eng str, dest str) bool
+    if fs.exists(path.join(eng, dest))
+        return true
+    some_ := dest.replace("/snapshots/main/", "/snapshots/*/")
+    some_ != dest and not fs.glob(path.join(eng, some_)).is_empty()
+
+## The files a Hugging Face repository lists (`/api/models/REPO/tree/main`),
+## those asked for.
+pub fn wants_of(name str, into str, files List[str], listing str) List[Want] ! SetupError
+    j := parse_json(listing) else return SetupError(msg: "{name}: the file list isn't JSON")
+    mut out := List[Want]()
+    for f in j.as_arr() else []
+        p := f.str("path") else continue
+        if f.str("type") != "file" or (files.is_empty() and (p == ".gitattributes" or p == "README.md"))
+            continue
+        if not files.is_empty() and not files.contains(p)
+            continue
+        mut w := Want(url: "{HUB}/{name}/resolve/main/{p}", dest: "{into}/{p}", size: f.int("size") else 0)
+        if lfs := f.get("lfs")
+            w.sha256 = lfs.str("oid") else ""
+        out.push(w)
+    for p in files
+        if not out.any(|w| w.dest == "{into}/{p}")
+            return SetupError(msg: "{name} no longer has {p}")
+    out
+
+## Downloads `w` into `eng`: in pieces onto `DEST.part`, going on from what is
+## there, then checked and renamed.
+pub fn download(web Web, eng str, w Want, chunk int = 33554432) ! SetupError
+    dest := path.join(eng, w.dest)
+    part := "{dest}.part"
+    fs.make_dir(path.dir(dest)) else err
+        return SetupError(msg: "couldn't make {path.dir(dest)}: {err}")
+    mut at := if m := fs.metadata(part) then m.size else 0
+    if w.size > 0 and at > w.size
+        fs.remove(part) else err
+            return SetupError(msg: "{err}")
+        at = 0
+    mut failures := 0
+    while w.size == 0 or at < w.size
+        # size unknown: the whole file at once
+        range := if w.size == 0 then "" else "bytes={at}-{(at + chunk).min(w.size) - 1}"
+        reply := (web.get)(w.url, range) else err
+            failures += 1
+            if failures >= 5
+                return SetupError(msg: "{err.msg}")
+            time.sleep_ms(2000 * failures)
+            continue
+        status := reply.0
+        data := reply.1
+        whole := status == 200 and (w.size == 0 or data.len() == w.size)
+        if status == 206 and data.len() > 0 and at + data.len() <= w.size
+            fs.append_bytes(part, data) else err
+                return SetupError(msg: "couldn't write {part}: {err}")
+            at += data.len()
+            failures = 0
+        elif whole
+            fs.write_bytes(part, data) else err
+                return SetupError(msg: "couldn't write {part}: {err}")
+            break
+        else
+            failures += 1
+            if failures >= 5
+                return SetupError(msg: "{w.url}: HTTP {status}, {data.len()} bytes")
+            time.sleep_ms(2000 * failures)
+    if w.sha256 != ""
+        view := fs.map(part) else err
+            return SetupError(msg: "{err}")
+        if hash.sha256(view) != w.sha256
+            fs.remove(part) else err
+                return SetupError(msg: "{err}")
+            return SetupError(msg: "{w.dest}: checksum mismatch, the partial download was removed")
+    fs.rename(part, dest) else err
+        return SetupError(msg: "{err}")
+
+fn real_get(url str, range str) (int, bytes) ! SetupError
+    mut o := net.options()
+    o.timeout_ms = 120000
+    o.max_redirects = 5
+    if range != ""
+        o.headers["Range"] = range
+    r := net.request_bytes("GET", url, o) else err
+        return SetupError(msg: "{url}: {err}")
+    (r.status, r.data)
+
+## The real web, following redirects.
+pub fn web() Web
+    Web(get: real_get)
+
+fn say(line str)
+    print(line)
+
+fn gb(n int) str
+    mb := n / 1000000
+    if mb < 1000 then "{mb} MB" else "{mb / 1000}.{mb % 1000 / 100} GB"
+
+fn fetch(w Web, eng str, want Want) bool
+    if have(eng, want.dest)
+        return true
+    say("get  {want.dest}{if want.size > 0 then " ({gb(want.size)})" else ""}")
+    download(w, eng, want) else err
+        say("failed  {want.dest}: {err.msg}")
+        return false
+    true
+
+fn repo_wants(w Web, r Repo) List[Want] ! SetupError
+    url := "{HUB}/api/models/{r.name}/tree/main?recursive=true"
+    status, data := (w.get)(url, "")?
+    if status != 200
+        return SetupError(msg: "{url}: HTTP {status}")
+    text := data.to_str() else return SetupError(msg: "{url}: not text")
+    wants_of(r.name, r.into, r.files, text)?
+
+## Real-ESRGAN's model, out of its release zip. The system's unzip does it:
+## compress.unzip fails on this archive (kksimp/ail#3054).
+fn esrgan(w Web, eng str) bool
+    names := ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
+    if names.all(|n| have(eng, "{ESRGAN_DIR}/{n}"))
+        return true
+    zip := "tools/realesrgan.zip"
+    if not fetch(w, eng, Want(url: ESRGAN_ZIP, dest: zip))
+        return false
+    into := path.join(eng, ESRGAN_DIR)
+    fs.make_dir(into) else err
+        say("failed  {zip}: {err}")
+        return false
+    args := ["-o", "-j", "-q", path.join(eng, zip)].concat(["models/{n}" for n in names])
+    r := proc.run("unzip", args.concat(["-d", into]), none, none) else err
+        say("failed  {zip}: couldn't run unzip ({err})")
+        return false
+    if r.status != 0
+        say("failed  {zip}: {r.err.trim()}")
+        return false
+    fs.remove(path.join(eng, zip)) else return true
+    true
+
+## Gets every model into `eng`. Returns how many could not be had.
+pub fn run(w Web, eng str) int
+    mut failed := 0
+    for g in GGUF
+        want := Want(url: "{HUB}/{GGUF_REPO}/resolve/main/{g.0}", dest: "models/gguf/{g.0}", sha256: g.1)
+        if have(eng, want.dest)
+            continue
+        listed := repo_wants(w, Repo(name: GGUF_REPO, into: "models/gguf", files: [g.0])) else err
+            say("failed  {want.dest}: {err.msg}")
+            failed += 1
+            continue
+        # the size from the listing, the checksum pinned here
+        mut sized := listed[0]
+        sized.sha256 = g.1
+        if not fetch(w, eng, sized)
+            failed += 1
+    for r in repos()
+        # Whisper may be in the Hugging Face cache already
+        if r.into == "models/whisper-large-v3-turbo" and words.whisper_model(eng) != none
+            continue
+        if not r.files.is_empty() and r.files.all(|f| have(eng, "{r.into}/{f}"))
+            continue
+        wants := repo_wants(w, r) else err
+            say("failed  {r.name}: {err.msg}")
+            failed += 1
+            continue
+        for want in wants
+            if not fetch(w, eng, want)
+                failed += 1
+    if not fetch(w, eng, Want(url: DEREVERB, dest: "models/dereverb-room.fp16.onnx"))
+        failed += 1
+    if not esrgan(w, eng)
+        failed += 1
+    failed
+
+## `studio engine setup`: the exit status.
+pub fn setup_cmd() int
+    eng := common.engine_dir()
+    say("Models go in {eng} (about 25 GB when none are there yet).")
+    failed := run(web(), eng)
+    if failed > 0
+        say("{failed} could not be downloaded. Run it again to go on where it stopped.")
+        return 1
+    say("All models are there.")
+    if common.ail_llm_for(eng) == none
+        say("ail-llm, which runs them, isn't built yet: build kksimp/Ail-LLM (./run.sh build) beside the music folder.")
+    0
+
+fn fake_get(files Map[str, bytes], url str, range str) (int, bytes) ! SetupError
+    data := files.get(url) else return (404, b"")
+    if range == ""
+        return (200, data)
+    ends := range.replace("bytes=", "").split("-")
+    a := ends[0].to_int() else return SetupError(msg: "bad range")
+    b := ends[1].to_int() else return SetupError(msg: "bad range")
+    (206, data[a..b + 1])
+
+fn fake(files Map[str, bytes]) Web
+    Web(get: |url, range| fake_get(files, url, range))
+
+@needs(fs) @test fn a_download_comes_in_pieces_and_goes_on()
+    dir := test.temp_dir()
+    body := b"0123456789abcdefghij"
+    w := Want(url: "u", dest: "models/x.bin", size: 20, sha256: hash.sha256(body))
+    fs.make_dir(path.join(dir, "models"))?
+    fs.write_bytes(path.join(dir, "models/x.bin.part"), body[0..7])?
+    download(fake({"u": body}), dir, w, chunk: 6)?
+    assert_eq(fs.read_bytes(path.join(dir, "models/x.bin"))?, body)
+    assert(not fs.exists(path.join(dir, "models/x.bin.part")))
+
+@needs(fs) @test fn a_wrong_file_never_takes_the_name()
+    dir := test.temp_dir()
+    w := Want(url: "u", dest: "x.bin", size: 3, sha256: hash.sha256("abc"))
+    download(fake({"u": b"xyz"}), dir, w) else err
+        assert(err.msg.contains("checksum"))
+    assert(not fs.exists(path.join(dir, "x.bin")))
+    assert(not fs.exists(path.join(dir, "x.bin.part")))
+
+@test fn the_listing_gives_the_files_asked_for() !
+    listing := """
+        [\{"type":"file","path":"README.md","size":1},\{"type":"directory","path":"v2"},
+        \{"type":"file","path":"a.bin","size":5,"lfs":\{"oid":"ff","size":5}},\{"type":"file","path":"c.json","size":2}]
+        """
+    all := wants_of("o/r", "m", [], listing)?
+    assert_eq([w.dest for w in all], ["m/a.bin", "m/c.json"])
+    assert_eq(all[0].sha256, "ff")
+    assert_eq(all[0].url, "https://huggingface.co/o/r/resolve/main/a.bin")
+    one := wants_of("o/r", "m", ["c.json"], listing)?
+    assert_eq([w.size for w in one], [2])
+    _ := wants_of("o/r", "m", ["gone"], listing) else err
+        assert(err.msg.contains("gone"))
+        return
+    assert(false, "a missing file must fail")
+
+@needs(fs) @test fn a_snapshot_of_any_revision_counts()
+    dir := test.temp_dir()
+    fs.make_dir(path.join(dir, "c/models--a--b/snapshots/1234"))?
+    fs.write_bytes(path.join(dir, "c/models--a--b/snapshots/1234/f.pt"), b"x")?
+    assert(have(dir, "c/models--a--b/snapshots/main/f.pt"))
+    assert(not have(dir, "c/models--a--b/snapshots/main/g.pt"))
