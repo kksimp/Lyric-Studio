@@ -72,33 +72,12 @@ fn words_now(m edit.EditModel) timing.WordTiming?
     e := m.edits else return t
     if not m.stack.words_enabled
         return t
-    # built new, never changed through a copy of the take's timing (kksimp/ail#2886)
-    timing.WordTiming(
-        words: [
-            timing.Word(
-                line: w.line,
-                index: w.index,
-                word: w.word,
-                start: e.spans[i].start,
-                end: e.spans[i].end,
-                matched: w.matched,
-                adlib: w.adlib,
-                extra: w.extra,
-                skipped: w.skipped,
-                heard: w.heard,
-                use_: w.use_,
-                conf: w.conf,
-                locked: w.locked,
-                note: w.note,
-                snapped: w.snapped,
-            )
-            for i, w in t.words.enumerate() if i < e.spans.len()
-        ],
-        lines: t.lines,
-        match_rate: t.match_rate,
-        duration: t.duration,
-        take: t.take,
-    )
+    mut now := t
+    now.words = t.words.take(e.spans.len())
+    for i in 0..now.words.len()
+        now.words[i].start = e.spans[i].start
+        now.words[i].end = e.spans[i].end
+    now
 
 ## Reads why a take without a score has none (a Bake, or effects on the whole mix).
 pub fn ScoreHost.check_audio(mut self, sc edit.Screen)
