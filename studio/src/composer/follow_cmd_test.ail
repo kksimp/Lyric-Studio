@@ -120,3 +120,24 @@ fn made_up_take(root str)(str, str) ! fs.IoError
     assert_eq(measure_cmd([sp]), 0)
     assert_eq(measure_cmd([sp, "--against", sp]), 0)
     assert_eq(measure_cmd([path.join(path.dir(take), "nothing.score.json")]), 1)
+
+# On refit_test.ail's song: twelve bars, the words of bars 5 and 6 sung later.
+@test fn a_beat_by_the_song_refits_like_any_other()
+    for seed in 1..5
+        s := written_beat(seed, {WRITING: BY_SONG})
+        did := do_refit(s, 5, 6)
+        assert(not did.changed.is_empty(), "seed {seed}")
+        # every note in those bars was the composer's own: none taken for a hand edit
+        assert_eq(did.kept, 0)
+        only_inside(s, did.score, 5, 6)
+        assert(score.validate(did.score).is_empty())
+        assert_eq(forced_of(did.score).get(WRITING), BY_SONG)
+        # a second refit changes nothing, and the first words bring the first beat back
+        again := do_refit(did.score, 5, 6)
+        assert(again.changed.is_empty(), "seed {seed}: {again.changed}")
+        m := read_words(sung_first())
+        first := words_now(sung_first(), s, m) else unreachable("first")
+        undone := refit(again.score, m, builtin(), first, 5, 6) else err
+            unreachable("{err}")
+        for i, t in s.tracks.enumerate()
+            assert_eq(undone.score.tracks[i].notes, t.notes)

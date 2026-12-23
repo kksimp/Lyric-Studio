@@ -134,20 +134,31 @@ fn with_the_voice(k Key, c Chord, v Voice) Chord
 ## for none), then one inversion up or down with the voice (`lean`), inside an octave and a
 ## half above `lo`.
 fn voiced(notes List[int], prev_top int, lean int, lo int) List[int]
-    turns := [
+    voiced_at(notes, nearest_turn(notes, prev_top), lean, lo)
+
+## A chord's four inversions, from the one under root position up.
+fn inversions(notes List[int]) List[List[int]]
+    [
         [notes[2] - 12, notes[0], notes[1]],
         notes,
         [notes[1], notes[2], notes[0] + 12],
         [notes[2], notes[0] + 12, notes[1] + 12],
     ]
+
+## Which inversion's top is nearest `prev_top` (root position after nothing).
+fn nearest_turn(notes List[int], prev_top int) int
     mut k := 1
     if prev_top >= 0
         mut far := 100
-        for i, x in turns.enumerate()
+        for i, x in inversions(notes).enumerate()
             if (x[2] - prev_top).abs() < far
                 k = i
                 far = (x[2] - prev_top).abs()
-    k = (k + lean).max(0).min(3)
+    k
+
+fn voiced_at(notes List[int], turn_ int, lean int, lo int) List[int]
+    turns := inversions(notes)
+    mut k := (turn_ + lean).max(0).min(3)
     while k > 0 and turns[k][2] > lo + 19
         k -= 1
     while k < 3 and turns[k][0] < lo - 5
@@ -364,16 +375,20 @@ fn shape_song(m LyricMap, r Recipe, p Plan, mut rd Reading, salt int) List[Shape
             dseed := seed_at(p, "drums", bars[a].bar)
             mut dropped := List[str]()
             for block in 0..(count + 7) / 8
-                mut cands := List[int]()
-                for pos in [block * 8 + 3, block * 8 + 7]
-                    if pos < count - 1 and out[a + pos].drums and words_on_last_beat(
-                        m,
-                        a + pos,
-                    ) >= 2
-                        cands.push(pos)
+                # which phrase end it may fall on is chosen without the words, so words that
+                # change in one bar never move a drop in another
+                cands := [
+                    pos
+                    for pos in [
+                        block * 8 + 3,
+                        block * 8 + 7,
+                    ] if pos < count - 1 and out[a + pos].drums
+                ]
                 if cands.is_empty()
                     continue
                 pos := cands[turn(dseed, salt, "word-drop", bars[a].bar + block, cands.len())]
+                if words_on_last_beat(m, a + pos) < 2
+                    continue
                 out[a + pos].stop = steps - beat
                 out[a + pos].punch = true
                 dropped.push("{bars[a + pos].bar + 1}")
@@ -588,13 +603,28 @@ pub fn compose_song(m LyricMap, r Recipe, p Plan) Beat
     words := m.words.sorted(by: |w| (w.t * 1000000.0).round().to_int())
     voices := [voice_in(words, g.bar_start(b.bar), g.bar_start(b.bar + 1)) for b in bars]
     # the note each section is usually sung on, to tell a high bar from a low one
+    # (from the words the song was read from, so a refit of some bars moves no other bar)
+    src := m.read_from else ReadFrom(words: m.words, gaps: m.gaps, bars: m.bars)
+    read_words := src.words.sorted(by: |w| (w.t * 1000000.0).round().to_int())
     mut usual := List[float?]()
     for sr in rd.sections
         mut means := List[float]()
-        for i in sr.first..(sr.first + sr.count).min(n)
-            if x := voices[i].mean
+        for i in sr.first..(sr.first + sr.count).min(src.bars.len())
+            bn := src.bars[i].bar
+            if x := voice_in(read_words, g.bar_start(bn), g.bar_start(bn + 1)).mean
                 means.push(x)
         usual.push(median(means))
+    # the inversion each bar's chord takes follows the progression alone, each next to the
+    # one before; the voice only leans it, bar by bar
+    mut turn_of := List[int]()
+    mut top := -1
+    for i in 0..n
+        sr := rd.sections[rd.of_bar[i]]
+        c := sr.progression.chords[(i - sec_start[i]) % sr.progression.chords.len()]
+        notes := chord_notes(p.key, c, keys_lo(r, sr))
+        k := nearest_turn(notes, top)
+        turn_of.push(k)
+        top = voiced_at(notes, k, 0, keys_lo(r, sr))[2]
     mut chords := List[Chord]()
     for i in 0..n
         prog := rd.sections[rd.of_bar[i]].progression
@@ -604,7 +634,6 @@ pub fn compose_song(m LyricMap, r Recipe, p Plan) Beat
     quiet_from := |i int| g.bar_start(bars[i].bar) + (if shapes[i].roll_from >= 0 then shapes[i].roll_from else shapes[i].stop).to_float() * S
     mut drum_hats := List[Note]()
     mut prev_bass := -1
-    mut prev_top := -1
     for i in 0..n
         b := bars[i]
         t0 := g.bar_start(b.bar)
@@ -830,8 +859,7 @@ pub fn compose_song(m LyricMap, r Recipe, p Plan) Beat
             if u := usual[si]
                 lean = if x - u >= 3.0 then 1 elif x - u <= -3.0 then -1 else 0
         lo := keys_lo(r, sr)
-        ch := voiced(chord_notes(p.key, chord, lo), prev_top, lean, lo)
-        prev_top = ch[2]
+        ch := voiced_at(chord_notes(p.key, chord, lo), turn_of[i], lean, lo)
         kv := 0.55 + 0.4 * (energy - 0.7)
         if role.keys
             kseed := seed_at(p, "keys", b.bar)
