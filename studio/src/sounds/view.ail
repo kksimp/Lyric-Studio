@@ -5,6 +5,7 @@
 # settings are sounds.Editor; engine calls and playback go out as `Action`s (lane 12).
 use std.app
 use layers
+use safefile
 use engine
 use forms
 use std.kit
@@ -646,18 +647,14 @@ pub fn View.steps_failed(mut self, then str, why str)
 fn View.save_layered(mut self)
     name := self.ed.out_name(self.take)
     dest := path.join(self.out_folder, "{name}.wav")
-    if fs.exists(dest)
-        fs.remove(dest) else err
+    # the plan first: a take is never in the list without its tempo and key
+    if plan := plan_path(self.take)
+        safefile.copy(plan, path.join(self.out_folder, "{name}.plan.json")) else err
             self.error = "{err}"
             return
-    fs.copy(self.layered_file(), dest) else err
+    safefile.copy(self.layered_file(), dest) else err
         self.error = "{err}"
         return
-    if plan := plan_path(self.take)
-        to := path.join(self.out_folder, "{name}.plan.json")
-        if fs.exists(to)
-            fs.remove(to) else return
-        fs.copy(plan, to) else return
     self.emit(Action.Saved(path: dest))
     self.close()
 

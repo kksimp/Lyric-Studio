@@ -59,6 +59,7 @@ pub fn ScoreHost.frame(self, sc edit.Screen) scorepage.Frame
         busy: busy_line(sc),
         has_words: fs.exists(timing.url_for(source)),
         has_tracks: take != "" and split_done(sc, if sc.has_score() then source else take),
+        splitting: sc.splitting != "" and sc.splitting == take,
         time: if sc.model.take != none then sc.time else none,
         duration: sc.duration,
         audio_only: if a := self.audio then scorepage.AudioOnly(from: path.stem(a.from), why: a.why) else none,
@@ -239,7 +240,9 @@ fn lyricmap_for(source str) str?
 pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request])
     for r in reqs
         match r
-            Keep => sc.keep_beat()
+            Keep =>
+                take := sc.model.take else continue
+                if split_done(sc, take) then sc.keep_beat() else sc.split_tracks(take, true)
             Write =>
                 source := sc.beat_source() else continue
                 sc.write_beat(lyricmap_for(source), sc.song_path, seeds: seeds_of(sc, source))

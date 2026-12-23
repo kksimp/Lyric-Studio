@@ -177,12 +177,12 @@ fn small_map() LyricMap
     assert_eq(m.bars[1].stress_steps, [0, 2, 4, 8, 14])
 
 @test fn model_answer_is_checked()
-    ans := "Sure! \{\"sections\": [\{\"label\": \"Chorus\", \"mood\": \"menacing\", \"energy\": 1.4}, \{\"label\": \"Bridge\", \"mood\": \"x\", \"energy\": 0.2}], \"hit_words\": [\"Boom\", \"bang\", \"ride\"]}"
+    ans := "Sure! \{\"sections\": [\{\"label\": \"[chorus]\", \"mood\": \"menacing\", \"energy\": 1.4}, \{\"label\": \"Bridge\", \"mood\": \"x\", \"energy\": 0.2}], \"hit_words\": [\"Boom\", \"bang\", \"ride\"]}"
     n := parse_answer("key", ans, LYRICS)?
     assert_eq(n.moods.len(), 1)
     assert_eq(n.moods["Chorus"], ("menacing", 1.0))
     # only words that are in the lyrics
-    assert_eq(n.hit_words, ["boom", "ride"])
+    assert_eq(n.hit_words, ["boom"])      # "ride" is in the song but isn't a sound
     assert_eq(parse_answer("key", "no json here", LYRICS), none)
     m := build(Input(
         take: "t",
@@ -191,11 +191,12 @@ fn small_map() LyricMap
         grid: grid(),
         extra_hits: n.hit_words,
     ))
-    assert_eq(m.bars[2].hit_steps, [2, 6])
+    assert_eq(m.bars[1].hit_steps, [0, 2])
+    assert_eq(m.bars[2].hit_steps, List[int]())
 
 @test fn prompt_names_each_section_once()
     p := prompt(LYRICS, small_map(), "likes dark piano")
-    assert(p.contains("[Intro] (measured: ") and p.contains("\nyeah uh"))
+    assert(p.contains("[Intro] (") and p.contains("\nyeah uh"))
     assert(p.contains("\nBoom boom go the drums tonight\nwe ride (we ride)"))
     assert_eq(p.count("[Chorus]"), 1)
     assert_eq(key_of(p), key_of(prompt(LYRICS, small_map(), "likes dark piano")))
@@ -243,9 +244,9 @@ fn small_map() LyricMap
 
 @test fn prompt_lists_measures_taste_and_palette()
     p := prompt(LYRICS, small_map(), "likes dark piano")
-    assert(p.contains("[Chorus] (measured: 5.0 words a bar"))
+    assert(p.contains("[Chorus] (5.0 words a bar"))
     assert(p.contains("The artist's taste: likes dark piano"))
-    assert(p.contains("pad | pluck | stabs | arp | bell | none"))
+    assert(question(p).messages[0].content.contains("pad | pluck | stabs | arp | bell | none"))
 
 @test fn flow_on_the_small_take()
     m := small_map()

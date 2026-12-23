@@ -5,6 +5,7 @@
 #       writes a new take, "<Take> + mix like <profile>": the original stays as it is
 use std.audio
 use afile
+use safefile
 use glue.common
 use pipeout
 
@@ -81,14 +82,12 @@ fn matched(a Asked) List[JsonMember] ! Fail
     if g1 >= g0 and (after.lufs - aim.print.lufs).abs() >= (before.lufs - aim.print.lufs).abs()
         return Fail(msg: "This take's mix is already as close to “{aim.profile}” as this gets, so nothing was changed.")
     progress(0.8, "Saving")
+    changed := in_words(t, after.lufs - before.lufs)
     dir := if a.out == "" then path.dir(a.file) else a.out
     stem := path.stem(a.file)
     name := free_name(dir, if a.name != "" then a.name else "{stem} + mix like {aim.profile.replace("/", "-").replace(":", "-")}")
     wav := path.join(dir, "{name}.wav")
-    afile.write16(wav, made)?
-    mp3 := path.join(dir, "{name}.mp3")
-    afile.mp3_file(wav, mp3, 320)?
-    changed := in_words(t, after.lufs - before.lufs)
+    # the plan and words first: a take is never in the list without them
     keep_facts(a.file, dir, name, wav, heard_as(name, aim, after), Json.Obj([
         kv("profile", Json.Str(aim.profile)),
         kv("from", Json.Str(stem)),
@@ -97,6 +96,9 @@ fn matched(a Asked) List[JsonMember] ! Fail
         kv("tone_gap_before", Json.Num(g0)),
         kv("tone_gap_after", Json.Num(g1)),
     ]))?
+    afile.write16(wav, made)?
+    mp3 := path.join(dir, "{name}.mp3")
+    afile.mp3_file(wav, mp3, 320)?
     [
         kv("wav", Json.Str(wav)),
         kv("mp3", Json.Str(mp3)),
@@ -141,11 +143,11 @@ fn keep_facts(take str, dir str, name str, wav str, heard Json, matched Json) ! 
     mut plan := parse_json(fs.read_text("{base}.plan.json") else "") else Json.Obj([])
     plan.set("mix_match", matched)
     plan.set("sound_match", heard)
-    fs.write_text(path.join(dir, "{name}.plan.json"), plan.pretty(1)) else err
+    safefile.write_text(path.join(dir, "{name}.plan.json"), plan.pretty(1)) else err
         return Fail(msg: "Couldn't write the new take's plan: {err}")
     words := fs.read_text("{base}.words.json") else return
     j := parse_json(words) else return
     mut w := Json.Obj([m for m in (j.as_obj() else []) if m.key != "stems"])
     w.set("take", Json.Str(wav))
-    fs.write_text(path.join(dir, "{name}.words.json"), w.pretty(1)) else err
+    safefile.write_text(path.join(dir, "{name}.words.json"), w.pretty(1)) else err
         return Fail(msg: "Couldn't write the new take's word times: {err}")

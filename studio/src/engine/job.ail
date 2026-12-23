@@ -32,6 +32,9 @@ pub struct Job
     ## "120 BPM · C minor"
     pub plan_summary str? = none
     pub finished_file str? = none
+    ## The engine's "done" line came: it finished, whether or not the line names a file (the
+    ## beat commands name a take, a score or a lyric map).
+    pub done bool = false
     ## What went wrong, for people (Swift: `error`, a keyword here).
     pub error_text str? = none
     ## memory, missing, crash, input or cancelled (none while all is well).
@@ -85,6 +88,7 @@ pub fn Job.handle(mut self, obj Json)
         "done" =>
             overall = 1.0
             message = "Done"
+            done = true
             finished_file = done_path(obj)
             result = obj
             if notes := obj.arr("retried")
@@ -212,12 +216,12 @@ fn Engine.launch(self, job Mutex[Job], args List[str], w Watcher)
 fn Job.finish(mut self, status int, tail Tail)
     is_running = false
     pid = 0
-    if cancelled and finished_file == none
+    if cancelled and not done
         # You pressed Cancel: say so, whatever the stopped engine printed on its way out.
         error_text = "Cancelled."
         error_kind = "cancelled"
         error_detail = []
-    elif finished_file == none and error_text == none
+    elif not done and error_text == none
         why := explain_exit(status, cancelled or status == 130, tail.lines)
         error_text = why.message
         error_kind = why.kind

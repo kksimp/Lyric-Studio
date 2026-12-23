@@ -342,3 +342,12 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_hits", "track": "drums", "hit": "crash", "op": "remove"}"""]), 1000)
     said := c.messages.last() else unreachable("no answer")
     assert(said.text.contains("changes nothing"), said.text)
+
+@test fn a_word_in_a_section_is_that_sections()
+    m := song_model()
+    v := view()
+    all := word_spots(m, v, act("\{\"word\": \"hey\"}"))?
+    here := word_spots(m, v, act("\{\"section\": \"Chorus\", \"occurrence\": 1, \"word\": \"hey\"}"))?
+    s := find_section(m, LYR, "Chorus", 1)?
+    assert_eq(here.spots, all.spots.filter(|x| x[0] >= s.start and x[0] < s.end))
+    assert(not here.spots.is_empty())

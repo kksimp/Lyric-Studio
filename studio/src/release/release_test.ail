@@ -127,3 +127,26 @@ fn take_wav() bytes
     before := fs.read_bytes(p)?
     save_sized(p, p, 64, 64)?
     assert(fs.read_bytes(p)? == before)
+
+@test @needs(fs) fn a_cover_gets_its_lettering_font_on_this_machine() !
+    f := title_font()?
+    assert(fs.exists(f))
+    _ := read_font(f)?
+
+@test @needs(fs) fn a_take_made_from_a_take_loses_its_own_vocal_not_the_first_ones() !
+    dir := test.temp_dir()
+    # the first take's vocal, the new take's vocal, and the new take: its vocal and a beat
+    tone := |v float| listen.wav32([v for _ in 0..SR], [v for _ in 0..SR], SR)
+    old := path.join(dir, ".stems/Draft/vocals.wav")
+    own := path.join(dir, ".stems/Draft + layers/vocals.wav")
+    fs.make_dir(path.join(dir, ".stems"))?
+    fs.make_dir(path.dir(old))?
+    fs.make_dir(path.dir(own))?
+    fs.write_bytes(old, tone(0.1))?
+    fs.write_bytes(own, tone(0.3))?
+    take := path.join(dir, "Draft + layers.wav")
+    fs.write_bytes(take, tone(0.5))?
+    fs.write_text(path.join(dir, "Draft + layers.words.json"), "\{\"words\": [], \"stems\": \{\"vocals\": {Json.Str(old).to_text()}}}")?
+    assert_eq((read_timing(path.join(dir, "Draft + layers.words.json"))?).vocals, own)
+    beat := instrumental(take)?
+    assert((beat.left[SR / 2] - 0.2).abs() < 0.001)

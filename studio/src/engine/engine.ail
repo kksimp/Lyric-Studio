@@ -50,6 +50,21 @@ pub fn Config.home_dir(self) str
             return h
     path.join(env.get("HOME") else "", "Music/Lyric Studio")
 
+## The app an engine command works for, by its process id.
+pub APP_PID := "LYRIC_STUDIO_APP"
+
+## Run beside an engine command: stops it, and the model it runs, once the app that asked is
+## gone. An app that crashed or was forced to quit can't do that itself, and the model would
+## go on for minutes with nobody to use what it makes, next to the ones the reopened app starts.
+pub fn stop_with_app()
+    app := (env.get(APP_PID) else "").to_int() else return
+    while proc.alive(app)
+        time.sleep_ms(1000)
+    # as Cancel does: the command stops its model, then itself
+    _ := proc.terminate(proc.pid())
+    time.sleep_ms(15000)
+    _ := proc.kill_pid(proc.pid())
+
 ## How an engine command is started: the program, its arguments and options.
 pub struct Launch
     pub cmd str
@@ -77,6 +92,7 @@ pub fn Config.launch(self, args List[str]) Launch
     opts.env["LYRIC_STUDIO_ENGINE"] = dir()
     opts.env["LYRIC_ENGINE"] = dir()
     opts.env["LYRIC_STUDIO_BIN"] = studio_bin()
+    opts.env[APP_PID] = "{proc.pid()}"
     Launch(cmd: studio_bin(), args: ["engine"].concat(args), opts: opts)
 
 ## Why an engine command failed, in plain words.

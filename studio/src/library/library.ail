@@ -21,6 +21,9 @@ use safefile
 # ---- Settings --------------------------------------------------------------
 
 ## The library's settings: the Swift app's UserDefaults keys.
+## The settings in `Prefs.others` that the Settings window changes; the main window only reads them.
+SETTINGS_KEYS := ["soundDelayOffsetMs"]
+
 pub struct Prefs
     ## Where they are saved; "" keeps them in memory only (tests).
     pub file str = ""
@@ -79,6 +82,9 @@ pub fn Prefs.keep(self)
         now := load_prefs(self.file)
         p.library_folder = now.library_folder
         p.engine_folder = now.engine_folder
+        for k in SETTINGS_KEYS
+            if v := now.others.get(k)
+                p.others[k] = v
     p.save()
 
 ## `save` for what Settings changes: the songs stay as the file has them now.
@@ -90,6 +96,15 @@ pub fn Prefs.save_folders(self)
         p.external = now.external
         p.swift_seen = now.swift_seen
         p.others = now.others
+    p.save()
+
+## Saves one of `SETTINGS_KEYS` from the Settings window: all else stays as the file has it now.
+pub fn Prefs.save_setting(mut self, key str, value str)
+    self.others[key] = value
+    mut p := self
+    if self.file != "" and fs.exists(self.file)
+        p = load_prefs(self.file)
+        p.others[key] = value
     p.save()
 
 ## Takes over the Swift app's songs opened from elsewhere that this app has

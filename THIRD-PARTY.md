@@ -41,6 +41,7 @@ Left out on purpose: YuE (non-commercial weights), MusicGen (non-commercial), Mi
 | Piece | Used for | Licence | Notes |
 |---|---|---|---|
 | Whisper's word list (`studio/data/multilingual.tiktoken`, OpenAI) | Turning what Whisper hears into words | MIT (`multilingual.tiktoken.LICENSE` beside it) | Shipped with the app, unchanged from openai-whisper 20250625 |
+| Rhyme list (`studio/data/rhymes.txt`): words from SCOWL grouped by their sounds in the CMU Pronouncing Dictionary | Rhyme ideas and checks (`studio/src/glue/sounds`) | Both allow use, change and sale with their notices kept (`rhymes.LICENSE` beside it) | Shipped with the app; made by `studio/tools/gen_rhymes.py` |
 | CMU Pronouncing Dictionary (optional, not shipped) | Lyric map stress (`--dict`, off by default) | BSD-style; keep its copyright notice with any copy | `studio/src/lyricmap/dict.ail` |
 | Arial Black, Arial Bold Italic (macOS system fonts) | Lettering on covers and TikTok clips | Apple's macOS licence; read from the system, not shipped | Text drawn into an image is fine for personal and commercial art. Linux falls back to DejaVu Sans (free licence). |
 | Lora, cut to ASCII (`studio/src/release/testdata/lora-ascii.ttf`) | The cover lettering test only | SIL OFL 1.1 (`OFL.txt` beside it) | Not used by the app. |

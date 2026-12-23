@@ -1,0 +1,71 @@
+# The test set (testdata/cases.json) and the exact question each case puts to
+# the model: built by the app's own code, so a changed prompt is what gets run.
+use glue.common
+use glue.chat
+use glue.polish
+use glue.suggest
+use lyricmap
+use edit
+
+## One request: `kind` is mix, beat (a score take), lyrics, sections, fix, rhymes or brief.
+pub struct Case
+    pub id str
+    pub kind str
+    pub song str
+    ## The case as written: what was said and what a right answer has.
+    pub j Json
+
+pub fn load_cases(file str) List[Case]
+    text := fs.read_text(file) else unreachable("no test set {file}: run from studio/")
+    j := parse_json(text) else err
+        unreachable("{file} isn't JSON: {err}")
+    [Case(id: c.text("id", "?"), kind: c.text("kind", "?"), song: c.text("song", ""), j: c) for c in (j.as_arr() else [])]
+
+pub fn cases() List[Case]
+    load_cases("{DIR}/cases.json")
+
+## The Edit step as the case finds it: its layers added, its earlier chat turns kept.
+pub fn stage(c Case, f Fixture) (edit.EditModel, edit.SongView, edit.ChatModel)
+    mut m := model_of(f)
+    v := view_of(f, c.j.num("playhead") else 0.0)
+    for a in c.j.arr("setup") else []
+        st := edit.resolve(m, v, a) else unreachable("{c.id}: a setup step doesn't fit the song: {a.to_text()}")
+        _ := edit.apply_step(mut m, st.op, 1000)
+    mut chat := edit.ChatModel()
+    for h in c.j.arr("history") else []
+        chat.history.push((h.at(0)?.as_str() else "", h.at(1)?.as_str() else ""))
+    if c.kind == "beat"
+        s, ctx := written(f)
+        m.open_score("/answers/{c.song}.score.json", s)
+        chat.score_ctx = ctx
+        chat.score_ctx_file = "/answers/{c.song}.score.json"
+    (m, v, chat)
+
+fn lyric_request(c Case, f Fixture) Json
+    Json.Obj([
+        JsonMember(key: "message", value: Json.Str(c.j.text("say", ""))),
+        JsonMember(key: "mode", value: Json.Str("lyrics")),
+        JsonMember(key: "context", value: Json.Obj([
+            JsonMember(key: "title", value: Json.Str(f.song.title)),
+            JsonMember(key: "style", value: Json.Str(f.song.style)),
+            JsonMember(key: "lyrics", value: Json.Str(f.song.lyrics)),
+        ])),
+    ])
+
+pub fn ask_of(c Case) common.Ask
+    f := fixture(c.song)
+    match c.kind
+        "mix" | "beat" =>
+            m, v, chat_ := stage(c, f)
+            ctx := chat_.score_context(m, edit.song_context(m, v))
+            chat.question(edit.chat_payload(chat_, c.j.text("say", ""), ctx, none))
+        "lyrics" => chat.question(lyric_request(c, f))
+        "sections" => suggest.question_for(untagged(f.text))
+        "fix" => polish.fix_ask(polish.parse(f.text), c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, book()).ask
+        "rhymes" => polish.rhymes_ask(polish.parse(f.text), c.j.text("word", ""), c.j.int("line"), book()).ask
+        "brief" => lyricmap.question(lyricmap.prompt(f.text, lyric_map(f), ""))
+        _ => unreachable("{c.id}: no kind {c.kind}")
+
+## The sheet without its [Section] tags.
+pub fn untagged(text str) str
+    [l for l in text.split("\n") if not (l.trim().starts_with("[") and l.trim().ends_with("]"))].join("\n")

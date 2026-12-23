@@ -172,6 +172,7 @@ pub fn new_main(sh shell.Shell) Main
         pr: profiles.page(profiles.Store(folder: "/nonexistent/Profiles"), taste.Profile(), true),
         hist: history.open(library.Backups(folder: "/nonexistent/Backups"), true),
     )
+    m.set_sound_delay(sh.lib.prefs.others.get(playback.MANUAL_OFFSET_KEY) else "")
     m.load_queue()
     m.sync_nav()
     m
@@ -558,6 +559,9 @@ fn Main.menu_answer(self, ev app.Event) app.Event
 ## The id of File > Open…'s chooser.
 OPEN_SONG := "open-song"
 
+## The keys of the menu bar's shortcuts (`Main.menus`).
+MENU_KEYS := ["n", "o", "s", "1", "2", "3"]
+
 ## A sheet, a question or a message is over the window: the menus wait.
 fn Main.busy(self) bool
     self.ask != none or self.sheet != SheetKind.NoSheet or self.hist_open or self.modal()
@@ -669,7 +673,12 @@ fn Main.open_picked(mut self, ev app.Event)
             self.opened(input)
             return
         _ => self.opening = self.opening
-    ev := self.menu_answer(input)
+    mut ev := self.menu_answer(input)
+    # Linux and Windows have Ctrl where macOS has ⌘: Ctrl+A selects all, Ctrl+C copies.
+    # The menu bar's own shortcuts come from the host as menu choices.
+    if self.sh.right_buttons and ev.kind == app.EventKind.Key and ev.ctrl and not ev.meta and not ev.alt and not MENU_KEYS.contains(ev.text)
+        ev.ctrl = false
+        ev.meta = true
     if self.ask != none
         match ev.kind
             Click =>
@@ -739,6 +748,8 @@ fn Main.open_picked(mut self, ev app.Event)
                 self.answering(ev.text)
             elif ev.id == "settings"
                 self.settings_closed(ev.text)
+            elif ev.id == "sound-delay"
+                self.set_sound_delay(ev.text)
             elif ev.id == "ask-notify"
                 self.notes.push(app.notify_ask())
             elif ev.id == "peaks"

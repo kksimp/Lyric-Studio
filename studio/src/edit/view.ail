@@ -173,6 +173,8 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
         for l in lines
             ui.text(mut c, left.right() - ui.text_w(mut c, l, fs, 400), ty, l, fs, ui.p.secondary, 400)
             ty += lh
+        if lines.len() > 0 and lines[lines.len() - 1].ends_with("…")
+            c.tip(back.right() + 16.0, bottom, left.right() - back.right() - 16.0, ROW_H, note)
     layers_panel(mut c, sc, v, ui, right)
     c
 
@@ -236,10 +238,15 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
             ui.p.text,
             700,
         )
-    names := [path.stem(t) for t in sc.renders]
+    full := [path.stem(t) for t in sc.renders]
     sel := if t := sc.model.take then sc.renders.index_of(t) else none
     px := r.x + 22.0 + (if narrow then 0.0 else ui.text_w(mut c, "Take", kit.HEADLINE, 700) + 8.0)
     pw := if narrow then (r.right() - px - 8.0 - LAYOUT_W).max(60.0) else (r.w * 0.4).min(520.0)
+    # takes made from one take start alike, so a name too long loses its middle
+    at := sel else 0
+    name := if at < full.len() then full[at] else ""
+    shown := middle_cut(mut c, ui, name, kit.BODY, pw - 28.0)
+    names := [if i == at then shown else t for i, t in full.enumerate()]
     pop := controls.popup(
         mut c,
         ui,
@@ -252,6 +259,11 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
         enabled: sc.idle(),
         w: pw,
     )
+    # the open menu lists the names in full
+    if shown != name
+        c.tip(px, y + 2.0, pw, 20.0, name)
+        if not c.hits.is_empty() and c.hits[c.hits.len() - 1].id == "take"
+            c.hits[c.hits.len() - 1].items = full
     seg := controls.segmented(
         mut c,
         ui,
@@ -1886,6 +1898,16 @@ fn one_line(mut c kit.Canvas, ui kit.Ui, text str, fs float, weight int, w float
     dots := ui.text_w(mut c, "…", fs, weight)
     n := (text.len().to_float() * 0.95 * (w - dots) / full).floor().to_int().max(0)
     "{text.slice(0, n).trim_end()}…"
+
+## `text` with "…" in its middle when it is wider than `w`: its start and more of its end stay.
+fn middle_cut(mut c kit.Canvas, ui kit.Ui, text str, fs float, w float) str
+    full := ui.text_w(mut c, text, fs, 400)
+    if full <= w or w <= 0.0
+        return text
+    keep := (text.len().to_float() * 0.95 * (w - ui.text_w(mut c, "…", fs, 400)) / full).floor().to_int().max(2)
+    # in a small space only the end is worth its room
+    head := if keep < 18 then 0 else (keep * 2) / 5
+    "{text.slice(0, head).trim_end()}…{text.slice(text.len() - (keep - head), text.len()).trim_start()}"
 
 ## `text` broken at spaces into lines that fit `w`: at most `most`, the last cut with "…".
 fn wrap_lines(mut c kit.Canvas, ui kit.Ui, text str, fs float, w float, most int) List[str]

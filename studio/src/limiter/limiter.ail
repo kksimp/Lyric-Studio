@@ -17,7 +17,7 @@ use std.audio.limiter as alim
 pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0, release_ms float = 80.0) dsp.Audio
     n := x.frames()
     k := x.channels()
-    if n == 0 or k == 0
+    if n == 0 or k == 0 or not reaches(x, ceiling)
         return x
     mut il := dsp.zeros(n * k)
     for c in 0..k
@@ -25,6 +25,13 @@ pub fn limit(x dsp.Audio, sr int, ceiling float = 0.94, lookahead_ms float = 5.0
             il[i * k + c] = x.ch[c][i]
     y := alim.limit(il, k, sr, ceiling: ceiling, lookahead_ms: lookahead_ms, release_ms: release_ms)
     dsp.Audio(ch: [[y[i * k + c] for i in 0..n] for c in 0..k])
+
+fn reaches(x dsp.Audio, ceiling float) bool
+    for c in x.ch
+        for v in c
+            if v.abs() > ceiling
+                return true
+    false
 
 @test fn quiet_audio_is_untouched()
     x := dsp.Audio(ch: [[0.1, -0.5, 0.9, 0.0], [0.2, 0.3, -0.93, 0.1]])

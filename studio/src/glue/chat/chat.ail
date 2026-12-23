@@ -1,7 +1,7 @@
 # `engine chat`: a plain-English request turned into concrete edit actions by
 # the local Qwen3.5 4B. Ported from engine/chat.py at app commit 84610786
-# (claude/project-thread-iqdd3z, 2026-12-19): the same messages reach the model
-# (prompt texts in chat_text.ail, generated from the Python file).
+# (claude/project-thread-iqdd3z, 2026-12-19); the prompt texts are in
+# chat_text.ail and score_text.ail.
 #
 # stdin: {"message": "...", "context": {...song map...}, "history": [{"user": "...", "assistant": "..."}]}
 #        ("mode": "lyrics" for step 1's lyric chat, with context {title, style, lyrics})
@@ -12,6 +12,9 @@ use std.regex
 use std.io
 use glue.py
 use glue.common
+use glue.polish
+use glue.sounds
+use glue.syllables as syl
 
 fn text_of(j Json?, fallback str) str
     v := j else return fallback
@@ -115,23 +118,95 @@ pub fn build_lyric_messages(req Json) List[common.Message]
         msgs.push(msg("user", q))
         msgs.push(msg("assistant", a))
     add_history(mut msgs, req)
-    msgs.push(msg("user", "{lyric_sheet(context(req))}\n\nREQUEST: {req.str("message") else ""}"))
+    notes := line_notes(context(req).str("lyrics") else "", req.str("message") else "", sounds.load())
+    about := if notes.is_empty() then "" else "\n\nABOUT THOSE LINES\n{notes.join("\n")}"
+    msgs.push(msg("user", "{lyric_sheet(context(req))}{about}\n\nREQUEST: {req.str("message") else ""}"))
     msgs
+
+## What the app can count and the model can't, for the lines a request names
+## ("line 18 is too long"): syllables, and words that rhyme when it asks for a rhyme.
+pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
+    lines := polish.parse(lyrics)
+    info, _ := polish.notes_for(lines, 0.0, [])
+    said := message.to_lower()
+    clean := if asks_clean(message) then ["The new line must not have any of these words: fuck, shit, damn, hell, ass, bitch."] else []
+    re := regex.compile(r"\bline\s+#?(\d+)") else return clean
+    length := ["long", "short", "syllab", "fit", "flow", "tight", "rush", "wordy", "rhym", "option", "idea", "version"].any(|w| said.contains(w))
+    mut out := List[str]()
+    for d in regex.group_all(re, said, 1)
+        n := (d.to_int() else 0) - 1
+        if not length or n < 0 or n >= info.len() or out.len() >= 2
+            continue
+        rest := [r.syllables for r in info if r.section == info[n].section and r.n != n and r.syllables > 0]
+        around := if rest.is_empty() then "" else "; the lines around it have about {py.round_even(py.median(rest))}"
+        out.push("Line {n + 1} has {info[n].syllables} syllables{around}.")
+        if said.contains("different rhyme") or said.contains("new rhyme")
+            if last := syl.sung_words(lines[n].text).last()
+                out.push("The new line must not end with \"{syl.clean(last)}\".")
+        if said.contains("rhym") and out.len() <= 2
+            m := polish.partner(lines, n, book) else continue
+            word := syl.clean(syl.sung_words(lines[m].text).last() else "")
+            own := syl.clean(syl.sung_words(lines[n].text).last() else "")
+            words := [w for w in book.like(word, 10) if w != own]
+            if not words.is_empty()
+                out.push("Words that rhyme with \"{word}\" (line {m + 1}): {words.join(", ")}.")
+    out.extend(clean)
+    out
+
+## The JSON object in an answer: as it is, else with its brackets repaired.
+fn object_in(text str) py.Val?
+    a := text.find("\{") else return none
+    if b := text.rfind("}")
+        if b > a
+            whole := loaded(text.slice(a, b + 1))
+            if whole != none
+                return whole
+    loaded(common.repaired(text.slice(a, text.len())))
+
+fn loaded(text str) py.Val?
+    v := py.loads(text) else return none
+    v
+
+## Whether `parse` finds JSON in the answer (else it can only pass the text on).
+pub fn readable(text str) bool
+    object_in(text) != none
 
 fn reply_only(reply str) py.Val
     py.obj([py.kv("reply", py.str_(reply)), py.kv("actions", py.arr([]))])
 
-## The model's answer as {"reply", "actions"}: the outermost {...} in it, keeping
+## The model's answer as {"reply", "actions"}: the outermost {...} in it (brackets
+## repaired when the model forgot one), keeping
 ## only actions that are objects with a "type".
 pub fn parse(text str) py.Val
-    re := regex.compile(r"(?s)\{.*\}") else return reply_only("")
-    m := re.find(text) else
+    if not text.contains("\{")
         t := text.trim()
         return reply_only(if t != "" then cut(t, 200) else "Sorry, I didn't get that.")
-    d := py.loads(m.text) else return reply_only("Sorry, I got confused. Could you say that another way?")
+    d := object_in(text) else return reply_only("Sorry, I got confused. Could you say that another way?")
     acts := py.items(py.get(d, "actions")).filter(|a| py.is_obj(a) and py.get(a, "type") != none)
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
+
+fn asks_clean(message str) bool
+    said := " {message.to_lower()} "
+    [" clean", " radio", " censor", " no swear", " without swear", " no curs"].any(|w| said.contains(w))
+
+## The answer for a request: `parse`, and for a clean version of a line in the
+## lyric chat, without the suggestions that still swear (when others are left).
+pub fn answered(req Json, text str) py.Val
+    v := parse(text)
+    if (req.str("mode") else "") != "lyrics" or not asks_clean(req.str("message") else "")
+        return v
+    acts := py.items(py.get(v, "actions"))
+    fine := acts.filter(|a| not polish.has_swear(if t := py.get(a, "text") then py.py_str(t) else ""))
+    if fine.is_empty() then v else py.obj([py.kv("reply", py.get(v, "reply") else py.str_("")), py.kv("actions", py.arr(fine))])
+
+## The question behind a chat request: the lyric chat's when its "mode" is "lyrics",
+## else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
+## 800 tokens for both: edits were cut off at 500.
+pub fn question(req Json) common.Ask
+    if (req.str("mode") else "") == "lyrics"
+        return common.Ask(messages: build_lyric_messages(req), max_tokens: 800, sampler: "lyrics")
+    common.Ask(messages: build_messages(req), max_tokens: 800, sampler: "greedy0")
 
 ## The reply so far in an answer still being written ("" before it starts):
 ## the "reply" string of {"reply": ..., "actions": ...}, as far as it goes.
@@ -166,29 +241,48 @@ pub fn reply_so_far(text str) str
 pub fn chat_main(limit_gb float) int ! Fail
     req := parse_json(common.read_stdin()) else err
         return Fail(msg: "the chat request isn't JSON: {err}")
-    lyrics := (req.str("mode") else "") == "lyrics"
-    msgs := if lyrics then build_lyric_messages(req) else build_messages(req)
-    # lyric ideas get a little variety; mix edits stay deterministic. 800 tokens for
-    # both modes: mix edits were cut off at 500
-    text := common.generate(msgs, limit_gb, 800, if lyrics then "lyrics" else "greedy0", "") else
+    text := common.answer(question(req), limit_gb) else
         return Fail(msg: "The local AI isn't installed or stopped early. It needs ail-llm and the Qwen3.5 4B model.")
-    print(py.dumps(parse(text)))
+    print(py.dumps(answered(req, text)))
     0
 
-# ---- Goldens: the Python engine's messages and parsing ----------------------------
+# ---- Tests ----------------------------------------------------------------------
 
-fn same(msgs List[common.Message], j Json?)
-    assert_eq(py.dumps(common.messages_json(msgs)), py.dumps(py.from_json(j else Json.Null)))
-
-@test fn matches_python()
-    g := py.golden("misc")
-    req := parse_json("""\{"message": "add a bass drop at 1:16", "history": [\{"user": "q0", "assistant": "a0"}, \{"user": "q1", "assistant": "a1"}, \{"user": "q2", "assistant": "a2"}, \{"user": "q3", "assistant": "a3"}, \{"user": "q4", "assistant": "a4"}, \{"user": "q5", "assistant": "a5"}], "context": \{"bpm": 92, "duration": 187.25, "playhead": 76.44, "playhead_line": 24, "sections": [\{"name": "Chorus", "occurrence": 1, "first_line": 4, "last_line": 7, "start": 20.0, "end": 31.55}], "lines": [\{"n": 24, "start": 76.4, "text": "Took her to the O, yeah, took her to the O Took her to the O, yeah, took her to the O Took her to the O, yeah, took her to the O "}], "take": "Final 2026-12-01 + drop", "liked_effects": ["echo", "stutter"], "presets": ["Big hook"], "layers": [\{"name": "808 at 1:16", "visible": true}, \{"name": "hi-hat", "visible": false}]}}""")?
-    same(build_messages(req), g.get("chat_messages"))
-    same(build_messages(parse_json("""\{"message": "hi", "context": \{}}""")?), g.get("chat_messages_empty"))
-    lreq := parse_json("""\{"mode": "lyrics", "message": "make line 2 rhyme", "history": [], "context": \{"title": "T", "style": "drill", "lyrics": "[Verse]\\nline one\\n\\n  line two  \\n[Chorus]\\nhook"}}""")?
-    same(build_lyric_messages(lreq), g.get("chat_lyric_messages"))
-    for pair in g.arr("chat_parse") else []
+@test fn answers_read_as_python_read_them()
+    for pair in py.golden("misc").arr("chat_parse") else []
         assert_eq(py.dumps(parse(pair.at(0)?.as_str() else "")), py.dumps(py.from_json(pair.at(1) else Json.Null)))
+
+@test fn a_forgotten_bracket_is_put_back()
+    # two answers the 4B model gave
+    end := """\{"reply": "An outro.", "actions": [\{"type": "insert_after", "line": 26, "lines": ["The porch light stays on", "Just like you did"]}]"""
+    assert_eq(py.dumps(parse(end)), py.dumps(parse("{end}}")))
+    inner := """\{"reply": "a \\"b\\" [c", "actions": [\{"type": "delete_line", "line": 2]}"""
+    assert_eq(py.dumps(parse(inner)), """\{"reply": "a \\"b\\" [c", "actions": [\{"type": "delete_line", "line": 2}]}""")
+    assert(not readable("no braces"))
+
+@test fn the_edit_chat_asks_with_the_song_map()
+    req := parse_json("""\{"message": "add a bass drop at 1:16", "history": [\{"user": "q0", "assistant": "a0"}, \{"user": "q1", "assistant": "a1"}, \{"user": "q2", "assistant": "a2"}, \{"user": "q3", "assistant": "a3"}, \{"user": "q4", "assistant": "a4"}], "context": \{"bpm": 92, "duration": 187.25, "playhead": 76.44, "playhead_line": 24, "sections": [\{"name": "Chorus", "occurrence": 1, "first_line": 4, "last_line": 7, "start": 20.0, "end": 31.55}], "lines": [\{"n": 24, "start": 76.4, "text": "one line"}], "take": "Final", "liked_effects": ["echo"], "presets": ["Big hook"], "layers": [\{"name": "808 at 1:16", "visible": true}, \{"name": "hi-hat", "visible": false}]}}""")?
+    msgs := build_messages(req)
+    assert_eq(msgs.len(), 1 + 2 * EXAMPLES.len() + 8 + 1)      # the last four turns
+    last := msgs.last()?.content
+    for part in ["REQUEST: add a bass drop at 1:16", "Chorus #1: lines 4-7", "L24 76.4 one line", "808 at 1:16 (on), hi-hat (off)", "Presets: Big hook"]
+        assert(last.contains(part))
+
+@test fn a_clean_version_is_clean()
+    text := """\{"reply": "Clean.", "actions": [\{"type": "replace_line", "line": 1, "text": "I don't give a damn"}, \{"type": "replace_line", "line": 1, "text": "I don't care"}]}"""
+    req := |m str| Json.Obj([JsonMember(key: "mode", value: Json.Str("lyrics")), JsonMember(key: "message", value: Json.Str(m))])
+    assert_eq(py.items(py.get(answered(req("clean version of line 1"), text), "actions")).len(), 1)
+    assert_eq(py.items(py.get(answered(req("3 options for line 1"), text), "actions")).len(), 2)
+
+@needs(fs) @test fn the_lyric_chat_counts_for_the_model()
+    book := sounds.read(fs.read_text("data/rhymes.txt")?)
+    sheet := "[Verse]\nLeft it on the table\nTold you I was never going to be able to sit\nUnder the light\nAll in one day"
+    notes := line_notes(sheet, "line 3 is weak, rhyme it better", book)
+    assert_eq(notes[0], "Line 3 has 4 syllables; the lines around it have about 6.")
+    assert(notes[1].contains("rhyme with \"day\" (line 4)"))
+    assert_eq(line_notes(sheet, "make the hook shorter", book), [])
+    assert_eq(line_notes(sheet, "line 40 is too long", book), [])
+    assert_eq(line_notes(sheet, "line 3 should say under the lamp", book), [])
 
 @test fn a_score_take_adds_the_score_actions()
     req := parse_json("""\{"message": "no hats in the bridge", "context": \{"score": \{"map": "Score tracks (id: name, level, sound, notes):\\n  drums: Drums", "mode": "written"}}}""")?
