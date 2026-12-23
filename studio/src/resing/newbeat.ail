@@ -53,7 +53,7 @@ fn loudness(x dsp.Audio, a int, b int) float
 ## `newbeat ARGS`: the exit status.
 pub fn newbeat_cmd(args List[str]) int
     if args.is_empty() or args[0].starts_with("--")
-        io.eprint("usage: newbeat TAKE --from A --to B --timing T.words.json --out DIR --name NAME [--tries 2] [--plan P] [--style T] [--seed N]")
+        io.eprint("usage: newbeat TAKE --from A --to B --timing T.words.json --out DIR --name NAME [--tries 3] [--plan P] [--style T] [--seed N]")
         return 2
     code := make(args) else err
         return failed("crash", err.msg)
@@ -67,7 +67,7 @@ fn make(args List[str]) int ! Fail
     timing_p := opt(args, "--timing") else return fail("--timing is needed")
     out_dir := opt(args, "--out") else return fail("--out is needed")
     name := opt(args, "--name") else return fail("--name is needed")
-    tries := 1.max((opt(args, "--tries") else "2").to_int() else 2)
+    tries := 1.max((opt(args, "--tries") else "3").to_int() else 3)
     plan_p := opt(args, "--plan") else ""
     style := opt(args, "--style") else ""
     limit_gb := (opt(args, "--limit-gb") else "7.5").to_float() else 7.5
@@ -103,9 +103,11 @@ fn make(args List[str]) int ! Fail
     plan := read_json(plan_p)
     caption0 := if style != "" then style else (if p := plan then p.str("caption") else "" else "")
     caption := clean_caption(if caption0 != "" then caption0 else "same song, same style and mix")
+    # the Draft's model: over an 80 BPM trap verse the Final's left a clap and no bass every time
+    # (the low end 12 dB down), this one a whole beat every time, about three times as fast
     # the words stay in the request: the new music is made for a sung part, not for a gap
     lyrics := words.window_lyrics(timing.words, timing.lines(), w0, w1)
-    base_req := request(caption, if lyrics != "" then lyrics else "[Instrumental]", part.start, part.end, w0, w1, plan)
+    base_req := request(caption, if lyrics != "" then lyrics else "[Instrumental]", part.start, part.end, w0, w1, plan, common.draft())
 
     progress(0.06, "Lifting the voice off those bars")
     zone_old := path.join(work, "zone-old.wav")
