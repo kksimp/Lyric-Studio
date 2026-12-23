@@ -1173,6 +1173,23 @@ fn entry(m Main, id str) app.MenuEntry
     assert(not fs.exists(path.join(dir, "Mix.wav")))
     assert(not fs.exists(path.join(dir, "Mix.harmony-0a1b2c3d.wav")))
 
+@needs(fs) @test fn a_trashed_takes_tracks_dont_wait_for_the_next_take_of_that_name()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
+    for n in ["Mix.wav", "Mix.v2.wav"]
+        fs.write_text(path.join(dir, n), "x")?
+    # the take's split tracks and its lines' takes, and another take's
+    for t in ["Mix", "Mix.v2"]
+        fs.make_dir(path.join(dir, ".stems/{t}/lines"))?
+        fs.write_text(path.join(dir, ".stems/{t}/vocals.wav"), "x")?
+        fs.write_text(path.join(dir, ".stems/{t}/lines/lines.json"), "\{}")?
+    m.reload_takes()
+    m.trash_take(path.join(dir, "Mix.wav"))
+    # a later take named Mix would have sung with these, and offered their line takes
+    assert(not fs.exists(path.join(dir, ".stems/Mix")))
+    assert(fs.exists(path.join(dir, ".stems/Mix.v2/lines/lines.json")))
+
 @needs(fs) @test fn an_open_sheet_shows_its_job_without_the_pointer_moving()
     mut m := demo_main("library")
     m.update(meta_key("2"))
