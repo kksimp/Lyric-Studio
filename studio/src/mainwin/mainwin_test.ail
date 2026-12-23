@@ -577,6 +577,27 @@ fn meta_key(k str) app.Event
     m.update(app.external("quick-text", "{q.id}\nlate"))
     assert_eq(m.lyr.screen.chat.so_far, "")
 
+@needs(fs) @test fn an_answer_from_before_the_step_was_left_is_not_the_next_questions()
+    mut m := demo_main("library")
+    m.update(meta_key("1"))
+    m.lyr.send(lyrics.Msg.ChatInput("make it sad"))
+    m.lyr.send(lyrics.Msg.ChatSend)
+    m.lyrics_effects()
+    old := m.sent.filter(|x| x.args.first() == "chat").last() else unreachable("nothing was asked")
+    # the Beat step and back: the Lyrics step is a new screen
+    m.update(meta_key("2"))
+    m.update(meta_key("1"))
+    assert(not m.lyr.screen.chat.thinking)
+    m.lyr.send(lyrics.Msg.ChatInput("make it happy"))
+    m.lyr.send(lyrics.Msg.ChatSend)
+    m.lyrics_effects()
+    new := m.sent.filter(|x| x.args.first() == "chat").last() else unreachable("nothing was asked")
+    assert(new.id != old.id)
+    m.update(app.external("quick", "{old.id}\nok\n\{\"reply\": \"Sadder now.\", \"actions\": []}"))
+    assert(m.lyr.screen.chat.thinking)              # still waiting for its own answer
+    m.update(app.external("quick", "{new.id}\nok\n\{\"reply\": \"Happier now.\", \"actions\": []}"))
+    assert_eq((m.lyr.screen.chat.messages.last() else unreachable("reply")).text, "Happier now.")
+
 @needs(fs) @test fn the_edit_chat_shows_its_reply_while_it_is_written()
     mut m := demo_main("library")
     m.update(meta_key("3"))
