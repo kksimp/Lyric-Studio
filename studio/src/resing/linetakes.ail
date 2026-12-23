@@ -277,12 +277,14 @@ fn pick(args List[str]) int ! Fail
     safefile.write_bytes(wav, mixing.wav16(mix, sr)) else err
         return Fail(msg: "{err}")
     mix = dsp.silence(2, 0)
-    mp3 := path.with_ext(take, "mp3")
-    if fs.exists(mp3)
-        afile.write(mp3, afile.read(wav)?, 16, kbps: 192)?
+    # the list right after the song, before the slow MP3: a stop or a full disk there must not
+    # leave the list naming a take the song doesn't have
     e.active = id
     entries[line] = e
     save_entries(dir, entries)?
+    mp3 := path.with_ext(take, "mp3")
+    if fs.exists(mp3)
+        afile.write(mp3, afile.read(wav)?, 16, kbps: 192)?
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("line", py.int_(line)),
         py.kv("active", py.str_(id)), py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("changed", py.bool_(true))])
     0
@@ -436,3 +438,20 @@ fn pick(args List[str]) int ! Fail
     for i in 0..16000
         most = most.max((vocal2.ch[0][i] - vocal1.ch[0][i]).abs())
     assert(most < 0.001, "{most}")
+
+@needs(fs) @test fn a_switch_whose_mp3_cant_be_written_still_lists_the_take_the_song_has() !
+    dir := test.temp_dir()
+    sr := 8000
+    take := path.join(dir, "A.wav")
+    base := dsp.Audio(ch: [[((i % 50).to_float() - 25.0) / 100.0 for i in 0..4000] for _ in 0..2])
+    write_clip(take, base, sr)?
+    t1 := dsp.Audio(ch: [[0.25 for _ in 0..600] for _ in 0..2])
+    keep(take, take, 3, 0.125, 0.2, 1000, base.cut(1000, 1600), [
+        NewTake(clip: t1, seed: 1, score: 0.5, words_right: 2, words: 4, heard: "a b"),
+    ], -1, sr)?
+    # an MP3 twin that can't be written over
+    fs.make_dir(path.join(dir, "A.mp3"))?
+    assert(pick_cmd([take, "--line", "3", "--take-id", "t1"]) != 0)
+    song, _ := read_wav(take)?
+    assert_eq(song.ch[0][1200], 0.25)
+    assert_eq(load_entries(lines_dir(take, none))[3].active, "t1")

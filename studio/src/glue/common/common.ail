@@ -600,6 +600,17 @@ pub fn sweep_library(data str)
             if not proc.alive(pid)
                 fs.remove(path.join(d, name)) else continue
 
+## The work files that stopped jobs left in the system's temporary folder `dir`: a TikTok or
+## release job's mastered song (`tiktok-PID-TIME`, `lyric-release-PID-TIME`), the too-close
+## check's tracks, a question for the model, a clip to hear. Only those of programs that are gone.
+pub fn sweep_temp(dir str)
+    work := regex.compile(r"^(tiktok|lyric-release|close|lyric-llm|lyric-hear)-(\d+)-\d+(\.[a-z0-9]+)?$") else return
+    for name in fs.list_dir(dir) else []
+        m := work.captures(name) else continue
+        pid := (m.groups[2] else "").to_int() else continue
+        if not proc.alive(pid)
+            remove_tree(path.join(dir, name))
+
 ## A folder and everything in it (best effort); a link in it is removed, not followed.
 pub fn remove_tree(p str)
     link := if _ := fs.read_link(p) then true else false
@@ -621,6 +632,17 @@ pub fn remove_tree(p str)
     fs.set_modified(path.join(dir, "render-{dead}-1"), 1000)?
     sweep(dir)
     assert(not fs.exists(path.join(dir, "render-{dead}-1")))
+
+@test @needs(fs) @needs(proc) fn a_stopped_jobs_temporary_files_are_swept() !
+    dir := test.temp_dir()
+    dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
+    for name in ["tiktok-{dead}-1", "lyric-release-{dead}-22", "close-{dead}-3", "tiktok-{proc.pid()}-1", "tiktok-notes", "other-{dead}-1"]
+        fs.make_dir(path.join(dir, name))?
+        fs.write_text(path.join(dir, "{name}/master.wav"), "a whole song")?
+    for name in ["lyric-llm-{dead}-5.json", "lyric-hear-{dead}-6.wav", "lyric-hear-{proc.pid()}-6.wav", "notes-{dead}-1.txt"]
+        fs.write_text(path.join(dir, name), "x")?
+    sweep_temp(dir)
+    assert_eq((fs.list_dir(dir)?).sorted(), ["lyric-hear-{proc.pid()}-6.wav", "notes-{dead}-1.txt", "other-{dead}-1", "tiktok-{proc.pid()}-1", "tiktok-notes"].sorted())
 
 @test @needs(fs) @needs(proc) fn half_written_files_are_swept_from_the_whole_library() !
     data := test.temp_dir()
