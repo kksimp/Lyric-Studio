@@ -99,10 +99,10 @@ fn play(file str, only str) bool
 
 pub fn write_cmd(args List[str]) int
     t0 := time.mono_ns()
-    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir", "--pick"])
+    pos := positional(args, ["--lyricmap", "--recipe", "--seed", "--stems-dir", "--pick", "--writing"])
     mp := opt(args, "--lyricmap") else ""
     if pos.is_empty() or mp == ""
-        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick PART=OPTION,...] [--stems-dir D] [--no-render]")
+        io.eprint("usage: engine score write TAKE --lyricmap M [--recipe R] [--seed N] [--blind] [--pick PART=OPTION,...] [--writing classic|song] [--stems-dir D] [--no-render]")
         return 2
     take := pos[0]
     seed := (opt(args, "--seed") else "1").to_int() else return error_line("--seed takes a whole number.")
@@ -135,11 +135,18 @@ pub fn write_cmd(args List[str]) int
         "compose",
         "Writing the beat (seed {seed}, {r.name}{if blind then ", lyric-blind" else ""})",
     )
-    force := parse_picks(opt(args, "--pick") else "")
+    mut force := parse_picks(opt(args, "--pick") else "")
+    # how the beat is written: the classic way, or by the song (follow.ail)
+    writing := opt(args, "--writing") else (force.get(WRITING) else NEW_BEATS)
+    if writing != CLASSIC and writing != BY_SONG
+        return error_line("--writing takes \"{CLASSIC}\" or \"{BY_SONG}\".")
+    force.remove(WRITING)
     for part, v in force
         if r.options(part).find(|o| o.name == v) == none
             names := [o.name for o in r.options(part)]
             return error_line("The recipe {r.name} has no {part} option \"{v}\" (it has: {names.join(", ")}).")
+    if writing == BY_SONG and not blind
+        force[WRITING] = BY_SONG
     p := Plan(seed: seed, aware: not blind, key: kc.key, force: force)
     beat := compose(lm, r, p)
     name := new_beat_name(dir, stem)
@@ -189,6 +196,7 @@ pub fn write_cmd(args List[str]) int
         ev("recipe", Json.Str(r.name)),
         ev("seed", Json.Num(seed.to_float())),
         ev("lyric_aware", Json.Bool(not blind)),
+        ev("writing", Json.Str(if p.by_song() then BY_SONG else CLASSIC)),
         ev("key", Json.Str(kc.key.name())),
         ev("key_check", Json.Str(key_note(kc, asked))),
         ev("choices", Json.Str(beat.reading.summary())),
@@ -388,6 +396,49 @@ pub fn refit_cmd(args List[str]) int
     ])
     0
 
+## A score with what `measure` needs beside it: its notes, its lyric map and the sung notes.
+fn measurable(sp str)(score.Score, LyricMap, List[Sung]) ! Fail
+    sc := score.load_score(sp)?
+    lm := map_for(sc, read_map(map_beside(sp))?)
+    mut sung := List[Sung]()
+    base := map_beside(sp)
+    words_file := "{base.slice(0, base.len() - 14)}.words.json"
+    if wj := read_json(words_file)
+        for x in wj.arr("words") else []
+            nt := x.num("note") else continue
+            sung.push(Sung(start: x.num("start") else 0.0, end: x.num("end") else 0.0, note: nt))
+    (sc, lm, sung)
+
+## `score measure S [--against T]`: how much S's bars repeat, how its sections differ, how
+## it fits the key and the words; with T (the same song written another way), also the
+## share of bars the two play differently.
+pub fn measure_cmd(args List[str]) int
+    pos := positional(args, ["--against"])
+    if pos.is_empty()
+        io.eprint("usage: engine score measure S [--against T]")
+        return 2
+    got := measurable(pos[0]) else err
+        return error_line("{err}")
+    sc := got.0
+    lm := got.1
+    sung := got.2
+    key := parse_key(sc.key else "") else Key(tonic: 2, minor: true)
+    notes := notes_of(sc)
+    mut line := [
+        ev("event", Json.Str("done")),
+        ev("score", Json.Str(pos[0])),
+        ev("measures", measure(notes, lm, key, sung).to_json()),
+    ]
+    if other := opt(args, "--against")
+        sc2 := score.load_score(other) else err
+            return error_line("{err}")
+        mut apart := List[JsonMember]()
+        for grp, x in bars_apart(lm.grid, notes, notes_of(sc2))
+            apart.push(ev(grp, Json.Num(x)))
+        line.push(ev("bars_apart", Json.Obj(apart)))
+    emit(line)
+    0
+
 ## "808=long,drums=sparse" -> {"808": "long", "drums": "sparse"}.
 fn parse_picks(text str) Map[str, str]
     mut out := Map[str, str]()
@@ -400,7 +451,7 @@ fn parse_picks(text str) Map[str, str]
 ## Is this `score write`, `score rewrite` or `score refit` (the composer's; the other `score`
 ## commands are lane 1's and lane 3's)?
 pub fn handles(args List[str]) bool
-    args.len() > 0 and ["write", "rewrite", "refit"].contains(args[0])
+    args.len() > 0 and ["write", "rewrite", "refit", "measure"].contains(args[0])
 
 ## `engine score write|rewrite|refit ...`; returns the exit status.
 pub fn score_cli(args List[str]) int
@@ -411,6 +462,7 @@ pub fn score_cli(args List[str]) int
         "write" => write_cmd(args[1..])
         "rewrite" => rewrite_cmd(args[1..])
         "refit" => refit_cmd(args[1..])
+        "measure" => measure_cmd(args[1..])
         _ =>
             io.eprint("usage: engine score write|rewrite|refit ...")
             2

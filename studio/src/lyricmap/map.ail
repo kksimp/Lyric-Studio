@@ -21,6 +21,8 @@ pub struct MapWord
     pub hit bool
     ## With the pronouncing dictionary: when the stressed syllable starts (long words only).
     pub stress_t float? = none
+    ## The note it is sung on (MIDI, as words.json has it); none when spoken or unclear.
+    pub note float? = none
 
 ## When the word's stress falls: its stressed syllable with the dictionary, else its start.
 pub fn MapWord.stress_time(self) float
@@ -182,6 +184,7 @@ pub fn build(inp Input) LyricMap
             rhyme: false,
             hit: is_hit(c, inp.extra_hits),
             stress_t: st,
+            note: w.note,
         ))
     # the rhyme: the last word of each line (by time; an ad-lib only when the line is all ad-libs)
     mut last := Map[int, int]()
@@ -370,6 +373,8 @@ pub fn MapWord.to_json(self) Json
     ]
     if st := self.stress_t
         ms.push(m("stress_t", num(st)))
+    if nt := self.note
+        ms.push(m("note", num(nt)))
     Json.Obj(ms)
 
 pub fn Bar.to_json(self) Json
@@ -477,6 +482,7 @@ pub fn from_json(j Json) LyricMap ! Fail
             rhyme: w.bool("rhyme") else false,
             hit: w.bool("hit") else false,
             stress_t: w.num("stress_t"),
+            note: w.num("note"),
         ))
     gaps := [
         Gap(start: x.num("start") else 0.0, end: x.num("end") else 0.0)

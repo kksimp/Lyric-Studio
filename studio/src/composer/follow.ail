@@ -1,0 +1,1177 @@
+# Writing "by the song" (`--writing song`, kept in the score as the pick writing=song): the
+# same reading of the lyrics and the same palette as compose.ail, with the writing itself
+# following the song instead of repeating a bar. compose.ail stays the way every beat saved
+# before was written; nothing here runs for one of those.
+#
+# What differs from the classic writing:
+#   sections develop  a later verse comes in thinner (the drums, the music or the 808 wait a
+#                     few bars), the last hook is lifted, a bridge breaks down, an outro thins
+#                     out; the hook may take another progression than the verse
+#   ways in           each new section is reached another way: a snare build, a half-bar
+#                     drop, a one-beat cut or a fill straight through, by the energy change
+#   drops by words    where a line ends on the last beat of a four-bar phrase, the beat stops
+#                     under it; the beat holds its breath before a hit word
+#   pauses            each pause between words is answered another way: a hat roll, a snare
+#                     fill, two kicks, or the hats falling silent
+#   bars that move    the hats follow a four-bar phrase (a burst, a gap, a triplet turn), the
+#                     keys play a two-bar motif that develops over the phrase instead of one
+#                     broken chord, the bell plays a hook line, chords move to the nearest
+#                     inversion
+#   with the voice    the 808 pops up or drops with the sung note, a note that would sit a
+#                     half step from the sung one moves to a chord tone, a major chord whose
+#                     third rubs against what is sung turns minor, the chords lean up or down
+#                     with the voice
+#   songs differ      every seeded choice also depends on the song's own words, so two songs
+#                     with the same seed don't share a motif or an arrangement
+#
+# Randomness is as in compose.ail: each choice draws from (seed, song, track, bar), so
+# writing one track again over some bars changes nothing else.
+
+pub WRITING := "writing"
+pub BY_SONG := "song"
+pub CLASSIC := "classic"
+## How `score write` writes a new beat when it isn't told.
+pub NEW_BEATS := CLASSIC
+
+## Is this beat written by the song (the new writing), not the classic way?
+pub fn Plan.by_song(self) bool
+    self.aware and (self.force.get(WRITING) else "") == BY_SONG
+
+## A number of the song itself (its words), mixed into every seeded choice.
+fn song_salt(m LyricMap) int
+    src := m.read_from else ReadFrom(words: m.words, gaps: m.gaps, bars: m.bars)
+    mut h := mix(src.words.len() + 31 * src.bars.len())
+    for w in src.words
+        for c in w.word.chars()
+            h = mix(h ^ c.code())
+    lsr(h, 12)
+
+fn blend(seed int, salt int) int
+    lsr(mix(seed.wrapping_mul(GOLDEN) ^ salt), 4)
+
+## Which of `n` options: the next one each seed (so neighbouring seeds never agree), moved
+## by the song.
+fn turn(seed int, salt int, what str, k int, n int) int
+    if n <= 1
+        return 0
+    ((seed.max(1) - 1) % n + (draw(salt, what, k, 0) * n.to_float()).to_int().min(n - 1)) % n
+
+## What is sung in one bar: the mean note, and the seconds on each pitch class.
+struct Voice
+    mean float? = none
+    on Map[int, float] = {}
+
+fn pc_of(note float) int
+    ((note.round().to_int() % 12) + 12) % 12
+
+fn voice_in(words List[MapWord], t0 float, t1 float) Voice
+    mut on := Map[int, float]()
+    mut sum := 0.0
+    mut time := 0.0
+    for w in words
+        if w.t >= t1
+            break
+        nt := w.note else continue
+        len := w.end.max(w.t + 0.05).min(t1) - w.t.max(t0)
+        if len <= 0.0
+            continue
+        pc := pc_of(nt)
+        on[pc] = (on.get(pc) else 0.0) + len
+        sum += nt * len
+        time += len
+    Voice(mean: if time > 0.0 then sum / time else none, on: on)
+
+fn median(xs List[float]) float?
+    if xs.is_empty()
+        return none
+    s := xs.sorted(by: |x| (x * 1000.0).round().to_int())
+    s[s.len() / 2]
+
+## The note sung at `t` (a word that sounds within `reach` seconds after it), if any.
+fn sung_note(words List[MapWord], t float, reach float) float?
+    for w in words
+        if w.t > t + reach
+            break
+        if w.end.max(w.t + 0.05) > t
+            if nt := w.note
+                return nt
+    none
+
+fn rubs(pitch int, sung float) bool
+    d := (((pitch - sung.round().to_int()) % 12) + 12) % 12
+    d == 1 or d == 11
+
+## `pitch`, unless it would sit a half step from the note sung over it: then the nearest of
+## the chord's notes (any octave) that doesn't.
+fn clear_of_voice(pitch int, t float, d float, words List[MapWord], ch List[int]) int
+    nt := sung_note(words, t, d.min(0.4)) else return pitch
+    if not rubs(pitch, nt)
+        return pitch
+    mut best := pitch
+    mut far := 100
+    for c in ch
+        for oct in [-12, 0, 12]
+            x := c + oct
+            if not rubs(x, nt) and (x - pitch).abs() < far
+                best = x
+                far = (x - pitch).abs()
+    best
+
+## A major chord whose third is not in the key (the V of a minor key) turns minor when the
+## voice sings a note a half step from that third for a while: the key's own note under it,
+## or the keynote over it.
+fn with_the_voice(k Key, c Chord, v Voice) Chord
+    if c.quality != "maj"
+        return c
+    third := (k.tonic + c.offset + 4) % 12
+    if k.scale().contains(third)
+        return c
+    if (v.on.get((third + 11) % 12) else 0.0) + (v.on.get((third + 1) % 12) else 0.0) >= 0.15
+        return Chord(offset: c.offset, quality: "min")
+    c
+
+## The chord's notes in the inversion whose top is nearest the chord before (`prev_top`, -1
+## for none), then one inversion up or down with the voice (`lean`), inside an octave and a
+## half above `lo`.
+fn voiced(notes List[int], prev_top int, lean int, lo int) List[int]
+    turns := [
+        [notes[2] - 12, notes[0], notes[1]],
+        notes,
+        [notes[1], notes[2], notes[0] + 12],
+        [notes[2], notes[0] + 12, notes[1] + 12],
+    ]
+    mut k := 1
+    if prev_top >= 0
+        mut far := 100
+        for i, x in turns.enumerate()
+            if (x[2] - prev_top).abs() < far
+                k = i
+                far = (x[2] - prev_top).abs()
+    k = (k + lean).max(0).min(3)
+    while k > 0 and turns[k][2] > lo + 19
+        k -= 1
+    while k < 3 and turns[k][0] < lo - 5
+        k += 1
+    turns[k]
+
+## The key's next scale note above (`dir` 1) or below (-1) `pitch`.
+fn scale_step(k Key, pitch int, dir int) int
+    sc := k.scale()
+    mut x := pitch + dir
+    while not sc.contains(((x % 12) + 12) % 12)
+        x += dir
+    x
+
+## A chord tone by number: 0-2 the chord's notes from the bottom, 3 the bottom an octave up.
+fn tone_at(ch List[int], k int) int
+    if k >= 3 then ch[0] + 12 else ch[k.max(0)]
+
+# --- the song's shape ---------------------------------------------------------------
+
+## What a bar plays around its notes.
+struct Shape
+    ## Everything stops at this step (the bar's length: nothing stops).
+    stop int = 16
+    riser bool = false
+    ## A snare build from this step to the bar's end, the rest stopping here (-1: none).
+    roll_from int = -1
+    ## A snare fill from this step into the next bar (-1: none).
+    fill_from int = -1
+    ## The section's arc: what is left out of this bar.
+    drums bool = true
+    hats bool = true
+    bass bool = true
+    music bool = true
+    ## The last hook: a clap, open hats and the bell doubled.
+    lift bool = false
+    ## The drums come in on this bar: a crash.
+    enter bool = false
+    ## The stop is a drop under a line's end.
+    punch bool = false
+
+## How many sections of the same role come before section `si`, and is it the last of them.
+fn place_in_role(r Recipe, rd Reading, si int)(int, bool)
+    role := r.role_name(rd.sections[si].name)
+    mut nth := 0
+    mut last := true
+    for k in 0..rd.sections.len()
+        if k != si and r.role_name(rd.sections[k].name) == role
+            if k < si
+                nth += 1
+            else
+                last = false
+    (nth, last)
+
+## Are all of a progression's chord notes in the key?
+fn in_the_key(k Key, prog Progression) bool
+    sc := k.scale()
+    prog.chords.all(|c| chord_notes(k, c, 60).all(|x| sc.contains(pc_of(x.to_float()))))
+
+## The hook takes another fitting progression than the first verse's, a bridge another one
+## again, so the chords move when the section does. A progression picked by hand stays.
+fn vary_progressions(r Recipe, p Plan, mut rd Reading)
+    if p.force.contains("progression")
+        return
+    mut taken := List[str]()
+    for s in rd.sections
+        if r.role_name(s.name) == "verse"
+            taken.push(s.progression.name)
+            break
+    if taken.is_empty()
+        return
+    mut by_role := Map[str, Progression]()
+    for i in 0..rd.sections.len()
+        role := r.role_name(rd.sections[i].name)
+        if role != "chorus" and role != "bridge"
+            continue
+        if got := by_role.get(role)
+            rd.sections[i].progression = got
+            continue
+        mut prog := rd.sections[i].progression
+        if taken.contains(prog.name)
+            # never one with notes from outside the key when the song's own stays inside it
+            strict := in_the_key(p.key, prog)
+            for f in progression_fits(r, p.key.minor, rd.sections[i].tags)
+                if not taken.contains(f.name) and (not strict or in_the_key(p.key, f))
+                    prog = f
+                    break
+        by_role[role] = prog
+        taken.push(prog.name)
+        if prog.name != rd.sections[i].progression.name
+            name := rd.sections[i].name
+            rd.picks = [x for x in rd.picks if not (x.section == name and x.part == "progression")]
+            rd.picks.push(Pick(
+                section: name,
+                part: "progression",
+                value: prog.name,
+                why: "another one than the verse's, so the chords move when the {role} comes",
+            ))
+            rd.sections[i].progression = prog
+
+## Words that start in the bar's last beat.
+fn words_on_last_beat(m LyricMap, i int) int
+    g := m.grid
+    a := g.bar_start(m.bars[i].bar)
+        + (g.steps_per_bar - g.steps_per_bar / 4).to_float() * g.step() -
+        0.5 * g.step()
+    e := g.bar_start(m.bars[i].bar + 1) - 0.5 * g.step()
+    [w for w in m.words if w.t >= a and w.t < e].len()
+
+fn shape_song(m LyricMap, r Recipe, p Plan, mut rd Reading, salt int) List[Shape]
+    bars := m.bars
+    n := bars.len()
+    steps := m.grid.steps_per_bar
+    half := steps / 2
+    beat := steps / 4
+    mut out := [Shape(stop: steps) for _ in 0..n]
+    # how often each choice of ways came up, so the same crossing is made another way each time
+    mut ways := Map[str, int]()
+    for si in 0..rd.sections.len()
+        sr := rd.sections[si]
+        role := r.role_name(sr.name)
+        place := place_in_role(r, rd, si)
+        nth := place.0
+        a := sr.first
+        count := sr.count.min(n - a)
+        if count <= 0
+            continue
+        # the arc
+        mut arc := ""
+        mut why := ""
+        if role == "verse" and count >= 8
+            if nth == 0
+                arc = ["", "hats wait"][turn(p.seed, salt, "arc", si, 2)]
+                why = "the first verse builds: the hats come in after two bars"
+            else
+                arc = ["drums wait", "music waits", "808 waits"][turn(p.seed, salt, "arc", si, 3)]
+                why = "a later verse comes in thinner than the first, then fills up"
+            if arc == "hats wait"
+                for k in 0..2
+                    out[a + k].hats = false
+            elif arc == "drums wait"
+                for k in 0..2
+                    out[a + k].drums = false
+                    out[a + k].hats = false
+                out[a + 2].enter = true
+            elif arc == "music waits"
+                for k in 0..4
+                    out[a + k].music = false
+            elif arc == "808 waits"
+                for k in 0..2
+                    out[a + k].bass = false
+        elif role == "chorus" and nth > 0 and place.1
+            arc = "lifted"
+            why = if sr.strip then "the last hook: the bell doubled an octave up" else "the last hook: a clap, open hats and the bell doubled an octave up"
+            for k in 0..count
+                out[a + k].lift = true
+        elif role == "bridge" and count >= 4
+            arc = ["no drums", "hats only"][turn(p.seed, salt, "arc", si, 2)]
+            why = "the bridge breaks down for its first half, then the drums come back"
+            for k in 0..count / 2
+                out[a + k].drums = false
+                out[a + k].hats = arc == "hats only"
+            out[a + count / 2].enter = true
+        elif role == "outro" and count >= 2
+            arc = "thins out"
+            why = "the outro lets go: the drums stop first, the 808 last"
+            for k in (count - (if count >= 4 then 2 else 1))..count
+                out[a + k].drums = false
+                out[a + k].hats = false
+            if count >= 4
+                out[a + count - 1].bass = false
+        if arc != ""
+            rd.picks.push(Pick(section: sr.name, part: "arrangement", value: arc, why: why))
+        # the way into the next section
+        last := a + count - 1
+        if si + 1 < rd.sections.len() and r.on("dropout")
+            nx := rd.sections[si + 1]
+            next_role := r.role_name(nx.name)
+            lift := nx.energy - sr.energy
+            mut opts := ["drop", "through", "cut"]
+            mut reason := "the energy stays"
+            if next_role == "chorus" or lift >= 0.1
+                opts = ["build", "drop"]
+                reason = "the energy rises"
+            elif next_role == "bridge" or next_role == "outro"
+                opts = ["drop", "cut"]
+                reason = "the song lets go"
+            elif lift <= -0.1 or role == "chorus"
+                opts = ["cut", "through"]
+                reason = "the energy comes down"
+            came := ways.get(reason) else 0
+            ways[reason] = came + 1
+            mut way := opts[(turn(p.seed, salt, "way", 0, opts.len()) + came) % opts.len()]
+            if not out[last].drums and (way == "build" or way == "through")
+                way = "drop"
+            if way == "drop"
+                out[last].stop = half
+                out[last].riser = true
+            elif way == "build"
+                out[last].roll_from = half
+                out[last].riser = true
+            elif way == "cut"
+                out[last].stop = steps - beat
+            else
+                out[last].fill_from = steps - beat
+            rd.picks.push(Pick(
+                section: sr.name,
+                part: "way out",
+                value: way,
+                why: "{reason} into the {nx.name.to_lower()}",
+            ))
+        # a drop under a line that ends on the last beat of a four-bar phrase: one in eight bars
+        if r.role(sr.name).drums and r.on("word_drops")
+            dseed := seed_at(p, "drums", bars[a].bar)
+            mut dropped := List[str]()
+            for block in 0..(count + 7) / 8
+                mut cands := List[int]()
+                for pos in [block * 8 + 3, block * 8 + 7]
+                    if pos < count - 1 and out[a + pos].drums and words_on_last_beat(
+                        m,
+                        a + pos,
+                    ) >= 2
+                        cands.push(pos)
+                if cands.is_empty()
+                    continue
+                pos := cands[turn(dseed, salt, "word-drop", bars[a].bar + block, cands.len())]
+                out[a + pos].stop = steps - beat
+                out[a + pos].punch = true
+                dropped.push("{bars[a + pos].bar + 1}")
+            if not dropped.is_empty()
+                rd.picks.push(Pick(
+                    section: sr.name,
+                    part: "drops",
+                    value: "bar {dropped.join(", ")}",
+                    why: "a line ends on the last beat there: the beat stops under it",
+                ))
+    out
+
+# --- the drums ------------------------------------------------------------------------
+
+## How the hats move over a four-bar phrase, one letter a bar: A plain, b a 32nd burst into
+## the next bar, g a gap on the third beat, t a triplet turn on the last beat, r a rise,
+## s a sparse first half.
+HAT_PHRASES := ["AbAt", "AgAb", "ArAt", "AAgb", "AbsA", "AgAt", "sAAb"]
+
+## One bar of hats up to step `stop`: the style's own pattern, changed by the bar's letter.
+fn hats_bar(
+    r Recipe,
+    g Grid,
+    t0 float,
+    b MapBar,
+    style str,
+    letter char,
+    dense bool,
+    stop int,
+    open_at int,
+    swing float,
+    shape float,
+    seed int,
+) List[Note]
+    S := g.step()
+    steps := g.steps_per_bar
+    beat := steps / 4
+    mut hits := List[(float, float)]()
+    if style == "triplet" and not dense
+        per := steps * 3 / 4
+        for k in 0..per
+            hits.push((k.to_float() * steps.to_float() / per.to_float(), if k % 3 == 0 then 0.75 else 0.45))
+    else
+        every := if dense or style == "eighths" then 2 else 1
+        accents := if style == "bounce" then [0.8, 0.35, 0.6, 0.4] else [0.8, 0.5, 0.5, 0.5]
+        mut s := 0
+        while s < steps
+            v := if every == 2
+                and style != "bounce" then (if s % 4 == 0 then 0.8 else 0.5) else accents[s % 4]
+            hits.push((s.to_float() + (if s % 2 == 1 then swing else 0.0), v))
+            s += every
+    last_beat := (steps - beat).to_float()
+    if letter == 'b'
+        # four 32nds into the next bar
+        hits = [h for h in hits if h.0 < steps.to_float() - 2.0]
+        for k in 0..4
+            hits.push((steps.to_float() - 2.0 + 0.5 * k.to_float(), 0.4 + 0.12 * k.to_float()))
+    elif letter == 'g'
+        hits = [h for h in hits if h.0 < 2.0 * beat.to_float() or h.0 >= 2.5 * beat.to_float()]
+    elif letter == 't'
+        hits = [h for h in hits if h.0 < last_beat]
+        for k in 0..6
+            hits.push((last_beat + k.to_float() * beat.to_float() / 6.0, if k % 3 == 0 then 0.75 else 0.45 + 0.04 * k.to_float()))
+    elif letter == 'r'
+        hits = [(h.0, h.1 * (0.75 + 0.4 * h.0 / steps.to_float())) for h in hits]
+    elif letter == 's'
+        hits = [
+            h
+            for h in hits if h.0 >= 2.0 * beat.to_float()
+                or (h.0.round().to_int() % beat == 0 and (h.0 - h.0.round()).abs() < 0.01)
+        ]
+    mut out := List[Note]()
+    for k, h in hits.enumerate()
+        if h.0 >= stop.to_float() - 1e-6
+            continue
+        if open_at >= 0 and (h.0 - open_at.to_float()).abs() < 0.99
+            continue
+        out.push(hit(t0 + h.0 * S, "hat", human(r, seed, "hat", b.bar, k, h.1 * shape)))
+    out
+
+## The classic kicks (the downbeat and stressed words off the snare); a bar with no stressed
+## word to kick on takes a second kick that changes every two bars.
+fn kicks_by_song(r Recipe, b MapBar, seed int, half_time bool) List[int]
+    mut ks := [0]
+    if r.on("kick_on_stress")
+        for s in b.stress_steps
+            off_snare := if half_time then s != 8 else s != 4 and s != 12
+            if off_snare and s % 2 == 0 and ks.len() < r.max_kicks and not ks.contains(s)
+                ks.push(s)
+        # one stressed word between the 8ths gets a kick too, when the bar has room
+        if ks.len() < 3
+            for s in b.stress_steps
+                if s % 2 == 1 and not ks.contains(s - 1) and not ks.contains(s + 1)
+                    ks.push(s)
+                    break
+    if ks.len() < 2
+        fills := if r.kick_fill.is_empty() then [10] else r.kick_fill
+        ks.push(fills[(draw(seed, "kick-fill", b.bar / 2, 0) * fills.len().to_float()).to_int().min(fills.len() - 1)])
+    ks.sorted()
+
+# --- the music --------------------------------------------------------------------------
+
+## The steps a bar of the keys' motif plays on.
+MOTIF_RHYTHMS := [
+    [0, 2, 4, 6, 8, 10, 12, 14],
+    [0, 3, 6, 8, 11, 14],
+    [0, 2, 3, 6, 8, 10, 11, 14],
+    [0, 4, 6, 10, 12],
+    [0, 3, 6, 10, 12, 14],
+    [0, 2, 6, 8, 10, 14],
+    [0, 6, 8, 11, 14],
+]
+
+fn role_turn(role str) int
+    match role
+        "chorus" => 2
+        "bridge" => 4
+        "intro" => 1
+        "outro" => 3
+        _ => 0
+
+## One bar of the motif as (step, chord tone, accent). The motif is two bars (a, b) for the
+## section's role; over four bars it goes a b a b', the last bar's ending leading on, or
+## coming to rest when the section ends; a later verse plays b a b a'.
+fn motif_bar(seed int, role str, nth int, pos int, last_phrase bool) List[(int, int, bool)]
+    k := MOTIF_RHYTHMS.len()
+    ia := ((draw(seed, "motif", 0, 0) * k.to_float()).to_int().min(k - 1) + role_turn(role)) % k
+    ib := (ia + 1 + (draw(seed, "motif", 1, 0) * (k - 1).to_float()).to_int().min(k - 2)) % k
+    q := pos % 4
+    first := (q % 2 == 0) != (role == "verse" and nth % 2 == 1)
+    cell := if first then ia else ib
+    rhythm := MOTIF_RHYTHMS[cell]
+    # the contour: a seeded walk over the chord's notes, from the bottom or the top
+    mut tone := if draw(seed, "contour-{role}", cell, 0) < 0.6 then 0 else 2
+    mut tones := List[int]()
+    mut peak := 0
+    for j in 0..rhythm.len()
+        if j > 0
+            by := [
+                1, -1, 1, 2, -1, 0,
+            ][(draw(seed, "contour-{role}", cell, j) * 6.0).to_int().min(5)]
+            tone = (tone + by).max(0).min(3)
+        tones.push(tone)
+        if tone > tones[peak]
+            peak = j
+    if q == 3 and tones.len() >= 2
+        e := tones.len()
+        if last_phrase
+            tones[e - 2] = 1
+            tones[e - 1] = 0
+        else
+            tones[e - 2] = 2
+            tones[e - 1] = 3
+    [(rhythm[j], tones[j], j == 0 or j == peak) for j in 0..rhythm.len()]
+
+## The steps chord stabs fall on.
+STAB_RHYTHMS := [
+    [0, 3, 6, 10, 12],
+    [0, 3, 8, 11],
+    [0, 6, 8, 14],
+    [0, 4, 7, 10, 14],
+    [0, 3, 6, 8, 11, 14],
+]
+
+ARP_SHAPES := [[0, 1, 2, 1], [0, 2, 1, 2], [2, 1, 0, 1], [0, 1, 2, 3]]
+
+## The bell's hook line over four bars, as (step, chord tone) a bar.
+HOOK_LINES := [
+    [[(0, 2)], [(0, 1), (8, 2)], [(0, 2)], [(0, 0), (6, 1), (12, 2)]],
+    [[(0, 2), (10, 1)], [(0, 0)], [(0, 2), (10, 1)], [(0, 1), (8, 2)]],
+    [[(0, 1)], [(0, 2), (12, 3)], [(0, 1)], [(0, 2), (8, 1), (12, 0)]],
+    [[(0, 2), (12, 1)], [(0, 2)], [(0, 3), (12, 2)], [(0, 1), (10, 0)]],
+]
+
+## The run the keys answer a pause with, by number: up, down, a turn, up and back.
+ANSWER_RUNS := [[0, 1, 2, 3], [3, 2, 1, 0], [0, 2, 1, 3], [0, 1, 2, 1]]
+
+## Two notes on one spot (a crash where a section starts on a hit word) are one, the louder.
+fn one_each(ns List[Note]) List[Note]
+    mut at := Map[str, int]()
+    mut out := List[Note]()
+    for x in ns
+        k := "{(x.t * 10000.0).round().to_int()} {x.name} {x.p}"
+        if i := at.get(k)
+            if x.v > out[i].v
+                out[i] = x
+        else
+            at[k] = out.len()
+            out.push(x)
+    out
+
+# --- the composer -----------------------------------------------------------------------
+
+pub fn compose_song(m LyricMap, r Recipe, p Plan) Beat
+    g := m.grid
+    S := g.step()
+    steps := g.steps_per_bar
+    half := steps / 2
+    beat := steps / 4
+    bars := m.bars
+    n := bars.len()
+    salt := song_salt(m)
+    mut out := Map[str, List[Note]]()
+    for id in TRACK_IDS
+        out[id] = []
+    mut sec_start := List[int]()
+    for i in 0..n
+        sec_start.push(if i == 0 or bars[i].starts_section then i else sec_start[i - 1])
+    mut rd := read_song(m, r, p)
+    vary_progressions(r, p, mut rd)
+    shapes := shape_song(m, r, p, mut rd, salt)
+    words := m.words.sorted(by: |w| (w.t * 1000000.0).round().to_int())
+    voices := [voice_in(words, g.bar_start(b.bar), g.bar_start(b.bar + 1)) for b in bars]
+    # the note each section is usually sung on, to tell a high bar from a low one
+    mut usual := List[float?]()
+    for sr in rd.sections
+        mut means := List[float]()
+        for i in sr.first..(sr.first + sr.count).min(n)
+            if x := voices[i].mean
+                means.push(x)
+        usual.push(median(means))
+    mut chords := List[Chord]()
+    for i in 0..n
+        prog := rd.sections[rd.of_bar[i]].progression
+        c := prog.chords[(i - sec_start[i]) % prog.chords.len()]
+        chords.push(with_the_voice(p.key, c, voices[i]))
+    ## Where bar `i` falls silent, in seconds.
+    quiet_from := |i int| g.bar_start(bars[i].bar) + (if shapes[i].roll_from >= 0 then shapes[i].roll_from else shapes[i].stop).to_float() * S
+    mut drum_hats := List[Note]()
+    mut prev_bass := -1
+    mut prev_top := -1
+    for i in 0..n
+        b := bars[i]
+        t0 := g.bar_start(b.bar)
+        si := rd.of_bar[i]
+        sr := rd.sections[si]
+        sh := shapes[i]
+        base := role_of(r, p, rd, i)
+        mut role := base
+        role.drums = base.drums and sh.drums
+        role.bass = base.bass and sh.bass
+        if not sh.music
+            role.keys = false
+            role.pad = false
+            role.lead = false
+        if sh.lift and not sr.strip
+            role.clap = true
+            role.open_hat = true
+        hats_on := base.drums and sh.hats
+        role_name := r.role_name(sr.name)
+        nth := place_in_role(r, rd, si).0
+        pos := i - sec_start[i]
+        # `played`: where the bar's own notes stop (a build plays on after it)
+        played := if sh.roll_from >= 0 then sh.roll_from else sh.stop
+        whole := played == steps
+        phrase_end := r.on("phrase_variation") and pos % 4 == 3 and whole and i + 1 < n
+        dense := r.on("thin_under_dense") and b.density >= r.dense_words
+        energy := role.energy
+        chord := chords[i]
+        dseed := seed_at(p, "drums", b.bar)
+        dmix := blend(dseed, salt)
+        # --- effects
+        fseed := seed_at(p, "fx", b.bar)
+        if sh.riser and r.on("riser")
+            out["fx"].push(Note(
+                t: r4(t0 + played.to_float() * S),
+                d: r4((steps - played).to_float() * S),
+                name: "riser",
+                v: 0.5,
+            ))
+        if r.on("crash_on_arrival")
+            if b.starts_section
+                out["drums"].push(hit(t0, "crash", 1.0))
+                if role.lead
+                    out["fx"].push(hit(t0, "impact", human(r, fseed, "impact", b.bar, 0, 0.45)))
+            elif sh.enter and role.drums
+                out["drums"].push(hit(t0, "crash", 0.8))
+        # --- drums
+        ks := kicks_by_song(r, b, dmix, sr.half_time)
+        mut pickup := -1
+        if phrase_end and role.drums
+            pickup = if draw(dmix, "pickup", b.bar, 0) < 0.5 then steps - 2 else steps - 1
+            if ks.contains(pickup)
+                pickup = -1
+        snares := if sr.half_time then [half] else [beat, 3 * beat]
+        if role.drums
+            for s in ks
+                if s < played
+                    out["drums"].push(hit(
+                        t0 + s.to_float() * S,
+                        "kick",
+                        if s == 0 then 1.0 else 0.85,
+                    ))
+            if pickup >= 0
+                out["drums"].push(hit(t0 + pickup.to_float() * S, "kick", 0.7))
+            for s in snares
+                if s < played
+                    out["drums"].push(hit(t0 + s.to_float() * S, "snare", 1.0))
+                    if role.clap
+                        out["drums"].push(hit(
+                            t0 + s.to_float() * S,
+                            "clap",
+                            human(r, dseed, "clap", b.bar, s, 0.7),
+                        ))
+            # a ghost snare in the third bar of a phrase keeps the backbeat from being a stamp
+            if pos % 4 == 2 and whole and not dense and not sr.half_time
+                at := [7, 15, 10][(draw(dmix, "ghost", b.bar, 0) * 3.0).to_int().min(2)]
+                out["drums"].push(hit(
+                    t0 + at.to_float() * S,
+                    "snare",
+                    human(r, dseed, "ghost", b.bar, 0, 0.3),
+                ))
+            fill := r.fill_every > 0
+                and (pos + 1) % r.fill_every == 0
+                and whole
+                and sh.fill_from < 0
+                and r.on("phrase_variation")
+            if fill
+                for k, s in [steps - 3, steps - 2, steps - 1].enumerate()
+                    out["drums"].push(hit(
+                        t0 + s.to_float() * S,
+                        "snare",
+                        0.45 + 0.15 * k.to_float(),
+                    ))
+            if sh.fill_from >= 0
+                # straight through into the next section on a snare run
+                for s in sh.fill_from..steps
+                    if not snares.contains(s)
+                        k := s - sh.fill_from
+                        out["drums"].push(hit(
+                            t0 + s.to_float() * S,
+                            "snare",
+                            0.4 + 0.4 * k.to_float() / (steps - sh.fill_from).to_float(),
+                        ))
+            if sh.roll_from >= 0
+                # the build: 8ths, then 16ths, then 32nds, louder all the way
+                span := (steps - sh.roll_from).to_float()
+                mut x := sh.roll_from.to_float()
+                while x < steps.to_float() - 1e-6
+                    done := (x - sh.roll_from.to_float()) / span
+                    out["drums"].push(hit(t0 + x * S, "snare", 0.35 + 0.6 * done))
+                    x += if done < 0.5 then 2.0 elif done < 0.75 then 1.0 else 0.5
+        if hats_on
+            style := hat_style(sr.style("drums", dseed, p.seed))
+            # another phrase every eight bars, so a long verse doesn't loop four
+            phrase := HAT_PHRASES[(turn(dseed, salt, "hats-{role_name}", 0, HAT_PHRASES.len()) + pos / 8) % HAT_PHRASES.len()]
+            letter := phrase.chars()[pos % 4]
+            shape := if r.on("velocity_shaping") then 0.8 + 0.2 * energy else 1.0
+            open_at := if role.open_hat
+                and (pos % 2 == 1 or sh.lift)
+                and whole then steps - 2 else -1
+            drum_hats.extend(hats_bar(
+                    r,
+                    g,
+                    t0,
+                    b,
+                    style,
+                    # a bar that stops early, or is written thin under fast words, plays its hats plain
+                    if whole and r.on("phrase_variation") then letter else 'A',
+                    dense,
+                    played,
+                    open_at,
+                    sr.swing,
+                    shape,
+                    dseed,
+                ))
+            if open_at >= 0
+                out["drums"].push(hit(t0 + open_at.to_float() * S, "openhat", 0.6))
+        # --- 808
+        bseed := seed_at(p, "bass", b.bar)
+        bmix := blend(bseed, salt)
+        bname := sr.style("808", bseed, p.seed)
+        bstyle := bass_style(bname)
+        if role.bass and bstyle == "long"
+            for x in long_bar(
+                r,
+                p,
+                b,
+                chord,
+                t0,
+                S,
+                played,
+                bmix,
+                prev_bass,
+                glide_share(bname),
+                if bname == "gliding" then 2 else 3,
+            )
+                # a walk that steps out of the key (the fourth over a major chord can) takes
+                # the chord's fifth instead
+                mut y := x
+                if not p.key.scale().contains(pc_of(x.p))
+                    y.p = (bass_root(p.key, chord, r.bass_lo) + 7).to_float()
+                    if y.p - x.p > 6.0
+                        y.p -= 12.0
+                out["bass"].push(y)
+                prev_bass = y.p.to_int()
+        elif role.bass
+            root := bass_root(p.key, chord, r.bass_lo)
+            mut starts := [s for s in ks if s < played]
+            if pickup >= 0
+                starts.push(pickup)
+            starts = starts.sorted()
+            for j, s in starts.enumerate()
+                e := if j + 1 < starts.len() then starts[j + 1] else played
+                t := t0 + s.to_float() * S
+                mut pitch := root
+                mut slide := false
+                last := j == starts.len() - 1 and j > 0
+                if last and phrase_end and r.on("slides") and bass_root(
+                    p.key,
+                    chords[i + 1],
+                    r.bass_lo,
+                ) != root
+                    pitch = bass_root(p.key, chords[i + 1], r.bass_lo)
+                    slide = true
+                elif last and bstyle == "octave" and pos % 2 == 1
+                    pitch = root + 12
+                    slide = true
+                elif j > 0
+                    # with the voice: up an octave under a word sung high, down a fourth (or
+                    # up a fifth) under one sung low; else, now and then, the fifth or the octave
+                    sung := sung_note(words, t, S)
+                    mut moved := false
+                    if nt := sung
+                        if u := usual[si]
+                            if nt - u >= 3.0
+                                pitch = root + 12
+                                moved = true
+                            elif nt - u <= -3.0
+                                pitch = if root - 5 >= r.bass_lo then root - 5 else root + 7
+                                moved = true
+                    if not moved
+                        roll := draw(bmix, "808-move", b.bar, s)
+                        pitch = if roll < 0.14 then root
+                            + 7 elif roll < 0.22 then root
+                            + 12 else root
+                    if nt := sung
+                        if rubs(pitch, nt)
+                            pitch = root
+                    # the last note of a line glides into where it went
+                    line_ends := words.any(|w| w.rhyme and w.t >= t - 0.5 * S and w.t < t0 + e.to_float() * S)
+                    slide = last and pitch != root and line_ends and r.on("glide")
+                prev_bass = pitch
+                out["bass"].push(Note(
+                    t: r4(t),
+                    d: r4((e - s).to_float() * S * 0.95),
+                    p: pitch.to_float(),
+                    v: r3(human(r, bseed, "808", b.bar, s, if s == 0 then 1.0 else 0.9).min(1.0)),
+                    slide: slide,
+                ))
+        # --- the chord, moved to the nearest inversion and leaning with the voice
+        mut lean := 0
+        if x := voices[i].mean
+            if u := usual[si]
+                lean = if x - u >= 3.0 then 1 elif x - u <= -3.0 then -1 else 0
+        lo := keys_lo(r, sr)
+        ch := voiced(chord_notes(p.key, chord, lo), prev_top, lean, lo)
+        prev_top = ch[2]
+        kv := 0.55 + 0.4 * (energy - 0.7)
+        if role.keys
+            kseed := seed_at(p, "keys", b.bar)
+            kmix := blend(kseed, salt)
+            kstyle := keys_style(sr.style("music", kseed, p.seed))
+            if kstyle == "sustain"
+                for k, note in ch.enumerate()
+                    out["keys"].push(tone(
+                        t0,
+                        played.to_float() * S * 0.98,
+                        note,
+                        human(r, kseed, "sustain", b.bar, k, kv),
+                    ))
+                # at a phrase's end the top voice leads into the next chord
+                if phrase_end
+                    lead_in := voiced(chord_notes(p.key, chords[i + 1], lo), ch[2], 0, lo)[2]
+                    at := t0 + (steps - beat).to_float() * S
+                    out["keys"].push(tone(
+                        at,
+                        3.5 * S,
+                        clear_of_voice(lead_in, at, 3.5 * S, words, ch),
+                        human(r, kseed, "sustain", b.bar, 9, kv - 0.05),
+                    ))
+            elif kstyle == "stabs"
+                rhythm := STAB_RHYTHMS[(turn(kseed, salt, "stabs", 0, STAB_RHYTHMS.len()) + role_turn(role_name)) % STAB_RHYTHMS.len()]
+                mut hits := rhythm
+                if dense
+                    # under fast words: the downbeat and one stressed word, another one each bar
+                    on_words := [s for s in b.stress_steps if s >= beat and s % 2 == 0]
+                    second := if on_words.is_empty() then rhythm[rhythm.len() / 2] else on_words[(draw(kmix, "stab-word", b.bar, 0) * on_words.len().to_float()).to_int().min(on_words.len() - 1)]
+                    hits = [rhythm[0], second]
+                elif pos % 2 == 1 and b.stress_steps.len() >= 2
+                    # every other bar the stabs go with the stressed words
+                    hits = [0]
+                    for s in b.stress_steps
+                        if s >= 3 and hits.len() < 4 and s - hits[hits.len() - 1] >= 3
+                            hits.push(s)
+                elif pos % 4 == 3
+                    hits = rhythm.slice(0, rhythm.len() - 1)
+                for s in hits
+                    if s < played
+                        for note in ch
+                            out["keys"].push(tone(
+                                t0 + s.to_float() * S,
+                                2.0 * S,
+                                note,
+                                human(r, kseed, "stab", b.bar, s, kv * 0.75),
+                            ))
+            elif kstyle == "arp"
+                mut pat := ARP_SHAPES[(turn(kseed, salt, "arp", 0, ARP_SHAPES.len()) + role_turn(role_name)) % ARP_SHAPES.len()]
+                if pos % 4 == 3
+                    pat = pat.reversed()
+                every := if dense then 2 else 1
+                mut s := 0
+                while s < played
+                    k := pat[(s / every) % 4]
+                    note := tone_at(ch, k) + (if (s / 4) % 2 == 1 and k == 2 then 12 else 0)
+                    at := t0 + s.to_float() * S
+                    out["keys"].push(tone(
+                        at,
+                        1.5 * S * every.to_float(),
+                        clear_of_voice(note, at, 1.5 * S, words, ch),
+                        human(r, kseed, "arp", b.bar, s, kv - 0.08),
+                    ))
+                    s += every
+            else
+                cell := motif_bar(kmix, role_name, nth, pos, pos + 4 >= sr.count)
+                for j, x in cell.enumerate()
+                    s := x.0
+                    if s >= played
+                        break
+                    # under fast words only the notes on the beat stay
+                    if dense and s % beat != 0
+                        continue
+                    next := if j + 1 < cell.len() then cell[j + 1].0 else steps
+                    len := (next.min(played) - s).min(4).to_float() * S * 0.9
+                    at := t0 + s.to_float() * S
+                    accent := if r.on("velocity_shaping") and x.2 then 0.06 else 0.0
+                    pitch := clear_of_voice(tone_at(ch, x.1), at, len, words, ch)
+                    out["keys"].push(tone(at, len, pitch, human(
+                        r,
+                        kseed,
+                        "motif",
+                        b.bar,
+                        j,
+                        kv + accent,
+                    )))
+                    # the phrase's second half opens up: its first note doubled an octave up
+                    if j == 0 and pos % 8 >= 4 and not dense
+                        out["keys"].push(tone(at, len, pitch + 12, human(
+                            r,
+                            kseed,
+                            "motif",
+                            b.bar,
+                            20,
+                            kv - 0.1,
+                        )))
+        if role.pad
+            pseed := seed_at(p, "pad", b.bar)
+            mut held := ch
+            if (sr.chosen.get("chords") else "") == "sevenths"
+                held.push(seventh(p.key, chord, ch))
+            # every other bar the top voice moves: up a step and back, or down a step at a
+            # phrase's end, so a held chord still breathes
+            mut top_until := played
+            if pos % 2 == 1 and whole
+                top_until = if pos % 4 == 1 then half else steps - beat
+                via := scale_step(p.key, ch[2], if pos % 4 == 1 then 1 else -1)
+                at := t0 + top_until.to_float() * S
+                if clear_of_voice(via, at, beat.to_float() * S, words, ch) == via
+                    out["pad"].push(tone(
+                        at,
+                        beat.to_float() * S * 0.98,
+                        via,
+                        human(r, pseed, "pad", b.bar, 7, 0.42),
+                    ))
+                    if pos % 4 == 1
+                        back := t0 + (half + beat).to_float() * S
+                        out["pad"].push(tone(
+                            back,
+                            beat.to_float() * S * 0.98,
+                            ch[2],
+                            human(r, pseed, "pad", b.bar, 8, 0.42),
+                        ))
+                else
+                    top_until = played
+            for k, note in held.enumerate()
+                out["pad"].push(tone(
+                    t0,
+                    (if k == 2 then top_until else played).to_float() * S * 0.98,
+                    note,
+                    human(r, pseed, "pad", b.bar, k, 0.45),
+                ))
+        # --- the distorted guitar, where a section asks for one
+        gseed := seed_at(p, "guitar", b.bar)
+        if sh.music and guitar_plays(role, sr)
+            for x in guitar_bar(
+                r,
+                p,
+                b,
+                chord,
+                t0,
+                S,
+                played,
+                gseed,
+                sr.style("guitar", gseed, p.seed),
+                dense,
+            )
+                out["guitar"].push(x)
+        # --- the bell's hook line: the same in every hook, its later notes on stressed words
+        if role.lead
+            lseed := seed_at(p, "lead", b.bar)
+            line := HOOK_LINES[turn(lseed, salt, "hook-line", 0, HOOK_LINES.len())][pos % 4]
+            lv := 80.0 / 127.0
+            mut at_steps := List[int]()
+            for x in line
+                mut s := x.0
+                if s >= 6
+                    for st in b.stress_steps
+                        if (st - s).abs() <= 2
+                            s = st
+                            break
+                at_steps.push(s)
+            for j, x in line.enumerate()
+                s := at_steps[j]
+                if s >= played
+                    continue
+                next := if j + 1 < line.len() then at_steps[j + 1].max(s + 1) else steps
+                len := (next.min(played) - s).to_float() * S * 0.9
+                at := t0 + s.to_float() * S
+                pitch := clear_of_voice(tone_at(ch, x.1) + 12, at, len, words, ch)
+                out["lead"].push(tone(at, len, pitch, human(
+                    r,
+                    lseed,
+                    "bell",
+                    b.bar,
+                    j,
+                    lv - 0.08 * (if j > 0 then 1.0 else 0.0),
+                )))
+                if sh.lift and j == 0
+                    # doubled an octave up, or under it where that would be shrill
+                    out["lead"].push(tone(
+                        at,
+                        len,
+                        if pitch + 12 <= 96 then pitch + 12 else pitch - 12,
+                        human(r, lseed, "bell", b.bar, 10, lv - 0.2),
+                    ))
+    # --- each pause between words is answered another way
+    mut answered := List[Gap]()
+    for gp in m.gaps
+        len := gp.end - gp.start
+        if len < r.gap_min or len > r.gap_max
+            continue
+        bi := ((gp.start - g.bar0) / g.bar).floor().to_int()
+        idx := [k for k in 0..n if bars[k].bar == bi]
+        if idx.is_empty()
+            continue
+        i := idx[0]
+        if gp.start >= quiet_from(i) - 1e-6
+            continue
+        base := role_of(r, p, rd, i)
+        if not (base.drums and shapes[i].hats) or not r.on("gap_rolls")
+            answered.push(gp)
+            continue
+        sr := rd.sections[rd.of_bar[i]]
+        dseed := seed_at(p, "drums", bi)
+        full := base.drums and shapes[i].drums
+        mut opts := ["roll", "snare", "quiet", "roll", "kicks"]
+        if sr.energy >= 0.75
+            opts = ["roll", "snare", "roll", "kicks"]
+        elif sr.energy <= 0.45
+            opts = ["quiet", "roll", "quiet"]
+        mut kind := opts[(turn(dseed, salt, "pause", 0, opts.len()) + bi) % opts.len()]
+        e := gp.end.min(quiet_from(i)) - 0.02
+        if kind == "snare" or kind == "kicks"
+            # on the 16ths that lead out of the pause
+            mut ts := List[float]()
+            mut k := ((e - g.bar0) / S).floor().to_int()
+            while g.bar0 + k.to_float() * S > gp.start + 0.03
+                and ts.len() < (if kind == "kicks" then 2 else 4)
+                st := ((k % steps) + steps) % steps
+                if kind == "kicks" or not (st % beat == 0 and (st / beat) % 2 == 1)
+                    ts.push(g.bar0 + k.to_float() * S)
+                k -= 1
+            if not full or ts.len() < (if kind == "kicks" then 2 else 3)
+                kind = "roll"
+            else
+                ts = ts.reversed()
+                for j, t in ts.enumerate()
+                    out["drums"].push(hit(
+                        t,
+                        if kind == "kicks" then "kick" else "snare",
+                        (if kind == "kicks" then 0.65 else 0.4)
+                            + 0.4 * j.to_float() / ts.len().to_float(),
+                    ))
+        if kind == "quiet"
+            drum_hats = [h for h in drum_hats if h.t <= gp.start or h.t >= e]
+        elif kind == "roll"
+            u := if hat_style(sr.style(
+                "drums",
+                dseed,
+                p.seed,
+            )) == "triplet" then S * 2.0 / 3.0 else S / 2.0
+            a := gp.start + 0.03
+            mut ts := List[float]()
+            mut k := ((a - g.bar0) / u).ceil().to_int()
+            while g.bar0 + k.to_float() * u < e
+                ts.push(g.bar0 + k.to_float() * u)
+                k += 1
+            if ts.len() < 3
+                ts = [a + j.to_float() * (e - a) / 3.0 for j in 0..3]
+            drum_hats = [h for h in drum_hats if h.t <= gp.start or h.t >= e]
+            for j, t in ts.enumerate()
+                out["drums"].push(hit(t, "hat", 0.35 + 0.45 * j.to_float() / ts.len().to_float()))
+        answered.push(gp)
+    out["drums"].extend(drum_hats)
+    # --- the keys answer the pauses too, each with another run (whatever the drums did
+    # there, so writing the drums again never asks the keys for other notes)
+    if r.on("gap_answers")
+        for gp in answered
+            if gp.end - gp.start < 0.45
+                continue
+            bi := ((gp.start - g.bar0) / g.bar).floor().to_int()
+            idx := [k for k in 0..n if bars[k].bar == bi]
+            i := idx[0]
+            sr := rd.sections[rd.of_bar[i]]
+            kseed := seed_at(p, "keys", bi)
+            base := role_of(r, p, rd, i)
+            # where only a pad plays, the keys still answer the longer pauses, sparsely
+            over_pad := base.pad and not base.keys and shapes[i].music
+            plays := base.keys and shapes[i].music and keys_style(sr.style(
+                "music",
+                kseed,
+                p.seed,
+            )) != "sustain"
+            if not plays and not (over_pad and gp.end - gp.start >= 0.6)
+                continue
+            lo := keys_lo(r, sr)
+            ch := chord_notes(p.key, chords[i], lo)
+            run := ANSWER_RUNS[(turn(kseed, salt, "answer", 0, ANSWER_RUNS.len()) + bi) % ANSWER_RUNS.len()]
+            e := gp.end.min(quiet_from(i))
+            mut k := ((gp.start + 0.02 - g.bar0) / S).ceil().to_int()
+            mut ts := List[float]()
+            every := if over_pad then 2 else 1
+            while g.bar0 + k.to_float() * S < e - 0.05 and ts.len() < (if over_pad then 3 else 4)
+                ts.push(g.bar0 + k.to_float() * S)
+                k += every
+            if ts.len() < 2
+                continue
+            out["keys"] = [x for x in out["keys"] if x.t < gp.start or x.t >= e]
+            kv := (if over_pad then 0.55 else 0.67) + 0.4 * (base.energy - 0.7)
+            for j, t in ts.enumerate()
+                out["keys"].push(tone(
+                    t,
+                    S * 1.6 * every.to_float(),
+                    tone_at(ch, run[j]),
+                    human(r, kseed, "answer", bi, j, kv),
+                ))
+    # --- keys, bell and guitar play softer while a word is sung
+    if r.on("duck_keys")
+        for id in ["keys", "lead", "guitar"]
+            out[id] = [
+                if sung_at(words, x.t) then Note(
+                    t: x.t,
+                    d: x.d,
+                    p: x.p,
+                    name: x.name,
+                    v: r3(x.v * 0.6),
+                    slide: x.slide,
+                ) else x
+                for x in out[id]
+            ]
+    # --- an open hat on each line's last word, where the drums play
+    if r.on("rhyme_accent")
+        for w in words
+            if not w.rhyme
+                continue
+            idx := [k for k in 0..n if bars[k].bar == ((w.t - g.bar0) / g.bar).floor().to_int()]
+            if idx.is_empty()
+                continue
+            i := idx[0]
+            if not (role_of(r, p, rd, i).drums and shapes[i].drums)
+                or w.t >= quiet_from(i) - 0.5 * S
+                continue
+            out["drums"].push(hit(g.bar0 + ((w.t - g.bar0) / S).round() * S, "openhat", 0.55))
+    # --- a hit exactly on each hit word, after the beat held its breath for an 8th
+    if r.on("hit_words")
+        hits := [w.t for w in m.words if w.hit].sorted(by: |t| (t * 1000000.0).round().to_int())
+        for k, t in hits.enumerate()
+            # a run of hit words holds its breath once, before the first
+            if k > 0 and t - hits[k - 1] <= beat.to_float() * S + 1e-6
+                continue
+            for id in ["drums", "keys", "guitar"]
+                out[id] = [
+                    x
+                    for x in out[id] if x.t < t - 2.0 * S or x.t >= t - 0.01 or x.name == "crash"
+                ]
+        for t in hits
+            out["drums"].push(hit(t, "kick", 1.0))
+            out["drums"].push(hit(t, "crash", 0.35))
+    for id in TRACK_IDS
+        out[id] = one_each(out[id])
+    finish_beat(m, mut out, mut rd)

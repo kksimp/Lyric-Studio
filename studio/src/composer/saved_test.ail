@@ -1,0 +1,125 @@
+# A saved beat is written again by its own record (a rewrite, a refit, the chat), so the
+# composer must go on writing the same notes for the same record. These tests pin what it
+# writes today for a made-up song in several feels, seeds and records.
+
+## A made-up song of `sections` (name, bars, words a bar, held seconds, mood), with seeded
+## stressed steps, pauses, line ends and a hit word. No real lyrics.
+fn made_up(sections List[(str, int, int, float, str)], salt int) LyricMap
+    g := Grid(bpm: 90.0, bar0: 0.4, bar: 8.0 / 3.0)
+    S := g.step()
+    mut words := List[MapWord]()
+    mut gaps := List[Gap]()
+    mut bars := List[MapBar]()
+    mut secs := List[MapSection]()
+    mut b := 0
+    for name, count, per_bar, held, mood in sections
+        secs.push(MapSection(name: name, bar: b, bars: count, mood: mood))
+        for k in 0..count
+            t0 := g.bar_start(b)
+            mut stress := List[int]()
+            # the words: on seeded steps, the last one of the bar ends a line
+            mut steps := List[int]()
+            for s in 0..16
+                if steps.len() < per_bar and draw(salt, "word", b, s) < per_bar.to_float() / 13.0
+                    steps.push(s)
+            for i, s in steps.enumerate()
+                strong := s % 4 == 0 or draw(salt, "stress", b, s) < 0.3
+                if strong
+                    stress.push(s)
+                words.push(MapWord(
+                    t: t0 + s.to_float() * S,
+                    end: t0 + s.to_float() * S + held,
+                    word: if draw(salt, "hit", b, s) < 0.03 then "boom" else "w",
+                    stress: strong,
+                    rhyme: i == steps.len() - 1,
+                    hit: draw(salt, "hit", b, s) < 0.03,
+                ))
+            # a pause after the last word, when there is room for one
+            last := steps.last() else 0
+            if last <= 11 and not steps.is_empty()
+                gaps.push(Gap(start: t0 + last.to_float() * S + held, end: t0 + 16.0 * S))
+            bars.push(MapBar(
+                bar: b,
+                t: t0,
+                section: name,
+                density: steps.len(),
+                stress_steps: stress,
+                starts_section: k == 0 and b > 0,
+            ))
+            b += 1
+    LyricMap(grid: g, words: words, gaps: gaps, bars: bars, sections: secs)
+
+fn hard_song() LyricMap
+    made_up(
+        [
+            ("intro", 2, 2, 0.3, "dark"),
+            ("verse 1", 8, 12, 0.1, "aggressive, hard"),
+            ("chorus", 4, 8, 0.2, "aggressive"),
+            ("verse 2", 8, 13, 0.1, "aggressive, hard"),
+            ("chorus", 4, 8, 0.2, "aggressive"),
+            ("outro", 2, 3, 0.3, "dark"),
+        ],
+        5,
+    )
+
+fn sad_song() LyricMap
+    made_up(
+        [
+            ("intro", 2, 1, 0.5, "sad"),
+            ("verse", 8, 5, 0.45, "sad, lonely"),
+            ("hook", 8, 4, 0.6, "longing"),
+            ("bridge", 4, 3, 0.5, "sad"),
+            ("hook", 8, 4, 0.6, "longing"),
+        ],
+        9,
+    )
+
+fn plain_song() LyricMap
+    made_up([("verse", 8, 8, 0.15, ""), ("chorus", 8, 7, 0.2, ""), ("verse", 8, 9, 0.15, "")], 3)
+
+## One number for a list of notes: any note that moves, changes or goes changes it.
+fn digest(ns List[Note]) int
+    mut h := 17
+    for n in ns
+        for x in [n.t * 10000.0, n.d * 10000.0, n.p * 100.0, n.v * 1000.0]
+            h = mix(h ^ x.round().to_int())
+        for c in n.name.chars()
+            h = mix(h ^ c.code())
+        h = mix(h ^ (if n.slide then 1 else 0))
+    lsr(h, 20)
+
+fn lines_of(label str, b Beat) List[str]
+    mut out := List[str]()
+    for id in [k for k, _ in b.tracks].sorted(by: |k| k)
+        out.push("{label} {id} {b.tracks[id].len()} {digest(b.tracks[id])}")
+    picks := [
+        "{x.section}/{x.part}={x.value}"
+        for x in b.reading.picks if x.part != "music level" and x.part != "drums level"
+    ]
+    out.push("{label} picks {picks.join(" ")}")
+    out
+
+@test fn saved_beats_are_written_the_same()
+    r := builtin()
+    am := Key(tonic: 9, minor: true)
+    cmaj := Key(tonic: 0, minor: false)
+    mut lines := List[str]()
+    for name, m, key in [
+        ("hard", hard_song(), am),
+        ("sad", sad_song(), am),
+        ("plain", plain_song(), cmaj),
+    ]
+        for seed in [1, 2, 3, 7]
+            lines.extend(lines_of("{name} seed {seed}", compose(m, r, Plan(seed: seed, key: key))))
+        lines.extend(lines_of("{name} blind", compose(m, r, Plan(seed: 2, aware: false, key: key))))
+    # the records a saved beat can hold: explicit picks, and rewrites of a track over some bars
+    picked := Plan(seed: 4, key: am, force: {"808": "long", "drums": "rolling", "music": "arp"})
+    lines.extend(lines_of("hard picked", compose(hard_song(), r, picked)))
+    rewritten := Plan(seed: 1, key: am, overrides: [
+        Override(track: "drums", from_bar: 2, to_bar: 9, seed: 1001),
+        Override(track: "bass", from_bar: 4, to_bar: 5, seed: 2001),
+        Override(track: "keys", from_bar: 0, to_bar: 27, seed: 3001),
+        Override(track: "lead", from_bar: 10, to_bar: 13, seed: 4001),
+    ])
+    lines.extend(lines_of("hard rewritten", compose(hard_song(), r, rewritten)))
+    test.golden("composer-saved", lines.join("\n"))
