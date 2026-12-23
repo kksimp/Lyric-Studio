@@ -63,6 +63,20 @@ fn bjs(text str) Json
     assert_eq(sc.model.take?, "/r/a (kept beat).wav")
     assert_eq(sc.model.pending_note?, "Kept this beat as notes you can change (drums 2.4 dB, bass kept as audio from the original).")
 
+@test fn effects_come_along_to_a_kept_beat()
+    mut sc := beat_screen(["/r/a.wav"])
+    sc.model.stack.hidden_words.push(layers.WordChange(i: 0, start: 1.0, end: 1.2))
+    sc.keep_beat()
+    _ := sc.take_effects()
+    sc.job_done(JobKind.Beat(BeatStep.Keep), bjs(r"{'take': '/r/k.wav', 'closeness': {}}"), "", "", "")
+    mut saved := ""
+    for e in sc.take_effects()
+        match e
+            SaveStack(take, st) => saved = "{take} {st.hidden_words.len()}"
+            LoadTake(take) => assert_eq(saved, "{take} 1") # there before the take is read
+            _ => continue
+    assert_eq(saved, "/r/k.wav 1")
+
 @test fn a_new_beat_reads_the_lyrics_first_then_writes()
     mut sc := beat_screen(["/r/a.wav"])
     sc.write_beat(none, "/s/T.lyric")

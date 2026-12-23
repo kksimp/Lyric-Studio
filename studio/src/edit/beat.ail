@@ -8,6 +8,7 @@
 # No I/O here, as in the rest of the screen: runs and saves are `Effect`s for the shell.
 
 use composer
+use layers
 use score
 use timing
 
@@ -77,6 +78,7 @@ pub fn Screen.keep_beat(mut self)
     take := self.model.take else return
     if not self.idle()
         return
+    self.beat_from = take
     self.model.note = "Turning the beat into notes and sounds you can change…"
     self.run(JobKind.Beat(BeatStep.Keep), ["score", "keep", take, "--stems-dir", self.stems_for(take)], "")
 
@@ -105,6 +107,7 @@ pub fn Screen.write_beat(mut self, lyricmap str?, lyrics str, seeds List[int] = 
     source := self.beat_source() else return
     if not self.idle()
         return
+    self.beat_from = self.model.take else ""
     seed := self.next_seed(source, seeds: seeds)
     if lm := lyricmap
         self.run_write(source, lm, seed)
@@ -232,7 +235,7 @@ pub fn Screen.beat_locked(self) bool
         Beat(b) => match b
             Rewrite(_, _) | Carry(_, _) => true
             Keep | Map(_, _, _) | Write(_) | Render(_, _) => false
-        FindWords | Relearn(_, _) | Mix(_) | BeatGrid | BassNote(_) | Chat(_) | Harmonize(_, _) | LockWord(_, _) | PickLineTake(_, _) => false
+        FindWords | Relearn(_, _) | Mix(_) | BeatGrid | Tracks(_, _) | BassNote(_) | Chat(_) | Harmonize(_, _) | LockWord(_, _) | PickLineTake(_, _) => false
 
 pub LOCKED_TEXT := "The beat is being used right now. Change it when that is done."
 
@@ -322,6 +325,13 @@ pub fn Screen.renders_waiting(self) List[str]
     out.extend(self.beat_renders)
     [if x == ALL_TRACKS then "every track" else x for x in out]
 
+## The new take has the same vocal and the same length: the effects and sounds on the take the
+## beat run began from come along.
+fn Screen.bring_layers(mut self, take str)
+    st := if (self.model.take else "") == self.beat_from then self.model.stack else layers.load(self.beat_from)
+    if not st.is_empty()
+        self.emit(Effect.SaveStack(take: take, stack: st))
+
 ## A beat run ended.
 pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_kind str)
     failed := err_ != "" or error_kind != ""
@@ -332,6 +342,7 @@ pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_ki
                 return
             take := result.str("take") else return
             self.model.pending_note = keep_note(result)
+            self.bring_layers(take)
             self.add_render(take)
             self.pick(take)
         Map(source, out, seed) =>
@@ -347,6 +358,7 @@ pub fn Screen.beat_done(mut self, step BeatStep, result Json, err_ str, error_ki
             take := result.str("take") else return
             picks := result.str("choices") else ""
             self.model.pending_note = if picks == "" then "New beat (seed {seed})." else "New beat (seed {seed}): {picks}."
+            self.bring_layers(take)
             self.add_render(take)
             self.pick(take)
         Render(track, file) =>
