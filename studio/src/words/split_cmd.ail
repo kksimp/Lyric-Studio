@@ -152,7 +152,10 @@ pub fn split_take(take str, stems_dir str, plan_in str?, separate fn(str, str) M
     mut ready := fs.exists(tj) and fs.exists(rj)
     for w in wavs
         ready = ready and fs.exists(w)
-    if ready and mtime(rj) >= mtime(tj) and mtime(tj) >= newest(sources)
+    # a written beat's tracks, grid and rows are its score's (score.render writes rows.json before
+    # tracks.json): made again from the mix they would only be a guess at them
+    scored := fs.exists(path.join(path.dir(take), "{path.stem(take)}.score.json"))
+    if ready and (scored or (mtime(rj) >= mtime(tj) and mtime(tj) >= newest(sources)))
         meta := parse_json(fs.read_text(tj)?) else Json.Obj([])
         return SplitDone(tracks: folder, tracks_json: tj, rows_json: rj, bpm: meta.num("bpm"),
             residual_db: meta.num("residual_db"), resung: meta.bool("resung") else resung, skipped: true)
