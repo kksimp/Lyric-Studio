@@ -98,6 +98,11 @@ TOOLS := [
     ("tools", "Image sharpener", "Real-ESRGAN, for 3000x3000 covers."),
 ]
 
+## Where the kept assistant saves the starts its questions share (`ail-llm serve --prefix-dir`),
+## in the Mac's own caches: the engine folder can be on a slow USB drive.
+pub fn starts_dir(home str) str
+    path.join(home, "Library/Caches/Lyric Studio AIL/assistant")
+
 ## Everything Lyric Studio keeps on disk that exists right now, in the screen's
 ## order. `engine` is the engine folder (`models/`, `.venv-*`, ...), `app_data`
 ## the folder holding Songs, Renders, Backups, Releases and Voices, and `home`
@@ -110,6 +115,10 @@ pub fn scan(engine str, app_data str, home str) List[Item]
         "Hugging Face's cache on this Mac. Other apps may keep models here too.",
         path.join(home, ".cache/huggingface/hub"), Removal.Delete,
         "Whisper and the vocal splitter download again the next time you find words. Other apps that use this cache would re-download theirs too.")
+
+    add(mut items, Models, "What the lyric helper has read", "Lets the chats answer sooner after the app opens.",
+        starts_dir(home), Removal.Delete,
+        "The first chat after opening the app is slower until it has read its instructions again.")
 
     renders := path.join(app_data, "Renders")
     mut names := fs.list_dir(renders) else []
@@ -282,6 +291,10 @@ fn find(items List[Item], title str) Item?
     tools := find(items, "Main Python setup") else unreachable("tools listed")
     assert_eq(tools.removal, none)
     assert(find(items, "Version history") != none)
+    assert_eq(find(items, "What the lyric helper has read"), none)
+    write(9, path.join(starts_dir(path.join(d.root, "home")), "start1.q35prefix"))?
+    again := scan(d.engine, d.data, path.join(d.root, "home"))
+    assert_eq((find(again, "What the lyric helper has read")?).removal, Removal.Delete)
     assert_eq(find(items, "Releases"), none)
 
 @needs(fs) @test fn size_of_a_file_and_of_a_missing_path()

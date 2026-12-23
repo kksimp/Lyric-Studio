@@ -16,6 +16,7 @@
 
 use std.os
 use glue.common
+use disk
 
 ## An ask from an engine command (glue.common.ask_line).
 pub struct Ask
@@ -278,7 +279,23 @@ fn serve_args(dir str, exe str) List[str]?
     mut args := ["serve", model]
     if gpu
         args.extend(common.gpu_args())
+        args.extend(starts_args(have, env.get("HOME") else ""))
     args
+
+## Free space to leave on the disk that takes the saved starts: six files of up to 0.35 GB.
+STARTS_ROOM := 8_000_000_000
+
+## Options that save what the chats' questions share, so a process started again doesn't
+## read the instructions anew (about 20 s on an M2). None with an older ail-llm or a full disk.
+fn starts_args(have List[str], home str) List[str]
+    if home == "" or not have.contains("serve-prefix-dir")
+        return []
+    dir := disk.starts_dir(home)
+    if not fs.exists(dir) and (disk.free_space(home) else 0) < STARTS_ROOM
+        return []
+    # ail-llm would stop rather than go on without it
+    fs.make_dir(dir) else return []
+    ["--prefix-dir", dir]
 
 ## The request line for ask `a`: the one-shot command's options, by serve's names.
 pub fn request(id int, a Ask) str
