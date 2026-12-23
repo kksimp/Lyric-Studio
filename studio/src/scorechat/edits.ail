@@ -566,21 +566,14 @@ fn snap(g score.Grid, t float) float
         return t
     r4(g.bar0 + ((t - g.bar0) / st).round() * st)
 
-## `s` with `t` in place of the track with its id (or added): a new track list, never
-## an element set through a copy (kksimp/ail#2886).
+## `s` with `t` in place of the track with its id (or added).
 fn put(s score.Score, t score.Track) score.Score
-    mut tracks := List[score.Track]()
-    mut placed := false
-    for x in s.tracks
-        if x.id == t.id
-            tracks.push(t)
-            placed = true
-        else
-            tracks.push(x)
-    if not placed
-        tracks.push(t)
     mut out := s
-    out.tracks = tracks
+    i := s.track_index(t.id)
+    if i < 0
+        out.tracks.push(t)
+    else
+        out.tracks[i] = t
     out
 
 ## The instrument with `key` set to `v`: a new settings list.
@@ -654,7 +647,6 @@ pub fn apply(s score.Score, ctx Ctx, e Edit) Applied ! Fail
             t.notes = kept
             put(s, t)
         Transpose(id, st, bars) =>
-            # new notes, never fields set through a copy (kksimp/ail#2886)
             mut t := need(s, id)?
             mut moved := 0
             mut notes := List[score.Note]()
@@ -664,7 +656,9 @@ pub fn apply(s score.Score, ctx Ctx, e Edit) Applied ! Fail
                         p := m + st
                         if p < 0.0 or p > 127.0
                             return fail("That would take a note off the keyboard (MIDI {num_text(p)}).")
-                        notes.push(score.Note(t: n.t, d: n.d, midi: p, name: n.name, v: n.v, slide: n.slide, rest: n.rest))
+                        mut up := n
+                        up.midi = p
+                        notes.push(up)
                         moved += 1
                         continue
                 notes.push(n)
@@ -682,7 +676,9 @@ pub fn apply(s score.Score, ctx Ctx, e Edit) Applied ! Fail
                     nt := r4(x.t + dt)
                     if nt < 0.0 or nt >= s.duration
                         return fail("That would move a note outside the song.")
-                    notes.push(score.Note(t: nt, d: x.d, midi: x.midi, name: x.name, v: x.v, slide: x.slide, rest: x.rest))
+                    mut later := x
+                    later.t = nt
+                    notes.push(later)
                     moved += 1
                 else
                     notes.push(x)
