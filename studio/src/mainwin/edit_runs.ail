@@ -8,17 +8,23 @@ use std.app
 use std.audio
 use std.fs
 use std.path
+use std.proc
 use std.kit
+use song
 use afile
 use edit
+use editstep
 use engine
 use layers
 use timing
 use score
+use score.render as scorerender
 use listen
 use shell
 use beat
 use playback
+use safefile
+use glue.common
 
 ## An Edit step engine run while it runs: a streaming job, or a quick call (`quick` > 0).
 pub struct EditRun
@@ -26,6 +32,8 @@ pub struct EditRun
     pub job Mutex[engine.Job]
     pub quick int = 0
     pub song_path str
+    ## The folder its request was written into, removed when it ends ("" = none).
+    pub work str = ""
 
 ## The Edit step's "are you sure?": what it asked and the press its yes stands for.
 pub struct Ask
@@ -125,6 +133,84 @@ pub fn Main.peaks_read(mut self, text str)
     if self.pane == Pane.Edit and self.ed.screen.model.take == file
         self.ed.screen.model.peaks = ps
 
+# ---- Leaving the Edit step while it works ------------------------------------------
+
+## The song whose Edit step `self.ed` is now.
+fn Main.edit_song(self) str
+    if self.away != "" then self.away else self.ed.screen.song_path
+
+## Keeps the Edit step being left when a run of its song still goes on.
+fn Main.park_edit(mut self)
+    p := self.ed.screen.song_path
+    if self.edit_runs.any(|r| r.song_path == p)
+        self.parked[p] = self.ed
+
+## Opens the Edit step as it was left, when it was kept and still fits: its run goes on, or
+## the take asked for is the one it shows. False when it must open afresh.
+fn Main.unpark_edit(mut self, renders List[str]) bool
+    a := self.parked.get(self.song_path) else return false
+    self.parked.remove(self.song_path)
+    shown := a.screen.model.take
+    busy := self.edit_runs.any(|r| r.song_path == self.song_path and r.kind.has_more())
+    # a take its run made while it was away is what it opens on
+    made := self.landed.contains(self.song_path) and self.landed.get(self.song_path) == self.take
+    self.landed.remove(self.song_path)
+    if not busy and not made and (shown != self.take or not renders.contains(shown else ""))
+        return false
+    self.ed = a
+    self.ed.ui.p = self.sh.ui.p
+    self.ed.ui.widths = self.sh.ui.widths
+    self.ed.screen.back(self.entry_song(), renders)
+    # Add as layer, on the beat step, writes the take's layers too
+    if t := shown
+        self.ed.screen.model.stack = layers.load(t)
+    self.ed.screen.is_playing = false
+    if shown != self.take and self.ed.screen.model.busy != none
+        self.ed.screen.model.note = "Still working on “{path.stem(shown else "")}”. Pick another take when it is done."
+    self.edit_effects()
+    true
+
+## A run ended or answered: its result for the open Edit step, or for the one its song was left in.
+fn Main.with_edit_of(mut self, song_path str, kind edit.JobKind, result Json, file str, why str, error_kind str)
+    if self.pane == Pane.Edit and self.ed.screen.song_path == song_path
+        self.ed.screen.job_done(kind, result, file, why, error_kind)
+        self.edit_effects()
+        if file != ""
+            self.sh.lib.refresh_info(song_path)
+        return
+    kept := self.parked.get(song_path) else return
+    if self.sh.lib.index_of(song_path) == none        # the song is in the Trash
+        self.parked.remove(song_path)
+        return
+    # its lyric may have been edited since: the result goes into the newest text
+    self.sync_song()
+    e := self.sh.lib.song_at(song_path) else return
+    open := self.ed
+    self.ed = kept
+    self.away = song_path
+    self.ed.screen.song = e.file
+    if t := self.ed.screen.model.take
+        self.ed.screen.model.stack = layers.load(t)
+    left_on := self.ed.screen.model.take
+    self.ed.screen.job_done(kind, result, file, why, error_kind)
+    self.edit_effects()
+    if self.ed.screen.model.take != left_on and self.landed.get(song_path) == none
+        self.landed[song_path] = left_on else ""
+    s := self.ed.screen.song
+    self.parked[song_path] = self.ed
+    self.away = ""
+    self.ed = open
+    self.sh.lib.refresh_info(song_path)
+    if song.text(s) != song.text(e.file)
+        i := self.sh.lib.index_of(song_path) else return
+        self.sh.lib.songs[i].file = s
+        self.sh.lib.save(song_path)
+        if self.song_path == song_path and self.pane != Pane.Edit
+            self.song_path = ""                       # the open step reopens on the new text
+            return
+    if self.pane == Pane.Beat and self.song_path == song_path
+        self.reload_takes()
+
 # ---- Effects ---------------------------------------------------------------------
 
 ## Carries out the Edit step's effects; Back goes to the beat step.
@@ -136,11 +222,16 @@ pub fn Main.edit_effects(mut self)
         for e in self.ed.screen.take_effects()
             self.edit_effect(e)
     # the play button and the clock show a Play or Pause at once
-    if self.pane == Pane.Edit and rounds > 0
+    if self.pane == Pane.Edit and self.away == "" and rounds > 0
         self.show_player()
 
 fn Main.edit_effect(mut self, e edit.Effect)
     sc := self.ed.screen
+    if self.away != ""
+        # nothing plays, asks or moves for a song that isn't open
+        match e
+            Back | Play | Pause | Resume | Seek | Stop | Confirm | EditSound | EditEffect | SaveSong | CancelJob => return
+            RunEngine | SaveStack | SaveTiming | LoadTake | ReloadTiming | CopyPlan | SaveScore | ReloadScore => self.ask = self.ask
     match e
         Back => self.sh.go(shell.Step.Beat)
         Play(p, from, play) =>
@@ -154,7 +245,7 @@ fn Main.edit_effect(mut self, e edit.Effect)
         RunEngine(kind, args, stdin) => self.edit_run(kind, args, stdin)
         CancelJob =>
             for r in self.edit_runs
-                if r.quick == 0
+                if r.quick == 0 and r.song_path == self.edit_song()
                     self.eng.cancel(r.job)
         SaveStack(take, stack) =>
             stack.save(take) else err
@@ -172,12 +263,11 @@ fn Main.edit_effect(mut self, e edit.Effect)
                 self.ed.screen.timing_reloaded(take, t)
         Confirm(title, message, button, then) =>
             self.ask = Ask(title: title, message: message, button: button, then: then)
-        CopyPlan(to) =>
-            if from := sc.model.take
-                text := fs.read_text(plan_file(from)) else ""
-                if text != ""
-                    fs.write_text(plan_file(to), text) else
-                        self.sh.lib.last_error = "Couldn't copy the take's plan."
+        CopyPlan(from, to) =>
+            text := fs.read_text(plan_of(from) else "") else ""
+            if text != ""
+                safefile.write_text(to, text) else
+                    self.sh.lib.last_error = "Couldn't copy the take's plan."
         SaveScore(file) =>
             if s := sc.model.score
                 score.save_score(s, file) else err
@@ -188,15 +278,21 @@ fn Main.edit_effect(mut self, e edit.Effect)
                 self.open_sound(take, layer, true)
         EditEffect(fx) => self.open_fx(fx)
 
-fn plan_file(take str) str
-    path.join(path.dir(take), "{path.stem(take)}.plan.json")
+## The file with the plan `take` was made to (tempo, key): its own, or the one of the take it
+## came from ("Take 1 + layers" came from "Take 1"). none when there is none.
+fn plan_of(take str) str?
+    for n in edit.plan_names(path.stem(take))
+        f := path.join(path.dir(take), "{n}.plan.json")
+        if fs.exists(f)
+            return f
+    none
 
 ## Reads a take's layers, word timing, peaks and plan for the Edit step.
 fn Main.load_take(mut self, take str)
     st := layers.load(take)
     t := timing.load(take)
-    text := fs.read_text(plan_file(take)) else ""
-    plan := if text == "" then none else text
+    plan := plan_of(take)
+    text := fs.read_text(plan else "") else ""
     j := parse_json(text) else Json.Null
     bpm := j.num("bpm")
     ps := self.peaks_for(take)
@@ -212,58 +308,110 @@ fn Main.load_score(mut self, take str)
         self.ed.screen.model.note = "Couldn't read this take's notes: {err}"
         return
     self.ed.screen.score_loaded(take, file, s)
+    self.ed.screen.play_missed(scorerender.unplayed(file, s))
 
 pub fn score_file(take str) str
     path.join(path.dir(take), "{path.stem(take)}.score.json")
 
+## Where the files of one engine run go: its request, and a mix to listen to. Named so
+## that `common.sweep` clears it once the app that made it is gone.
+fn mixes_folder() str
+    path.join(fs.temp_dir(), "lyric-studio")
+
+fn run_folder(id int) str
+    path.join(mixes_folder(), "mix-{proc.pid()}-{id}")
+
+## Mixes an app that crashed left behind.
+pub fn sweep_mixes()
+    common.sweep(mixes_folder())
+
+## This app's mixes, when it quits.
+pub fn Main.drop_mixes(mut self)
+    for d in self.mixes
+        common.remove_tree(d)
+    self.mixes = []
+
+## Remembers the mix folder `dir`, and removes the oldest ones: only the last few can still be
+## playing or be what "Hear mix" plays again.
+fn Main.keep_mix(mut self, dir str)
+    self.mixes.push(dir)
+    current := self.ed.screen.model.preview else ""
+    while self.mixes.len() > 4
+        old := self.mixes.remove_at(0)
+        if current.starts_with(old)
+            self.mixes.push(old)
+            return
+        common.remove_tree(old)
+
+## Runs an engine command for the Edit step. "-" in `args` stands for `stdin` (the layers, or
+## the lyrics), which goes into a file.
 fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
     self.next_id += 1
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
+        # the chat loads the language model: never beside a render
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) | Chat => true
         Beat(b) => b.heavy()
-        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
+        FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | LockWord | PickLineTake => false
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy
     job := Mutex(j)
-    if stdin != ""
-        # the chat: one JSON answer, read from standard input
-        self.edit_runs.push(EditRun(kind: kind, job: job, quick: self.next_id, song_path: self.song_path))
+    if args.first() == "chat"
+        # one JSON answer; the question goes down its standard input
+        self.edit_runs.push(EditRun(kind: kind, job: job, quick: self.next_id, song_path: self.edit_song()))
         self.call(Quick(id: self.next_id, args: args, input: stdin, heavy: heavy, cfg: self.eng.cfg))
         return
-    self.edit_runs.push(EditRun(kind: kind, job: job, song_path: self.song_path))
-    run := JobRun(job: job, args: args, cfg: self.eng.cfg)
+    mut real := args
+    mut work := ""
+    mut made := ""
+    if stdin != ""
+        work = run_folder(self.next_id)
+        got := engine.files_for(args, stdin, work) else err
+            self.ed.screen.job_done(kind, Json.Null, "", "Couldn't write a temporary file: {err}", "crash")
+            return
+        real = got.0
+        made = got.1
+    if made != ""
+        # a mix to listen to: quick, and beside a bake or a re-sing: it doesn't wait in their line
+        self.keep_mix(work)
+        self.edit_runs.push(EditRun(kind: kind, job: job, quick: self.next_id, song_path: self.edit_song()))
+        self.call(Quick(id: self.next_id, args: real, heavy: false, cfg: self.eng.cfg))
+        return
+    self.edit_runs.push(EditRun(kind: kind, job: job, song_path: self.edit_song(), work: work))
+    run := JobRun(job: job, args: real, cfg: self.eng.cfg)
     if self.worker then self.edit_jobs.send(run) else self.queued_runs.push(run)
 
 ## An Edit step run changed ("engine-job"): progress, or its end.
 pub fn Main.edit_changed(mut self)
     mut left := List[EditRun]()
+    mut ended := List[EditRun]()
     for r in self.edit_runs
         if r.quick > 0
             left.push(r)
             continue
         j := r.job.get()
-        here := self.pane == Pane.Edit and r.song_path == self.song_path
-        if j.is_running
-            if here
-                self.ed.screen.job_progress(j.overall, j.message)
-            left.push(r)
-        elif here
-            self.ed.screen.job_done(r.kind, j.result, j.finished_file else "", j.error_text else "", j.error_kind else "")
+        if not j.is_running
+            ended.push(r)
+            continue
+        left.push(r)
+        if self.pane == Pane.Edit and r.song_path == self.ed.screen.song_path
+            self.ed.screen.job_progress(j.overall, j.message)
     self.edit_runs = left
-    if self.pane == Pane.Edit
-        self.edit_effects()
+    # an end can start the next run (a re-sung line is timed again)
+    for r in ended
+        if r.work != ""
+            common.remove_tree(r.work)
+        j := r.job.get()
+        self.with_edit_of(r.song_path, r.kind, j.result, j.finished_file else "", j.error_text else "", j.error_kind else "")
 
-## A quick call that was the Edit step's (the chat); false when it wasn't.
-pub fn Main.edit_answered(mut self, id int, ok bool, body str) bool
+## A quick call that was the Edit step's (the chat, a mix); false when it wasn't.
+pub fn Main.edit_answered(mut self, id int, status str, body str) bool
     r := self.edit_runs.find(|x| x.quick == id) else return false
     self.edit_runs = self.edit_runs.filter(|x| x.quick != id)
-    if self.pane == Pane.Edit and r.song_path == self.song_path
-        if ok
-            j := parse_json(body) else Json.Null
-            self.ed.screen.job_done(r.kind, j, "", "", "")
-        else
-            self.ed.screen.job_done(r.kind, Json.Null, "", body, "crash")
-        self.edit_effects()
+    if status == "ok"
+        j := parse_json(body) else Json.Null
+        self.with_edit_of(r.song_path, r.kind, j, done_file(j), "", "")
+    else
+        self.with_edit_of(r.song_path, r.kind, Json.Null, "", if status == "busy" then "busy" else body, "crash")
     true
 
 # ---- The alert -------------------------------------------------------------------

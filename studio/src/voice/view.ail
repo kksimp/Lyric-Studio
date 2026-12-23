@@ -2,13 +2,13 @@
 # and PitchTools.swift views (VoiceView.body and its steps, StepBar,
 # CheckResult, LevelMeter, PitchBar, RangeCoverage)
 # (claude/project-thread-iqdd3z at 84610786, 2026-12-19). Same layout as the
-# SwiftUI sheet: 680 points wide, 20 points of padding, 14 between blocks.
+# SwiftUI sheet: 680 points wide (narrower when the window is), 20 points of padding, 14 between
+# blocks.
 use std.kit
 use theme
 
 pub WIDTH := 680.0
 PAD := 20.0
-INNER := 640.0
 
 fn yellow(p kit.Palette) int
     if p.dark then 0xffd60a else 0xffcc00
@@ -27,17 +27,18 @@ fn tone_color(p kit.Palette, t Tone) int
 
 ## The screen drawn with the kit's state `ui` (colors, hover, measured widths):
 ## its ops, hits and height.
-pub fn draw(v Screen, ui kit.Ui) Frame
+pub fn draw(v Screen, ui kit.Ui, page_w float = 680.0) Frame
     mut c := new_frame(ui)
+    c.inner = (page_w.min(WIDTH) - 2.0 * PAD).max(300.0)
     p := ui.p
-    c.fill(0.0, 0.0, WIDTH, 2000.0, p.window)
+    c.fill(0.0, 0.0, page_w, 2000.0, p.window)
     mut y := PAD
     x := PAD
     # header
     c.text(x, y, "Voice copier", kit.TITLE2, p.text, weight: 600)
     if not v.embedded
         w := c.button_w("Done", Look.Bordered, Icon.None)
-        _ := c.button("done", x + INNER - w, y - 1.0, "Done", Look.Bordered, true, Icon.None)
+        _ := c.button("done", x + c.inner - w, y - 1.0, "Done", Look.Bordered, true, Icon.None)
     y += 22.0 + 14.0
     y += step_bar(mut c, v, x, y) + 14.0
     body_top := y
@@ -54,7 +55,7 @@ pub fn draw(v Screen, ui kit.Ui) Frame
             y += c.label(
                 x,
                 y,
-                INNER,
+                c.inner,
                 if cancelled then Icon.Info else Icon.Warning,
                 j.error,
                 kit.CALLOUT,
@@ -62,16 +63,16 @@ pub fn draw(v Screen, ui kit.Ui) Frame
                 if cancelled then p.secondary else p.red,
             ) + 14.0
         elif j.running
-            c.progress(x, y, INNER, j.overall)
+            c.progress(x, y, c.inner, j.overall)
             y += 10.0
-            y += c.para(x, y, INNER, j.message, kit.CAPTION, p.secondary) + 14.0
+            y += c.para(x, y, c.inner, j.message, kit.CAPTION, p.secondary) + 14.0
     if v.message != ""
-        y += c.para(x, y, INNER, v.message, kit.CALLOUT, p.text) + 14.0
+        y += c.para(x, y, c.inner, v.message, kit.CALLOUT, p.text) + 14.0
     if v.busy()
         w := c.button_w("Cancel", Look.Bordered, Icon.None, small: true)
         _ := c.button(
             "cancel",
-            x + INNER - w,
+            x + c.inner - w,
             y,
             "Cancel",
             Look.Bordered,
@@ -80,7 +81,7 @@ pub fn draw(v Screen, ui kit.Ui) Frame
             small: true,
         )
         y += 18.0 + 14.0
-    c.divider(x, y, INNER)
+    c.divider(x, y, c.inner)
     y += 1.0 + 14.0
     # Back and Next
     if v.step != Step.Setup
@@ -91,7 +92,7 @@ pub fn draw(v Screen, ui kit.Ui) Frame
         w := c.button_w(cap, Look.Filled(theme.ACCENT), Icon.ChevronRight)
         _ := c.button(
             "next",
-            x + INNER - w,
+            x + c.inner - w,
             y,
             cap,
             Look.Filled(theme.ACCENT),
@@ -151,9 +152,9 @@ fn check_result(mut c Frame, check ClipCheck, good str, x float, y0 float) float
     p := c.p
     probs := check.problems()
     if probs.is_empty()
-        return c.label(x, y, INNER, Icon.CheckCircle, good, kit.CALLOUT, p.green, p.green)
+        return c.label(x, y, c.inner, Icon.CheckCircle, good, kit.CALLOUT, p.green, p.green)
     for pr in probs
-        y += c.label(x, y, INNER, Icon.Warning, pr, kit.CALLOUT, p.orange, p.orange) + 4.0
+        y += c.label(x, y, c.inner, Icon.Warning, pr, kit.CALLOUT, p.orange, p.orange) + 4.0
     y - y0 - 4.0
 
 ## A horizontal note bar: the range in green, a dot for the note now.
@@ -178,7 +179,7 @@ fn range_coverage(mut c Frame, r Range, seconds Map[int, float], x float, y floa
     p := c.p
     notes := r.notes()
     gap := 2.0
-    bw := (INNER - gap * (notes.len() - 1).to_float()) / notes.len().to_float()
+    bw := (c.inner - gap * (notes.len() - 1).to_float()) / notes.len().to_float()
     for i, m in notes.enumerate()
         s := seconds.get(m) else 0.0
         h := 4.0 + 30.0 * (s / 40.0).min(1.0)
@@ -188,7 +189,7 @@ fn range_coverage(mut c Frame, r Range, seconds Map[int, float], x float, y floa
         c.round(bx, y + 34.0 - h, bw, h, 2.0, col, alpha: if f == Red then 0.7 else 1.0)
         n := name(m.to_float())
         c.text(bx + (bw - c.tw(n, 8.0)) / 2.0, y + 36.0, n, 8.0, p.secondary)
-    52.0 + c.para(x, y + 52.0, INNER, coverage_advice(r, seconds), kit.CAPTION, p.secondary)
+    52.0 + c.para(x, y + 52.0, c.inner, coverage_advice(r, seconds), kit.CAPTION, p.secondary)
 
 # 1. Set up
 
@@ -210,7 +211,7 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
     y += c.para(
         x,
         y,
-        INNER,
+        c.inner,
         "Two minutes of set-up makes the biggest difference to how much the copy sounds like you.",
         kit.BODY,
         p.secondary,
@@ -223,13 +224,13 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
         14.0,
         if v.mic.bluetooth then p.orange else p.green,
     )
-    c.text(x + 22.0, y + 3.0, "Mic: ", kit.BODY, p.text, weight: 700)
-    c.text(x + 22.0 + c.tw("Mic: ", kit.BODY), y + 3.0, v.mic.name, kit.BODY, p.text)
+    c.text(x + 22.0, y + 3.0, "Mic:", kit.BODY, p.text, weight: 700)
+    c.text(x + 26.0 + c.tw("Mic:", kit.BODY, weight: 700), y + 3.0, v.mic.name, kit.BODY, p.text)
     w2 := c.button_w("Change mic…", Look.Bordered, Icon.None, small: true)
     w1 := c.button_w("Check again", Look.Bordered, Icon.None, small: true)
     _ := c.button(
         "change_mic",
-        x + INNER - w2,
+        x + c.inner - w2,
         y + 2.0,
         "Change mic…",
         Look.Bordered,
@@ -239,7 +240,7 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
     )
     _ := c.button(
         "check_mic",
-        x + INNER - w2 - 8.0 - w1,
+        x + c.inner - w2 - 8.0 - w1,
         y + 2.0,
         "Check again",
         Look.Bordered,
@@ -252,14 +253,14 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
         y += c.para(
             x,
             y,
-            INNER,
+            c.inner,
             "This is a Bluetooth mic (like AirPods). Those record at phone-call quality and make the copy sound muffled. Pick the Mac's own mic (MacBook Microphone) or a USB mic under Sound → Input, then press Check again.",
             kit.CALLOUT,
             p.orange,
         )
             + 12.0
     for i, t in TIPS.enumerate()
-        y += c.label(x, y, INNER, TIP_ICONS[i], t, kit.CALLOUT, p.text, p.secondary) + 5.0
+        y += c.label(x, y, c.inner, TIP_ICONS[i], t, kit.CALLOUT, p.text, p.secondary) + 5.0
     y += 7.0
     # mic check
     mut box_mic_check_box := scratch(c)
@@ -274,13 +275,13 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
 
 ## A GroupBox of height `h` behind what `inner` holds.
 fn Frame.boxed(mut self, x float, y float, h float, inner Frame)
-    self.group_box(x, y, INNER, h)
+    self.group_box(x, y, self.inner, h)
     self.take(inner)
 
 fn mic_check_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
-    w := INNER - 24.0
+    w := c.inner - 24.0
     c.text(x, y, "Mic check (6 seconds)", kit.HEADLINE, p.text, weight: 700)
     y += 16.0 + 8.0
     y += c.para(
@@ -321,7 +322,7 @@ fn mic_check_box(mut c Frame, v Screen, x float, y0 float) float
 fn range_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
     mut y := y0
-    w := INNER - 24.0
+    w := c.inner - 24.0
     c.text(x, y, "Find my range (10 seconds)", kit.HEADLINE, p.text, weight: 700)
     y += 16.0 + 8.0
     y += c.para(
@@ -376,16 +377,16 @@ fn record_step(mut c Frame, v Screen, x float, y0 float) float
         not v.recording and not v.busy(),
     )
     pt := progress_text(v.total_seconds, v.clips.len())
-    c.text(x + INNER - c.tw(pt, kit.CALLOUT), y + 4.0, pt, kit.CALLOUT, p.secondary)
+    c.text(x + c.inner - c.tw(pt, kit.CALLOUT), y + 4.0, pt, kit.CALLOUT, p.secondary)
     y += 22.0 + 12.0
-    c.progress(x, y, INNER, v.total_seconds / (20.0 * 60.0))
+    c.progress(x, y, c.inner, v.total_seconds / (20.0 * 60.0))
     y += 9.0
-    y += c.para(x, y, INNER, goal_text(v.total_seconds), kit.CAPTION, p.secondary) + 12.0
+    y += c.para(x, y, c.inner, goal_text(v.total_seconds), kit.CAPTION, p.secondary) + 12.0
     # the line to read, on a card
     card_top := y
     mut inner := scratch(c)
     h := line_card(mut inner, v, x + 12.0, y + 12.0) + 24.0
-    c.round(x, card_top, INNER, h, 8.0, p.card)
+    c.round(x, card_top, c.inner, h, 8.0, p.card)
     c.take(inner)
     y += h + 12.0
     if r := v.range
@@ -394,7 +395,7 @@ fn record_step(mut c Frame, v Screen, x float, y0 float) float
         y += c.para(
             x,
             y,
-            INNER,
+            c.inner,
             "Tip: find your range in step 1 to grade held notes and see which notes you've covered.",
             kit.CAPTION,
             p.secondary,
@@ -403,7 +404,7 @@ fn record_step(mut c Frame, v Screen, x float, y0 float) float
     y += c.para(
         x,
         y,
-        INNER,
+        c.inner,
         "Space starts and stops. A good take moves to the next line; one that isn't right stays put so you can try again (or press Can't do this one). Talk the way you perform: some lines hyped, some low. Mess up? Press Redo. Stop any time: it picks up here next time.",
         kit.CAPTION,
         p.secondary,
@@ -412,7 +413,7 @@ fn record_step(mut c Frame, v Screen, x float, y0 float) float
 
 fn line_card(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
-    w := INNER - 24.0
+    w := c.inner - 24.0
     mut y := y0
     n := v.script.prompts().len()
     y += c.para(
@@ -504,7 +505,7 @@ fn voice_step(mut c Frame, v Screen, x float, y0 float) float
     y += c.para(
         x,
         y,
-        INNER,
+        c.inner,
         "The copier listens to all your takes and keeps the clearest, liveliest ~10 seconds as the voice to copy. Distorted or noisy parts are left out.",
         kit.BODY,
         p.secondary,
@@ -533,13 +534,13 @@ fn voice_step(mut c Frame, v Screen, x float, y0 float) float
         )
     y += 22.0 + 12.0
     if v.ready
-        y += c.para(x, y, INNER, v.ready_text(), kit.CALLOUT, p.text) + 12.0
+        y += c.para(x, y, c.inner, v.ready_text(), kit.CALLOUT, p.text) + 12.0
         for n in v.notes()
-            y += c.label(x, y, INNER, Icon.Info, n, kit.CALLOUT, p.secondary, p.secondary) + 12.0
+            y += c.label(x, y, c.inner, Icon.Info, n, kit.CALLOUT, p.secondary, p.secondary) + 12.0
         y += c.para(
             x,
             y,
-            INNER,
+            c.inner,
             "Listen: it should sound clearly like you, with no hiss, echo or crackle. If not, go Back, redo a few lines, and press Make it again.",
             kit.CAPTION,
             p.secondary,
@@ -575,7 +576,7 @@ pub fn choice_label(choices List[(int, str)], value int) str
 
 fn train_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
-    w := INNER - 24.0
+    w := c.inner - 24.0
     mut y := y0
     c.text(x, y, "Teach it your voice (makes it convincing)", kit.HEADLINE, p.text, weight: 700)
     if v.is_trained()
@@ -630,7 +631,7 @@ fn song_step(mut c Frame, v Screen, x float, y0 float) float
         y += c.para(
             x,
             y,
-            INNER,
+            c.inner,
             "Pick a take above to sing it in your voice. (On a song's Beat step, “My voice…” next to a take brings you here with it picked.)",
             kit.BODY,
             p.secondary,
@@ -641,7 +642,7 @@ fn song_step(mut c Frame, v Screen, x float, y0 float) float
     y += c.para(
         x,
         y,
-        INNER,
+        c.inner,
         "The AI's melody and timing stay; your voice replaces its voice. The beat is untouched.",
         kit.CALLOUT,
         p.secondary,
@@ -661,12 +662,12 @@ fn song_step(mut c Frame, v Screen, x float, y0 float) float
     c.boxed(x, y, h_whole_song_box, box_whole_song_box)
     y += h_whole_song_box + 12.0
     if not v.ready
-        y += c.para(x, y, INNER, "Make your voice first (step 3).", kit.CALLOUT, p.orange)
+        y += c.para(x, y, c.inner, "Make your voice first (step 3).", kit.CALLOUT, p.orange)
     elif not v.is_trained()
         y += c.para(
             x,
             y,
-            INNER,
+            c.inner,
             "Tip: for the most convincing result, teach it your voice first (step 3).",
             kit.CALLOUT,
             p.orange,
@@ -719,7 +720,7 @@ fn play_button(mut c Frame, v Screen, id str, x float, y float, file str, captio
 
 fn quick_test_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
-    w := INNER - 24.0
+    w := c.inner - 24.0
     mut y := y0
     can := v.ready and not v.busy()
     c.text(x, y, "1. Quick test first", kit.HEADLINE, p.text, weight: 700)
@@ -776,7 +777,7 @@ fn quick_test_box(mut c Frame, v Screen, x float, y0 float) float
 
 fn whole_song_box(mut c Frame, v Screen, x float, y0 float) float
     p := c.p
-    w := INNER - 24.0
+    w := c.inner - 24.0
     mut y := y0
     c.text(x, y, "2. The whole song", kit.HEADLINE, p.text, weight: 700)
     y += 16.0 + 8.0

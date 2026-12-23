@@ -55,7 +55,7 @@ pub struct View
     pub ui kit.Ui
     pub w float = 560.0
     pub h float = 560.0
-    cv kit.Canvas
+    pub cv kit.Canvas
     out List[Action] = []
 
 pub fn view_of(
@@ -532,7 +532,7 @@ fn View.settings(self, mut c kit.Canvas, x float, y float, w float) float
             )
             yy += fr.h + 9.0
         AiBackup => yy += self.harmonies(mut c, x, yy, w) + 9.0
-        Double | Radio | TapeStop | FadeIn | FadeOut | BeatPump | Volume | VocalGain | BeatMute => yy += 0.0
+        Double | Radio | TapeStop | FadeIn | FadeOut | BeatPump | Volume | VocalGain | Pitch | BeatMute => yy += 0.0
     if k := e.amount_knob()
         title, lo, hi, label := k
         yy += self.knob(mut c, x, yy, w, "amount", title, fx.amount, lo, hi, label) + 9.0
@@ -889,7 +889,7 @@ impl app.App for View
             _ => self.busy = self.busy
         for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn view(self) app.Node
         app.canvas("fx", 0.0, 0.0, self.cv.ops)
@@ -902,7 +902,7 @@ impl app.App for View
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn hover(self) bool
         true

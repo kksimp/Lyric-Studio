@@ -6,6 +6,9 @@
 # Reading keeps every key the Swift app reads; writing leaves out the fields that are absent,
 # as Swift's JSONEncoder does, so the engine sees the same file.
 
+use safefile
+use kept
+
 pub struct Word
     pub line int
     pub index int
@@ -31,6 +34,10 @@ pub struct Word
     pub note float? = none
     ## true when the word start was moved onto the real start of its sound.
     pub snapped bool? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+WORD_KEYS := ["line", "index", "word", "start", "end", "matched", "adlib", "extra", "skipped", "heard", "use", "conf", "locked", "note", "snapped"]
 
 pub fn Word.is_adlib(self) bool
     self.adlib == true
@@ -91,6 +98,10 @@ pub struct WordTiming
     pub timing_score float? = none
     ## Absolute path of the take's track folder (`.stems/<Take>/`), newer files only.
     pub tracks str? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+TIMING_KEYS := ["words", "lines", "match_rate", "duration", "stems", "take", "resung", "timing_score", "tracks"]
 
 ## Words that are really sung (a word the AI left out has no timing of its own).
 pub fn WordTiming.sung_indices(self) List[int]
@@ -168,6 +179,7 @@ pub fn from_json(j Json) WordTiming ! JsonError
             locked: w.bool("locked"),
             note: w.num("note"),
             snapped: w.bool("snapped"),
+            rest: kept.rest(w, WORD_KEYS),
         ))
     mut lines := List[str]()
     for l in j.arr("lines") else return missing("lines")
@@ -197,6 +209,7 @@ pub fn from_json(j Json) WordTiming ! JsonError
         resung: resung,
         timing_score: j.num("timing_score"),
         tracks: j.str("tracks"),
+        rest: kept.rest(j, TIMING_KEYS),
     )
 
 fn put_bool(mut m List[JsonMember], key str, v bool?)
@@ -229,6 +242,7 @@ fn word_json(w Word) Json
     put_bool(mut m, "locked", w.locked)
     put_num(mut m, "note", w.note)
     put_bool(mut m, "snapped", w.snapped)
+    m.extend(w.rest)
     Json.Obj(m)
 
 pub fn to_json(t WordTiming) Json
@@ -251,6 +265,7 @@ pub fn to_json(t WordTiming) Json
         ])))
     put_num(mut m, "timing_score", t.timing_score)
     put_str(mut m, "tracks", t.tracks)
+    m.extend(t.rest)
     Json.Obj(m)
 
 pub fn load(take str) WordTiming?
@@ -261,10 +276,7 @@ pub fn load(take str) WordTiming?
 ## Writes the timing back (keeps your per-word picks with the take). Written to a temporary
 ## file and renamed, so a crash never leaves half a file (Swift's `.atomic`).
 pub fn save(t WordTiming, take str) ! fs.IoError
-    dest := url_for(take)
-    tmp := "{dest}.tmp"
-    fs.write_text(tmp, to_json(t).pretty(2))?
-    fs.rename(tmp, dest)?
+    safefile.write_text(url_for(take), to_json(t).pretty(2))?
 
 # ---- Word edits -----------------------------------------------------------
 
@@ -508,3 +520,15 @@ fn parses(j Json) bool
 ## JSON for a test, written with single quotes so it fits in a raw string.
 fn js(text str) Json
     parse_json(text.replace("'", "\"")) else unreachable("bad test JSON")
+
+@needs(fs) @test fn what_the_word_finder_adds_is_kept()
+    take := path.join(test.temp_dir(), "Take.wav")
+    fs.write_text(url_for(take), r"""{"words":[{"line":0,"index":0,"word":"hey","start":0.1,"end":0.4,"matched":true,"ctc":0.7}],"lines":["hey"],"match_rate":1,"duration":2,"take":"/t.wav","aligned":"fa","timing_detail":{"checked":3}}""")?
+    mut t := load(take) else unreachable("read")
+    t.words[0].locked = true
+    save(t, take)?
+    j := parse_json(fs.read_text(url_for(take))?)?
+    assert_eq(j.str("aligned"), "fa")
+    assert_eq(j.get("timing_detail"), parse_json(r"""{"checked":3}""")?)
+    assert_eq(j.arr("words")?[0].num("ctc"), 0.7)
+    assert_eq(j.arr("words")?[0].bool("locked"), true)

@@ -6,6 +6,7 @@
 # engine jobs (lane 12's engine bridge: `engine.py voice prepare|train|convert`).
 use std.app
 use std.kit
+use std.kit.field
 use theme
 use playback
 use engine
@@ -14,6 +15,8 @@ pub struct VoiceApp
     pub screen Screen
     pub ui kit.Ui
     pub frame Frame
+    ## The page's width: `WIDTH`, or the window's when that is less.
+    pub w float = 680.0
     ## The sound on its way: the take, the meter, the pitch blocks.
     pub live Live
     ## The mic tap and the player, when the window runs them (`has_audio`).
@@ -28,6 +31,8 @@ pub struct VoiceApp
     pub job Mutex[engine.Job]
     pub runs Channel[Run]
     pub has_engine bool = false
+    ## The box over the voice's name while it is typed in.
+    pub name_box field.Field
     ## Lines for the window's host (open a link), taken by `lines`.
     out List[str] = []
 
@@ -35,6 +40,8 @@ pub struct VoiceApp
 pub struct Run
     pub args List[str]
     pub heavy bool
+    ## The engine as it is set when the run is asked for (Settings can change its folder).
+    pub cfg engine.Config
 
 pub fn new_app(s Screen, dark bool = false) VoiceApp
     kui := theme.new_ui(dark)
@@ -48,6 +55,7 @@ pub fn new_app(s Screen, dark bool = false) VoiceApp
         eng: engine.Engine.new(engine.Config(folder: env.get("LYRIC_STUDIO_ENGINE") else "")),
         job: Mutex(engine.Job.new("voice", engine.Mode.Draft)),
         runs: Channel[Run](4),
+        name_box: field.new_field("voice_name", s.voice_name, 1),
     )
     a.render()
     a
@@ -85,10 +93,50 @@ fn VoiceApp.stop_tasks(mut self)
 pub fn serve_runs(e engine.Engine, runs Channel[Run], job Mutex[engine.Job], w engine.Watcher)
     while true
         r := runs.recv() else return
-        e.run_job(job, r.args, w)
+        mut now := e
+        now.cfg = r.cfg
+        now.run_job(job, r.args, w)
 
 fn VoiceApp.render(mut self)
-    self.frame = draw(self.screen, self.ui)
+    self.frame = draw(self.screen, self.ui, page_w: self.w)
+    self.frame.c = theme.lit(self.frame.c, self.ui)
+    if not self.name_box.focused and self.name_box.text() != self.screen.voice_name
+        self.name_box.set_text(self.screen.voice_name)
+    if self.name_box.focused
+        if h := self.name_spot()
+            _ := field.text_field(mut self.frame.c, self.ui, self.name_box, h.x, h.y, h.w)
+        else
+            # recording, or another step
+            self.name_box.set_focused(false)
+
+## Where the voice's name is on the page; none where it can't be changed.
+fn VoiceApp.name_spot(self) kit.Hit?
+    self.frame.c.hits.find(|h| h.id == "voice_name")
+
+## An event for the voice's name; true when only it takes it (it has the keyboard).
+fn VoiceApp.name_takes(mut self, ev app.Event) bool
+    h := self.name_spot() else return false
+    if ev.kind == Click and not self.ui.downs
+        # a click with no press before it (tests, a host without them)
+        mut down := ev
+        down.kind = app.EventKind.Down
+        mut up := ev
+        up.kind = app.EventKind.Up
+        _ := self.name_takes(down)
+        return self.name_takes(up)
+    if ev.kind == Down and h.has(ev.x, ev.y) and not self.name_box.focused
+        # another voice may be open since
+        self.name_box.set_text(self.screen.voice_name)
+    r := kit.Rect(x: h.x + field.FIELD_PAD_X, y: h.y, w: h.w - 2.0 * field.FIELD_PAD_X, h: 22.0)
+    match self.name_box.handle(ev, r, self.ui)
+        Changed => self.screen.rename(self.name_box.text())
+        Submit | Cancel | Next(_) =>
+            self.name_box.set_focused(false)
+            return true
+        Idle | Focus(_) => self.out.extend(self.name_box.take_lines())
+    match ev.kind
+        Key | Paste | Compose => self.name_box.focused
+        _ => false
 
 ## Runs the screen's effects; engine jobs need lane 12's bridge.
 fn VoiceApp.run_effects(mut self)
@@ -141,7 +189,7 @@ fn VoiceApp.start_job(mut self, args List[str], heavy bool)
     mut j := engine.Job.new("voice", if heavy then engine.Mode.Final else engine.Mode.Draft)
     j.heavy = heavy
     self.job.set(j)
-    self.runs.send(Run(args: args, heavy: heavy))
+    self.runs.send(Run(args: args, heavy: heavy, cfg: self.eng.cfg))
 
 ## The engine job moved on or ended.
 fn VoiceApp.job_changed(mut self)
@@ -186,6 +234,12 @@ fn VoiceApp.finish_recording(mut self, why str)
         return
     check := analyze(c.samples, TAKE_RATE.to_float(), quiet_lead: lead)
     self.screen.recorded(purpose, file, seconds, check, "")
+
+## The tab is left: a take being recorded is kept as if Stop was pressed, and the mic closes.
+pub fn VoiceApp.leave(mut self)
+    self.name_box.set_focused(false)
+    self.screen.stop_all()
+    self.run_effects()
 
 ## The mic tap gathered sound, read the mic's name, or failed.
 fn VoiceApp.heard(mut self)
@@ -240,7 +294,12 @@ impl app.App for VoiceApp
             self.run_effects()
             self.render()
             return
-        if ev.kind == Key and ev.text == "space" and self.screen.step == Step.Record
+        if self.name_takes(ev)
+            self.run_effects()
+            self.render()
+            return
+        # the hosts name the space bar by its character
+        if ev.kind == Key and (ev.text == " " or ev.text == "space") and self.screen.step == Step.Record
             self.screen.press("record")
         for a in self.ui.handle(ev, self.frame.c.hits)
             self.act(a)
@@ -248,7 +307,7 @@ impl app.App for VoiceApp
         self.render()
 
     fn view(self) app.Node
-        app.canvas("voice", WIDTH, self.frame.height, self.frame.c.ops)
+        app.canvas("voice", self.w, self.frame.height, self.frame.c.ops)
 
     fn title(self) str
         "Voice copier"
@@ -265,13 +324,18 @@ impl app.App for VoiceApp
         out
 
     fn measures(self) List[app.Measure]
-        self.ui.measures(self.frame.c)
+        mut out := self.ui.measures(self.frame.c)
+        out.extend(self.name_box.wants())
+        out
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
+        self.name_box.measured(runs, widths)
         self.render()
 
     fn popup(self) app.Popup?
+        if p := self.name_box.popup()
+            return p
         self.ui.popup
 
 fn click(x float, y float) app.Event
@@ -303,11 +367,28 @@ fn popup_answer(id str, text str) app.Event
     a.update(click(h.x + 2.0, h.y + 2.0))
     assert_eq(a.screen.prompt, p + 1)
 
+@needs(fs) @test fn the_voice_name_is_typed_and_space_there_doesnt_record()
+    mut s := demo("setup")
+    s.step = Step.Record
+    s.voices_folder = test.temp_dir()
+    mut a := new_app(s)
+    h := a.frame.c.hits.find(|h| h.id == "voice_name")?
+    a.update(click(h.x + 170.0, h.y + 8.0))
+    assert(a.name_box.focused)
+    was := a.screen.voice_name
+    for k in [" ", "2"]
+        a.update(app.key(k))
+    assert_eq(a.screen.voice_name, "{was} 2")
+    assert(not a.screen.recording)
+    a.update(app.key("enter"))
+    a.update(app.key(" "))
+    assert(a.screen.recording)
+
 @test fn pop_up_menus_set_their_choice()
     mut a := new_app(demo("song"))
     h := a.frame.c.hits.find(|h| h.id == "shift")?
     a.update(click(h.x + 2.0, h.y + 2.0))
-    assert_eq(a.ui.popup?.id, "shift")
+    assert_eq(a.ui.popup_for, "shift")
     a.update(popup_answer("shift", "Octave down"))
     assert_eq(a.screen.shift, -12)
 
@@ -426,3 +507,18 @@ fn run_queued(mut a VoiceApp)
     a.screen.press("quick_test")
     a.run_effects()
     assert_eq(a.screen.job?.error_kind, "missing")
+
+@needs(fs) @test fn leaving_the_tab_keeps_the_take_and_closes_the_mic()
+    mut s := demo("setup")
+    s.step = Step.Record
+    s.voices_folder = test.temp_dir()
+    mut a := new_app(s)
+    a.screen.press("record")
+    a.run_effects()
+    gathered(a.tap, [0.2 for _ in 0..TAKE_RATE])
+    a.heard()
+    file := a.live.path
+    a.leave()
+    assert(not a.live.active())
+    assert(not a.screen.recording)
+    assert(fs.exists(file))

@@ -164,6 +164,10 @@ fn scroll_at(mut a EditApp, x float, y float, dx float, dy float)
     scroll_at(mut a, tl.x + 20.0, tl.y + 20.0, 1000000.0, 0.0)
     d := a.screen.model.word_timing?.duration
     assert_eq(a.view.tl_x, d * a.screen.model.pps - tl.w)
+    # in this short window the whole page scrolls first, then the sheet
+    scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 1000.0)
+    assert(a.view.page_y > 0.0)
+    assert_eq(a.view.sheet_y, 0.0)
     scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 10.0)
     assert_eq(a.view.sheet_y, 10.0)
     scroll_at(mut a, tl.x + 20.0, tl.bottom() + 200.0, 0.0, 1000000.0)
@@ -191,3 +195,16 @@ fn scroll_at(mut a EditApp, x float, y float, dx float, dy float)
     after := a.host.frame(a.screen)?
     assert(before.sections != after.sections)
     assert_eq(after.sections, lines.sections(a.host.input(a.screen)?))
+
+@needs(fs) @test fn the_line_page_follows_a_note_moved_again()
+    mut a := lines_app()
+    _ := a.render()
+    mut seen := List[float]()
+    for n in [2.0, 3.0, 0.0]
+        a.screen.set_word_note(4, n)
+        a.refresh()
+        f := a.host.frame(a.screen)?
+        # moving a note again changes no layer's place, only the note: the cards still follow
+        assert_eq(f.sections, lines.sections(a.host.input(a.screen)?))
+        seen.push(f.panel.word?.note_moved)
+    assert_eq(seen, [2.0, 3.0, 0.0])

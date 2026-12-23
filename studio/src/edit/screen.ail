@@ -24,6 +24,8 @@ pub enum JobKind
     Resing(line int)
     ## `studio engine resing --word`: sing one word of a line again.
     SingWord(word int, line int, text str)
+    ## "Change the beat here" on a take without notes: new music under line `line`.
+    NewBeat(line int)
     ## `engine.py resing --text`: sing the word's line with that word changed.
     Reword(swap WordSwap)
     ## Re-time just the re-sung line on the new take.
@@ -96,7 +98,7 @@ pub enum Effect
     EditSound(layer layers.SoundLayer?)
     EditEffect(fx layers.VocalFX?)
     ## Copy the take's plan next to a new take.
-    CopyPlan(to str)
+    CopyPlan(from str, to str)
     ## Write the score take's score (`model.score`) to `file` (`<Take>.score.json`). The
     ## score itself isn't carried: the shell writes what the model holds when it runs this.
     SaveScore(file str)
@@ -137,6 +139,8 @@ pub struct Screen
     pub beat_rendering str? = none
     ## The score before a running `score rewrite` (its result is one undo step).
     pub rewrite_before score.Score? = none
+    ## How many rewrites the score had when the last one was asked for (`fresh_seed`).
+    pub rewrites_tried int = 0
 
 pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?) Screen
     mut sc := Screen(
@@ -150,6 +154,29 @@ pub fn open(s song.Song, song_path str, folder str, renders List[str], take str?
     )
     sc.pick(take else (renders.first() else ""))
     sc
+
+## Its end has more to do on the screen that started it: a take to open, its words to find
+## again, its notes to bring along. (The others are on disk when they end.)
+pub fn JobKind.has_more(self) bool
+    match self
+        Resing(_) | SingWord(_, _, _) | Reword(_) | NewBeat(_) | Retime(_, _, _) | Save(_, _) | Bake(_) | Harmonize(_, _) => true
+        Beat(b) => match b
+            Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) | Carry(_, _) => true
+            Render(_, _) => false
+        FindWords | Relearn(_, _) | Mix(_) | BeatGrid | BassNote(_) | Chat(_) | LockWord(_, _) | PickLineTake(_, _) => false
+
+## The window goes to another screen: the edits still waiting are played in one run.
+pub fn Screen.leave(mut self)
+    self.play_rest()
+
+## Back on a screen whose run was still on: the song and the takes as they are now, the player
+## on the take again.
+pub fn Screen.back(mut self, s song.Song, renders List[str])
+    self.song = s
+    self.renders = renders
+    take := self.model.take else return
+    self.playing = take
+    self.emit(Effect.Play(path: take, from: self.time, play: false))
 
 pub fn Screen.take_effects(mut self) List[Effect]
     out := self.effects
@@ -188,6 +215,7 @@ fn Screen.stems_dir(self) str
 
 ## Pick a take in the header's picker.
 pub fn Screen.pick(mut self, take str)
+    self.play_rest()
     self.emit(Effect.Stop)
     self.chat.forget_take()
     self.line_stop = none
@@ -221,13 +249,13 @@ pub fn Screen.take_loaded(
 
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
-        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | Harmonize(_, _) => true
+        Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
         Beat(b) => b.quiet()
-        FindWords | Relearn | Resing | Reword | SingWord | Retime | Save | Bake | Harmonize | PickLineTake => false
+        FindWords | Relearn | Resing | Reword | SingWord | NewBeat | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
     self.emit(Effect.RunEngine(kind: kind, args: args, stdin: stdin))
@@ -315,12 +343,37 @@ pub fn Screen.word_volume(mut self, d float)
     self.model.set_word_volume(i, self.model.word_volume(i) + d, self.now_ms)
     self.saved()
 
+## The panel's note − and +: the selected word `d` semitones up or down.
+pub fn Screen.nudge_note(mut self, d float)
+    i := self.model.selected else return
+    self.set_word_note(i, self.model.word_note(i) + d)
+
+## A word's melody bar dragged: its note `semitones` from the one it was sung on.
+pub fn Screen.set_word_note(mut self, i int, semitones float)
+    self.model.selected = i
+    self.model.set_word_note(i, semitones, self.now_ms)
+    self.saved()
+
+## Is the undo step `s` one that would change the beat while a run needs it as it is?
+fn Screen.held(mut self, s Snapshot?) bool
+    if not self.beat_locked()
+        return false
+    snap := s else return false
+    if snap.score == self.model.score
+        return false
+    self.model.note = LOCKED_TEXT
+    true
+
 pub fn Screen.undo(mut self)
+    if self.held(self.model.history.last())
+        return
     self.model.undo()
     self.saved()
     self.score_restored()
 
 pub fn Screen.redo(mut self)
+    if self.held(self.model.future.last())
+        return
     self.model.redo()
     self.saved()
     self.score_restored()
@@ -405,7 +458,7 @@ pub fn Screen.hear_mix(mut self)
 
 ## Save without AI (bake false) or Bake Fast/Best: a new take; the original stays.
 pub fn Screen.save(mut self, bake bool, quality str, files List[str], stems List[str])
-    if not self.can_bake()
+    if not self.can_bake() or not self.ready()
         return
     name := free_name(saved_name(self.take_name(), bake, quality), files, stems)
     if not bake
@@ -497,7 +550,7 @@ pub fn Screen.confirmed(mut self, then str)
 
 ## One tap: the AI sings just this line again (best of 3 tries, beat untouched).
 pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
-    if not self.idle()
+    if not self.ready()
         return
     self.sing_line(
         JobKind.Resing(line: line),
@@ -510,7 +563,7 @@ pub fn Screen.resing(mut self, line int, files List[str], stems List[str])
 ## The panel's "Sing this word again": word `i` alone is swapped, the rest of its line kept.
 pub fn Screen.sing_word(mut self, i int, files List[str], stems List[str])
     t := self.model.word_timing else return
-    if not self.idle() or i < 0 or i >= t.words.len()
+    if i < 0 or i >= t.words.len() or not self.ready()
         return
     w := t.words[i]
     self.sing_line(
@@ -525,7 +578,7 @@ pub fn Screen.sing_word(mut self, i int, files List[str], stems List[str])
 ## The lyric sheet follows once a try sings it. Says why in the note when it can't be done.
 pub fn Screen.reword(mut self, i int, typed str, files List[str], stems List[str])
     t := self.model.word_timing else return
-    if not self.idle() or i < 0 or i >= t.words.len()
+    if i < 0 or i >= t.words.len() or not self.ready()
         return
     s := word_swap(t, self.song.lyrics, i, typed) else err
         if err.msg != ""
@@ -650,6 +703,7 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         Resing(line) => self.resing_done(line, none, none, result, file, error_kind)
         Reword(s) => self.resing_done(s.line, s, none, result, file, error_kind)
         SingWord(_, line, text) => self.resing_done(line, none, text, result, file, error_kind)
+        NewBeat(line) => self.new_beat_done(line, file, err_, error_kind)
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
@@ -722,7 +776,8 @@ fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[fl
                 regions,
             )))
     if not bake
-        self.emit(Effect.CopyPlan(to: path.join(self.folder, "{name}.plan.json")))
+        if from := self.model.take
+            self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json")))
     said := saved_note(name, bake)
     if self.model.score != none
         # blended by the AI, or effects on the whole mix: the notes aren't what sounds there
@@ -833,14 +888,11 @@ pub fn Screen.send_chat(mut self, text str)
     self.chat.messages.push(Message(from_user: true, text: t))
     if i := local_intent(t)
         match i
-            Undo =>
-                if self.chat.undo(mut self.model)
-                    self.saved()
-                    self.score_restored()
-                    self.auto_mix(none)
+            Undo => self.undo_chat()
             Explain => self.chat.explain()
         return
     self.chat.thinking = true
+    self.chat.so_far = ""
     self.chat.proposal = []
     self.chat.request = t
     self.chat.sync_score(self.model)
@@ -851,6 +903,7 @@ pub fn Screen.send_chat(mut self, text str)
 ## The model answered (its stdout in `out`).
 fn Screen.chat_done(mut self, request str, out str, err_ str)
     self.chat.thinking = false
+    self.chat.so_far = ""
     if err_ == "busy"
         self.chat.say(BUSY_TEXT)
         return
@@ -904,6 +957,9 @@ fn Screen.chat_step(mut self, a Json)
 
 ## "Do it": the proposal runs as one chat change.
 pub fn Screen.do_it(mut self)
+    if self.beat_locked() and self.chat.proposal.any(|s| s.is_score())
+        self.chat.say(LOCKED_TEXT)
+        return
     steps := self.chat.proposal
     self.chat.proposal = []
     follow := self.chat.perform(mut self.model, steps, self.now_ms)
@@ -920,6 +976,9 @@ pub fn Screen.cancel_proposal(mut self)
     self.chat.proposal = []
 
 pub fn Screen.undo_chat(mut self)
+    if self.beat_locked()
+        self.chat.say(LOCKED_TEXT)
+        return
     if self.chat.undo(mut self.model)
         self.saved()
         self.score_restored()

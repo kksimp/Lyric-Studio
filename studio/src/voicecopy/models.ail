@@ -77,7 +77,7 @@ pub fn seedvc_weights(ail str, checkpoint str?) str ! Fail
     for k in ["dit", "speaker", "vocoder", "pitch", "content"]
         args.push("--{k}")
         args.push(src[k])
-    r := proc.run(ail, args, none, none) else err
+    r := common.run_child(ail, args) else err
         return Fail(msg: "couldn't run ail-llm: {err}")
     if r.status != 0
         tail := r.err.trim().lines()
@@ -100,11 +100,20 @@ fn common_modified(p str) int
 
 ## The singing model's worker for jobs.json, `ail-llm seedvc run`: (program,
 ## arguments, extra environment). It prints {"event": "chunk", "done": k, "of": n}
-## per chunk and writes OUT_DIR/*.wav per chunk.
+## per chunk and writes OUT_DIR/*.wav per chunk. On a Mac whose ail-llm lists
+## `seedvc-gpu` it runs on the GPU (M2, a 10 s clip: 33 s and 1.4 GB against 160 s
+## and 2.9 GB); ail-llm does a stage the GPU fails on the CPU by itself.
 pub fn worker(jobs str, checkpoint str?) (str, List[str], Map[str, str]) ! Fail
     ail := ail_llm() else return Fail(msg: NEEDS_AIL_LLM)
     w := seedvc_weights(ail, checkpoint)?
-    (ail, ["seedvc", "run", w, jobs], Map[str, str]())
+    (ail, run_args(w, jobs, common.mac_gpu(ail, "seedvc-gpu")), Map[str, str]())
+
+fn run_args(weights str, jobs str, gpu bool) List[str]
+    ["seedvc", "run", weights, jobs].concat(if gpu then ["--gpu"] else [])
+
+@test fn the_voice_model_runs_on_the_gpu_where_it_may()
+    assert_eq(run_args("w", "j.json", true), ["seedvc", "run", "w", "j.json", "--gpu"])
+    assert_eq(run_args("w", "j.json", false), ["seedvc", "run", "w", "j.json"])
 
 ## The training's extra files, as Seed-VC's train.py finds them: OpenVoice V2's
 ## tone-color converter and Seed-VC's table of speaker vectors.
@@ -140,7 +149,7 @@ pub fn training_weights(ail str) str ! Fail
     for k in ["openvoice", "se-db"]
         args.push("--{k}")
         args.push(extra[k])
-    r := proc.run(ail, args, none, none) else err
+    r := common.run_child(ail, args) else err
         return Fail(msg: "couldn't run ail-llm: {err}")
     if r.status != 0
         tail := r.err.trim().lines()
@@ -170,7 +179,12 @@ pub fn neural_dereverb(x List[float], sr int, work str) List[float]?
     a := path.join(work, "dereverb-in.wav")
     b := path.join(work, "dereverb-out.wav")
     fs.write_bytes(a, dsp.wav_f32(dsp.Audio(ch: [x]), sr)) else return none
-    r := proc.run(ail, ["dereverb", model, a, b], none, none) else return none
+    cpu := ["dereverb", model, a, b]
+    gpu := common.mac_gpu(ail, "dereverb-gpu")
+    mut r := common.run_child(ail, if gpu then cpu.concat(["--gpu"]) else cpu) else return none
+    if gpu and r.status != 0
+        io.eprint("dereverb: {r.err.trim()}; trying again on the CPU")
+        r = common.run_child(ail, cpu) else return none
     if r.status != 0
         io.eprint("dereverb: {r.err.trim()}")
         return none
@@ -186,7 +200,7 @@ pub fn speaker_sims(reference str, files List[str]) List[float] ! str
     ail := ail_llm() else return "no voice match model"
     w := seedvc_weights(ail, none) else err
         return err.msg
-    r := proc.run(ail, ["seedvc", "sim", w, reference].concat(files), none, none) else err
+    r := common.run_child(ail, ["seedvc", "sim", w, reference].concat(files)) else err
         return "{err}"
     if r.status != 0
         return "voice match failed: {r.err.trim()}"

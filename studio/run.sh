@@ -3,6 +3,7 @@
 # Builds with the AIL commit pinned in .ail-version (cloned into .ail-src on first use).
 #   ./run.sh test            every @test
 #   ./run.sh build           build/studio
+#   ./run.sh models      download the models into the engine folder
 #   ./run.sh FILE.lyric      the song's summary (for now)
 #   ./run.sh demo NAME       a window with one lane's widgets (editor, fields)
 #   ./run.sh app [--install]  macOS: build/Lyric Studio AIL.app (--install: into ~/Applications)
@@ -28,7 +29,7 @@ ail_bin() {
     echo "$PWD/.ail-src/ail"
 }
 
-# The std.audio host the player plays through (built once beside the AIL tree);
+# The std.audio host the player plays through (built beside the AIL tree);
 # exported as AIL_AUDIO_HOST. A machine where it can't be built still runs: the
 # player tests that need it say "skipped".
 audio_host() {
@@ -39,7 +40,8 @@ audio_host() {
         Linux) host="$root/tools/audio-host/linux/build/ail-audio-host"; script="$root/tools/audio-host/linux/run.sh" ;;
         *) return 0 ;;
     esac
-    if [ ! -x "$host" ]; then
+    # Built again when its source changed with the AIL pin.
+    if [ ! -x "$host" ] || [ -n "$(find "$(dirname "$script")" -name build -prune -o -type f -newer "$host" -print | head -n 1)" ]; then
         "$script" >&2 || { echo "run.sh: the audio host didn't build; playback is off" >&2; return 0; }
     fi
     [ -x "$host" ] && export AIL_AUDIO_HOST="$host"
@@ -50,6 +52,9 @@ case "${1:-}" in
     test)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
+        # The player tests' stand-in audio hosts, one program under two names.
+        mkdir -p build && "$ail" build testhost -o build/route-host >&2
+        cp build/route-host build/late-host
         "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio --demo "$@" ;;
@@ -96,13 +101,17 @@ case "${1:-}" in
         # .lyric type at once (the Swift app's build.sh does the same).
         "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister" -f "$dest" || true
         echo "Built: $dest" ;;
+    models)
+        # Downloads the models into the engine folder (Settings' choice is LYRIC_STUDIO_ENGINE here).
+        mkdir -p build && "$(ail_bin)" build src -o build/studio >&2
+        build/studio engine setup ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
         tmp="$(mktemp -d)"
         git -C .. archive "$(cat .engine-version)" engine | tar -x -C "$tmp"
         python3 tools/engine_goldens.py "$tmp/engine"
         rm -rf "$tmp" ;;
-    "") echo "usage: ./run.sh test | build | demo NAME | FILE.lyric" >&2; exit 2 ;;
+    "") echo "usage: ./run.sh test | build | models | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"

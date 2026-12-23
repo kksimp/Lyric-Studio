@@ -6,6 +6,7 @@
 #   <data>/Songs/          the library folder (`~/Music/Lyric Studio/Songs` by default)
 #   <data>/Renders/<file>/ each song's takes, layers, clips and Cover.jpg
 #   <data>/Backups/<file>/ each song's earlier versions (backups.ail)
+#   <data>/Folders.json    which <file> folder is whose, for songs of the same name (folders.ail)
 # The Swift app keeps its settings in UserDefaults (`libraryFolder`, `lastSong`,
 # `externalSongs`); this port keeps the same three in a small text file (Prefs).
 
@@ -15,6 +16,7 @@ use std.env
 use std.time
 use std.textwrap
 use song
+use safefile
 
 # ---- Settings --------------------------------------------------------------
 
@@ -33,6 +35,9 @@ pub struct Prefs
     ## The Swift app's `externalSongs` already taken over, so a song forgotten
     ## here does not come back from the Swift app's list.
     pub swift_seen List[str] = []
+    ## The other settings, under the Swift app's keys (voice.name, release.artist...), and any
+    ## a newer version saved.
+    pub others Map[str, str] = {}
 
 pub fn load_prefs(file str) Prefs
     mut p := Prefs(file: file)
@@ -47,7 +52,7 @@ pub fn load_prefs(file str) Prefs
             "externalSong" => p.external.push(value)
             "engineFolder" => p.engine_folder = value
             "swiftExternalSeen" => p.swift_seen.push(value)
-            _ => continue
+            _ => p.others[key] = value
     p
 
 pub fn Prefs.save(self)
@@ -60,9 +65,32 @@ pub fn Prefs.save(self)
         out.push("externalSong={e}")
     for e in self.swift_seen
         out.push("swiftExternalSeen={e}")
+    for k, v in self.others
+        out.push("{k}={v}")
     fs.make_dir(path.dir(self.file)) else return
     body := out.join("\n")
-    fs.write_text(self.file, "{body}\n") else return
+    safefile.write_text(self.file, "{body}\n") else return
+
+## `save` for what the main window keeps (the last song, songs from elsewhere, the voice): the folders stay
+## as the file has them, since Settings, a window of its own, may have just changed them.
+pub fn Prefs.keep(self)
+    mut p := self
+    if self.file != "" and fs.exists(self.file)
+        now := load_prefs(self.file)
+        p.library_folder = now.library_folder
+        p.engine_folder = now.engine_folder
+    p.save()
+
+## `save` for what Settings changes: the songs stay as the file has them now.
+pub fn Prefs.save_folders(self)
+    mut p := self
+    if self.file != "" and fs.exists(self.file)
+        now := load_prefs(self.file)
+        p.last_song = now.last_song
+        p.external = now.external
+        p.swift_seen = now.swift_seen
+        p.others = now.others
+    p.save()
 
 ## Takes over the Swift app's songs opened from elsewhere that this app has
 ## not seen yet; true when anything changed (then save).
@@ -128,6 +156,7 @@ pub struct Library
     ## Bumped whenever cached facts are refreshed, so views redraw.
     pub info_revision int = 0
     info List[(str, Info)] = []
+    places Places? = none
 
 ## A library with no songs listed yet (call `reload`).
 pub fn empty(prefs Prefs) Library
@@ -167,17 +196,66 @@ pub fn Library.app_data(self) str
 fn file_name(p str) str
     path.stem(p)
 
-## Where a song's renders go: <data>/Renders/<file name>/
+## Where the voices and the effect presets are: next to the songs, or, when there are none
+## there, in ~/Music/Lyric Studio, where the Swift app keeps them wherever the songs are.
+pub fn Library.shared(self, name str) str
+    own := path.join(self.app_data(), name)
+    if fs.exists(own) or self.prefs.file == ""
+        return own
+    music := path.join(data_home(), name)
+    if fs.exists(music) then music else own
+
+fn Library.place(self, song_path str) Place
+    plain := Place(song: song_path, folder: file_name(song_path))
+    places := self.places else return plain
+    places.find(song_path) else plain
+
+# Gives every song that has none its folders (folders.ail).
+fn Library.give_folders(mut self, files List[str])
+    root := self.app_data()
+    first := not fs.exists(places_file(root))
+    mut places := self.places else Places()
+    if places.root != root
+        places = load_places(root) else Places(root: root)
+    mut changed := first
+    for f in files
+        if places.find(f) != none
+            continue
+        # before the first Folders.json, songs of one name shared; later, one that comes back
+        # is known by its earlier versions
+        text := fs.read_text(f) else ""
+        if not places.adopt(f, text)
+            places.add(f, first or has_version_in(places.backups(file_name(f)), text))
+        changed = true
+    if changed
+        places.save()
+    self.places = places
+
+## Where a song's renders go: <data>/Renders/<file name>/, or a folder of its
+## own when another song has that name (folders.ail).
 pub fn Library.renders_folder(self, song_path str) str
-    path.join(path.join(self.app_data(), "Renders"), file_name(song_path))
+    path.join(path.join(self.app_data(), "Renders"), self.place(song_path).folder)
+
+# The folder it shared with another song before, if any.
+fn Library.shared_renders(self, song_path str) str?
+    also := self.place(song_path).also
+    if also == "" then none else path.join(path.join(self.app_data(), "Renders"), also)
 
 ## The cover picture a render writes next to the takes.
 pub fn Library.cover_path(self, song_path str) str
-    path.join(self.renders_folder(song_path), "Cover.jpg")
+    own := path.join(self.renders_folder(song_path), "Cover.jpg")
+    if fs.exists(own)
+        return own
+    shared := self.shared_renders(song_path) else return own
+    old := path.join(shared, "Cover.jpg")
+    if fs.exists(old) then old else own
 
-## Where earlier versions of a song are kept: <data>/Backups/<file name>/
+## Where earlier versions of a song are kept: <data>/Backups/<file name>/ (or
+## its own folder, as `renders_folder`).
 pub fn Library.backups(self, song_path str) Backups
-    Backups(folder: path.join(path.join(self.app_data(), "Backups"), file_name(song_path)))
+    root := path.join(self.app_data(), "Backups")
+    p := self.place(song_path)
+    Backups(folder: path.join(root, p.folder), also: if p.also == "" then "" else path.join(root, p.also))
 
 pub fn Library.index_of(self, song_path str) int?
     for i in 0..self.songs.len()
@@ -197,7 +275,7 @@ pub fn Library.selected(self) Entry?
 pub fn Library.select(mut self, song_path str?)
     self.selection = song_path
     self.prefs.last_song = song_path else ""
-    self.prefs.save()
+    self.prefs.keep()
 
 ## Songs with one status, in list order.
 pub fn Library.with_status(self, status song.Status) List[Entry]
@@ -245,6 +323,7 @@ pub fn Library.reload(mut self)
         text := fs.read_text(p) else continue
         songs.push(entry(p, text))
     self.songs = songs
+    self.give_folders([e.path for e in songs])
     self.sort()
 
 ## Finder's order: case-insensitive, numbers by value ("Song 2" before "Song 10").
@@ -277,9 +356,12 @@ pub fn Library.new_song(mut self) str
     s.title = "New Song"
     p := self.unique_path(s.title)
     text := song.text(s)
-    fs.write_text(p, text) else err
+    mut saved := text
+    safefile.write_text(p, text) else err
         self.last_error = "{err}"
-    self.songs.push(Entry(path: p, file: s, saved: text))
+        saved = ""                                    # not on disk yet: the next save tries again
+    self.give_folders([p])
+    self.songs.push(Entry(path: p, file: s, saved: saved))
     self.sort()
     self.select(p)
     p
@@ -295,7 +377,8 @@ pub fn Library.open(mut self, file str)
         return
     if path.clean(path.dir(p)) != path.clean(self.folder()) and not self.prefs.external.contains(p)
         self.prefs.external.push(p)
-        self.prefs.save()
+        self.prefs.keep()
+    self.give_folders([p])
     self.songs.push(entry(p, text))
     self.sort()
     self.select(p)
@@ -315,9 +398,10 @@ pub fn Library.save(mut self, song_path str)
             self.sort()
         return
     old := fs.read_text(e.path) else ""
-    self.backups(e.path).record(old, time.now_ms(), false)
+    # changed by another app since it was read or saved here: kept whatever the time since the last copy
+    self.backups(e.path).record(old, time.now_ms(), old != e.saved)
     mut wrote := true
-    fs.write_text(e.path, text) else err
+    safefile.write_text(e.path, text) else err
         self.last_error = "Couldn't save {e.file.title}: {err}"
         wrote = false
     if wrote
@@ -348,7 +432,7 @@ pub fn Library.move_to_trash(mut self, song_path str)
     i := self.index_of(song_path) else return
     if self.is_external(song_path)
         self.prefs.external = [p for p in self.prefs.external if p != song_path]
-        self.prefs.save()
+        self.prefs.keep()
     else
         fs.trash(song_path) else err
             self.last_error = "{err}"
@@ -362,18 +446,27 @@ pub fn Library.move_to_trash(mut self, song_path str)
 
 ## One path per take name (mp3 preferred over wav), newest first.
 pub fn Library.takes(self, song_path str) List[str]
-    dir := self.renders_folder(song_path)
+    mut dirs := [self.renders_folder(song_path)]
+    if shared := self.shared_renders(song_path)
+        dirs.push(shared)
     mut by_name := Map[str, str]()
-    for n in fs.list_dir(dir) else []
-        ext := path.ext(n)
-        if ext != "mp3" and ext != "wav"
-            continue
-        stem := path.stem(n)
-        if ext == "mp3" or not by_name.contains(stem)
-            by_name[stem] = path.join(dir, n)
+    for dir in dirs
+        for n in fs.list_dir(dir) else []
+            ext := path.ext(n)
+            if (ext != "mp3" and ext != "wav") or is_harmony(path.stem(n))
+                continue
+            stem := path.join(dir, path.stem(n))
+            if ext == "mp3" or not by_name.contains(stem)
+                by_name[stem] = path.join(dir, n)
     mut out := by_name.values()
     out.sort(by: |p| -mtime(p))
     out
+
+## The voices of an "AI harmonies" layer (`<Take>.harmony-<8 characters>.wav`) sit beside the
+## take they were made for; they aren't takes.
+fn is_harmony(stem str) bool
+    at := stem.rfind(".harmony-") else return false
+    stem.len() - at == ".harmony-".len() + 8
 
 ## When a file was last written, in ms since 1970; 0 when it can't be read.
 pub fn mtime(p str) int
@@ -483,6 +576,25 @@ fn test_library() Library
     assert(lib.songs.is_empty())
     assert(lib.prefs.external.is_empty())
 
+@needs(fs) @needs(proc) @test fn a_save_never_cuts_the_old_song_short()
+    mut lib := test_library()
+    p := lib.new_song()
+    old := "{p}.old"
+    before := fs.read_text(p)?
+    _ := proc.run("ln", [p, old])?                    # a second name for the old file: shows what happens to it
+    lib.set_status(p, song.Status.Released)
+    assert((fs.read_text(p)?).contains("#status: released"))
+    assert_eq(fs.read_text(old)?, before)
+
+@needs(fs) @test fn an_edit_made_elsewhere_is_in_the_history()
+    mut lib := test_library()
+    p := lib.new_song()
+    lib.set_status(p, song.Status.Released)
+    fs.write_text(p, "#title: New Song\n\nwritten in another app\n")?
+    lib.set_status(p, song.Status.InProgress)
+    kept := [fs.read_text(b.path) else "" for b in lib.backups(p).list()]
+    assert(kept.any(|t| t.contains("written in another app")))
+
 @needs(fs) @test fn takes_prefer_mp3_and_count_once_per_name()
     mut lib := test_library()
     p := lib.new_song()
@@ -520,3 +632,31 @@ fn test_library() Library
     assert_eq(lib.folder(), path.join(root, "Songs"))
     assert_eq(lib.app_data(), root)
     assert(lib.renders_folder("/x/a.lyric").starts_with(root))
+
+@needs(fs) @test fn picking_a_song_keeps_the_folders_settings_just_saved()
+    file := path.join(fs.make_temp_dir("prefs")?, "prefs")
+    mut p := Prefs(file: file, last_song: "/a")
+    p.save()
+    # Settings, a window of its own, changes the engine folder...
+    mut other := load_prefs(file)
+    other.engine_folder = "/new engine"
+    other.save_folders()
+    # ...and the song list then saves what it knows
+    p.last_song = "/b"
+    p.keep()
+    now := load_prefs(file)
+    assert_eq((now.engine_folder, now.last_song), ("/new engine", "/b"))
+    other.library_folder = "/songs"
+    other.save_folders()
+    assert_eq(load_prefs(file).last_song, "/b")
+
+@needs(fs) @test fn voices_are_found_when_the_songs_are_on_another_disk()
+    home := test.temp_dir()
+    disk := test.temp_dir()
+    test.env({"HOME": home, "LYRIC_STUDIO_HOME": ""})
+    lib := Library(prefs: Prefs(file: path.join(home, "prefs"), library_folder: path.join(disk, "Songs")))
+    assert_eq(lib.shared("Voices"), path.join(disk, "Voices"))
+    fs.make_dir(path.join(home, "Music/Lyric Studio/Voices/Me"))?
+    assert_eq(lib.shared("Voices"), path.join(home, "Music/Lyric Studio/Voices"))
+    fs.make_dir(path.join(disk, "Voices"))?
+    assert_eq(lib.shared("Voices"), path.join(disk, "Voices"))

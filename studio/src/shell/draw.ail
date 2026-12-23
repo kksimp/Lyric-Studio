@@ -19,6 +19,7 @@ use theme
 use std.kit.controls
 use std.kit.panels
 use std.kit.icons
+use std.kit.field
 
 # ---- Metrics ---------------------------------------------------------------
 
@@ -93,7 +94,7 @@ pub fn draw_tile(mut c kit.Canvas, x float, y float, side float, title str, cove
 
 ## The toolbar's icons: they sit in the sidebar's part of the title bar; the
 ## ones that don't fit go in a » menu at the window's right edge.
-pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w float, w float) List[Tool]
+pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w float, w float, right_buttons bool) List[Tool]
     mut x := TOOL_X
     mut overflow := List[Tool]()
     fg := kit.blend(ui.p.text, ui.p.window, 0.62)
@@ -108,9 +109,13 @@ pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w flo
         c.hits.push(kit.Hit(id: "tool:{t.id}", x: x - 6.0, y: 15.0, w: TOOL_ICON + 12.0, h: 24.0, part: "button"))
         x += TOOL_STEP
     if not overflow.is_empty()
-        icons.draw_icon(mut c, "chevron.right", w - 30.0, 21.0, 10.0, fg)
-        icons.draw_icon(mut c, "chevron.right", w - 25.0, 21.0, 10.0, fg)
-        c.hits.push(kit.Hit(id: "tool:more", x: w - 36.0, y: 15.0, w: 28.0, h: 24.0, part: "button"))
+        # left of the window's own buttons where they are on the right (Linux, Windows)
+        end := if right_buttons then w - 144.0 else w
+        if ui.is_hover("tool:more", "button", 0.0)
+            c.round_a(end - 36.0, 15.0, 28.0, 24.0, 6.0, ui.p.text, 0.08)
+        icons.draw_icon(mut c, "chevron.right", end - 30.0, 22.0, 10.0, fg)
+        icons.draw_icon(mut c, "chevron.right", end - 25.0, 22.0, 10.0, fg)
+        c.hits.push(kit.Hit(id: "tool:more", x: end - 36.0, y: 15.0, w: 28.0, h: 24.0, part: "button"))
     overflow
 
 # ---- Sidebar ---------------------------------------------------------------
@@ -119,10 +124,18 @@ pub fn draw_toolbar(mut c kit.Canvas, ui kit.Ui, tools List[Tool], sidebar_w flo
 pub struct SidebarState
     pub area Area
     pub query str
-    pub search_focus bool
+    pub search field.Field
     pub scroll float
     pub width float
     pub height float
+
+## Where the words of the search field are, in a sidebar `w` wide.
+pub fn search_text(w float) kit.Rect
+    kit.Rect(x: 36.0, y: SEARCH_Y + 4.0, w: w - 72.0, h: SEARCH_H - 8.0)
+
+## Where the song's title is, in a header from `x` to `w`.
+pub fn title_text(x float, w float) kit.Rect
+    kit.Rect(x: x + 21.0, y: 63.0, w: w - x - 21.0 - 380.0, h: 28.0)
 
 ## The sidebar: search field, area picker, the two song sections and the
 ## overlay; hits are `search`, `search:clear`, `area` (segments) and `song:PATH`.
@@ -134,16 +147,13 @@ pub fn draw_sidebar(mut c kit.Canvas, ui kit.Ui, mut lib library.Library, s Side
 
     # Search field (SwiftUI .searchable, sidebar placement)
     c.round_a(10.0, SEARCH_Y, w - 20.0, SEARCH_H, 6.0, p.text, if p.dark then 0.06 else 0.07)
-    if s.search_focus
+    if s.search.focused
         c.outline_a(8.0, SEARCH_Y - 2.0, w - 16.0, SEARCH_H + 4.0, 8.0, ui.accent, 0.6, 3.0)
     glass := kit.blend(p.text, p.sidebar, 0.5)
     c.hits.push(kit.Hit(id: "search", x: 10.0, y: SEARCH_Y, w: w - 20.0, h: SEARCH_H, part: "button"))
     icons.draw_icon(mut c, "magnifyingglass", 16.0, SEARCH_Y + 5.0, 14.0, glass)
-    ty := ui.text_top(SEARCH_Y, SEARCH_H, kit.BODY)
-    if s.query == ""
-        ui.text(mut c, 36.0, ty, SEARCH_PROMPT, kit.BODY, glass, 400)
-    else
-        ui.text(mut c, 36.0, ty, fit(ui, mut c, s.query, kit.BODY, 400, w - 72.0), kit.BODY, p.text, 400)
+    s.search.draw(mut c, ui, search_text(w))
+    if s.query != ""
         c.round(w - 31.0, SEARCH_Y + 5.0, 14.0, 14.0, 7.0, glass)
         icons.draw_icon(mut c, "xmark", w - 28.0, SEARCH_Y + 8.0, 8.0, p.sidebar)
         c.hits.push(kit.Hit(id: "search:clear", x: w - 34.0, y: SEARCH_Y, w: 22.0, h: SEARCH_H, part: "button"))
@@ -203,15 +213,21 @@ fn draw_row(mut c kit.Canvas, ui kit.Ui, lib library.Library, e library.Entry, i
 
 ## The open song's title, subtitle, History button and step indicator, across
 ## the detail column from `x`. Hits: `title`, `history`, `step:N`.
-pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entry, inf library.Info, step Step, now_ms int)
+pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entry, inf library.Info, step Step, now_ms int, title field.Field)
     p := ui.p
     controls.divider(mut c, ui, x, HEADER_H, w - x)
     left := x + 21.0
-    title_room := w - left - 360.0
-    ui.text(mut c, left, 64.0, fit(ui, mut c, e.file.title, kit.TITLE, 600, title_room), kit.TITLE, p.text, 600)
-    c.hits.push(kit.Hit(id: "title", x: left, y: 62.0, w: title_room, h: 30.0, part: "field"))
+    # the title is a text box: a click renames the song (its file keeps its name)
+    tr := title_text(x, w)
+    if title.focused
+        c.round(tr.x - 6.0, tr.y - 2.0, tr.w + 12.0, tr.h + 4.0, 6.0, if p.dark then 0x1E1E1E else 0xFFFFFF)
+        c.outline_a(tr.x - 7.0, tr.y - 3.0, tr.w + 14.0, tr.h + 6.0, 7.0, ui.accent, 0.6, 3.0)
+        title.draw(mut c, ui, tr)
+    else
+        ui.text(mut c, left, 64.0, fit(ui, mut c, e.file.title, kit.TITLE, 600, tr.w), kit.TITLE, p.text, 600)
+        c.cursor(tr.x, tr.y, tr.w, tr.h, "text")
+        c.hits.push(kit.Hit(id: "title", x: tr.x, y: tr.y, w: tr.w, h: tr.h, part: "field"))
     sub := subtitle(e.file, inf.takes, inf.modified_ms, now_ms)
-    ui.text(mut c, left, 96.0, fit(ui, mut c, sub, kit.CALLOUT, 400, w - left - 21.0), kit.CALLOUT, p.secondary, 400)
 
     prog := Progress(step: step, has_lyrics: not song.lyric_lines(e.file).is_empty(), takes: inf.takes,
         newest_take: inf.newest_take)
@@ -244,7 +260,13 @@ pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entr
         sx += sw + 2.0
 
     hw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "History", controls.Look.Borderless, icon: "clock.arrow.circlepath")
-    controls.button(mut c, ui, kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
+    # with little room the counts go first: when it was saved is what changes
+    room := right - total - 32.0 - hw - left
+    mut said := sub.split(" · ")
+    while said.len() > 1 and ui.text_w(mut c, said.join(" · "), kit.CALLOUT, 400) > room
+        said.remove_at(0)
+    ui.text(mut c, left, 96.0, fit(ui, mut c, said.join(" · "), kit.CALLOUT, 400, room), kit.CALLOUT, p.secondary, 400)
+    controls.button(mut c, theme.ink_ui(ui), kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
         controls.Look.Borderless, icon: "clock.arrow.circlepath", h: 21.0)
 
 # ---- Empty detail ----------------------------------------------------------

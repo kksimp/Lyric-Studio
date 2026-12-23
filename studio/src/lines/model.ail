@@ -23,6 +23,10 @@ pub struct LineWord
     ## 0.1..0.9, how high it is sung (0.5 when spoken or unknown).
     pub level float
     pub has_note bool
+    ## Where it was sung, when its note was moved: that height, and what it is now
+    ## ("D#3", or "+2" when spoken).
+    pub sung_level float? = none
+    pub note_label str = ""
 
 pub enum EffectKind
     Vocal
@@ -104,6 +108,8 @@ pub struct PageInput
     pub rows tracks.TrackRows?
     pub takes tracks.LineTakes?
     pub layers List[LayerSpan] = []
+    ## Words whose note was moved, and by how many semitones.
+    pub notes Map[int, float] = {}
 
 pub fn sections(inp PageInput) List[LineSection]
     gs := edit.groups(inp.lyrics, inp.timing.lines, [w.line for w in inp.timing.words])
@@ -140,7 +146,9 @@ pub fn section_detail(cards List[LineCardModel], any_note bool) str
         mut barred := false
         if f := a.first_bar
             if l := b.last_bar
-                parts.push("bars {(f + 1).max(1)} to {(l + 1).max(1)}")
+                from := (f + 1).max(1)
+                to := (l + 1).max(1)
+                parts.push(if from == to then "bar {from}" else "bars {from} to {to}")
                 barred = true
         if not barred
             parts.push("{song.clock(a.start)} to {song.clock(b.end)}")
@@ -200,7 +208,13 @@ pub fn line_words(inp PageInput, idx List[int]) List[LineWord]
     for i in idx
         n := t.words[i].note
         notes.push(if n != none then n else note(e.original[i].start, e.original[i].end, melody))
-    levels := melody_levels(notes)
+    moved := [inp.notes.get(i) else 0.0 for i in idx]
+    # both the notes as sung and as they are now fit in the row
+    mut both := List[float?]()
+    for k in 0..notes.len()
+        both.push(if n := notes[k] then some(n + moved[k]) else none)
+    both.extend(notes)
+    levels := melody_levels(both)
     mut out := List[LineWord]()
     for k, i in idx.enumerate()
         w := t.words[i]
@@ -216,10 +230,20 @@ pub fn line_words(inp PageInput, idx List[int]) List[LineWord]
             adlib: w.is_adlib(),
             skipped: w.is_skipped() and not w.is_shown(),
             extra: w.is_extra(),
-            level: levels[k],
+            level: if notes[k] == none then spoken_level(moved[k]) else levels[k],
             has_note: notes[k] != none,
+            sung_level: if moved[k] == 0.0 then none else some(levels[k + idx.len()]),
+            note_label: if moved[k] == 0.0 then "" else moved_note(notes[k], moved[k]),
         ))
     out
+
+# A spoken word has no note of its own: its bar leaves the middle line by how far it was moved.
+fn spoken_level(semitones float) float
+    (0.5 + semitones / 24.0 * 0.8).max(0.1).min(0.9)
+
+## "D#3" for a sung word moved to it, "+2" for a spoken one.
+pub fn moved_note(sung float?, semitones float) str
+    if n := sung then note_name(n + semitones) else "{semitones:+.0}"
 
 ## Effects and sounds that fall inside a card.
 pub fn line_effects(layers List[LayerSpan], sp CardSpan) List[LineEffect]
@@ -427,3 +451,11 @@ fn input(lyrics str, words List[timing.Word]) PageInput
     inp := input("one", [word(0, 0, 1.0, 1.5)])
     assert_eq(timing_badge(inp.timing), ("Word timing: not checked yet", false))
     assert_eq(facts("My Take", 91.6, "F minor"), "My Take · 92 BPM · F minor")
+
+@test fn a_section_in_one_bar_says_so_once()
+    mut c := sections(input("one", [word(0, 0, 0.0, 0.5)]))[0].cards[0]
+    c.span.first_bar = 0
+    c.span.last_bar = 0
+    assert(section_detail([c], false).ends_with("bar 1"))
+    c.span.last_bar = 1
+    assert(section_detail([c], false).ends_with("bars 1 to 2"))

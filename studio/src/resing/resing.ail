@@ -18,6 +18,7 @@
 # swapped: the model sings a little more around it, and a try is heard as the old line with the
 # new word in it, so a word that got cut or doesn't fit counts against it. Another way to sing a
 # word that was right is what was asked for, so a try as good as the word there now is used.
+# `newbeat` (newbeat.ail) is the other way round: new music under a line, the vocal kept.
 use std.env
 use std.fs
 use std.path
@@ -32,6 +33,7 @@ use words
 use safety
 use glue.py
 use glue.common
+use safefile
 
 SR := 48000
 
@@ -76,7 +78,7 @@ fn read_take(p str) dsp.Audio ! Fail
     got.0
 
 fn write_take(p str, x dsp.Audio) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, SR)) else err
+    safefile.write_bytes(p, mixing.wav16(x, SR)) else err
         return fail("{err}")
 
 ## A file's audio as stereo at SR (ffmpeg when it is another rate or format).
@@ -193,6 +195,28 @@ fn truthy(v py.Val) bool
         Arr(xs) => not xs.is_empty()
         Obj(ms) => not ms.is_empty()
 
+struct Painted
+    ## The window as the model made it, `frames` long; none when it failed.
+    audio dsp.Audio? = none
+    for_memory bool = false
+    status int = 0
+    peak int = 0
+
+## One run of the music model over the window `win`, asked for by `req_path` (its result lands beside it).
+fn repaint(win str, req_path str, frames int, limit_gb float, log str, on_line fn(str), doing str) Painted ! Fail
+    dir := path.dir(req_path)
+    ran := synth(["--models", common.models_dir(), "--src-audio", win, "--ref-audio", win, "--request", req_path], limit_gb, log,
+        on_line,
+        || common.emit([py.kv("event", py.str_("retry")), py.kv("stage", py.str_("resing")),
+            py.kv("message", py.str_("Out of memory: {doing} in smaller pieces."))]))
+    made := path.join(dir, "request0.wav")
+    if ran.killed_for_memory or ran.status != 0 or not fs.exists(made)
+        return Painted(for_memory: ran.killed_for_memory, status: ran.status, peak: ran.peak)
+    x := read_at_sr(made, dir)?
+    short := frames - x.frames()                    # whole 40 ms frames: pad to the window
+    full := if short > 0 then dsp.Audio(ch: [c.concat(dsp.zeros(short)) for c in x.ch]) else x
+    Painted(audio: full, status: 0, peak: ran.peak)
+
 struct Try
     seed int
     score float
@@ -243,6 +267,7 @@ fn run(args List[str]) int ! Fail
         line = timing.words[word].line
     fs.make_dir(out_dir) else err
         return fail("{err}")
+    common.sweep(out_dir)
     work := path.join(out_dir, "resing-{proc.pid()}-{time.now_ms()}")
     fs.make_dir(work) else err
         return fail("{err}")
@@ -323,21 +348,13 @@ fn run(args List[str]) int ! Fail
         req := base_req.concat([py.kv("seed", py.int_(seed + k))])
         fs.write_text(req_path, py.dumps_indent(py.obj(req), 1)) else err
             return fail("{err}")
-        run_ := synth(["--models", common.models_dir(), "--src-audio", win, "--ref-audio", win, "--request", req_path], limit_gb, log,
-            |l| on_dit(l, f0, sp, what, label),
-            || common.emit([py.kv("event", py.str_("retry")), py.kv("stage", py.str_("resing")),
-                py.kv("message", py.str_("Out of memory: singing it again in smaller pieces."))]))
-        peak = peak.max(run_.peak)
-        gen_path := path.join(sub, "request0.wav")
-        if run_.killed_for_memory
-            return failed("memory", "Singing the line again ran out of memory, even in smaller pieces. Close other apps and try again.")
-        if run_.status != 0 or not fs.exists(gen_path)
-            return failed("crash", "The AI stopped before the line was sung (exit {run_.status}).")
-        gen0 := read_at_sr(gen_path, sub)?
-        gen := if gen0.frames() < ww1 - ww0                 # whole 40 ms frames: pad to the window
-            dsp.Audio(ch: [c.concat(dsp.zeros(ww1 - ww0 - gen0.frames())) for c in gen0.ch])
-        else
-            gen0
+        p := repaint(win, req_path, ww1 - ww0, limit_gb, log, |l| on_dit(l, f0, sp, what, label), "singing it again")?
+        peak = peak.max(p.peak)
+        gen := p.audio else
+            return if p.for_memory
+                failed("memory", "Singing the line again ran out of memory, even in smaller pieces. Close other apps and try again.")
+            else
+                failed("crash", "The AI stopped before the line was sung (exit {p.status}).")
         progress(f0 + sp * 0.7, "Keeping just the new voice")
         zone_new := path.join(sub, "zone-new.wav")
         write_take(zone_new, gen.cut(z0 - ww0, z1 - ww0))?
@@ -388,9 +405,7 @@ fn run(args List[str]) int ! Fail
     mp3 := path.join(out_dir, "{name}.mp3")
     afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
     if plan_p != "" and fs.exists(plan_p)
-        data := fs.read_bytes(plan_p) else err
-            return fail("{err}")
-        fs.write_bytes(path.join(out_dir, "{name}.plan.json"), data) else err
+        safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
             return fail("{err}")
     progress_done()
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)), py.kv("line", py.int_(line)),

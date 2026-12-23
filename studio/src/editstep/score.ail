@@ -71,33 +71,12 @@ fn words_now(m edit.EditModel) timing.WordTiming?
     e := m.edits else return t
     if not m.stack.words_enabled
         return t
-    # built new, never changed through a copy of the take's timing (kksimp/ail#2886)
-    timing.WordTiming(
-        words: [
-            timing.Word(
-                line: w.line,
-                index: w.index,
-                word: w.word,
-                start: e.spans[i].start,
-                end: e.spans[i].end,
-                matched: w.matched,
-                adlib: w.adlib,
-                extra: w.extra,
-                skipped: w.skipped,
-                heard: w.heard,
-                use_: w.use_,
-                conf: w.conf,
-                locked: w.locked,
-                note: w.note,
-                snapped: w.snapped,
-            )
-            for i, w in t.words.enumerate() if i < e.spans.len()
-        ],
-        lines: t.lines,
-        match_rate: t.match_rate,
-        duration: t.duration,
-        take: t.take,
-    )
+    mut now := t
+    now.words = t.words.take(e.spans.len())
+    for i in 0..now.words.len()
+        now.words[i].start = e.spans[i].start
+        now.words[i].end = e.spans[i].end
+    now
 
 ## Reads why a take without a score has none (a Bake, or effects on the whole mix).
 pub fn ScoreHost.check_audio(mut self, sc edit.Screen)
@@ -218,6 +197,7 @@ pub fn ScoreHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     self.page.view_h = r.h
     self.check_words(sc)
     f := self.frame(sc)
+    self.page.keep_up(f)
     self.page.follow(f, sc.is_playing)
     d := self.page.draw(f, ui)
     c.clip(r.x, r.y, r.w, r.h)
@@ -262,12 +242,12 @@ pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request
             Keep => sc.keep_beat()
             Write =>
                 source := sc.beat_source() else continue
-                sc.write_beat(lyricmap_for(source), sc.song_path)
+                sc.write_beat(lyricmap_for(source), sc.song_path, seeds: seeds_of(sc, source))
                 sc.effects.insert(0, edit.Effect.SaveSong)
             TryAnother =>
                 source := sc.beat_source() else continue
                 lm := lyricmap_for(source) else (lyricmap_of_take(sc) else "")
-                sc.write_beat(if lm == "" then none else lm, sc.song_path)
+                sc.write_beat(if lm == "" then none else lm, sc.song_path, seeds: seeds_of(sc, source))
             Rewrite(track, bars) => sc.rewrite_bars(track, bars)
             Refit(bars) => self.refit(mut sc, bars)
             Change(ch) => sc.change_score(ch.score, ch.what)
@@ -275,6 +255,17 @@ pub fn ScoreHost.apply(mut self, mut sc edit.Screen, reqs List[scorepage.Request
                 if a := self.audio
                     sc.pick(a.from)
             Seek(t) => sc.seek_for(t)
+
+## The seeds of the beats written from `source` that are still there.
+fn seeds_of(sc edit.Screen, source str) List[int]
+    mut out := List[int]()
+    for r in sc.renders
+        if not path.stem(r).starts_with("{path.stem(source)} (new beat ")
+            continue
+        s := score.load_score(path.join(path.dir(r), "{path.stem(r)}.score.json")) else continue
+        if n := s.seed
+            out.push(n)
+    out
 
 ## A written beat's own copy of the lyric map it was written from.
 fn lyricmap_of_take(sc edit.Screen) str?

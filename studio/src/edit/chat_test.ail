@@ -335,3 +335,10 @@ fn score_steps(c ChatModel, m EditModel, actions List[str]) List[Step]
     scored := c.score_context(chat_score_model(), song_context(chat_score_model(), view()))
     sc := scored.get("score") else unreachable("no score member")
     assert((sc.str("map") else "").contains("bass: 808"))
+
+@test fn a_score_step_that_changes_nothing_says_so()
+    mut m := chat_score_model()
+    mut c := ChatModel(request: "no crashes")
+    _ := c.perform(mut m, score_steps(c, m, ["""\{"type": "score_hits", "track": "drums", "hit": "crash", "op": "remove"}"""]), 1000)
+    said := c.messages.last() else unreachable("no answer")
+    assert(said.text.contains("changes nothing"), said.text)

@@ -7,6 +7,8 @@
 # keys (camelCase, missing optionals left out), so both apps share them.
 
 use song
+use kept
+use safefile
 
 ## What one measured song suggested (its file name is for your memory only).
 pub struct Measured
@@ -20,6 +22,10 @@ pub struct Measured
     pub verse str? = none
     pub hook str? = none
     pub about str? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+MEASURED_KEYS := ["file", "words", "bpm", "key", "delivery", "effects", "verse", "hook", "about"]
 
 ## What `engine reference` answered about a song file.
 pub fn measured_of(file str, r Json) Measured
@@ -95,6 +101,10 @@ pub struct Profile
     ## The My Catalog songs (file names without extension) whose mix this sound aims for;
     ## empty = the measured ones. Only numbers about their mix are read (src/soundprint).
     pub sound_from List[str] = []
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+PROFILE_KEYS := ["avoid", "bpm", "bpmHigh", "bpmLow", "effects", "keys", "measured", "name", "notes", "portrait", "sections", "soundFrom", "style"]
 
 ## The kinds of song part a profile can direct, in song order.
 pub SECTION_KINDS := ["verse", "pre-chorus", "chorus", "bridge"]
@@ -270,7 +280,7 @@ fn measured_json(m Measured) Json
         o.set("effects", e.to_json())
     o = o.with_opt("verse", m.verse)
     o = o.with_opt("hook", m.hook)
-    o.with_opt("about", m.about)
+    kept.with_rest(o.with_opt("about", m.about), m.rest)
 
 fn measured_from(j Json) Measured
     Measured(
@@ -283,6 +293,7 @@ fn measured_from(j Json) Measured
         verse: j.str("verse"),
         hook: j.str("hook"),
         about: j.str("about"),
+        rest: kept.rest(j, MEASURED_KEYS),
     )
 
 ## The profile file's JSON, keys sorted as the Swift app writes them.
@@ -306,7 +317,7 @@ pub fn Profile.to_json(self) Json
     if not self.sound_from.is_empty()
         o.set("soundFrom", self.sound_from.to_json())
     o.set("style", Json.Str(self.style))
-    o
+    kept.with_rest(o, self.rest)
 
 ## Reads a profile file; older files lack some keys, which get their defaults.
 pub fn profile_from_json(j Json) Profile ! str
@@ -330,6 +341,7 @@ pub fn profile_from_json(j Json) Profile ! str
         portrait: j.text("portrait", ""),
         sections: secs,
         sound_from: j.strs("soundFrom") else [],
+        rest: kept.rest(j, PROFILE_KEYS),
     )
 
 # ---- The store ----------------------------------------------------------------
@@ -370,7 +382,9 @@ pub fn Store.load(self, name str?) Profile?
 
 pub fn Store.save(self, p Profile) ! fs.IoError
     fs.make_dir(self.folder)?
-    fs.write_atomic(path.join(self.folder, file_name(p.name)), p.to_json().pretty(2))?
+    f := path.join(self.folder, file_name(p.name))
+    kept.set_aside_if_unreadable(f)?
+    safefile.write_text(f, p.to_json().pretty(2))?
 
 ## Moves the profile's file to the Trash (recoverable).
 pub fn Store.delete(self, name str)
@@ -618,3 +632,18 @@ pub fn render_style(s song.Song, store Store) str
     assert_eq(render_style(s, st), "piano")
     st.delete("another")
     assert_eq(st.all().len(), 1)
+
+@needs(fs) @test fn what_this_app_does_not_know_is_kept()
+    st := Store(folder: test.temp_dir())
+    f := path.join(st.folder, "Mix.json")
+    fs.write_text(f, r"""{"name":"Mix","style":"dark","measured":[{"file":"a","words":[],"swing":0.2}],"color":"red"}""")?
+    st.save(st.load("Mix")?)?
+    j := parse_json(fs.read_text(f)?)?
+    assert_eq(j.str("color"), "red")
+    assert_eq(j.arr("measured")?[0].num("swing"), 0.2)
+
+@needs(fs) @test fn a_damaged_profile_is_set_aside_not_lost()
+    st := Store(folder: test.temp_dir())
+    fs.write_text(path.join(st.folder, "Mix.json"), "\{\"name\":")?
+    st.save(Profile(name: "Mix"))?
+    assert_eq(fs.read_text(path.join(st.folder, "Mix (unreadable).json"))?, "\{\"name\":")

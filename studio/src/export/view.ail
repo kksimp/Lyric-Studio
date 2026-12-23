@@ -12,6 +12,7 @@ use theme
 use std.kit.controls
 use std.kit.panels
 use std.kit.icons
+use safefile
 
 pub W := 640.0
 pub H := 720.0
@@ -62,7 +63,7 @@ pub struct View
     pub cover_version int = 0
     pub w float = 640.0
     pub h float = 720.0
-    cv kit.Canvas
+    pub cv kit.Canvas
     content_h float = 0.0
     out List[Action] = []
 
@@ -78,7 +79,7 @@ pub fn View.appear(mut self)
         self.choose_folder()
     if self.sheet.prompt == ""
         self.emit(Action.Ask(kind: "prompt", args: self.sheet.prompt_args()))
-    self.cv = self.render()
+    self.cv = theme.lit(self.render(), self.ui)
 
 pub fn View.actions(mut self) List[Action]
     a := self.out
@@ -860,17 +861,12 @@ fn png_to_jpeg(src str) bytes ! str
 
 ## A staged JPEG becomes the cover.
 fn View.cover_ready(mut self, staged str, from str)
-    self.sheet.archive_cover()
-    s := self.sheet
-    if fs.exists(s.plain_cover())
-        fs.remove(s.plain_cover()) else err
-            self.sheet.show("Couldn't save the cover: {err}", true)
-            return
-    fs.copy(staged, s.plain_cover()) else err
-        self.sheet.show("Couldn't save the cover: {err}", true)
+    if not self.sheet.place_cover(staged)
+        fs.remove(staged) else return
         return
-    fs.rename(staged, s.cover()) else err
-        self.sheet.show("Couldn't save the cover: {err}", true)
+    s := self.sheet
+    safefile.copy(s.cover(), s.plain_cover()) else err
+        self.sheet.show("Couldn't save the cover without its text: {err}", true)
         return
     self.sheet.show("Cover set from {from}", false)
     self.cover_version += 1
@@ -1057,7 +1053,7 @@ impl app.App for View
             _ => self.focus = self.focus
         for a in self.ui.handle(ev, self.cv.hits)
             self.act(a)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn view(self) app.Node
         app.canvas("export", 0.0, 0.0, self.cv.ops)
@@ -1070,7 +1066,7 @@ impl app.App for View
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn hover(self) bool
         true

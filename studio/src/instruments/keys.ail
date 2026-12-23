@@ -1,78 +1,165 @@
-# The synth patches: polyphonic, synthesized (no samples), dark. The reference
-# songs keep their melodic parts far back (brightness centre ~1.6 kHz, ~3% of
-# the beat's energy), so these are made to sit quietly behind an 808 rather
-# than to impress alone. Each note is its own voice; voices add up.
+# The melodic sounds: polyphonic, made here (no samples), dark. The reference
+# songs keep their melodic parts far back (brightness centre ~750 Hz, half the
+# energy under 250 Hz, very wide), so these sit behind an 808 rather than impress
+# alone. Each note is its own voice; the voices add up, then the track gets its
+# echo and room (space.ail).
 #
-#   pluck  two detuned saws through a resonant low-pass that closes fast:
-#          a soft, dark pluck that dies away even when held
-#   bell   a two-operator FM bell (ratio 3.5) with a quiet octave partial,
-#          ringing past the note's end
-#   pad    three detuned saws a side through a slowly moving low-pass, slow
-#          attack and release
+#   pluck      two detuned saws and a sub through a low-pass that snaps shut
+#   bell       struck glass: uneven partials, each ringing its own time
+#   pad        eight drifting saws and an octave below, slow and wide
+#   keys       electric piano: a soft tine over a round body, swaying side to side
+#   piano      felt piano: stiff strings, two a note, a soft hammer
+#   guitar     clean electric guitar: a plucked string with a little chorus
+#   choir      voices on "ooh": saws through a throat's resonances, with vibrato
+#   strings    a small bowed section, quicker and brighter than the pad
+#   distorted  two takes of an overdriven guitar, one a side (guitar.ail):
+#              notes that start together are one strum through one amp
 #
 # Settings, each a continuous range the composer picks per song; `patch`
 # picks the sound family and its named starting point, any setting given
-# beside it wins. Named points: `pluck` (short, decays while held), `pad`
-# (dark, wide, slow attack, held), `bell` (FM, rings past the note).
-#   patch    pluck | pad | bell
-#   tone     0.25..4    brightness: filter cutoff scale (1 = the patch's own)
-#   attack   0.001..4 s
-#   decay    0.02..20 s  time to fall toward the sustain level
-#   sustain  0..1       level held while the note is down (pluck/bell 0, pad 0.85)
-#   release  0.01..8 s  fade after the note ends
-#   width    0..1       0 mono .. 1 the patch's full stereo width
+# beside it wins.
+#   tone       0.25..4    brightness: filter cutoff scale (1 = the patch's own)
+#   attack     0.001..4 s
+#   decay      0.02..20 s time to fall toward the sustain level
+#   sustain    0..1       level held while the note is down
+#   release    0.01..8 s  fade after the note ends
+#   drive      0..1       warmth, on `distorted` the amp's gain
+#   width      0..1       0 mono .. 1 the patch's full stereo width
+#   room       0..1       how much room; tail 0.2..8 s is how long it rings
+#   voices     2 = these sounds; without it pluck, bell and pad are the first ones
+#              (keys_first.ail), so a beat saved before these keeps its sound
+#   echo       0..1       how much echo; echo_time 0.05..2 s is the gap
 
-pub PATCHES := ["pluck", "bell", "pad"]
+pub PATCHES := ["pluck", "bell", "pad", "keys", "piano", "guitar", "choir", "strings", "distorted"]
 
-fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
-    patch := o.text("patch", "pluck")
-    if not PATCHES.contains(patch)
-        return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
-    width := clampf(o.num("width", 1.0), 0.0, 1.0)
-    sh := shape_of(o, patch)
-    for n in notes
-        if n.t < 0.0 or n.v <= 0.0
-            continue
-        at := frame_of(n.t, rate)
-        if at >= bus.frames()
-            continue
-        l, r := match patch
-            "pluck" => pluck(n, rate, sh)
-            "bell" => bell(n, rate, sh)
-            _ => pad(n, rate, sh)
-        # width: pull both sides toward their middle
-        if width < 1.0
-            mid := [(l[j] + r[j]) * 0.5 for j in 0..l.len()]
-            bus.add2(
-                at,
-                [mid[j] + width * (l[j] - mid[j]) for j in 0..l.len()],
-                [mid[j] + width * (r[j] - mid[j]) for j in 0..l.len()],
-                1.0,
-            )
-        else
-            bus.add2(at, l, r, 1.0)
-
-## How a patch speaks: brightness and its level over time.
+## How a patch speaks: brightness, its level over time, and the space it is in.
 struct Shape
-    tone float
+    tone float = 1.0
     attack float
     decay float
-    sustain float
+    sustain float = 0.0
     release float
+    drive float = 0.0
+    room float
+    tail float = 1.6
+
+fn named_shape(patch str) Shape
+    match patch
+        "pluck" => Shape(attack: 0.002, decay: 0.45, release: 0.18, drive: 0.15, room: 0.3)
+        "bell" => Shape(attack: 0.001, decay: 1.6, release: 0.7, room: 0.4, tail: 2.2)
+        "keys" => Shape(attack: 0.002, decay: 1.8, release: 0.25, drive: 0.2, room: 0.25)
+        "piano" => Shape(attack: 0.001, decay: 2.4, release: 0.3, room: 0.3, tail: 1.8)
+        "guitar" => Shape(
+            attack: 0.001,
+            decay: 2.2,
+            release: 0.2,
+            drive: 0.1,
+            room: 0.35,
+            tail: 2.0,
+        )
+        "choir" => Shape(attack: 0.22, decay: 3.0, sustain: 0.9, release: 0.7, room: 0.5, tail: 2.6)
+        "strings" => Shape(
+            attack: 0.14,
+            decay: 3.0,
+            sustain: 0.85,
+            release: 0.5,
+            room: 0.4,
+            tail: 2.2,
+        )
+        "distorted" => Shape(
+            attack: 0.001,
+            decay: 3.0,
+            sustain: 0.4,
+            release: 0.09,
+            drive: 0.6,
+            room: 0.15,
+            tail: 0.9,
+        )
+        _ => Shape(
+            attack: 0.35,
+            decay: 3.0,
+            sustain: 0.85,
+            release: 0.9,
+            drive: 0.1,
+            room: 0.4,
+            tail: 2.4,
+        )
+
+## The version of the melodic sounds a new beat is written with (the `voices` setting).
+pub VOICES := 2
+
+## Does this track play the first pluck, bell or pad?
+fn first_voices(o Opts, patch str) bool
+    ["pluck", "bell", "pad"].contains(patch) and o.num("voices", 1.0) < 2.0
 
 ## The patch's own shape with `o`'s settings on top (see the header).
 fn shape_of(o Opts, patch str) Shape
-    d := match patch
-        "pluck" => Shape(tone: 1.0, attack: 0.002, decay: 0.35, sustain: 0.0, release: 0.12)
-        "bell" => Shape(tone: 1.0, attack: 0.003, decay: 1.4, sustain: 0.0, release: 0.45)
-        _ => Shape(tone: 1.0, attack: 0.35, decay: 3.0, sustain: 0.85, release: 0.9)
+    d := if first_voices(o, patch) then named_shape_1(patch) else named_shape(patch)
     Shape(
         tone: clampf(o.num("tone", d.tone), 0.25, 4.0),
         attack: clampf(o.num("attack", d.attack), 0.001, 4.0),
         decay: clampf(o.num("decay", d.decay), 0.02, 20.0),
         sustain: clampf(o.num("sustain", d.sustain), 0.0, 1.0),
         release: clampf(o.num("release", d.release), 0.01, 8.0),
+        drive: clampf(o.num("drive", d.drive), 0.0, 1.0),
+        room: clampf(o.num("room", d.room), 0.0, 1.0),
+        tail: clampf(o.num("tail", d.tail), 0.2, 8.0),
     )
+
+fn play_synth(o Opts, notes List[Note], rate int, mut bus Bus) ! Fail
+    patch := o.text("patch", "pluck")
+    if not PATCHES.contains(patch)
+        return Fail(msg: "The synth sound \"{patch}\" isn't one the app has ({PATCHES.join(", ")}).")
+    sh := shape_of(o, patch)
+    heard := [n for n in notes if n.t >= 0.0 and n.v > 0.0 and frame_of(n.t, rate) < bus.frames()]
+    if patch == "distorted"
+        for s in strums(heard)
+            l, r := distorted(s, rate, sh)
+            bus.add2(frame_of(s[0].t, rate), l, r, 1.0)
+    else
+        first := first_voices(o, patch)
+        mut from := 0
+        while from < heard.len()
+            some := heard.slice(from, heard.len().min(from + BATCH))
+            voices := [voice(n, patch, first, rate, sh) par for n in some]
+            for i in 0..some.len()
+                bus.add2(
+                    frame_of(some[i].t + roll(some[i], patch), rate),
+                    voices[i].l,
+                    voices[i].r,
+                    1.0,
+                )
+            from += BATCH
+    bus.echo(
+        clampf(o.num("echo", 0.0), 0.0, 1.0),
+        clampf(o.num("echo_time", 0.32), 0.05, 2.0),
+        rate,
+    )
+    bus.room(sh.room, sh.tail, rate)
+    bus.narrow(clampf(o.num("width", 1.0), 0.0, 1.0))
+
+# One note as it sounds, a side each.
+struct Voice
+    l List[float]
+    r List[float]
+
+fn voice(n Note, patch str, first bool, rate int, sh Shape) Voice
+    l, r := match patch
+        "pluck" => if first then pluck_1(n, rate, sh) else pluck(n, rate, sh)
+        "bell" => if first then bell_1(n, rate, sh) else bell(n, rate, sh)
+        "keys" => electric(n, rate, sh)
+        "piano" => piano(n, rate, sh)
+        "guitar" => clean_guitar(n, rate, sh)
+        "choir" => choir(n, rate, sh)
+        "strings" => bowed(n, rate, sh)
+        _ => if first then pad_1(n, rate, sh) else pad(n, rate, sh)
+    Voice(l: l, r: r)
+
+## A hand rolls a chord a little, lowest note first: how late this note is, seconds.
+fn roll(n Note, patch str) float
+    if not ["piano", "guitar", "keys"].contains(patch)
+        return 0.0
+    clampf((n.pitch - 48.0) * 0.0008, 0.0, 0.025)
 
 fn frames_for(seconds float, rate int) int
     (seconds * rate.to_float()).ceil().to_int().max(1)
@@ -81,23 +168,38 @@ fn frames_for(seconds float, rate int) int
 fn vel(v float) float
     clampf(v, 0.0, 1.0).pow(1.3)
 
+fn cents(c float) float
+    2.0.pow(c / 1200.0)
+
+fn sine(ph float) float
+    (2.0 * float.PI * ph).sin()
+
+## Warmth: a soft bend that adds quiet harmonics and leaves small signals alone.
+fn warm(x float, drive float) float
+    if drive <= 0.0
+        return x
+    k := 1.0 + 3.0 * drive
+    (x * k).tanh() / k
+
+## A note's envelope at `tau`, silent-ended whatever the shape.
+fn Shape.level(self, tau float, hold float) float
+    adsr(tau, self.attack, self.decay, self.sustain, hold, self.release)
+
 fn pluck(n Note, rate int, sh Shape)(List[float], List[float])
-    tone := sh.tone
-    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
-    len := frames_for(hold + release, rate)
-    dt1 := f * 2.0.pow(-6.0 / 1200.0) / sr
-    dt2 := f * 2.0.pow(6.0 / 1200.0) / sr
-    idx := note_seed(n.t)
-    mut p1 := seed_phase(n.pitch, idx)
-    mut p2 := seed_phase(n.pitch + 0.5, idx)
-    mut p3 := 0.0
-    mut fl := Svf()
-    mut fr := Svf()
-    g := 0.22 * vel(n.v)
-    bright := (700.0 + 1500.0 * n.v) * tone
+    len := frames_for(hold + sh.release, rate)
+    seed := note_seed(n.t)
+    dts := [f * cents(c) / sr for c in [-7.0, 6.0, -3.0, 9.0]]
+    mut ph := [seed_phase(n.pitch + 0.5 * j.to_float(), seed) for j in 0..4]
+    mut sub := 0.0
+    mut f1 := Svf()
+    mut f2 := Svf()
+    mut f3 := Svf()
+    mut f4 := Svf()
+    g := 0.3 * vel(n.v)
+    bright := (1500.0 + 4200.0 * n.v * n.v) * sh.tone
     mut l := List[float]()
     mut r := List[float]()
     l.reserve(len)
@@ -105,105 +207,364 @@ fn pluck(n Note, rate int, sh Shape)(List[float], List[float])
     for i in 0..len
         tau := i.to_float() / sr
         if i % 8 == 0
-            cut := f * 1.5 + bright * (-tau / 0.11).exp()
-            fl.tune(cut, 0.35, rate)
-            fr.tune(cut * 1.04, 0.35, rate)
-        s1 := saw(p1, dt1)
-        s2 := saw(p2, dt2)
-        body := 0.45 * (2.0 * float.PI * p3).sin()
-        p1 = wrap(p1 + dt1)
-        p2 = wrap(p2 + dt2)
-        p3 = wrap(p3 + f / sr)
-        e := g * adsr(tau, sh.attack, sh.decay, sh.sustain, hold, sh.release)
-        l.push(e * fl.low(0.7 * s1 + 0.3 * s2 + body))
-        r.push(e * fr.low(0.3 * s1 + 0.7 * s2 + body))
+            # a fast snap, then a slower close: the snap is the pick, the rest the body
+            cut := f * 1.6
+                + 420.0 * sh.tone
+                + bright * (0.65 * (-tau / 0.028).exp() + 0.35 * (-tau / 0.16).exp())
+            f1.tune(cut, 0.3, rate)
+            f2.tune(cut * 1.05, 0.3, rate)
+            f3.tune(cut * 1.6, 0.0, rate)
+            f4.tune(cut * 1.7, 0.0, rate)
+        s0 := saw(ph[0], dts[0])
+        s1 := saw(ph[1], dts[1])
+        s2 := saw(ph[2], dts[2])
+        s3 := saw(ph[3], dts[3])
+        body := 0.32 * sine(sub)
+        for j in 0..4
+            ph[j] = wrap(ph[j] + dts[j])
+        sub = wrap(sub + f / sr)
+        e := g * sh.level(tau, hold)
+        l.push(e * warm(f3.low(f1.low(0.55 * s0 + 0.35 * s2 + body)), sh.drive))
+        r.push(e * warm(f4.low(f2.low(0.55 * s1 + 0.35 * s3 + body)), sh.drive))
     (l, r)
 
+# Struck glass and metal: partial ratio, level, how long it rings (of the decay).
+BELL := [
+    (0.5, 0.10, 1.2),
+    (1.0, 1.0, 1.0),
+    (2.0, 0.42, 0.7),
+    (2.76, 0.30, 0.45),
+    (4.07, 0.16, 0.28),
+    (5.40, 0.13, 0.18),
+    (8.93, 0.06, 0.08),
+]
+
 fn bell(n Note, rate int, sh Shape)(List[float], List[float])
-    tone := sh.tone
-    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.05)
-    len := frames_for(hold + release, rate)
-    g := 0.2 * vel(n.v)
-    detune := 2.0.pow(3.0 / 1200.0)
+    len := frames_for(hold + sh.release, rate)
+    seed := note_seed(n.t)
+    mut l := [0.0 for _ in 0..len]
+    mut r := [0.0 for _ in 0..len]
+    g := 0.14 * vel(n.v)
+    top := 5200.0 * sh.tone
+    for k, p in BELL.enumerate()
+        hz := f * p.0
+        if hz > 0.45 * sr
+            continue
+        # harder hits wake the high partials; `tone` rolls them off
+        a := p.1
+            * (0.35 + 0.65 * n.v).pow(k.to_float() * 0.6)
+            / (1.0 + (hz / top) * (hz / top)).sqrt()
+        # each side a hair apart: the ring beats slowly
+        dl := hz * cents(-1.5 - 0.4 * k.to_float()) / sr
+        dr := hz * cents(1.5 + 0.4 * k.to_float()) / sr
+        start := 0.1 * seed_phase(n.pitch + k.to_float(), seed)
+        mut pl := start
+        mut pr := start
+        fall_k := (-1.0 / (sh.decay * p.2 * sr)).exp()
+        mut e := a
+        for i in 0..len
+            l[i] += e * sine(pl)
+            r[i] += e * sine(pr)
+            pl = wrap(pl + dl)
+            pr = wrap(pr + dr)
+            e *= fall_k
+    out_gate(mut l, mut r, g, hold, rate, sh)
+    (l, r)
+
+## The parts of the envelope a ringing voice still needs: its attack, its hold
+## level (`sustain` lifts nothing here) and the fade after the note.
+fn out_gate(mut l List[float], mut r List[float], g float, hold float, rate int, sh Shape)
+    sr := rate.to_float()
+    for i in 0..l.len()
+        tau := i.to_float() / sr
+        a := if tau < sh.attack then rise(tau / sh.attack) else 1.0
+        e := g * a * (if tau < hold then 1.0 else fall((tau - hold) / sh.release))
+        l[i] = e * warm(l[i], sh.drive)
+        r[i] = e * warm(r[i], sh.drive)
+
+## Electric piano: a sine bent by a slow and a high, short-lived one.
+fn electric(n Note, rate int, sh Shape)(List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.05)
+    len := frames_for(hold + sh.release, rate)
     mut pc := 0.0
-    mut pm := 0.0
-    mut pc2 := 0.0
-    mut pm2 := 0.0
-    mut po := 0.0
+    mut p2 := 0.0
+    mut pt := 0.0
+    g := 0.24 * vel(n.v)
+    low := (60.0 / n.pitch.max(24.0)).pow(1.5)
+    bark := (0.7 + 2.0 * n.v * n.v) * sh.tone.min(2.0) * low
+    tine := (0.08 + 0.4 * n.v) * sh.tone.min(2.0) * (if 14.0 * f > 0.4 * sr then 0.0 else 1.0)
     mut fl := Svf()
     mut fr := Svf()
-    fl.tune(2600.0 * tone, 0.0, rate)
-    fr.tune(2600.0 * tone, 0.0, rate)
+    fl.tune(3400.0 * sh.tone, 0.0, rate)
+    fr.tune(3400.0 * sh.tone, 0.0, rate)
     mut l := List[float]()
     mut r := List[float]()
     l.reserve(len)
     r.reserve(len)
     for i in 0..len
         tau := i.to_float() / sr
-        index := (0.4 + 1.6 * n.v) * tone.min(1.5) * (-tau / 0.22).exp() + 0.18
-        mod1 := (2.0 * float.PI * pm).sin()
-        mod2 := (2.0 * float.PI * pm2).sin()
-        c1 := (2.0 * float.PI * pc + index * mod1).sin()
-        c2 := (2.0 * float.PI * pc2 + index * mod2).sin()
-        oct := 0.22 * (2.0 * float.PI * po).sin() * (-tau / 0.5).exp()
+        idx := bark * (0.75 * (-tau / 0.35).exp() + 0.25 * (-tau / 1.8).exp())
+        a := sine(pc + idx * sine(pc) / (2.0 * float.PI))
+        b := sine(p2 + tine * (-tau / 0.09).exp() * sine(pt))
+        x := warm(0.72 * a + 0.28 * b, sh.drive)
         pc = wrap(pc + f / sr)
-        pm = wrap(pm + 3.5 * f / sr)
-        pc2 = wrap(pc2 + f * detune / sr)
-        pm2 = wrap(pm2 + 3.5 * f * detune / sr)
-        po = wrap(po + 2.0 * f / sr)
-        e := g * adsr(tau, sh.attack, sh.decay, sh.sustain, hold, sh.release)
-        l.push(e * fl.low(c1 + oct))
-        r.push(e * fr.low(c2 + oct))
+        p2 = wrap(p2 + f * 1.0008 / sr)
+        pt = wrap(pt + 14.0 * f / sr)
+        # the sway follows the clock, so every note of a chord moves together
+        sway := 0.22 * sine(4.6 * (n.t + tau))
+        e := g * sh.level(tau, hold)
+        l.push(e * (1.0 + sway) * fl.low(x))
+        r.push(e * (1.0 - sway) * fr.low(x))
     (l, r)
 
+## Felt piano: up to 18 stiff-string partials, two strings a note, each partial
+## falling fast then slow, and the hammer's thump.
+fn piano(n Note, rate int, sh Shape)(List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.05)
+    len := frames_for(hold + sh.release, rate)
+    seed := note_seed(n.t)
+    mut l := [0.0 for _ in 0..len]
+    mut r := [0.0 for _ in 0..len]
+    g := 0.3 * vel(n.v)
+    # felt: the hammer hears little over ~1 kHz, more when it's hit hard
+    soft := (420.0 + 1500.0 * n.v * n.v) * sh.tone
+    stiff := 0.00035 * 2.0.pow((n.pitch - 60.0) / 12.0)
+    long := sh.decay * 2.0.pow((60.0 - n.pitch) / 18.0)
+    for k in 1..19
+        kf := k.to_float()
+        hz := f * kf * (1.0 + stiff * kf * kf).sqrt()
+        if hz > 0.4 * sr
+            break
+        a := (float.PI * kf / 7.3).sin().abs().max(0.05) / kf.pow(0.7) * (-(hz - f) / soft).exp()
+        if a < 0.0006
+            continue
+        t60 := long / (1.0 + 0.16 * (kf - 1.0) + 0.03 * (kf - 1.0) * (kf - 1.0))
+        fast := (-1.0 / (0.22 * t60 * sr)).exp()
+        slow := (-1.0 / (1.6 * t60 * sr)).exp()
+        spread := 0.35 + 0.05 * kf
+        wl := 2.0 * float.PI * hz * cents(-spread) / sr
+        wr := 2.0 * float.PI * hz * cents(spread) / sr
+        ph := 2.0 * float.PI * 0.15 * seed_phase(n.pitch + kf, seed)
+        # sines by recursion: two multiplies a sample each
+        cl := 2.0 * wl.cos()
+        cr := 2.0 * wr.cos()
+        mut l1 := (ph - wl).sin()
+        mut l2 := (ph - 2.0 * wl).sin()
+        mut r1 := (ph - wr).sin()
+        mut r2 := (ph - 2.0 * wr).sin()
+        # low partials lean left, high ones right, a little: the strings lie across the room
+        lean := clampf((n.pitch - 60.0) / 60.0, -0.3, 0.3)
+        mut e1 := 0.7 * a
+        mut e2 := 0.3 * a
+        for i in 0..len
+            sl := cl * l1 - l2
+            l2 = l1
+            l1 = sl
+            sr2 := cr * r1 - r2
+            r2 = r1
+            r1 = sr2
+            e := e1 + e2
+            l[i] += e * (1.0 - lean) * (0.8 * sl + 0.2 * sr2)
+            r[i] += e * (1.0 + lean) * (0.8 * sr2 + 0.2 * sl)
+            e1 *= fast
+            e2 *= slow
+            if e < 1e-6
+                break
+    # the hammer: a short low thump under the note
+    knock := (0.06 * sr).to_int().min(len)
+    mut lp := Svf()
+    lp.tune(260.0 * sh.tone.sqrt(), 0.1, rate)
+    for i in 0..knock
+        tau := i.to_float() / sr
+        x := lp.low(grain(seed + n.pitch.to_int(), i)) * (-tau / 0.012).exp() * 0.9 * n.v
+        l[i] += x
+        r[i] += x
+    out_gate(mut l, mut r, g, hold, rate, sh)
+    (l, r)
+
+## Seeded noise: sample `i` of the noise called `seed`, -1..1.
+fn grain(seed int, i int) float
+    mut z := seed
+        .wrapping_mul(-7046029254386353131)
+        .wrapping_add(i.wrapping_mul(-4658895280553007687))
+    z = (z ^ (z >> 29)).wrapping_mul(-7723592293110705685)
+    z = z ^ (z >> 32)
+    (z & 0xFFFFFF).to_float() / 8388608.0 - 1.0
+
+fn drift(tau float, k float, start float) float
+    # two slow sways that never line up: no two seconds of a pad are the same
+    0.6 * sine(0.17 * tau * (1.0 + 0.13 * k) + start) + 0.4 * sine(0.41 * tau + 0.37 * k + start)
+
 fn pad(n Note, rate int, sh Shape)(List[float], List[float])
-    tone := sh.tone
-    release := sh.release
     sr := rate.to_float()
     f := midi_hz(n.pitch)
     hold := n.d.max(0.1)
-    len := frames_for(hold + release, rate)
-    g := 0.15 * vel(n.v)
-    cents_l := [-11.0, 0.0, 7.0]
-    cents_r := [-7.0, 2.0, 11.0]
-    dl := [f * 2.0.pow(c / 1200.0) / sr for c in cents_l]
-    dr := [f * 2.0.pow(c / 1200.0) / sr for c in cents_r]
-    idx := note_seed(n.t)
-    mut pl := [seed_phase(n.pitch + j.to_float(), idx) for j in 0..3]
-    mut pr := [seed_phase(n.pitch - j.to_float() - 1.0, idx) for j in 0..3]
-    mut fl := Svf()
-    mut fr := Svf()
-    base := (420.0 + 520.0 * n.v) * tone
+    len := frames_for(hold + sh.release, rate)
+    g := 0.112 * vel(n.v)
+    seed := note_seed(n.t)
+    base := [-15.0, -5.0, 4.0, 12.0, -11.0, -3.0, 6.0, 16.0]
+    starts := [seed_phase(n.pitch + j.to_float(), seed) for j in 0..8]
+    mut ph := starts
+    mut dts := [f / sr for _ in 0..8]
+    mut sub := 0.0
+    mut mp := starts[0]
+    # no octave below where the 808 lives
+    low := 0.24 * rise(clampf((0.5 * f - 70.0) / 50.0, 0.0, 1.0))
+    mut f1 := Svf()
+    mut f2 := Svf()
+    mut f3 := Svf()
+    mut f4 := Svf()
+    open := (520.0 + 900.0 * n.v) * sh.tone
+    attack := sh.attack.min(hold * 0.6)
     mut l := List[float]()
     mut r := List[float]()
     l.reserve(len)
     r.reserve(len)
-    attack := sh.attack.min(hold * 0.6)
     for i in 0..len
         tau := i.to_float() / sr
-        if i % 16 == 0
-            wob := 1.0 + 0.15 * (2.0 * float.PI * 0.23 * tau).sin()
-            cut := f + base * wob
-            fl.tune(cut, 0.2, rate)
-            fr.tune(cut * 1.03, 0.2, rate)
+        if i % 32 == 0
+            for j in 0..8
+                dts[j] = f * cents(base[j] + 4.0 * drift(tau, j.to_float(), starts[j])) / sr
+            # the filter breathes, each side on its own
+            wl := 1.0 + 0.3 * drift(tau, 0.0, starts[0])
+            wr := 1.0 + 0.3 * drift(tau, 3.0, starts[4])
+            swell := 0.6 + 0.4 * rise((tau / (attack * 2.0 + 0.2)).min(1.0))
+            f1.tune(0.7 * f + open * wl * swell, 0.15, rate)
+            f2.tune(0.7 * f + open * wr * swell, 0.15, rate)
+            f3.tune(1.4 * f + 1.6 * open * wl * swell, 0.0, rate)
+            f4.tune(1.4 * f + 1.6 * open * wr * swell, 0.0, rate)
         mut sl := 0.0
-        mut sr2 := 0.0
-        for j in 0..3
-            sl += saw(pl[j], dl[j])
-            sr2 += saw(pr[j], dr[j])
-            pl[j] = wrap(pl[j] + dl[j])
-            pr[j] = wrap(pr[j] + dr[j])
-        a := rise((tau / attack.max(1e-3)).min(1.0))
-        e := g
-            * (if tau < hold then a * (sh.sustain + (1.0 - sh.sustain) * (-tau / sh.decay).exp()) else adsr_release(hold, attack, sh) * fall((tau - hold) / release))
-        l.push(e * fl.low(sl / 3.0))
-        r.push(e * fr.low(sr2 / 3.0))
+        mut s2 := 0.0
+        for j in 0..4
+            sl += saw(ph[j], dts[j])
+            s2 += saw(ph[j + 4], dts[j + 4])
+            ph[j] = wrap(ph[j] + dts[j])
+            ph[j + 4] = wrap(ph[j + 4] + dts[j + 4])
+        # the octave below is body, and the middle voice keeps the pad whole in mono
+        body := low * sine(sub)
+        mid := 0.35 * saw(mp, f / sr)
+        mp = wrap(mp + f / sr)
+        sub = wrap(sub + 0.5 * f / sr)
+        e := g * held(tau, hold, attack, sh)
+        l.push(e * warm(f3.low(f1.low(0.38 * sl + mid)) + body, sh.drive))
+        r.push(e * warm(f4.low(f2.low(0.38 * s2 + mid)) + body, sh.drive))
     (l, r)
 
-## The pad's level at the moment it is let go.
-fn adsr_release(hold float, attack float, sh Shape) float
-    rise((hold / attack.max(1e-3)).min(1.0))
-        * (sh.sustain + (1.0 - sh.sustain) * (-hold / sh.decay).exp())
+## A held sound's level: a soft rise, a slow fall to `sustain`, the release.
+fn held(tau float, hold float, attack float, sh Shape) float
+    t := tau.min(hold)
+    a := rise((t / attack.max(1e-3)).min(1.0))
+    a * (sh.sustain + (1.0 - sh.sustain) * (-t / sh.decay).exp()) * fall((tau - hold) / sh.release)
+
+fn bowed(n Note, rate int, sh Shape)(List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.1)
+    len := frames_for(hold + sh.release, rate)
+    g := 0.16 * vel(n.v)
+    seed := note_seed(n.t)
+    base := [-9.0, 0.0, 8.0, -7.0, 2.0, 10.0]
+    starts := [seed_phase(n.pitch + 0.3 * j.to_float(), seed) for j in 0..6]
+    mut ph := starts
+    mut dts := [f / sr for _ in 0..6]
+    mut fs := [Svf() for _ in 0..4]
+    attack := sh.attack.min(hold * 0.6)
+    # a violin body's broad ring near 450 and 1100 Hz, over a dark string
+    fs[1].tune(450.0, 0.35, rate)
+    fs[3].tune(480.0, 0.35, rate)
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    for i in 0..len
+        tau := i.to_float() / sr
+        lev := held(tau, hold, attack, sh)
+        if i % 32 == 0
+            # each player's own vibrato, coming in once the note speaks
+            deep := 7.0 * rise(((tau - 0.15) / 0.5).max(0.0).min(1.0))
+            for j in 0..6
+                v := sine((5.1 + 0.23 * j.to_float()) * tau + starts[j])
+                dts[j] = f * cents(
+                    base[j] + deep * v + 3.0 * drift(tau, j.to_float(), starts[j]),
+                ) / sr
+            # the harder the bow presses, the brighter
+            cut := f + (500.0 + 1500.0 * n.v) * sh.tone * (0.35 + 0.65 * lev)
+            fs[0].tune(cut, 0.0, rate)
+            fs[2].tune(cut * 1.05, 0.0, rate)
+        mut sl := 0.0
+        mut s2 := 0.0
+        for j in 0..3
+            sl += saw(ph[j], dts[j])
+            s2 += saw(ph[j + 3], dts[j + 3])
+            ph[j] = wrap(ph[j] + dts[j])
+            ph[j + 3] = wrap(ph[j + 3] + dts[j + 3])
+        a := fs[0].low(0.4 * sl)
+        b := fs[2].low(0.4 * s2)
+        l.push(g * lev * warm(0.75 * a + 0.45 * fs[1].low(a), sh.drive))
+        r.push(g * lev * warm(0.75 * b + 0.45 * fs[3].low(b), sh.drive))
+    (l, r)
+
+# A sung "ooh" leaning to "ah": resonance Hz, width Hz, level.
+THROAT := [(430.0, 90.0, 1.0), (880.0, 120.0, 0.8), (2550.0, 240.0, 0.22), (3300.0, 320.0, 0.12)]
+
+fn choir(n Note, rate int, sh Shape)(List[float], List[float])
+    sr := rate.to_float()
+    f := midi_hz(n.pitch)
+    hold := n.d.max(0.1)
+    len := frames_for(hold + sh.release, rate)
+    g := 0.5 * vel(n.v)
+    seed := note_seed(n.t)
+    base := [-12.0, 1.0, 9.0, -8.0, -1.0, 13.0]
+    starts := [seed_phase(n.pitch + 0.7 * j.to_float(), seed) for j in 0..6]
+    mut ph := starts
+    mut dts := [f / sr for _ in 0..6]
+    mut tl := [Svf() for _ in THROAT]
+    mut tr := [Svf() for _ in THROAT]
+    open := sh.tone.pow(0.35)
+    for k, p in THROAT.enumerate()
+        # each side a slightly different singer
+        q := (1.0 - 0.5 * p.1 / p.0).min(0.93)
+        tl[k].tune(p.0 * (if k < 2 then open else 1.0) * 0.97, q, rate)
+        tr[k].tune(p.0 * (if k < 2 then open else 1.0) * 1.03, q, rate)
+    attack := sh.attack.min(hold * 0.6)
+    air := 0.05 * sh.tone.min(2.0)
+    mut l := List[float]()
+    mut r := List[float]()
+    l.reserve(len)
+    r.reserve(len)
+    for i in 0..len
+        tau := i.to_float() / sr
+        if i % 32 == 0
+            deep := 14.0 * rise(((tau - 0.2) / 0.7).max(0.0).min(1.0))
+            for j in 0..6
+                v := sine((4.7 + 0.31 * j.to_float()) * tau + starts[j])
+                # voices slide up into the note
+                scoop := -35.0 * (-tau / 0.07).exp()
+                dts[j] = f * cents(
+                    base[j] + deep * v + scoop + 6.0 * drift(tau, j.to_float(), starts[j]),
+                ) / sr
+        mut sl := 0.0
+        mut s2 := 0.0
+        for j in 0..3
+            sl += saw(ph[j], dts[j])
+            s2 += saw(ph[j + 3], dts[j + 3])
+            ph[j] = wrap(ph[j] + dts[j])
+            ph[j + 3] = wrap(ph[j + 3] + dts[j + 3])
+        sl = 0.3 * sl + air * grain(seed, i)
+        s2 = 0.3 * s2 + air * grain(seed + 7, i)
+        mut a := 0.0
+        mut b := 0.0
+        for k in 0..4
+            a += THROAT[k].2 * tl[k].band(sl)
+            b += THROAT[k].2 * tr[k].band(s2)
+        lev := g * held(tau, hold, attack, sh)
+        l.push(lev * warm(a, sh.drive))
+        r.push(lev * warm(b, sh.drive))
+    (l, r)

@@ -15,6 +15,7 @@ use std.app
 use song
 use theme
 use timing
+use edit
 use tracks
 
 ## What the user asked the page for.
@@ -32,11 +33,17 @@ pub enum Request
     AddEffect(line int)
     ## "Hear just this line": play from just before the line and stop just after it.
     Hear(line int, from float, stop float)
+    ## "Change the beat here": other music under the line, over the bars its card shows.
+    ChangeBeat(line int, from float, to float)
     ## Tune an effect or sound layer.
     Effect(layer str)
     ## Panel: move the selected word's start or length by `d` seconds.
     NudgeStart(d float)
     NudgeLength(d float)
+    ## Panel: move the selected word's note by `d` semitones.
+    Note(d float)
+    ## Word's note goes `semitones` from the one it was sung on (its melody bar dragged).
+    Pitch(word int, semitones float)
     ## Panel: turn the selected word up or down by `d` dB.
     Volume(d float)
     ## Panel: lock the selected word's timing as it is.
@@ -88,6 +95,12 @@ struct Drag
     ## Seconds per point across the word's card.
     spp float
     moved bool = false
+    ## A melody bar: up and down is its note, from `base` semitones.
+    note bool = false
+    y0 float = 0.0
+
+## Points of dragging a melody bar that make one semitone.
+pub NOTE_DRAG := 5.0
 
 ## The page's own state: scrolling, following the playhead, drags, which line is open.
 pub struct LinePage
@@ -100,6 +113,9 @@ pub struct LinePage
     pub view_h float = 600.0
     ## Panel width (the Edit step decides it); 0 hides the panel.
     pub panel_w float = 280.0
+    ## Where the panel goes when it isn't inside the page: the top of the Edit step's right
+    ## column, from the page's corner.
+    pub side kit.Rect? = none
     pub panel_scroll float = 0.0
     last_user_scroll int = -100000
     anim_from float = 0.0
@@ -129,6 +145,8 @@ pub struct Frame
     pub playing bool
     pub bar TopBar
     pub panel InspectorState
+    ## Words whose note was moved, and by how many semitones.
+    pub notes Map[int, float] = {}
 
 # ---- Layout ----------------------------------------------------------------
 
@@ -176,9 +194,20 @@ pub fn LinePage.list_width(self) float
 ## 1280-point window leaves the page about 660 wide), none below 520 so the
 ## line cards keep room for their titles.
 pub fn LinePage.panel_width(self) float
+    if self.side != none
+        return 0.0
     if self.panel_w <= 0.0 or self.view_w < 520.0
         return 0.0
     (self.view_w * 0.3).max(190.0).min(self.panel_w)
+
+## The panel's place from the page's corner, wherever it is; none when it is hidden.
+pub fn LinePage.panel_rect(self) kit.Rect?
+    if s := self.side
+        return s
+    pw := self.panel_width()
+    if pw <= 0.0
+        return none
+    kit.Rect(x: self.view_w - pw, y: TOP_BAR_H, w: pw, h: self.list_h())
 
 pub fn LinePage.card_state(self, f Frame, c LineCardModel, play_line int?) CardState
     open := self.open_line == c.id
@@ -236,6 +265,7 @@ pub fn LinePage.draw(self, f Frame, ui kit.Ui) Draw
     placed, _ := self.layout(ui, f)
     play := playing_in(f.sections, f.time)
     d.clip(0.0, top, w + 6.0, self.list_h())
+    before := d.c.hits.len()
     for pl in placed
         y := top + pl.y - self.scroll
         if y + pl.h < top or y > self.view_h
@@ -247,10 +277,11 @@ pub fn LinePage.draw(self, f Frame, ui kit.Ui) Draw
             c := s.cards.find(|x| x.id == pl.line) else continue
             d.card(c, self.card_state(f, c, play), 0.0, y, w)
     d.unclip()
-    pw := self.panel_width()
-    if pw > 0.0
-        px := self.view_w - pw
-        _ := d.inspector(f.panel, px, top, pw, self.list_h(), self.panel_scroll)
+    d.trim_hits(before, kit.Rect(x: 0.0, y: top, w: w, h: self.list_h()))
+    if pr := self.panel_rect()
+        own := d.c.hits.len()
+        _ := d.inspector(f.panel, pr.x, pr.y, pr.w, pr.h, self.panel_scroll)
+        d.trim_hits(own, pr)
     d
 
 ## "VERSE 1  rapped · bars 9 to 12 ───────"
@@ -277,17 +308,20 @@ pub fn Draw.section_header(mut self, s LineSection, x float, y float, w float)
     ))
 
 ## Title, transport, the timing badge and the Tracks menu (`.buttonStyle(.bordered)`,
-## `.controlSize(.small)`, HStack spacing 10).
+## `.controlSize(.small)`, HStack spacing 10). A narrow page says "Tracks" and a short badge, so
+## the title keeps its room; the narrowest leaves the title to the window's header.
 pub fn Draw.top_bar(mut self, bar TopBar, rows Set[LineRow], w float)
     ui := self.ui
     p := self.p
     y := 6.0
+    label := if w < 760.0 then "Tracks" else rows_label(rows)
+    said := if w < 560.0 then bar.badge.replace("Word timing: ", "").replace(" confirmed", " sure") else bar.badge
     mut rx := w
-    rx -= tracks_menu_w(ui, rows)
-    self.tracks_menu(rows, rx, y)
-    bw, bh := self.badge_size(bar)
+    rx -= tracks_menu_w(ui, label)
+    self.tracks_menu(rows, label, rx, y)
+    bw, bh := self.badge_size(bar, said)
     rx -= 10.0 + bw
-    self.badge(bar, rx, y + (small_h() - bh) / 2.0)
+    self.badge(bar, said, rx, y + (small_h() - bh) / 2.0)
     clock := "{song.clock(bar.clock)} / {song.clock(bar.duration)}"
     rx -= 10.0 + tw(ui, clock, 10.0, 400)
     self.text(rx, y + 4.0, clock, 10.0, p.secondary, 400)
@@ -300,9 +334,10 @@ pub fn Draw.top_bar(mut self, bar TopBar, rows Set[LineRow], w float)
     rx -= 10.0 + button_w(ui, "", true, icon: "gobackward.10")
     _ := self.button("back10", rx, y, "", true, 0.0, true, icon: "gobackward.10")
     # the title and facts get what the transport leaves, so they never run under it
-    title_w := (rx - 10.0).min(260.0).max(0.0)
-    self.text(0.0, y - 2.0, fit(ui, bar.title, kit.HEADLINE, 600, title_w), kit.HEADLINE, p.text, 600)
-    self.text(0.0, y + 14.0, fit(ui, bar.facts, 10.0, 400, title_w), 10.0, p.secondary, 400)
+    title_w := if rx < 70.0 then 0.0 else (rx - 10.0).min(420.0)
+    if title_w > 0.0
+        self.text(0.0, y - 5.0, fit(ui, bar.title, kit.HEADLINE, 600, title_w), kit.HEADLINE, p.text, 600)
+        self.text(0.0, y + 11.0, fit(ui, bar.facts, 10.0, 400, title_w), 10.0, p.secondary, 400)
     if note := bar.tracks_note
         room := (rx - 10.0 - 280.0).max(80.0).min(260.0)
         lines := wrap(ui, note, 10.0, 400, room, 2)
@@ -317,20 +352,20 @@ pub fn Draw.top_bar(mut self, bar TopBar, rows Set[LineRow], w float)
             )
 
 ## The Tracks menu button's width: its label, a gap and the chevron.
-fn tracks_menu_w(ui kit.Ui, rows Set[LineRow]) float
-    (tw(ui, rows_label(rows), controls.font_of(kit.ControlSize.Small), 400) + 7.0 + 5.0 + 8.0 + 7.0).ceil()
+fn tracks_menu_w(ui kit.Ui, label str) float
+    (tw(ui, label, controls.font_of(kit.ControlSize.Small), 400) + 7.0 + 5.0 + 8.0 + 7.0).ceil()
 
 ## The menu items: every row, the shown ones checked (a Menu of Toggles).
 pub fn tracks_items(rows Set[LineRow]) List[str]
     [if rows.contains(r) then "✓ {r.title()}" else "    {r.title()}" for r in ALL_ROWS]
 
 ## A small bordered Menu: "Tracks: …" and a chevron; a click opens the host's menu (std.app.18).
-fn Draw.tracks_menu(mut self, rows Set[LineRow], x float, y float)
+fn Draw.tracks_menu(mut self, rows Set[LineRow], label str, x float, y float)
     ui := self.ui
-    w := tracks_menu_w(ui, rows)
+    w := tracks_menu_w(ui, label)
     h := small_h()
     fs := controls.font_of(kit.ControlSize.Small)
-    open := ui.popup != none and (ui.popup else no_popup()).id == "tracks_menu"
+    open := ui.popup != none and ui.popup_for == "tracks_menu"
     controls.bezel(
         mut self.c,
         ui,
@@ -342,7 +377,7 @@ fn Draw.tracks_menu(mut self, rows Set[LineRow], x float, y float)
         ui.is_pressed("tracks_menu", "popup", 0.0) or open,
         true,
     )
-    self.text(x + 7.0, ui.text_top(y, h, fs), rows_label(rows), fs, self.p.text, 400)
+    self.text(x + 7.0, ui.text_top(y, h, fs), label, fs, self.p.text, 400)
     self.icon("chevron.down", x + w - 7.0 - 8.0, y + (h - 8.0) / 2.0, 8.0, self.p.text)
     self.c.hits.push(kit.Hit(
         id: "tracks_menu",
@@ -354,23 +389,20 @@ fn Draw.tracks_menu(mut self, rows Set[LineRow], x float, y float)
         items: tracks_items(rows),
     ))
 
-fn no_popup() app.Popup
-    app.Popup(id: "", x: 0.0, y: 0.0, items: [])
-
-fn Draw.badge_size(mut self, bar TopBar)(float, float)
+fn Draw.badge_size(mut self, bar TopBar, said str)(float, float)
     ui := self.ui
-    panels.badge_size(ui, mut self.c, bar.badge, badge_icon(bar))
+    panels.badge_size(ui, mut self.c, said, badge_icon(bar))
 
 fn badge_icon(bar TopBar) str
     if not bar.has_confidence then "" elif bar.badge_ok then "checkmark.seal" else "questionmark.circle"
 
 ## The timing badge (Theme.swift's Badge); a plain button to the next unsure word when the
 ## take has sure and unsure words.
-fn Draw.badge(mut self, bar TopBar, x float, y float)
+fn Draw.badge(mut self, bar TopBar, said str, x float, y float)
     ui := self.ui
     p := self.p
-    color := if not bar.has_confidence then p.secondary elif bar.badge_ok then p.green else yellow(p)
-    r := panels.badge(mut self.c, ui, x, y, bar.badge, color, icon: badge_icon(bar))
+    color := if not bar.has_confidence then p.secondary elif bar.badge_ok then theme.label_ink(p, p.green) else theme.label_ink(p, yellow(p))
+    r := panels.badge(mut self.c, ui, x, y, said, color, icon: badge_icon(bar))
     if bar.has_confidence
         self.hit("badge", r.x, r.y, r.w, r.h)
 
@@ -507,6 +539,9 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
             from: (c.line_start - 0.25).max(0.0),
             stop: c.line_end + 0.35,
         )]
+    if n := id_num(id, "beat:")
+        c := self.find_card(f, n) else return []
+        return [Request.ChangeBeat(line: n, from: c.span.start.max(0.0), to: c.span.end)]
     if n := id_num(id, "adlib:")
         return self.select(f, n)
     if layer := id.strip_prefix("fx:")
@@ -519,6 +554,8 @@ fn LinePage.click_id(mut self, f Frame, id str, step float) List[Request]
         return [Request.NudgeStart(n.to_float() * step)]
     if n := id_num(id, "nudge_len:")
         return [Request.NudgeLength(n.to_float() * step)]
+    if n := id_num(id, "note:")
+        return [Request.Note(n.to_float())]
     if n := id_num(id, "volume:")
         return [Request.Volume(n.to_float())]
     if n := id_num(id, "shift:")
@@ -557,6 +594,10 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     self.dragged = false
     d := self.draw(f, ui)
     id := d.hit_at(x, y) else return []
+    if n := id_num(id, "melody:")
+        _ := self.card_of_word(f, n) else return []
+        self.drag = Drag(word: n, stretch: false, x0: x, base: f.notes.get(n) else 0.0, spp: 0.0, note: true, y0: y)
+        return []
     stretch := id.starts_with("stretch:")
     word := id_num(id, if stretch then "stretch:" else "word:") else return []
     c := self.card_of_word(f, word) else return []
@@ -570,10 +611,18 @@ pub fn LinePage.down(mut self, f Frame, ui kit.Ui, x float, y float) List[Reques
     )
     []
 
-## The mouse moved to `x` with the button down. `free` (Option held) places a word off the
+## The mouse moved to `x`, `y` with the button down. `free` (Option held) places a word off the
 ## sixteenth-note grid.
-pub fn LinePage.drag_to(mut self, f Frame, x float, free bool) List[Request]
+pub fn LinePage.drag_to(mut self, f Frame, x float, y float, free bool) List[Request]
     mut g := self.drag else return []
+    if g.note
+        up := g.y0 - y
+        if not g.moved and up.abs() < 3.0
+            return []
+        g.moved = true
+        self.drag = g
+        to := (g.base + (up / NOTE_DRAG).round()).max(-edit.WORD_NOTE_MAX).min(edit.WORD_NOTE_MAX)
+        return if to == (f.notes.get(g.word) else 0.0) then [] else [Request.Pitch(word: g.word, semitones: to)]
     dx := x - g.x0
     # a move starts after 3 points, a stretch after 1 (SwiftUI minimumDistance)
     if not g.moved and dx.abs() < (if g.stretch then 1.0 else 3.0)
@@ -594,7 +643,7 @@ pub fn LinePage.up(mut self)
 pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
     match a
         Press(id) =>
-            if n := id_num(id, "word:")
+            if n := (if id.starts_with("melody:") then id_num(id, "melody:") else id_num(id, "word:"))
                 if self.dragged
                     self.dragged = false
                     return []
@@ -607,9 +656,13 @@ pub fn LinePage.act(mut self, f Frame, a kit.Act) List[Request]
 
 ## The scroll wheel moved by `dy` over `x`, `y`; positive moves toward the end (std.app.8).
 pub fn LinePage.scrolled(mut self, ui kit.Ui, f Frame, x float, dy float, now_ms int)
-    if self.panel_width() > 0.0 and x >= self.view_w - self.panel_width()
-        self.panel_scroll = (self.panel_scroll + dy).max(0.0)
-        return
+    if pr := self.panel_rect()
+        if x >= pr.x
+            # no further than its last button
+            mut d := new_draw(ui)
+            all := d.inspector(f.panel, pr.x, pr.y, pr.w, pr.h, 0.0)
+            self.panel_scroll = (self.panel_scroll + dy).min(all - pr.h).max(0.0)
+            return
     _, content := self.layout(ui, f)
     self.anim_start = -1
     self.scroll = (self.scroll + dy).max(0.0).min(self.max_scroll(content))

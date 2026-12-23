@@ -91,36 +91,13 @@ fn only_inside(before score.Score, after score.Score, a int, b int)
         assert_eq(u.gain_db, t.gain_db)
         assert(u.instrument == t.instrument)
 
-## `s` with track `id`'s notes replaced (built new, see kksimp/ail#2886).
+## `s` with track `id`'s notes replaced.
 fn with_notes(s score.Score, id str, ns List[score.Note]) score.Score
-    score.Score(
-        version: s.version,
-        source_take: s.source_take,
-        mode: s.mode,
-        sample_rate: s.sample_rate,
-        duration: s.duration,
-        grid: s.grid,
-        key: s.key,
-        sections: s.sections,
-        recipe: s.recipe,
-        seed: s.seed,
-        lyric_aware: s.lyric_aware,
-        tracks: [
-            if t.id != id then t else score.Track(
-                id: t.id,
-                name: t.name,
-                kind: t.kind,
-                gain_db: t.gain_db,
-                mute: t.mute,
-                instrument: t.instrument,
-                notes: ns.sorted(by: |n| n.t),
-                file: t.file,
-                rest: t.rest,
-            )
-            for t in s.tracks
-        ],
-        rest: s.rest,
-    )
+    mut out := s
+    i := s.track_index(id)
+    if i >= 0
+        out.tracks[i].notes = ns.sorted(by: |n| n.t)
+    out
 
 fn notes_in(s score.Score, id str, a int, b int) List[score.Note]
     t := s.track(id) else return []
@@ -308,3 +285,11 @@ fn refused(s score.Score, m LyricMap, now LyricMap, a int, b int) bool
     assert_eq(score_cli(["rewrite", sp, "--track", "bass", "--bars", "2-3", "--no-render"]), 0)
     assert_eq(refits_of(score.load_score(sp)?), refits_of(after))
     assert_eq(score_cli(["refit", sp]), 2)
+
+@test fn a_refit_plays_each_changed_track_once()
+    # the first render plays every track known to have changed
+    assert_eq(renders_for(["drums", "bass", "keys"], ["drums", "bass", "keys"]), ["drums"])
+    # a take from before played.json doesn't know: each one is asked for
+    assert_eq(renders_for(["drums", "bass", "keys"], []), ["drums", "bass", "keys"])
+    assert_eq(renders_for(["drums", "bass", "keys"], ["drums", "keys"]), ["drums", "bass"])
+    assert_eq(renders_for([], []), [])

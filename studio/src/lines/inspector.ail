@@ -2,7 +2,8 @@
 # note, whether its timing is sure) and the takes of its line. Ported from the Swift app's
 # LineInspector.swift (claude/project-thread-iqdd3z at 84610786, 2026-12-19).
 #
-# Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "volume:-1" / "volume:1" (1 dB), "confirm",
+# Hit ids: "nudge_start:-1" / "nudge_start:1", "nudge_len:-1" / "nudge_len:1", "note:-1" / "note:1" (a semitone),
+# "volume:-1" / "volume:1" (1 dB), "confirm",
 # "shift:-1" / "shift:1" (10 ms earlier or later), "reword", "reword_go", "reword_cancel", "sing_word", "word_effect", "pick:TAKE ID".
 use std.kit
 use std.kit.field
@@ -24,6 +25,8 @@ pub struct WordInfo
     pub own bool = true
     ## How far it was turned up or down, dB (0 = as sung).
     pub volume float = 0.0
+    ## How far its note was moved, semitones (`note` is the one it was sung on).
+    pub note_moved float = 0.0
 
 ## What the panel shows.
 pub struct InspectorState
@@ -122,13 +125,11 @@ fn Draw.word_section(mut self, st InspectorState, word WordInfo, x float, y floa
     cy += small_h() + 10.0
     self.step_row("nudge_len", "Length", "{word.end - word.start:.2} s", x, cy, w)
     cy += small_h() + 10.0
-    self.text(x, cy, "Note", CALLOUT, p.secondary, 400)
-    n := if v := word.note then note_name(v) else "Spoken"
-    self.text(x + w - tw(ui, n, CALLOUT, 600), cy, n, CALLOUT, p.text, 600)
-    cy += lh(ui, CALLOUT) + 8.0
+    self.step_row("note", "Note", note_label(word.note, word.note_moved), x, cy, w)
+    cy += small_h() + 10.0
     self.step_row("volume", "Volume", volume_label(word.volume), x, cy, w)
     cy += small_h() + 10.0
-    if word.changed or word.volume != 0.0
+    if word.changed or word.volume != 0.0 or word.note_moved != 0.0
         for l in wrap(
             ui,
             "You changed this word. Hear the mix to listen to it.",
@@ -176,6 +177,11 @@ fn Draw.reword_box(mut self, st InspectorState, f field.Field, x float, y float,
         cy += lh(ui, CAPTION_SIZE)
     cy + 10.0
 
+## "C#3", "D#3 (+2)" when it was moved there, "Spoken" with no note of its own.
+pub fn note_label(sung float?, moved float) str
+    name := if n := sung then note_name(n + moved) else "Spoken"
+    if moved == 0.0 then name else "{name} ({moved:+.0})"
+
 ## "+2 dB", or "0 dB" as sung.
 pub fn volume_label(db float) str
     if db.abs() < 0.5 then "0 dB" else "{db:+.0} dB"
@@ -208,14 +214,15 @@ fn Draw.timing_status(mut self, st InspectorState, word WordInfo, x float, y flo
     mut cy := y
     line := lh(ui, CALLOUT)
     if word.locked
-        self.icon("lock.fill", x, cy + 1.0, 13.0, p.green)
-        self.text(x + 17.0, cy, "Timing confirmed and locked", CALLOUT, p.green, 400)
+        self.icon("lock.fill", x, cy + 1.0, 13.0, theme.label_ink(p, p.green))
+        self.text(x + 17.0, cy, "Timing confirmed and locked", CALLOUT, theme.label_ink(p, p.green), 400)
     elif word.confirmed
-        self.icon("checkmark.circle", x, cy + 1.0, 13.0, p.green)
-        self.text(x + 17.0, cy, "Timing looks right", CALLOUT, p.green, 400)
+        self.icon("checkmark.circle", x, cy + 1.0, 13.0, theme.label_ink(p, p.green))
+        self.text(x + 17.0, cy, "Timing looks right", CALLOUT, theme.label_ink(p, p.green), 400)
     else
-        self.icon("questionmark.circle", x, cy + 1.0, 13.0, yellow(p))
-        self.text(x + 17.0, cy, "Not sure about this word", CALLOUT, yellow(p), 400)
+        unsure := theme.label_ink(p, yellow(p))
+        self.icon("questionmark.circle", x, cy + 1.0, 13.0, unsure)
+        self.text(x + 17.0, cy, "Not sure about this word", CALLOUT, unsure, 400)
     cy += line + 10.0
     if not word.locked
         _ := self.button("confirm", x, cy, "Confirm timing", false, w, not st.busy)
@@ -312,6 +319,8 @@ fn Draw.takes_section(mut self, st InspectorState, line int, x float, y float, w
         "nudge_start:-1",
         "nudge_start:1",
         "nudge_len:1",
+        "note:-1",
+        "note:1",
         "volume:-1",
         "volume:1",
         "confirm",

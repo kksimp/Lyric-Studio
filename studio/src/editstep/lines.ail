@@ -13,6 +13,8 @@ use timing
 use tracks
 use std.kit
 
+NOWHERE := kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
+
 ## The page and the take's track files it reads (tracks.json, rows.json, lines/lines.json).
 pub struct LinesHost
     pub page lines.LinePage
@@ -23,6 +25,8 @@ pub struct LinesHost
     pub read_for str = ""
     ## Where the page sits in the window (the Edit view's "lines-page" rect).
     pub at kit.Rect
+    ## Where its panel (the word, the line's takes) sits: the top of the right column.
+    pub side kit.Rect
     ## The sections last built and what from: building them reads every word and every track
     ## row of the take, and most frames change none of it.
     built List[lines.LineSection] = []
@@ -36,10 +40,11 @@ struct BuiltFrom
     edits timing.WordEdits
     grid tracks.BeatGrid?
     layers List[lines.LayerSpan]
+    notes Map[int, float]
     read_for str
 
 pub fn new_host(rows_setting str) LinesHost
-    LinesHost(page: lines.new_page(rows_setting), at: kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0))
+    LinesHost(page: lines.new_page(rows_setting), at: NOWHERE, side: NOWHERE)
 
 ## Read the take's track files once it has loaded (the page shows words only without them).
 pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
@@ -110,6 +115,7 @@ pub fn LinesHost.input(self, sc edit.Screen) lines.PageInput?
         rows: self.rows,
         takes: self.takes,
         layers: layer_spans(sc.model.stack),
+        notes: sc.model.word_notes(),
     )
 
 fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
@@ -121,6 +127,7 @@ fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
         edits: e,
         grid: self.grid(sc),
         layers: layer_spans(sc.model.stack),
+        notes: sc.model.word_notes(),
         read_for: self.read_for,
     )
 
@@ -160,6 +167,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
     if w := word
         mut turned := w
         turned.volume = sc.model.word_volume(w.index)
+        turned.note_moved = sc.model.word_note(w.index)
         word = turned
     line := if l := self.page.inspected_line then l elif w := word then w.line else none
     entry := if l := line then (if lt := self.takes then lt.lines.get(l) else none) else none
@@ -172,6 +180,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
         time: time,
         playing: sc.is_playing,
         bar: bar,
+        notes: inp.notes,
         panel: lines.InspectorState(
             word: word,
             line: line,
@@ -186,6 +195,7 @@ pub fn LinesHost.frame(self, sc edit.Screen) lines.Frame?
 ## Draws the page into `r` of canvas `c`: its ops and hits moved there, hit ids kept.
 pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r kit.Rect)
     self.at = r
+    self.page.side = if self.side.w > 0.0 then kit.Rect(x: self.side.x - r.x, y: self.side.y - r.y, w: self.side.w, h: self.side.h) else none
     self.page.view_w = r.w
     self.page.view_h = r.h
     self.build(sc)
@@ -194,10 +204,9 @@ pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     self.page.follow(ui, f, now)
     _ := self.page.tick(now)
     d := self.page.draw(f, ui)
-    c.clip(r.x, r.y, r.w, r.h)
+    # the page and its panel in the right column clip what they draw to themselves
     for op in d.c.ops
         c.ops.push(lyrics.shift(op, r.x, r.y))
-    c.unclip()
     for h in d.c.hits
         mut m := h
         m.x += r.x
@@ -206,17 +215,16 @@ pub fn LinesHost.paint(mut self, mut c kit.Canvas, sc edit.Screen, ui kit.Ui, r 
     for k in d.c.miss
         c.miss.push(k)
 
-## Whether a point is on the page.
+## Whether a point is on the page or its panel.
 pub fn LinesHost.has(self, x float, y float) bool
-    self.at.w > 0.0
-        and x >= self.at.x
-        and x < self.at.right()
-        and y >= self.at.y
-        and y < self.at.bottom()
+    self.at.w > 0.0 and (within(self.at, x, y) or within(self.side, x, y))
+
+fn within(r kit.Rect, x float, y float) bool
+    x >= r.x and x < r.right() and y >= r.y and y < r.bottom()
 
 ## The ids of the page's own hits this frame, so presses go to the page and not the Edit view.
 pub fn LinesHost.ids(self, c kit.Canvas) Set[str]
-    {h.id for h in c.hits if self.has(h.x + h.w / 2.0, h.y + h.h / 2.0) and h.id != "lines-page"}
+    {h.id for h in c.hits if self.has(h.x + h.w / 2.0, h.y + h.h / 2.0) and h.id != "lines-page" and h.id != "lines-panel"}
 
 # ---- The page's requests -----------------------------------------------------------
 
@@ -271,6 +279,7 @@ pub fn LinesHost.apply(
                 seek_for_line(mut sc, f, line)
                 sc.effects.push(edit.Effect.EditEffect(fx: none))
             Hear(_, from, stop) => sc.hear_range(from, stop)
+            ChangeBeat(line, from, to) => sc.change_beat(line, from, to, files, stems)
             Effect(layer) => open_effect(mut sc, layer)
             NudgeStart(d) =>
                 if i := sc.model.selected
@@ -280,6 +289,8 @@ pub fn LinesHost.apply(
                 if i := sc.model.selected
                     if e := sc.model.edits
                         sc.resize(i, true, e.spans[i].end + d)
+            Note(d) => sc.nudge_note(d)
+            Pitch(w, semitones) => sc.set_word_note(w, semitones)
             Volume(d) => sc.word_volume(d)
             Confirm => sc.confirm_word()
             Shift(d) => sc.shift_word(d)

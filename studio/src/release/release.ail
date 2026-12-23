@@ -28,6 +28,7 @@ use glue.common
 use listen
 use safety
 use song
+use safefile
 
 pub SR := 44100
 
@@ -365,7 +366,11 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
     esr := path.join(e.dir, "tools/realesrgan/models/realesrgan-x4plus")
     if fs.exists("{esr}.param") and fs.exists("{esr}.bin")
         up := path.join(tmp, "up.png")
-        u := paint(exe, ["esrgan", esr, raw, up], limit_gb)
+        gpu := common.mac_gpu(exe, "esrgan-gpu")
+        stored := common.has_feature(exe, "esrgan-stored")
+        mut u := paint(exe, esrgan_args(esr, raw, up, gpu, stored), limit_gb)
+        if gpu and u.status != 0
+            u = paint(exe, esrgan_args(esr, raw, up, false, stored), limit_gb)
         if u.status == 0 and fs.exists(up)
             big = up
     w_out := if width == height then size else (size.to_float() * width.to_float() / height.to_float()).round().to_int()
@@ -382,6 +387,16 @@ pub fn flux_args(model str, prompt str, width int, height int, seed int, out str
     mut a := ["flux", model, prompt, "-o", out, "--seed", "{seed}", "--width", "{width}", "--height", "{height}", "--steps", "4"]
     if mac
         a.push("--gpu")
+    a
+
+## `ail-llm esrgan` for one picture: `gpu` runs the network on the GPU, `stored`
+## writes the PNG uncompressed (it is read back and resized at once).
+pub fn esrgan_args(model str, src str, out str, gpu bool, stored bool) List[str]
+    mut a := ["esrgan", model, src, out]
+    if gpu
+        a.push("--gpu")
+    if stored
+        a.push("--stored")
     a
 
 struct Painted
@@ -607,7 +622,7 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
     if lyric_text != none or timing != none
         # what was actually sung (with your per-word picks), else the lyric sheet
         text := if t := timing then lyrics_sung(t, lyric_text) else lyrics_plain(lyric_text else "")
-        fs.write_text(path.join(out_dir, "Lyrics.txt"), text) else err
+        safefile.write_text(path.join(out_dir, "Lyrics.txt"), text) else err
             return Fail(msg: "can't write Lyrics.txt: {err}")
         files.push(("lyrics", "Lyrics.txt"))
         checks.push(Check(name: "Lyrics", ok: true, detail: "Lyrics.txt: the words as sung, for Musixmatch (Amuse doesn't take lyrics; Spotify/Apple get them from Musixmatch)", todo: true))
@@ -635,9 +650,9 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
         performer: if m.performer == "" then artist else m.performer, label: m.label, release_date: m.release_date, isrc: m.isrc,
         files: files,
     )
-    fs.write_text(path.join(out_dir, "release.json"), release_json(info, main).pretty(2)) else err
+    safefile.write_text(path.join(out_dir, "release.json"), release_json(info, main).pretty(2)) else err
         return Fail(msg: "can't write release.json: {err}")
-    fs.write_text(path.join(out_dir, "Release info.txt"), release_text(info, checks)) else err
+    safefile.write_text(path.join(out_dir, "Release info.txt"), release_text(info, checks)) else err
         return Fail(msg: "can't write Release info.txt: {err}")
     progress(1.0, "Release folder ready")
     Release(folder: out_dir, checks: checks, files: files, explicit: ex)
@@ -742,3 +757,7 @@ pub fn release_text(i ReleaseInfo, checks List[Check]) str
     a := flux_args("/m", "a fox", 1024, 768, 7, "/t/raw.png", true)
     assert_eq(a, ["flux", "/m", "a fox", "-o", "/t/raw.png", "--seed", "7", "--width", "1024", "--height", "768", "--steps", "4", "--gpu"])
     assert(not flux_args("/m", "a fox", 1024, 768, 7, "/t/raw.png", false).contains("--gpu"))
+
+@test fn sharpening_asks_only_for_what_ail_llm_has()
+    assert_eq(esrgan_args("/m", "a.png", "b.png", true, true), ["esrgan", "/m", "a.png", "b.png", "--gpu", "--stored"])
+    assert_eq(esrgan_args("/m", "a.png", "b.png", false, false), ["esrgan", "/m", "a.png", "b.png"])

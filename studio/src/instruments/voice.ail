@@ -9,12 +9,14 @@ struct Svf
     a1 float = 0.0
     a2 float = 0.0
     a3 float = 0.0
+    k float = 2.0
 
 ## Sets the cutoff (Hz) and resonance (0 = none .. 0.95 = ringing).
 fn Svf.tune(mut self, hz float, res float, rate int)
     fc := clampf(hz, 20.0, 0.45 * rate.to_float())
     g := (float.PI * fc / rate.to_float()).tan()
     k := 2.0 - 2.0 * clampf(res, 0.0, 0.95)
+    self.k = k
     self.a1 = 1.0 / (1.0 + g * (g + k))
     self.a2 = g * self.a1
     self.a3 = g * self.a2
@@ -26,6 +28,15 @@ fn Svf.low(mut self, x float) float
     self.ic1 = 2.0 * v1 - self.ic1
     self.ic2 = 2.0 * v2 - self.ic2
     v2
+
+## The band around the cutoff, 1 at its centre: a resonance on its own.
+fn Svf.band(mut self, x float) float
+    v3 := x - self.ic2
+    v1 := self.a1 * self.ic1 + self.a2 * v3
+    v2 := self.ic2 + self.a2 * self.ic1 + self.a3 * v3
+    self.ic1 = 2.0 * v1 - self.ic1
+    self.ic2 = 2.0 * v2 - self.ic2
+    self.k * v1
 
 ## PolyBLEP correction for a step at phase 0 (phase in 0..1, `dt` = step).
 fn blep(ph float, dt float) float

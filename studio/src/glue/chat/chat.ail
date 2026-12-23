@@ -131,7 +131,7 @@ pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
     said := message.to_lower()
     clean := if asks_clean(message) then ["The new line must not have any of these words: fuck, shit, damn, hell, ass, bitch."] else []
     re := regex.compile(r"\bline\s+#?(\d+)") else return clean
-    length := ["long", "short", "syllab", "fit", "flow", "tight", "rush", "wordy", "rhym"].any(|w| said.contains(w))
+    length := ["long", "short", "syllab", "fit", "flow", "tight", "rush", "wordy", "rhym", "option", "idea", "version"].any(|w| said.contains(w))
     mut out := List[str]()
     for d in regex.group_all(re, said, 1)
         n := (d.to_int() else 0) - 1
@@ -140,7 +140,10 @@ pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
         rest := [r.syllables for r in info if r.section == info[n].section and r.n != n and r.syllables > 0]
         around := if rest.is_empty() then "" else "; the lines around it have about {py.round_even(py.median(rest))}"
         out.push("Line {n + 1} has {info[n].syllables} syllables{around}.")
-        if said.contains("rhym") and out.len() == 1
+        if said.contains("different rhyme") or said.contains("new rhyme")
+            if last := syl.sung_words(lines[n].text).last()
+                out.push("The new line must not end with \"{syl.clean(last)}\".")
+        if said.contains("rhym") and out.len() <= 2
             m := polish.partner(lines, n, book) else continue
             word := syl.clean(syl.sung_words(lines[m].text).last() else "")
             own := syl.clean(syl.sung_words(lines[n].text).last() else "")
@@ -205,9 +208,38 @@ pub fn question(req Json) common.Ask
         return common.Ask(messages: build_lyric_messages(req), max_tokens: 800, sampler: "lyrics")
     common.Ask(messages: build_messages(req), max_tokens: 800, sampler: "greedy0")
 
+## The reply so far in an answer still being written ("" before it starts):
+## the "reply" string of {"reply": ..., "actions": ...}, as far as it goes.
+pub fn reply_so_far(text str) str
+    at := text.find("\"reply\"") else return ""
+    rest := text.slice(at + 7, text.len()).trim_start()
+    if not rest.starts_with(":")
+        return ""
+    val := rest.slice(1, rest.len()).trim_start()
+    if not val.starts_with("\"")
+        return ""
+    cs := val.chars()
+    mut end := 1
+    while end < cs.len() and cs[end] != '"'
+        # a backslash and what it escapes (\uXXXX whole), or stop before a cut one
+        step := if cs[end] != '\\' then 1 elif end + 1 < cs.len() and cs[end + 1] == 'u' then 6 else 2
+        if end + step > cs.len()
+            break
+        end += step
+    j := parse_json("{cs[..end].join("")}\"") else return ""
+    cut(j.as_str() else "", 300)
+
+@test fn the_reply_shows_as_it_is_written()
+    assert_eq(reply_so_far("\{\"rep"), "")
+    assert_eq(reply_so_far("\{\"reply\": "), "")
+    assert_eq(reply_so_far("\{\"reply\": \"Add"), "Add")
+    assert_eq(reply_so_far("\{\"reply\": \"Say \\\"hi"), "Say \"hi")
+    assert_eq(reply_so_far("\{\"reply\": \"Café \\"), "Café ")
+    assert_eq(reply_so_far("\{\"reply\": \"One\", \"actions\": ["), "One")
+
 ## `engine chat`: reads the request on stdin, prints the proposed actions.
 pub fn chat_main(limit_gb float) int ! Fail
-    req := parse_json(io.read_all()) else err
+    req := parse_json(common.read_stdin()) else err
         return Fail(msg: "the chat request isn't JSON: {err}")
     text := common.answer(question(req), limit_gb) else
         return Fail(msg: "The local AI isn't installed or stopped early. It needs ail-llm and the Qwen3.5 4B model.")

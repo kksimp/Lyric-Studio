@@ -113,7 +113,8 @@ fn edits_verdict(c Case, answer str) Verdict
     m, v, talk := stage(c, f)
     parsed := parse_json(py.dumps(chat.parse(answer))) else Json.Null
     reply := parsed.text("reply", "")
-    acts := edit.spread(m, v, parsed.arr("actions") else [])
+    mut acts := edit.spread(m, v, parsed.arr("actions") else [])
+    mut refused := List[Json]()
     mut wrong := List[str]()
     mut shown := ["“{reply}”"]
     if reply.trim() == ""
@@ -134,7 +135,13 @@ fn edits_verdict(c Case, answer str) Verdict
             shown.push("- {st.text}")
         else
             shown.push("- skipped: {edit.why_not(m, v, a)}")
-            wrong.push("can't be placed: {a.to_text()}")
+            # nothing was wanted and the app says why nothing happens: fine
+            told := edit.why_not(m, v, a).starts_with("This song has no ") and (c.j.arr("want") else []).is_empty()
+            if told
+                refused.push(a)
+            else
+                wrong.push("can't be placed: {a.to_text()}")
+    acts = acts.filter(|a| not refused.contains(a))
     mut best := List[str]()
     mut first := true
     mut wants := [c.j.arr("want") else []]

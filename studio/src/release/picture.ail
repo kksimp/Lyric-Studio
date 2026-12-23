@@ -4,6 +4,7 @@
 # profile are taken as sRGB, as stores do; covers come from the image model or the user.
 use std.image
 use std.image.ops
+use safefile
 
 ## A picture's size and format.
 pub struct ImageInfo
@@ -68,6 +69,8 @@ fn flatten(img image.Image) image.Image
 ## `dest` ends in .jpg or .jpeg, else a PNG.
 pub fn save_sized(src str, dest str, w int, h int) ! Fail
     img := load(src)?
+    if src == dest and img.width == w and img.height == h
+        return                                        # already right: saving a JPEG again only loses quality
     sized := ops.resize(img, w, h, ops.Filter.Lanczos3) else err
         return Fail(msg: "can't scale {path.base(src)} to {w}x{h}: {err.why}")
     low := dest.to_lower()
@@ -77,5 +80,5 @@ pub fn save_sized(src str, dest str, w int, h int) ! Fail
     else
         png.encode(sized) else err
             return Fail(msg: "can't save {path.base(dest)}: {err.why}")
-    fs.write_bytes(dest, data) else err
+    safefile.write_bytes(dest, data) else err
         return Fail(msg: "can't write {dest}: {err}")

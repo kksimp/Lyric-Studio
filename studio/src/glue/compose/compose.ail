@@ -29,6 +29,7 @@ use words
 use synth
 use fxcmd
 use afile
+use safefile
 use score.render as scorerender
 
 
@@ -48,7 +49,7 @@ fn read_take(p str) (dsp.Audio, int) ! Fail
         return Fail(msg: "{p}: {err}")
 
 fn write_take(p str, x dsp.Audio, sr int) ! Fail
-    fs.write_bytes(p, mixing.wav16(x, sr)) else err
+    safefile.write_bytes(p, mixing.wav16(x, sr)) else err
         return Fail(msg: "{err}")
 
 fn read_any(p str) (dsp.Audio, int) ! Fail
@@ -61,22 +62,12 @@ fn read_any(p str) (dsp.Audio, int) ! Fail
 pub fn duration(p str) float
     afile.seconds(p)
 
-## A file in stereo at `sr` Hz: a WAV at that rate as it is, anything else converted (as the
-## 16-bit copy the engine made of it reads).
-fn read_at(p str, sr int) dsp.Audio ! Fail
-    b := fs.read_bytes(p) else err
-        return Fail(msg: "{err}")
-    if afile.kind_of(b) == "wav" and afile.info_of(b).sample_rate == sr
-        x, _ := mixing.read_take(b) else return afile.stereo16(p, sr)?
-        return x
-    afile.stereo16(p, sr)?
-
 ## The rate every mix is built at.
 MIX_SR := 48000
 
 ## mix + gain * the layer file placed at offset_s (common._mix_add).
 fn mix_in(mut mix dsp.Audio, layer str, offset_s float, gain_db float) ! Fail
-    mixing.add_layer(mut mix, read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
+    mixing.add_layer(mut mix, fxcmd.read_at(layer, MIX_SR)?, offset_s, gain_db, MIX_SR)
 
 # mix + the vocal effects' sound, which is at `sr`. Each stretch of it goes in on its own, as
 # one full-length 16-bit track of them all would: cut where both rates have a sample, with room
@@ -100,15 +91,8 @@ fn mix_wet(mut mix dsp.Audio, wet List[dsp.Part], sr int, frames int)
         mixing.add_layer(mut mix, x, at.to_float() / MIX_SR.to_float(), 0.0, MIX_SR)
 
 fn move_file(src str, dst str) ! Fail
-    fs.rename(src, dst) else
-        return copy_then_remove(src, dst)
-
-fn copy_then_remove(src str, dst str) ! Fail
-    b := fs.read_bytes(src) else err
+    safefile.move_file(src, dst) else err
         return Fail(msg: "{err}")
-    fs.write_bytes(dst, b) else err
-        return Fail(msg: "{err}")
-    fs.remove(src) else return
 
 fn new_dir(parent str, prefix str) str ! Fail
     d := path.join(parent, "{prefix}{proc.pid()}-{time.mono_ns()}")
@@ -358,7 +342,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             regions.push(Region(start: words.r3(w.start), end: words.r3(w.end), fx: false))
     else
         mix = afile.stereo16(take, MIX_SR)?
-    edited := vocal_sr != 0
+    # the vocal in memory is no longer the stem on disk
+    mut edited := vocal_sr != 0
 
     fx_defaults(mut spec)?
     song_list := list_of(spec, "song_fx")
@@ -381,7 +366,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 continue
             p := fx.str("path") else ""
             if p == "" or not fs.exists(p)
-                continue
+                name := if p == "" then "" else " \"{path.base(p)}\""
+                return Fail(msg: "The AI harmony{name} is gone. Make it again, or remove it from the mix.")
             offset := num_or(fx, "offset", 0.0)
             mix_in(mut mix, p, offset, num_or(fx, "amount", -6.0))?
             spots := list_of(fx, "ranges")
@@ -390,13 +376,20 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: (r.at(1)?.as_num() else 0.0) + 0.3, fx: true))
         mut wet := List[dsp.Part]()
+        if fx_list.any(|f| (f.str("kind") else "") == "pitch")
+            # moved notes first: every effect after works on the vocal as it is now
+            moved := vocalfx.move_notes(mut vocal, vocal_sr, fx_list) else err
+                return Fail(msg: err)
+            wet.extend(moved)
+            edited = true
         for fx in fx_list
             kind := fx.str("kind") else ""
             if kind == "stem"
                 continue
-            pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
-                return Fail(msg: err)
-            wet.extend(pieces)
+            if kind != "pitch"
+                pieces := vocalfx.wet_parts(vocal, vocal_sr, fx) else err
+                    return Fail(msg: err)
+                wet.extend(pieces)
             tail := if kind == "reverb" or kind == "echo" then 3.5 else 0.2
             spots := list_of(fx, "ranges")
             if spots.is_empty()
@@ -440,7 +433,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                     voc = afile.swr_audio(voc, vocal_sr, msr)
                     voc.to16()
             else
-                voc = read_at(vocal_stem, msr)?
+                voc = fxcmd.read_at(vocal_stem, msr)?
             voc = dsp.Audio(ch: [fitted(c, mix.frames()) for c in voc.ch])
         vocal = dsp.Audio(ch: [])
         changes := songfx.parts_of(mix, voc, msr, song_list) else err
@@ -507,8 +500,10 @@ pub fn bake_cmd(a BakeArgs) int
     fs.make_dir(a.out) else err
         return error_event("Couldn't make the output folder: {err}")
     bake_progress(0.01, "Building the mix")
+    common.sweep(a.out)
     work := new_dir(a.out, "bake-") else err
         return error_event(err.msg)
+    defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
     out_wav := path.join(a.out, "{a.name}.wav")
     all := compose(a.spec, cur, parts: out_wav) else err
@@ -549,9 +544,8 @@ pub fn bake_cmd(a BakeArgs) int
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
-        fs.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
+        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
             return error_event("{err}")
-    render.remove_tree(work)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.int_(1)),
         py.kv("overall", py.int_(1)), py.kv("message", py.str_("Done"))])
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
@@ -577,3 +571,20 @@ fn pairs(j Json?) List[(float, float)]
     assert_eq(bisect_right(xs, 9.0), 4)
     assert_eq(strip_ext("a/b.take.wav"), "a/b.take")
     assert_eq(strip_ext("a/b.mp3x"), "a/b.mp3x")
+
+@test @needs(fs) fn a_missing_harmony_is_an_error_not_a_mix_without_it() !
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    afile.write16(take, audio.Clip(rate: 48000, channels: 2, samples: [0.1 for _ in 0..9600]))?
+    mut fx := Json.Obj([])
+    fx.set("kind", Json.Str("stem"))
+    fx.set("path", Json.Str(path.join(dir, "Harmony 1.wav")))
+    mut spec := Json.Obj([])
+    spec.set("take", Json.Str(take))
+    spec.set("vocal_fx", Json.Arr([fx]))
+    sp := path.join(dir, "spec.json")
+    fs.write_text(sp, spec.to_text())?
+    _ := compose(sp, path.join(dir, "out.wav")) else err
+        assert_eq(err.msg, "The AI harmony \"Harmony 1.wav\" is gone. Make it again, or remove it from the mix.")
+        return
+    assert(false)

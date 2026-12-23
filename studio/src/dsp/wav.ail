@@ -26,8 +26,9 @@ pub fn wav32(x Audio, sr int) bytes
             out.push_u32_le(if v < 0 then v + 4294967296 else v)
     bytes.from_list(out)
 
-## A WAV file's audio and rate (16/32-bit integer or 32-bit float PCM).
-pub fn read_wav(b bytes) (Audio, int) ! str
+## A WAV file's audio and rate (16/32-bit integer or 32-bit float PCM): all of it, or `seconds`
+## from `start` (0 seconds = to the end).
+pub fn read_wav(b bytes, start float = 0.0, seconds float = 0.0) (Audio, int) ! str
     if b.len() < 12 or b[0..4] != "RIFF".to_bytes() or b[8..12] != "WAVE".to_bytes()
         return "not a WAV file"
     mut pos := 12
@@ -53,12 +54,13 @@ pub fn read_wav(b bytes) (Audio, int) ! str
             width := bits / 8
             if not ((fmt == 1 and (bits == 16 or bits == 32)) or (fmt == 3 and bits == 32))
                 return "unsupported WAV format {fmt}/{bits} bit"
-            n := (end - body) / (width * chans)
+            first, last := span((end - body) / (width * chans), rate, start, seconds)
+            n := last - first
             # one channel at a time, the format chosen once, on all cores
             mut chs := List[List[float]]()
             stride := chans * width
             for c in 0..chans
-                at := body + c * width
+                at := body + first * stride + c * width
                 mut x := [0.0 for _ in 0..n]
                 if fmt == 3
                     par for i in 0..n
@@ -74,6 +76,12 @@ pub fn read_wav(b bytes) (Audio, int) ! str
             return (out, rate)
         pos = body + size + size % 2
     return "no data in the WAV file"
+
+## The frames of `seconds` from `start` (0 seconds = to the end) in `n` frames.
+pub fn span(n int, rate int, start float, seconds float) (int, int)
+    a := (start * rate.to_float()).round().to_int().max(0).min(n)
+    b := if seconds > 0.0 then (a + (seconds * rate.to_float()).round().to_int()).min(n) else n
+    (a, b)
 
 ## A sample as a 16-bit file keeps it, in steps: times 32768 (as read_wav divides, so samples
 ## nothing touched come back bit-identical), clipped, halves to even.

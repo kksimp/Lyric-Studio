@@ -6,6 +6,8 @@
 # (camelCase keys, missing optionals left out), so either app reads the other's files.
 
 
+use kept
+
 # ---- Sound layers -------------------------------------------------------------
 
 ## A sound placed on a take (the same knobs as the Add-a-sound editor).
@@ -36,6 +38,10 @@ pub struct SoundLayer
     pub fade_out float? = none
     ## Beats into the song's bar where the pattern starts, so it locks to the real downbeats.
     pub phase_beats float? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+SOUND_KEYS := ["id", "kind", "rhythm", "bars", "bpm", "swing", "at", "pitch", "length", "drop", "punch", "drive", "gain", "enabled", "describe", "span", "fadeIn", "fadeOut", "phaseBeats"]
 
 ## A new layer id.
 pub fn new_id() str
@@ -90,7 +96,7 @@ pub fn SoundLayer.to_json(self) Json
     o = o.with_opt("fadeIn", self.fade_in)
     o = o.with_opt("fadeOut", self.fade_out)
     o = o.with_opt("phaseBeats", self.phase_beats)
-    o
+    kept.with_rest(o, self.rest)
 
 pub fn sound_from_json(j Json) SoundLayer
     SoundLayer(
@@ -113,6 +119,7 @@ pub fn sound_from_json(j Json) SoundLayer
         fade_in: j.num("fadeIn"),
         fade_out: j.num("fadeOut"),
         phase_beats: j.num("phaseBeats"),
+        rest: kept.rest(j, SOUND_KEYS),
     )
 
 # ---- Vocal and song effects ---------------------------------------------------
@@ -125,6 +132,8 @@ pub enum FxKind
     AiBackup
     Radio
     VocalGain
+    ## The sung note moved up or down (`amount` is semitones), the voice kept.
+    Pitch
     Autotune
     Stutter
     Swell
@@ -152,6 +161,7 @@ pub VOCAL_KINDS := [
     FxKind.Tone,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
 ]
 
 ## Effects on the beat or the whole song, in the picker's order.
@@ -173,6 +183,7 @@ pub ALL_KINDS := [
     FxKind.AiBackup,
     FxKind.Radio,
     FxKind.VocalGain,
+    FxKind.Pitch,
     FxKind.Autotune,
     FxKind.Stutter,
     FxKind.Swell,
@@ -197,6 +208,7 @@ pub fn kind_raw(k FxKind) str
         AiBackup => "aiBackup"
         Radio => "radio"
         VocalGain => "vocalGain"
+        Pitch => "pitch"
         Autotune => "autotune"
         Stutter => "stutter"
         Swell => "swell"
@@ -228,6 +240,7 @@ pub fn kind_title(k FxKind) str
         AiBackup => "AI backup vocals"
         Radio => "Radio voice"
         VocalGain => "Vocal volume"
+        Pitch => "Note change"
         Autotune => "Auto-tune"
         Stutter => "Stutter"
         Swell => "Swell (reverse reverb)"
@@ -261,6 +274,7 @@ pub fn kind_help(k FxKind) str
         Backup => "Quick harmony copies of your vocal, pitched up or down (can sound a bit robotic)."
         AiBackup => "The AI sings real backing vocals for this part (base model, about a minute to make)."
         Radio => "Thin telephone / radio voice on this part."
+        Pitch => "Moves the vocal to a higher or lower note here, and keeps the voice sounding like the same person."
         VocalGain => "Turn the vocal up or down here (the beat stays the same)."
         BeatMute => "The beat drops out and leaves just the vocal, e.g. right before a drop."
         FilterSweep => "The beat starts muffled and opens up across the range: a build-up into the next part."
@@ -337,6 +351,10 @@ pub struct VocalFX
     ## Set in the word panel for one word (its index in the take's timing): the effect
     ## follows the word when it is moved or stretched.
     pub word int? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+FX_KEYS := ["id", "kind", "start", "end", "amount", "size", "note", "feedback", "wash", "delayMs", "fromHz", "toHz", "interval", "bpm", "strength", "position", "autoPan", "bass", "treble", "part", "enabled", "stemPath", "stemStart", "stemEnd", "ranges", "target", "stemRanges", "word"]
 
 pub fn new_fx(kind FxKind, start float, end float) VocalFX
     VocalFX(id: new_id(), kind: kind, start: start, end: end)
@@ -415,6 +433,7 @@ fn ranges_from(j Json, key str) List[List[float]]?
             o = o.with_opt("delay_ms", self.delay_ms)
         Backup => o.set("interval", Json.Str(self.interval))
         VocalGain => o.set("gain_db", Json.Num(self.amount))
+        Pitch => o.set("semitones", Json.Num(self.amount))
         BeatMute => o.set("depth", Json.Num(self.amount))
         FilterSweep =>
             o.set("from_hz", Json.Num(self.from_hz else 300.0))
@@ -476,7 +495,7 @@ pub fn VocalFX.to_json(self) Json
         o.set("stemRanges", ranges_json(r))
     if w := self.word
         o.set("word", Json.Num(w.to_float()))
-    o
+    kept.with_rest(o, self.rest)
 
 ## Reads a saved effect; `none` for a kind this app doesn't know.
 pub fn fx_from_json(j Json) VocalFX?
@@ -510,7 +529,49 @@ pub fn fx_from_json(j Json) VocalFX?
         target: j.str("target"),
         stem_ranges: ranges_from(j, "stemRanges"),
         word: j.int("word"),
+        rest: kept.rest(j, FX_KEYS),
     )
+
+# The Swift app, still installed, gives up on a whole file with an effect it doesn't know, shows
+# none of its edits and saves over them. So the effects only this app has go in a list of their
+# own, each with its place among the others ("place"), and so do the ones neither app knows.
+PLACE := "place"
+
+fn swift_knows(kind str) bool
+    k := kind_from_raw(kind) else return false
+    k != FxKind.Pitch
+
+## Puts a list of effects in `o`: the ones both apps know under `key`, the rest under `more`.
+pub fn set_effects(mut o Json, key str, more str, fx List[VocalFX], unknown List[Json])
+    mut both := List[Json]()
+    mut new := List[Json]()
+    for i in 0..fx.len()
+        j := fx[i].to_json()
+        if swift_knows(j.text("kind", ""))
+            both.push(j)
+        else
+            new.push(kept.with_rest(j, [JsonMember(PLACE, Json.Num(i.to_float()))]))
+    new.extend(unknown)
+    o.set(key, Json.Arr(both))
+    if not new.is_empty()
+        o.set(more, Json.Arr(new))
+
+## The effects under `key` and `more`, in their order, and the ones this app doesn't know.
+pub fn effects_from(j Json, key str, more str) (List[VocalFX], List[Json])
+    mut fx := List[VocalFX]()
+    mut unknown := List[Json]()
+    for f in j.arr(key) else []
+        if x := fx_from_json(f)
+            fx.push(x)
+        else
+            unknown.push(f)
+    for f in j.arr(more) else []
+        mut x := fx_from_json(f) else
+            unknown.push(f)
+            continue
+        x.rest = x.rest.filter(|m| m.key != PLACE)
+        fx.insert((f.int(PLACE) else fx.len()).max(0).min(fx.len()), x)
+    (fx, unknown)
 
 # ---- The stack ----------------------------------------------------------------
 
@@ -521,6 +582,10 @@ pub struct WordChange
     pub end float
     ## The word you dragged that caused this change (words it pushed share its group).
     pub group int? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+CHANGE_KEYS := ["i", "start", "end", "group"]
 
 ## One word-edit layer: the dragged word's index, its changes (in word order), shown or not.
 pub struct WordLayer
@@ -537,6 +602,11 @@ pub struct LayerStack
     pub words_enabled bool = true
     pub sounds List[SoundLayer] = []
     pub vocal_fx List[VocalFX] = []
+    ## Effects this app doesn't know, and anything else in the file: written back as they were.
+    pub unknown_fx List[Json] = []
+    pub rest List[JsonMember] = []
+
+STACK_KEYS := ["words", "hiddenWords", "wordsEnabled", "sounds", "vocalFX", "moreFX"]
 
 pub fn LayerStack.is_empty(self) bool
     self.words.is_empty()
@@ -580,7 +650,7 @@ fn change_json(c WordChange) Json
     o.set("end", Json.Num(c.end))
     if g := c.group
         o.set("group", Json.Num(g.to_float()))
-    o
+    kept.with_rest(o, c.rest)
 
 fn changes_from(j Json, key str) List[WordChange]
     mut out := List[WordChange]()
@@ -590,6 +660,7 @@ fn changes_from(j Json, key str) List[WordChange]
             start: c.num("start") else 0.0,
             end: c.num("end") else 0.0,
             group: c.int("group"),
+            rest: kept.rest(c, CHANGE_KEYS),
         ))
     out
 
@@ -599,21 +670,20 @@ pub fn LayerStack.to_json(self) Json
     o.set("hiddenWords", Json.Arr([change_json(c) for c in self.hidden_words]))
     o.set("wordsEnabled", Json.Bool(self.words_enabled))
     o.set("sounds", Json.Arr([s.to_json() for s in self.sounds]))
-    o.set("vocalFX", Json.Arr([f.to_json() for f in self.vocal_fx]))
-    o
+    set_effects(mut o, "vocalFX", "moreFX", self.vocal_fx, self.unknown_fx)
+    kept.with_rest(o, self.rest)
 
 ## Reads a layers file's JSON, tolerating older files without newer keys.
 pub fn stack_from_json(j Json) LayerStack
-    mut fx := List[VocalFX]()
-    for f in j.arr("vocalFX") else []
-        if x := fx_from_json(f)
-            fx.push(x)
+    fx, unknown := effects_from(j, "vocalFX", "moreFX")
     LayerStack(
         words: changes_from(j, "words"),
         hidden_words: changes_from(j, "hiddenWords"),
         words_enabled: j.flag("wordsEnabled", true),
         sounds: [sound_from_json(s) for s in (j.arr("sounds") else [])],
         vocal_fx: fx,
+        unknown_fx: unknown,
+        rest: kept.rest(j, STACK_KEYS),
     )
 
 ## The take's layers (an empty stack when it has none or the file can't be read).
@@ -625,7 +695,8 @@ pub fn load(take str) LayerStack
 ## Saves the take's layers; an empty stack removes the file.
 pub fn LayerStack.save(self, take str) ! fs.IoError
     f := file_for(take)
-    if self.is_empty()
+    kept.set_aside_if_unreadable(f)?
+    if self.is_empty() and self.unknown_fx.is_empty() and self.rest.is_empty()
         if fs.exists(f)
             fs.remove(f)?
         return
@@ -790,3 +861,39 @@ fn hat() SoundLayer
     LayerStack().save(take)?
     assert(not fs.exists(file_for(take)))
     assert_eq(load(take), LayerStack())
+
+@needs(fs) @test fn what_this_app_does_not_know_is_kept()
+    take := path.join(test.temp_dir(), "Take.wav")
+    text := r"""{"words":[{"i":3,"start":1.5,"end":2,"group":3,"why":"late"}],"sounds":[{"id":"6B1F0C1E-5A0B-4C54-9E0C-0C2B6D1F2A3B","kind":"kick","new":[1,2]}],"vocalFX":[{"id":"1EABD0EA-2B04-44F5-A1A3-C22B7E58CCDB","kind":"echo","start":4,"end":8,"color":"red"},{"id":"X","kind":"laser","start":0,"end":1}],"mood":{"a":1}}"""
+    fs.write_text(file_for(take), text)?
+    mut st := load(take)
+    st.sounds[0].gain = -3.0
+    st.save(take)?
+    j := parse_json(fs.read_text(file_for(take))?)?
+    assert_eq(j.get("mood"), parse_json(r"""{"a":1}""")?)
+    assert_eq(j.arr("words")?[0].str("why"), "late")
+    assert_eq(j.arr("sounds")?[0].get("new"), parse_json("[1,2]")?)
+    assert_eq(j.arr("vocalFX")?[0].str("color"), "red")
+    assert_eq(j.arr("moreFX")?[0].str("kind"), "laser")
+    # an effect it doesn't know is work too: the file stays
+    fs.write_text(file_for(take), r"""{"vocalFX":[{"id":"X","kind":"laser","start":0,"end":1}]}""")?
+    load(take).save(take)?
+    assert(fs.exists(file_for(take)))
+
+# The Swift app gives up on the whole file for a kind it doesn't know, shows a take with no
+# edits, and saves over them.
+@test fn a_note_change_does_not_hide_the_rest_from_the_swift_app()
+    st := LayerStack(vocal_fx: [new_fx(Echo, 0.0, 1.0), new_fx(Pitch, 1.0, 2.0), new_fx(Pan, 2.0, 3.0)])
+    j := parse_json(st.to_json().to_text())?
+    assert_eq([f.str("kind") for f in j.arr("vocalFX")?], ["echo", "pan"])
+    assert_eq(stack_from_json(j), st)
+
+@needs(fs) @test fn a_damaged_file_is_set_aside_not_lost()
+    dir := test.temp_dir()
+    take := path.join(dir, "Take.wav")
+    fs.write_text(file_for(take), r"""{"words":[{"i":3,""")?
+    mut st := load(take)
+    st.sounds.push(hat())
+    st.save(take)?
+    assert_eq(fs.read_text(path.join(dir, "Take.layers (unreadable).json"))?, r"""{"words":[{"i":3,""")
+    assert_eq(load(take), st)

@@ -43,7 +43,7 @@ fn tiny_map() composer.LyricMap
     )
 
 fn picks() Map[str, str]
-    {"808": "punchy", "drums": "steady", "music": "pluck", "brightness": "medium", "intro": "music-alone"}
+    {"808": "punchy", "drums": "steady", "music": "pluck", "brightness": "medium", "intro": "music-alone", "guitar": "none"}
 
 fn ctx() Ctx
     Ctx(map: tiny_map(), recipe: composer.builtin(), labels: ["Intro", "Verse 1", "Chorus"])
@@ -160,6 +160,26 @@ CHORUS := (12.5, 16.5)
     assert(refusal(s, """\{"type": "score_pick", "part": "808 sound", "option": "warm", "section": "chorus"}""").contains("whole song"))
     assert(refusal(s, """\{"type": "score_pick", "part": "music", "option": "kazoo"}""").contains("pad, pluck"))
 
+@test fn a_melodic_sound_pick_changes_the_sound_not_the_notes()
+    s := written()
+    a := run(s, """\{"type": "score_pick", "part": "keys sound", "option": "electric piano"}""")
+    assert_eq(a.changed, ["keys"])
+    assert_eq(track(a.score, "keys").notes, track(s, "keys").notes)
+    ins := track(a.score, "keys").instrument else unreachable("keys")
+    assert_eq(ins.text("patch", ""), "keys")
+    others_same(s, a.score, ["keys"])
+
+@test fn a_guitar_pick_brings_its_track_only_where_asked()
+    s := written()
+    assert(s.track("guitar") == none)
+    a := run(s, """\{"type": "score_pick", "part": "guitar", "option": "stabs", "section": "chorus"}""")
+    g := track(a.score, "guitar").notes
+    assert(not g.is_empty() and g.all(|n| n.t >= CHORUS.0 - 1e-6))
+    others_same(s, a.score, ["guitar"])
+    # and taking it away again leaves an empty row, not an error
+    b := run(a.score, """\{"type": "score_pick", "part": "guitar", "option": "none"}""")
+    assert(track(b.score, "guitar").notes.is_empty())
+
 @test fn rewriting_the_drums_in_the_verse_leaves_the_rest()
     s := written()
     a := run(s, """\{"type": "score_rewrite", "track": "drums", "section": "verse", "seed": 7}""")
@@ -249,10 +269,19 @@ CHORUS := (12.5, 16.5)
     c := ctx()
     assert_eq(where_bars(s, c, act("""\{"section": "verse 1"}"""))?, [Bars(from: 2, to: 5, label: "Verse 1")])
     assert_eq(where_bars(s, c, act("""\{"section": "Hook"}"""))?, [Bars(from: 6, to: 7, label: "Chorus")])
-    assert_eq(where_bars(s, c, act("""\{"bars": "3-4"}"""))?, [Bars(from: 3, to: 4, label: "bars 3-4")])
+    assert_eq(where_bars(s, c, act("""\{"bars": "3-4"}"""))?, [Bars(from: 2, to: 3, label: "bars 3-4")])
+    # bars are counted from 1, as on the Beat page's ruler
+    assert_eq(where_bars(s, c, act("""\{"bars": [2, 3, 4]}"""))?, [Bars(from: 1, to: 3, label: "bars 2-4")])
+    assert_eq(where_bars(s, c, act("""\{"bars": [1]}"""))?, [Bars(from: 0, to: 0, label: "bar 1")])
     assert(where_bars(s, c, act("""\{}"""))?.is_empty())
     assert_eq(hit_name("Hi-Hats"), "hat")
     assert_eq(hit_name("open hat"), "openhat")
+
+@test fn there_is_no_bar_zero()
+    _ := where_bars(written(), ctx(), act("""\{"bars": 0}""")) else err
+        assert(err.msg.contains("from 1 to"), err.msg)
+        return
+    assert(false)
 
 @test fn same_steps_same_score()
     s := written()
@@ -270,7 +299,7 @@ CHORUS := (12.5, 16.5)
 @test fn the_model_sees_tracks_sections_and_palette()
     text := score_map(written(), ctx())
     assert(text.contains("bass: 808"))
-    assert(text.contains("Chorus bars 6-7"))
+    assert(text.contains("Chorus bars 7-8"))
     assert(text.contains("music: pad/pluck/stabs/arp/bell/none"))
 
 @test fn a_step_never_changes_the_score_it_was_given()

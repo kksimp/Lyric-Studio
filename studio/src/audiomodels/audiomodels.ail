@@ -4,9 +4,11 @@
 #   separate(take, out_dir)    the four-stem splitter (htdemucs; `ail-llm demucs`),
 #                              in place of demucs-mlx (align.separate); on the Mac's
 #                              GPU, on the CPU if that fails (LYRIC_STUDIO_SPLIT=cpu
-#                              or gpu overrides)
+#                              or gpu overrides; LYRIC_STUDIO_GPU=0 is cpu too)
 #   clap_tags(song)            instrument, sound and feel words (LAION CLAP;
-#                              `ail-llm clap`), in place of clap_tags.py
+#                              `ail-llm clap`), in place of clap_tags.py; this and
+#                              the next on the Mac's GPU when ail-llm lists clap-gpu
+#                              or dereverb-gpu, on the CPU if that fails
 #   neural_dereverb(x, sr)     the vocal polish's dereverb model (BS-RoFormer ONNX;
 #                              `ail-llm dereverb`), in place of vocalpolish.neural_dereverb
 #
@@ -132,11 +134,38 @@ fn tail(s str, n int) str
 
 fn run(what str, args List[str]) str ! ModelFailed
     exe := ail_llm() else return ModelFailed(msg: "{what} needs ail-llm. Build it (kksimp/Ail-LLM: ./run.sh build) or set AIL_LLM to it, then try again.")
-    r := proc.run(exe, args) else err
+    r := common.run_child(exe, args) else err
         return ModelFailed(msg: "{what} couldn't start ail-llm ({err}).")
     if r.status != 0
         return ModelFailed(msg: "{what} failed (exit {r.status}): {tail(r.err, 3)}")
     r.out
+
+## `run` with `--gpu` where the Mac may use it and ail-llm lists `feature` (`common.mac_gpu`), again
+## on the CPU if that fails; on the CPU everywhere else.
+fn run_gpu_first(what str, args List[str], feature str) str ! ModelFailed
+    exe := ail_llm() else ""
+    gpu_first(what, args, exe != "" and common.mac_gpu(exe, feature), run)
+
+fn gpu_first(what str, args List[str], gpu bool, go fn(str, List[str]) str ! ModelFailed) str ! ModelFailed
+    if gpu
+        out := go(what, args.concat(["--gpu"])) else err
+            io.eprint("{err.msg}; trying again on the CPU")
+            return go(what, args)
+        return out
+    go(what, args)
+
+fn stub_any(what str, args List[str]) str ! ModelFailed
+    args.join(" ")
+
+fn stub_no_gpu(what str, args List[str]) str ! ModelFailed
+    if args.contains("--gpu")
+        return ModelFailed(msg: "{what}: no GPU")
+    args.join(" ")
+
+@test fn a_failed_gpu_run_is_done_again_on_the_cpu()
+    assert_eq(gpu_first("T", ["clap", "x"], true, stub_any) else "failed", "clap x --gpu")
+    assert_eq(gpu_first("T", ["clap", "x"], false, stub_any) else "failed", "clap x")
+    assert_eq(gpu_first("T", ["clap", "x"], true, stub_no_gpu) else "failed", "clap x")
 
 ## A fresh folder inside `parent` (made), for one job's files.
 pub fn work_dir(parent str, prefix str) str ! ModelFailed
@@ -164,22 +193,22 @@ pub fn remove_tree(p str)
 pub fn demucs(wav_in str, dir str) ! ModelFailed
     w := demucs_weights() else demucs_fetch()?
     args := ["demucs", w, wav_in, "-o", dir]
-    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.on_mac())
+    if split_on_gpu(env.get("LYRIC_STUDIO_SPLIT") else "", common.gpu_allowed())
         _ := run("The track splitter", args.concat(["--gpu"])) else err
             io.eprint("{err.msg}; splitting again on the CPU")
             run("The track splitter", args)?
         return
     run("The track splitter", args)?
 
-## Whether the splitter is asked for the GPU: on the Mac, unless LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when it is
-## `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
-fn split_on_gpu(choice str, mac bool) bool
+## Whether the splitter is asked for the GPU: where the app may use it (`allowed`: a Mac, LYRIC_STUDIO_GPU not 0), unless
+## LYRIC_STUDIO_SPLIT is `cpu`; elsewhere only when that is `gpu`. Where ail-llm finds no GPU it runs on the CPU itself, and a GPU run that fails is done again on the CPU.
+fn split_on_gpu(choice str, allowed bool) bool
     match choice.trim()
         "cpu" => false
         "gpu" => true
-        _ => mac
+        _ => allowed
 
-@test fn splits_on_the_gpu_on_the_mac()
+@test fn splits_on_the_gpu_where_it_is_allowed()
     assert_eq([split_on_gpu("", true), split_on_gpu("cpu", true), split_on_gpu("gpu", true)], [true, false, true])
     assert_eq([split_on_gpu("", false), split_on_gpu("cpu", false), split_on_gpu(" gpu ", false)], [false, false, true])
 
@@ -203,6 +232,7 @@ fn separate_with(take str, out_dir str, split fn(str, str) ! ModelFailed) Map[st
     if stale
         fs.make_dir(out_dir) else err
             return ModelFailed(msg: "couldn't make {out_dir}: {err}")
+        common.sweep(out_dir)
         work := work_dir(out_dir, ".sep-")?
         defer remove_tree(work)
         made := path.join(work, path.stem(take))
@@ -287,7 +317,7 @@ pub fn clap_tags(song str) Json ! ModelFailed
     defer remove_tree(work)
     # the model's rate, the channels averaged (librosa.load(sr=48000, mono=True))
     clip := to_wav(song, path.join(work, "song.wav"), 48000, 1, float32: true)?
-    out := run("The sound tagger", ["clap", dir, clip])?
+    out := run_gpu_first("The sound tagger", ["clap", dir, clip], "clap-gpu")?
     lines := [l for l in out.split("\n") if l.trim().starts_with("\{")]
     last := lines.last() else return ModelFailed(msg: "The sound tagger said nothing useful.")
     parse_json(last) else return ModelFailed(msg: "The sound tagger said nothing useful.")
@@ -309,7 +339,7 @@ pub fn neural_dereverb(x List[float], sr int) List[float]?
     inp := path.join(work, "in.wav")
     outp := path.join(work, "out.wav")
     fs.write_bytes(inp, wav.encode(audio.Clip(rate: sr, channels: 1, samples: x), wav.Kind.Float32)) else return none
-    _ := run("The dereverb model", ["dereverb", model, inp, outp]) else return none
+    _ := run_gpu_first("The dereverb model", ["dereverb", model, inp, outp], "dereverb-gpu") else return none
     b := fs.read_bytes(outp) else return none
     c := audio.decode_wav(b) else return none
     y := if c.channels == 1 then c.samples else audio.to_mono(c).samples

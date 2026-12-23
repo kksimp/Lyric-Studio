@@ -59,7 +59,7 @@ pub fn whisper_vocab(model str) str?
 ## times, hallucination silence 2 s, no no-speech skipping); else lyric_score's
 ## (text only, no-speech threshold 0.6, mlx-whisper's default). `temperature`:
 ## one temperature, no fallback (mlx-whisper's `temperature=T`).
-pub fn whisper_args(model str, vocab str, wav str, words bool, temperature float?) List[str]
+pub fn whisper_args(model str, vocab str, wav str, words bool, temperature float?, gpu bool) List[str]
     mut a := ["whisper", model, wav, "--json", "--vocab", vocab, "--language", "en", "--no-condition"]
     if words
         a.extend(["--words", "--hallucination-silence", "2.0"])
@@ -67,6 +67,8 @@ pub fn whisper_args(model str, vocab str, wav str, words bool, temperature float
         a.extend(["--no-speech-threshold", "0.6"])
     if t := temperature
         a.extend(["--temperature", "{t}"])
+    if gpu
+        a.push("--gpu")
     a
 
 ## Runs `ail-llm whisper` and parses its JSON.
@@ -77,7 +79,10 @@ pub fn run_whisper(engine str, wav str, words bool, temperature float?) Json ! S
         return StepFailed(what: "Whisper", code: 2, tail: "the model (mlx-community/whisper-large-v3-turbo) isn't downloaded; set AIL_LLM_WHISPER to its folder")
     vocab := whisper_vocab(model) else
         return StepFailed(what: "Whisper", code: 2, tail: "its word list (data/multilingual.tiktoken, part of the app) isn't there; set AIL_LLM_WHISPER_VOCAB to it")
-    out := proc.run(exe, whisper_args(model, vocab, wav, words, temperature), none, none)?
+    gpu := common.mac_gpu(exe, "whisper-gpu")
+    mut out := common.run_child(exe, whisper_args(model, vocab, wav, words, temperature, gpu))?
+    if gpu and out.status != 0
+        out = common.run_child(exe, whisper_args(model, vocab, wav, words, temperature, false))?
     if out.status != 0
         return StepFailed(what: "Whisper", code: out.status, tail: last_lines(out.err, 3))
     parse_json(out.out)?
@@ -113,10 +118,12 @@ pub fn whisper_heard(j Json, offset float) List[Heard]
     assert_eq(hs[1].end, 11.4)
 
 @test fn whisper_args_match_the_engine_calls()
-    assert_eq(whisper_args("/m", "/v", "a.wav", true, none),
+    assert_eq(whisper_args("/m", "/v", "a.wav", true, none, false),
         ["whisper", "/m", "a.wav", "--json", "--vocab", "/v", "--language", "en", "--no-condition", "--words", "--hallucination-silence", "2.0"])
-    assert_eq(whisper_args("/m", "/v", "a.wav", true, 0.0).slice(12, 14), ["--temperature", "0.0"])
-    assert_eq(whisper_args("/m", "/v", "a.wav", false, none).slice(9, 11), ["--no-speech-threshold", "0.6"])
+    assert_eq(whisper_args("/m", "/v", "a.wav", true, 0.0, false).slice(12, 14), ["--temperature", "0.0"])
+    assert_eq(whisper_args("/m", "/v", "a.wav", false, none, false).slice(9, 11), ["--no-speech-threshold", "0.6"])
+    assert(whisper_args("/m", "/v", "a.wav", true, none, true).contains("--gpu"))
+    assert(not whisper_args("/m", "/v", "a.wav", true, none, false).contains("--gpu"))
 
 ## The word list is the model's own copy, else the app's: beside the repository's
 ## build/studio, or in the bundle's Resources. (Tests run from studio/.)

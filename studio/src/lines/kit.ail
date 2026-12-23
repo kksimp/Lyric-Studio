@@ -25,6 +25,23 @@ pub fn Draw.hit_at(self, x float, y float) str?
 pub fn Draw.hit(mut self, id str, x float, y float, w float, h float)
     self.c.hit(id, x, y, w, h)
 
+## Cuts the hits added since there were `from` of them to a rectangle: what is scrolled out of
+## sight can't be clicked.
+pub fn Draw.trim_hits(mut self, from int, r kit.Rect)
+    mut kept := List[kit.Hit]()
+    for i, h in self.c.hits.enumerate()
+        if i < from
+            kept.push(h)
+            continue
+        top := h.y.max(r.y)
+        end := (h.y + h.h).min(r.y + r.h)
+        if end > top
+            mut m := h
+            m.y = top
+            m.h = end - top
+            kept.push(m)
+    self.c.hits = kept
+
 pub fn Draw.fill(mut self, x float, y float, w float, h float, color int)
     self.c.fill(x, y, w, h, color)
 

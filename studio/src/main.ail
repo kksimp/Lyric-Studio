@@ -54,16 +54,9 @@ fn main() !
     args := env.args()
     from_bundle()
     # The engine bridge runs the engine commands as `studio engine CMD`
-    # (src/engine): tell it where studio is. run.sh sets it on macOS; on Linux
-    # /proc says (std has no "this program's path" yet: env.executable, kksimp/ail#2835).
-    if (env.get("LYRIC_STUDIO_BIN") else "") == "" and fs.exists("/proc/self/exe")
-        me := fs.read_link("/proc/self/exe") else ""
-        if me != ""
-            env.set("LYRIC_STUDIO_BIN", me)
+    # (src/engine): tell it where studio is.
     if (env.get("LYRIC_STUDIO_BIN") else "") == ""
-        # macOS without run.sh or the bundle: the path this was started with
-        me := path.abs(env.program())
-        if fs.exists(me)
+        if me := env.executable()
             env.set("LYRIC_STUDIO_BIN", me)
     if args.is_empty()
         print(USAGE)
@@ -166,10 +159,12 @@ fn window(demo str, step str, area str)
         # The first start carries the Swift app's settings over (library/swiftprefs.ail).
         prefs = library.load_or_import(shell.prefs_file(home))
         # songs the Swift app opened from elsewhere since then come over too
-        if prefs.adopt_swift(library.swift_external())
+        songs := prefs.adopt_swift(library.swift_external())
+        choices := prefs.adopt_swift_choices()
+        if songs or choices
             prefs.save()
     # The engine folder: LYRIC_STUDIO_ENGINE, else the one chosen in Settings, else the Swift app's default.
-    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else path.join(home, "Documents/Projects/music/engine"))
+    eng_folder := env.get("LYRIC_STUDIO_ENGINE") else (if prefs.engine_folder != "" then prefs.engine_folder else shell.engine_default(home))
     sh := shell.demo_shell(demo, jobs) else shell.Shell.new(
         library.open_library(prefs),
         eng_folder,
@@ -201,6 +196,8 @@ fn window(demo str, step str, area str)
     host := app.host_path() else err
         io.eprint("studio: no window ({err.kind}: {err.message})")
         io.exit(1)
+    # macOS has its window buttons on the left
+    a.sh.right_buttons = not fs.exists("/System/Library/CoreServices")
     # the voice copier's mic, player and engine jobs run beside the window
     a.vc.has_audio = true
     a.vc.has_engine = true
@@ -212,6 +209,8 @@ fn window(demo str, step str, area str)
     g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
     # the screens' engine calls and renders
     a.worker = true
+    mainwin.sweep_mixes()
+    g.add(spawn engine.serve_assist(a.eng.assist, engine.IDLE_MS))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
     g.add(spawn mainwin.serve_jobs(a.eng, a.job_runs, inbox))
@@ -235,4 +234,6 @@ fn window(demo str, step str, area str)
         a.eng.cancel(a.render)
     a.vc.eng.cancel(a.vc.job)
     a.vc.eng.stop_all()
+    a.eng.assist.quit()
+    a.drop_mixes()
     g.wait_all() else return

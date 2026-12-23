@@ -1,0 +1,238 @@
+# The lyric assistant kept loaded between answers. One task (`serve_assist`)
+# owns one `ail-llm serve` process; the engine's `chat`, `polish` and `suggest`
+# commands ask the app for the model's text (glue.common.generate prints an
+# "ask" line), and the app passes the ask to that process. An app that can't
+# keep it loaded says so, and the command runs ail-llm itself, as it does alone.
+#
+# The model takes about 2.7 GB, and the Macs have 8: `Assist.hold` ends the
+# process and waits until it is gone before a job that needs the memory
+# starts, and `release` allows it again after. It also ends after IDLE_MS
+# without an ask, and when the app quits.
+
+use glue.common
+
+## An ask from an engine command (glue.common.ask_line).
+pub struct Ask
+    ## The engine folder: its model, and the ail-llm that goes with it.
+    pub dir str
+    pub messages Json
+    pub max_tokens int
+    pub sampler str = ""
+    pub prefill str = ""
+
+## What comes back for an ask: text as it is written, then its end.
+pub enum Part
+    Text(piece str)
+    ## The whole answer after the prefill.
+    Done(text str)
+    ## No answer from here: the command runs the model itself.
+    No
+
+enum Call
+    Say(ask Ask, to Channel[Part])
+    ## End the process; answered once it is gone.
+    End(gone Channel[int])
+
+## The app's side of the assistant. Copies share one.
+pub struct Assist
+    calls Channel[Call]
+    ## Whether `serve_assist` runs (not in tests or the command line).
+    on Atomic[bool]
+    ## Jobs running now that need the memory.
+    holds Atomic[int]
+    ## The process's id while it runs, else 0.
+    pub pid Atomic[int]
+
+pub fn Assist.new() Assist
+    Assist(calls: Channel[Call](8), on: Atomic(false), holds: Atomic(0), pid: Atomic(0))
+
+## How long it stays loaded with nothing asked.
+pub IDLE_MS := 180000
+
+## The longest wait for its next line (loading, or reading a long prompt).
+QUIET_MS := 120000
+
+## What ail-llm must list in `features` to be kept loaded.
+fn needs(mac bool) List[str]
+    if mac then ["serve-think-prefill", "q35-serve-starts", "q35-greedy"] else ["serve-think-prefill"]
+
+## The engine commands whose model questions the kept process answers.
+pub fn asks_model(args List[str]) bool
+    ["chat", "polish", "suggest"].contains(args.first() else "")
+
+## Engine commands that stay small beside a loaded model. Everything not named
+## here, now or later, gets the memory to itself: mixes and word edits split the
+## vocal from a take the first time, with a model.
+pub fn is_light(args List[str]) bool
+    cmd := args.first() else ""
+    match cmd
+        "chat" | "polish" | "suggest" | "check" | "words-lock" | "beatgrid" | "bassnote" => true
+        # `safety close` listens with a model
+        "safety" => ["names", "allow"].contains(args.get(1) else "")
+        "score" => ["render", "edit", "why", "carry"].contains(args.get(1) else "")
+        "tracks" => (args.get(1) else "") == "rows"
+        _ => false
+
+## Whether an ask can go to the kept process now.
+pub fn Assist.open(self) bool
+    on.load() and holds.load() == 0
+
+## Ends the process and keeps it from starting until `release`; returns once it is gone.
+pub fn Assist.hold(self)
+    holds.add(1)
+    if not on.load()
+        return
+    gone := Channel[int](1)
+    calls.send(End(gone))
+    _ := gone.recv()
+
+pub fn Assist.release(self)
+    holds.add(-1)
+
+## Asks the kept process; its parts come on the channel, `Done` or `No` last.
+pub fn Assist.say(self, a Ask) Channel[Part]
+    to := Channel[Part](1024)
+    if open()
+        calls.send(Say(a, to))
+    else
+        to.send(No)
+    to
+
+## The app quits: the process ends and `serve_assist` returns.
+pub fn Assist.quit(self)
+    if on.load()
+        on.store(false)
+        p := pid.load()
+        if p > 0
+            _ := proc.terminate(p)
+        calls.close()
+
+## The task that owns the process. `idle_ms`: how long it stays loaded unused.
+pub fn serve_assist(s Assist, idle_ms int)
+    s.on.store(true)
+    mut got := s.calls.recv()
+    while c := got
+        got = s.next(s.turn(c, idle_ms))
+
+fn Assist.turn(self, c Call, idle_ms int) Call?
+    match c
+        End(gone) =>
+            gone.send(0)
+            none
+        Say(a, to) =>
+            # an ask that waited while a job took the memory, or the app quit, gets none
+            if open()
+                return keep(a, to, idle_ms)
+            to.send(No)
+            none
+
+fn Assist.next(self, left Call?) Call?
+    if c := left
+        return c
+    calls.recv()
+
+## Starts the process for its first ask and answers asks until it is told to
+## end, sits idle, stops by itself, or an ask needs another engine folder (that
+## ask is returned, for a new process).
+fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
+    exe := common.ail_llm_for(first.dir) else
+        first_to.send(No)
+        return none
+    cmd := serve_args(first.dir, exe) else
+        first_to.send(No)
+        return none
+    mut opts := proc.options()
+    opts.memory_limit = 7 * 1073741824
+    c := proc.start_with(exe, cmd, opts) else err
+        io.eprint("assistant: couldn't start {exe}: {err}")
+        first_to.send(No)
+        return none
+    pid.store(c.pid)
+    # its standard error is ail-llm's timings: read, so it never fills up
+    e := spawn drop_lines(c.err)
+    mut left := none
+    mut a := first
+    mut to := first_to
+    mut n := 0
+    while true
+        n += 1
+        c.stdin.send("{request(n, a)}\n")
+        if not answer(c.out, n, to)
+            to.send(No)
+            break
+        mut stay := false
+        select
+            call := calls.recv() =>
+                match call
+                    Say(b, bto) =>
+                        if b.dir == first.dir
+                            a = b
+                            to = bto
+                            stay = true
+                        else
+                            left = call
+                    End(_) => left = call
+            after idle_ms => stay = false
+            closed => stay = false
+        if not stay
+            break
+    c.stdin.close()
+    _ := proc.terminate(c.pid)
+    _ := proc.wait(move c) else 1
+    pid.store(0)
+    e.wait() else return left
+    left
+
+fn drop_lines(ch Channel[str])
+    for _l in ch
+        continue
+
+## `ail-llm serve ...` for the engine folder, or none when this ail-llm or this
+## machine can't keep the assistant loaded.
+fn serve_args(dir str, exe str) List[str]?
+    if (env.get("LYRIC_STUDIO_LLM_KEEP") else "1") == "0"
+        return none
+    model := common.llm_dir_in(dir)
+    if not fs.exists(model)
+        return none
+    gpu := common.on_mac() and (env.get("LYRIC_STUDIO_LLM_GPU") else "1") != "0"
+    have := common.features(exe)
+    if needs(gpu).any(|f| not have.contains(f))
+        return none
+    mut args := ["serve", model]
+    if gpu
+        args.extend(common.gpu_args())
+    args
+
+## The request line for ask `a`: the one-shot command's options, by serve's names.
+pub fn request(id int, a Ask) str
+    mut j := common.sampling_json(a.sampler)
+    j.set("id", Json.Num(id.to_float()))
+    j.set("messages", a.messages)
+    j.set("think", Json.Bool(false))
+    j.set("max_tokens", Json.Num(a.max_tokens.to_float()))
+    if a.prefill != ""
+        j.set("prefill", Json.Str(a.prefill))
+    # the clock picks the seed, as for a run of its own
+    j.set("seed", Json.Num((time.mono_ns() / 1000 % 1000000007).to_float()))
+    j.to_text()
+
+## Passes on the answer to request `id`; false when none came.
+fn answer(out Channel[str], id int, to Channel[Part]) bool
+    while true
+        select
+            line := out.recv() =>
+                j := parse_json(line) else continue
+                if j.int("id") != id
+                    continue
+                if err := j.str("error")
+                    io.eprint("assistant: {err}")
+                    return false
+                if t := j.str("token")
+                    to.send(Text(t))
+                elif j.flag("done", false)
+                    to.send(Done(j.text("text", "")))
+                    return true
+            after QUIET_MS => return false
+            closed => return false
+    false

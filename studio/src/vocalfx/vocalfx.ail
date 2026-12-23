@@ -8,7 +8,7 @@
 #   backup  harmony copies pitched by an interval (3rd, 5th, octave...), quieter and spread wide
 #   swell   a reverse-reverb rush that builds up *into* the range (the classic swell before a word)
 # and, replacing the vocal in the range instead of adding to it:
-#   radio, vocal_gain, autotune (snap to the song's key; hard = robotic, soft = natural),
+#   radio, vocal_gain, pitch (another note: "semitones"), autotune (snap to the song's key; hard = robotic, soft = natural),
 #   stutter (the first 16th repeated, "s-s-s-stop"), pan (place or auto-pan the vocal), tone
 #
 # All effects work on a time range with short fades, and return stereo audio at the stem's
@@ -241,7 +241,7 @@ pub fn tone(x dsp.Audio, sr int, bass float, treble float) dsp.Audio
 
 ## Effects that replace the vocal in the range instead of adding a wet layer on top of it.
 pub fn replaces(kind str) bool
-    ["radio", "vocal_gain", "autotune", "stutter", "pan", "tone"].contains(kind)
+    ["radio", "vocal_gain", "pitch", "autotune", "stutter", "pan", "tone"].contains(kind)
 
 ## Effects that sound *before* the range (they lead into it).
 pub fn leads_in(kind str) bool
@@ -256,6 +256,7 @@ pub fn run_effect(kind str, seg dsp.Audio, sr int, p Json) dsp.Audio?
         "backup" => backup(seg, sr, p.str("interval") else "third-up")
         "radio" => radio(seg, sr)
         "vocal_gain" => vocal_gain(seg, num(p, "gain_db", 3.0))
+        "pitch" => shift_note(seg, sr, num(p, "semitones", 0.0))
         "autotune" => autotune(seg, sr, p.str("key") else "", num(p, "strength", 0.8))
         "stutter" => stutter(seg, sr, p)
         "swell" => swell(seg, sr, num(p, "size", 0.6))
@@ -332,6 +333,14 @@ fn wet_part(vocals dsp.Audio, sr int, fx Json, start float, stop float) dsp.Part
     if s1 - s0 < (0.05 * srf).to_int()
         return none
     mut seg := vocals.cut(s0, s1).stereo()
+    if kind == "pitch"
+        # one word is short to find a pitch in: it is moved with a little of what is around it
+        pad := (0.3 * srf).to_int()
+        a := 0.max(s0 - pad)
+        around := vocals.cut(a, n.min(s1 + pad)).stereo()
+        done := run_effect(kind, around, sr, fx) else return "unknown vocal effect {kind}"
+        changed := done.minus(around).cut(s0 - a, s0 - a + seg.frames()).times(fade_env(seg.frames(), sr, 0.02))
+        return dsp.Part(at: s0, x: changed)
     if replaces(kind)
         # contribution = processed - dry, faded in/out at the edges; the amount is in the effect
         done := run_effect(kind, seg, sr, fx) else return "unknown vocal effect {kind}"
@@ -373,6 +382,21 @@ fn wet_part(vocals dsp.Audio, sr int, fx Json, start float, stop float) dsp.Part
     amount := fx.num("amount") else (if leads_in(kind) then -6.0 else -8.0)
     dsp.Part(at: at, x: wet.scale(dry_rms / wet_rms * dsp.db_to_gain(amount)))
 
+## Moves the vocal's notes in `vocals` itself (made stereo), and returns what that adds to the
+## mix. The other effects then work on this vocal: each one adds its change to the mix, so an
+## effect made from the old note would sound beside the new one.
+pub fn move_notes(mut vocals dsp.Audio, sr int, fx List[Json]) List[dsp.Part] ! str
+    if vocals.channels() == 1
+        vocals = vocals.stereo()
+    mut added := List[dsp.Part]()
+    for f in fx
+        if (f.str("kind") else "") != "pitch"
+            continue
+        for p in wet_parts(vocals, sr, f)?
+            vocals.add_at(p.x, p.at)
+            added.push(p)
+    added
+
 # RMS over the frames where any channel is above -80 dB (1e-4)
 fn loud_rms(x dsp.Audio) float
     chans := x.channels()
@@ -389,3 +413,25 @@ fn loud_rms(x dsp.Audio) float
                 s += v * v
             cnt += chans
     if cnt == 0 then 0.0 else (s / cnt.to_float()).sqrt()
+
+@test fn a_moved_note_moves_only_its_word_and_the_other_effects_follow()
+    sr := 16000
+    x := [0.3 * (2.0 * float.PI * 200.0 * i.to_float() / sr.to_float()).sin() for i in 0..2 * sr]
+    v := dsp.Audio(ch: [x, x])
+    note := parse_json("\{\"kind\": \"pitch\", \"start\": 0.8, \"end\": 1.2, \"semitones\": 3, \"ranges\": [[0.8, 1.2, 1.2]]}") else Json.Null
+    gain := parse_json("\{\"kind\": \"vocal_gain\", \"start\": 0.8, \"end\": 1.2, \"gain_db\": -60}") else Json.Null
+    mut moved := v
+    added := move_notes(mut moved, sr, [gain, note]) else unreachable("moves")
+    f0 := track_f0(moved.ch[0], sr)
+    want := 200.0 * (2.0).pow(3.0 / 12.0)
+    assert((f0[97] - want).abs() < 4.0) # frame k looks at the 64 ms from k * 10 ms
+    assert((f0[40] - 200.0).abs() < 1.0)
+    for i in [0, sr / 2, sr * 3 / 2]
+        assert_eq(moved.ch[0][i], x[i])
+    # turned right down after the move, nothing is left of either note
+    turned := wet_parts(moved, sr, gain) else unreachable("turns")
+    mut mix := v
+    for p in added.concat(turned)
+        mix.add_at(p.x, p.at)
+    left := mix.cut(sr * 9 / 10, sr * 11 / 10)
+    assert(left.rms() < 0.002)

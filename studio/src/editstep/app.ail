@@ -54,6 +54,8 @@ pub fn EditApp.render(mut self) kit.Canvas
     if self.showing_lines()
         if slot := d.hits.find(|h| h.id == "lines-page")
             self.host.read_tracks(self.screen)
+            side := d.hits.find(|h| h.id == "lines-panel")
+            self.host.side = if p := side then kit.Rect(x: p.x, y: p.y, w: p.w, h: p.h) else kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
             self.host.paint(mut c, self.screen, self.ui, kit.Rect(
                 x: slot.x,
                 y: slot.y,
@@ -65,7 +67,7 @@ pub fn EditApp.render(mut self) kit.Canvas
 ## Draws the frame `view`, `measures` and the next event use. Once per event: the one window
 ## calls it when it is done with the event, after its own changes to the screen.
 pub fn EditApp.refresh(mut self)
-    self.cv = self.render()
+    self.cv = theme.lit(self.render(), self.ui)
 
 ## The last frame, or a first one when nothing was drawn yet.
 fn EditApp.last_frame(self) kit.Canvas
@@ -128,7 +130,7 @@ fn EditApp.page_apply(mut self, reqs List[lines.Request])
                 self.beat.apply(mut self.screen, reqs)
             elif self.host.at.w > 0.0
                 f := self.host.frame(self.screen) else return true
-                reqs := self.host.page.drag_to(f, ev.x - self.host.at.x, ev.alt)
+                reqs := self.host.page.drag_to(f, ev.x - self.host.at.x, ev.y - self.host.at.y, ev.alt)
                 self.page_apply(reqs)
         Up =>
             self.host.page.up()

@@ -12,6 +12,7 @@ use std.app
 use std.audio
 use std.audio.device
 use std.audio.wav
+use safefile
 
 pub TAKE_RATE := 48000
 pub BLOCK := 2048
@@ -68,7 +69,10 @@ pub fn Live.stop_listening(mut self)
     self.pending = []
 
 ## New mono sound at `rate`: kept for the take, cut into pitch blocks.
-pub fn Live.feed(mut self, x List[float], rate int) Fed
+pub fn Live.feed(mut self, heard List[float], rate int) Fed
+    # a broken input can hand over values that are no number: they are silence, or the take
+    # couldn't be written
+    x := [if v.is_finite() then v.max(-8.0).min(8.0) else 0.0 for v in heard]
     if rate > 0
         self.rate = rate
     if self.recording
@@ -123,7 +127,7 @@ pub fn write_take(file str, c audio.Clip) ! Fail
                 return Fail(msg: "Couldn't make {parent}: {err}")
         fs.make_dir(d) else err
             return Fail(msg: "Couldn't make {d}: {err}")
-    fs.write_bytes(file, take_wav(c)) else err
+    safefile.write_bytes(file, take_wav(c)) else err
         return Fail(msg: "Couldn't save the take: {err}")
 
 # ---- The tap: a task that owns the audio host -------------------------------
@@ -364,3 +368,13 @@ fn notify(inbox app.Inbox?)
     assert_eq(got.name, "silent")
     assert(not got.bluetooth)
     assert(got.samples.len() > 4800, "{got.samples.len()}")
+
+@test fn values_that_are_no_number_are_recorded_as_silence()
+    mut l := Live()
+    l.recording = true
+    nan := 0.0 / 0.0
+    fed := l.feed([nan, 0.5, 1.0 / 0.0], TAKE_RATE)
+    assert(fed.level > 0.0)
+    c := l.finish()
+    assert_eq(c.samples, [0.0, 0.5, 0.0])
+    assert(take_wav(c).len() > 44)

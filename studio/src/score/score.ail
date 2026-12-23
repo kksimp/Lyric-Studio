@@ -6,6 +6,7 @@
 # Every object keeps the members this code doesn't know, in `rest`, and writes
 # them back after the known ones: a newer writer's fields survive a rewrite.
 # Times are seconds from the start of the take; notes are kept sorted by `t`.
+use safefile
 
 ## The bar grid: bar b starts at bar0 + b * bar; step s of a bar is s * bar / steps_per_bar later.
 pub struct Grid
@@ -458,12 +459,10 @@ fn track_text(t Json) str
     body := out.join(", ")
     "\{{body}}"
 
-## Writes the score to `file` (through a temporary file, so a reader never sees half a score).
+## Writes the score to `file` (safefile: a reader never sees half a score, and a full disk
+## leaves the old one).
 pub fn save_score(s Score, file str) ! Fail
-    tmp := "{file}.tmp"
-    fs.write_text(tmp, s.to_text()) else err
-        return Fail(msg: "Couldn't write the score {file}: {err}")
-    fs.rename(tmp, file) else err
+    safefile.write_text(file, s.to_text()) else err
         return Fail(msg: "Couldn't write the score {file}: {err}")
 
 # ---- checking ----

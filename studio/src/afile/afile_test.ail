@@ -1,4 +1,5 @@
 use std.audio
+use std.audio.wav
 use std.audio.loudness
 use std.audio.limiter
 
@@ -155,6 +156,15 @@ fn header_only(channels int, bits int, n int) bytes
     fs.write_bytes(path.join(dir, "Draft.wav"), b"RIFF")?
     assert(audio.frames(read(mp3)?) > 40000)
 
+@test @needs(fs) @needs(proc) fn writing_over_a_song_never_cuts_the_old_one_short() !
+    dir := test.temp_dir()
+    p := path.join(dir, "Song.wav")
+    old := path.join(dir, "old.wav")
+    write16(p, audio.Clip(rate: 44100, channels: 1, samples: [0.5, 0.5, 0.5]))?
+    _ := proc.run("ln", [p, old])?
+    write16(p, audio.Clip(rate: 44100, channels: 1, samples: [0.25]))?
+    assert_eq(audio.frames(read(old)?), 3)
+
 # What loudnorm did before it was made for whole songs: std.audio's gain,
 # limiter, true peak and loudness, one after another, each pass.
 fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
@@ -239,6 +249,31 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
         return
     assert_eq(audio.frames(e), -1)
 
+## Damaged files that trap std.audio's decoders: a number too big for a FLAC frame, an M4A
+## whose sample table runs past its end (std.media.mp4).
+@test @needs(fs) fn a_damaged_file_is_an_error_not_a_crash() !
+    for name in ["damaged.flac", "damaged.m4a"]
+        f := path.join("src/afile/testdata", name)
+        got := read(f) else err
+            assert_eq(err.msg, "{name}: the file is damaged")
+            continue
+        assert_eq((name, audio.frames(got)), (name, -1))
+    assert_eq(info("src/afile/testdata/damaged.m4a").seconds, 0.0)
+
+# One stray byte can give a header a sample rate of 1 Hz, and a second of sound then fills the memory.
+@test fn a_wav_with_an_impossible_sample_rate_is_an_error()
+    for rate in [1, 999, 2000000000]
+        b := wav.encode(audio.Clip(rate: rate, channels: 1, samples: [0.1, 0.2]), wav.Kind.Int16)
+        got := decode(b, "x.wav") else err
+            assert_eq(err.msg, "x.wav: the file is damaged (a sample rate of {rate})")
+            continue
+        assert_eq(got.rate, -1)
+
+@test fn a_name_in_capitals_gets_the_sound_its_name_says() !
+    c := audio.Clip(rate: 44100, channels: 1, samples: [0.1 for _ in 0..4410])
+    assert_eq(kind_of(encode("Song.MP3", c, 16, 128, false)?), "mp3")
+    assert_eq(kind_of(encode("Song.FLAC", c, 16, 128, false)?), "flac")
+
 @test @needs(fs) fn stereo16_is_convert_file_without_the_file() !
     dir := fs.make_temp_dir("stereo16-")?
     for rate, channels in [(44100, 2), (48000, 2), (22050, 1)]
@@ -256,3 +291,25 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
     for f in ["in.wav", "out.wav"]
         fs.remove(path.join(dir, f))?
     fs.remove(dir)?
+
+@test @needs(fs) fn a_damaged_wav_beside_an_mp3_is_passed_over() !
+    dir := test.temp_dir()
+    mp3 := path.join(dir, "Draft.mp3")
+    # any sound the app reads will do for the take itself
+    write(path.join(dir, "x.wav"), audio.Clip(rate: 48000, channels: 2, samples: [0.25 for _ in 0..200]), 16)?
+    fs.write_bytes(mp3, fs.read_bytes(path.join(dir, "x.wav"))?)?
+    fs.write_bytes(path.join(dir, "Draft.wav"), b"RIFF")?
+    assert_eq(stereo16(mp3, 48000)?.frames(), 100)
+    assert_eq(mono(mp3, 48000, 0.0, 0.0)?.len(), 100)
+
+@test @needs(fs) fn mono_gives_the_stretch_asked_for() !
+    dir := test.temp_dir()
+    f := path.join(dir, "a.wav")
+    c := audio.Clip(rate: 8000, channels: 2, samples: [(i % 97).to_float() / 128.0 for i in 0..16000])
+    write(f, c, 16)?
+    for rate in [8000, 12000]
+        whole := mono(f, rate, 0.0, 0.0, float_mix: true)?
+        old := read_at(f, rate, 1, float_mix: true)?.samples
+        assert_eq(whole, old)
+        assert_eq(mono(f, rate, 0.25, 0.5, float_mix: true)?, old.slice(rate / 4, rate / 4 + rate / 2))
+        assert_eq(mono(f, rate, 0.75, 9.0, float_mix: true)?, old.slice(rate * 3 / 4, old.len()))
