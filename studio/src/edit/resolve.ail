@@ -342,10 +342,16 @@ pub fn word_spots(m EditModel, v SongView, r Json?) Spots?
     word := j.str("word") else return none
     q := norm(word)
     line := j.int("line")        # {"line": 10, "word": "you"}: only that line's
-    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q and (line == none or t.words[i].line + 1 == (line else 0))]
+    # {"section": "Chorus", "occurrence": 1, "word": "boom"}: that chorus's; the number counts the choruses
+    sec := if name := j.str("section") then find_section(m, v.lyrics, name, j.int("occurrence") else 1) else none
+    lo := if s := sec then s.first else (line else 1)
+    hi := if s := sec then s.last else (line else (t.words.len() + 1000))
+    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q and t.words[i].line + 1 >= lo and t.words[i].line + 1 <= hi]
     if hits.is_empty()
         return none
-    pick := if n := j.int("occurrence")
+    pick := if sec != none
+        hits
+    elif n := j.int("occurrence")
         if n >= 1 and n <= hits.len() then [hits[n - 1]] else List[int]()
     else
         hits

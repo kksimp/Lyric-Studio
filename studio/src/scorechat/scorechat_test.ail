@@ -119,6 +119,9 @@ CHORUS := (12.5, 16.5)
     assert_eq(ins.num("decay", 0.0), 2.5)
     assert_eq(track(a.score, "bass").notes, track(s, "bass").notes)
     others_same(s, a.score, ["bass"])
+    # for one section it is the pick, not the whole song's sound
+    b := run(s, """\{"type": "score_sound", "track": "bass", "setting": "decay", "change": 1, "section": "Chorus"}""")
+    assert_eq(track(b.score, "bass").instrument, track(s, "bass").instrument)
     assert(refusal(s, """\{"type": "score_sound", "track": "bass", "setting": "decay", "value": 9}""").contains("0 to 8"))
     assert(refusal(s, """\{"type": "score_sound", "track": "bass", "setting": "reverb", "value": 1}""").contains("drive 0-1"))
     assert(refusal(s, """\{"type": "score_sound", "track": "keys", "setting": "patch", "value": "organ"}""").contains("pluck, pad, bell"))
@@ -373,3 +376,13 @@ fn edits_for(s score.Score, text str) List[Edit]
     ins := track(a.score, "bass").instrument else unreachable("808")
     assert_eq(ins.text("preset", ""), "long")
     others_same(s, a.score, ["bass", "bass-warm"])
+
+@test fn a_section_that_comes_back_is_each_time()
+    s := written()
+    c := Ctx(map: tiny_map(), recipe: composer.builtin(), labels: ["Chorus", "Pre-Chorus", "Chorus"])
+    froms := |t str| [b.from for b in (where_bars(s, c, act(t)) else [])]
+    assert_eq(froms("""\{"section": "Chorus"}"""), [0, 6])
+    assert_eq(froms("""\{"section": "Chorus", "occurrence": "last"}"""), [6])
+    assert_eq(froms("""\{"section": "Pre-Chorus"}"""), [2])
+    assert_eq(froms("""\{"section": "Pre-Chorus 1"}"""), [2])
+    assert_eq(froms("""\{"section": "Pre-Chorus 2"}"""), List[int]())

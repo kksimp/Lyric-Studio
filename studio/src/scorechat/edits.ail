@@ -227,12 +227,17 @@ pub fn where_bars(s score.Score, ctx Ctx, a Json) List[Bars] ! Fail
     if n := num
         occ = n
     ps := parts(s, ctx)
-    # a label written the way the sheet writes it ("Verse 2") wins
-    if occ == none and not last
-        for p in ps
-            if p.label.to_lower() == name.to_lower().trim()
-                return [p.bars]
-    matching := ps.filter(|p| role(p.name) == role(base) or p.label.to_lower().starts_with(base))
+    # a label written the way the sheet writes it ("Verse 2") wins; one that comes back ("Chorus") is each time
+    if a.int("occurrence") == none and not last
+        same := ps.filter(|p| p.label.to_lower() == name.to_lower().trim())
+        if not same.is_empty()
+            return [p.bars for p in same]
+    # "Pre-Chorus 2" is the sheet's second pre-chorus when it has them, not the second verse
+    own := if role(base) == base then List[Part]() else ps.filter(|p| split_name(p.label).0 == base)
+    if o := occ
+        if o >= 1 and o <= own.len()
+            return [own[o - 1].bars]
+    matching := if own.is_empty() then ps.filter(|p| role(p.name) == role(base) or p.label.to_lower().starts_with(base)) else own
     if matching.is_empty()
         return fail("This song has no “{name}”. Its sections are: {section_names(s, ctx)}.")
     if last
@@ -376,6 +381,13 @@ pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
             now := ins.num(key, k.lo)
             given := a.num("value")
             change := a.num("change")
+            # a sound setting is the whole song's; "longer 808s in verse 1" is a pick for that section
+            if key == "decay" and t.id == "bass" and a.text("section", "") != "" and s.mode == "written" and ctx.recipe != none
+                by := change else (given else now) - now
+                return resolve(s, ctx, Json.Obj([
+                    JsonMember(key: "type", value: Json.Str("score_pick")), JsonMember(key: "part", value: Json.Str("808")),
+                    JsonMember(key: "option", value: Json.Str(if by < 0.0 then "punchy" else "long")),
+                    JsonMember(key: "section", value: a.get("section") else Json.Null), JsonMember(key: "occurrence", value: a.get("occurrence") else Json.Null)]))
             if given == none and change == none
                 return fail("Say what to set {key} to ({num_text(k.lo)} to {num_text(k.hi)}).")
             mut v := given else now + (change else 0.0)
