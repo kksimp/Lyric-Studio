@@ -10,6 +10,7 @@ use std.kit.field
 use theme
 use playback
 use engine
+use safefile
 
 pub struct VoiceApp
     pub screen Screen
@@ -150,10 +151,14 @@ fn VoiceApp.run_effects(mut self)
 fn VoiceApp.run_effect(mut self, e Effect)
     match e
         WriteText(p, t) =>
+            # whole or not at all: a half-written list of what was recorded would lose the voice's progress
             d := path.dir(p)
             if not fs.exists(d)
-                fs.make_dir(d) else return
-            fs.write_text(p, t) else return
+                fs.make_dir(d) else err
+                    self.screen.message = "Couldn't save your progress: {err}"
+                    return
+            safefile.write_text(p, t) else err
+                self.screen.message = "Couldn't save your progress: {err}"
         Trash(p) => fs.trash(p) else return
         StartRecording(purpose, file, max_seconds, quiet_lead) =>
             self.live.start_recording(purpose, file, max_seconds, quiet_lead)

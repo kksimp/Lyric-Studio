@@ -225,6 +225,19 @@ fn Library.place(self, song_path str) Place
     places := self.places else return plain
     places.find(song_path) else plain
 
+# A song that was just made gets folders nothing is in. Its file name may be one a song had
+# that went to the Trash: that song keeps its takes and history (they come back with it when
+# its file is put back), and the new song doesn't show them as its own.
+fn Library.give_new_folders(mut self, file str)
+    root := self.app_data()
+    mut places := self.places else Places()
+    if places.root != root
+        places = load_places(root) else Places(root: root)
+    places.retire(file)
+    places.add_new(file)
+    places.save()
+    self.places = places
+
 # Gives every song that has none its folders (folders.ail).
 fn Library.give_folders(mut self, files List[str])
     root := self.app_data()
@@ -375,7 +388,7 @@ pub fn Library.new_song(mut self) str
     safefile.write_text(p, text) else err
         self.last_error = "{err}"
         saved = ""                                    # not on disk yet: the next save tries again
-    self.give_folders([p])
+    self.give_new_folders(p)
     self.songs.push(Entry(path: p, file: s, saved: saved))
     self.sort()
     self.select(p)
@@ -575,6 +588,29 @@ fn test_library() Library
     lib.move_to_trash(a)
     assert_eq(lib.songs.len(), 1)
     assert_eq(lib.selection, none)
+
+@needs(fs) @test fn a_new_song_named_like_a_trashed_one_starts_empty()
+    mut lib := test_library()
+    a := lib.new_song()
+    i := lib.index_of(a) else unreachable("the song")
+    lib.songs[i].file.lyrics = "the old song\n"
+    lib.save(a)
+    lib.songs[i].file.lyrics = "the old song, changed\n"
+    lib.save(a)
+    renders := lib.renders_folder(a)
+    fs.make_dir(renders)?
+    fs.write_text(path.join(renders, "Draft 1.mp3"), "sound")?
+    assert_eq(lib.takes(a).len(), 1)
+    assert(not lib.backups(a).list().is_empty())
+    lib.move_to_trash(a)
+    b := lib.new_song()
+    assert_eq(b, a)                                   # the same file name is free again
+    assert_eq(lib.takes(b).len(), 0)                  # but not the old song's takes
+    assert(lib.backups(b).list().is_empty())          # nor its history
+    assert(fs.exists(path.join(renders, "Draft 1.mp3")))   # nothing was deleted
+    # and it stays that way when the app opens again
+    again := open_library(Prefs(library_folder: lib.folder()))
+    assert_eq(again.takes(b).len(), 0)
 
 @needs(fs) @test fn files_from_elsewhere_are_remembered_and_only_forgotten()
     mut lib := test_library()
