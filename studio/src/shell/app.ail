@@ -65,7 +65,7 @@ pub struct Shell
     pub engine str = ""
     pub home str = ""
     ## A pending debounced save: the song and when to write it.
-    save_due int = 0
+    pub save_due int = 0
     ## When the first change that is not saved yet was made; 0 when all is saved.
     save_since int = 0
     save_path str = ""
@@ -107,6 +107,10 @@ fn search_box() field.Field
 ## Whether the search field or the song's title has the keyboard.
 pub fn Shell.typing(self) bool
     self.search.focused or self.title_box.focused
+
+## Whether something here waits for the next tick: a save, or a caret that blinks.
+pub fn Shell.waiting(self) bool
+    self.save_due > 0 or self.typing()
 
 ## Whether a press that started in one of them is still down.
 pub fn Shell.dragging(self) bool
@@ -653,11 +657,18 @@ pub fn disk_loop(jobs Channel[str], inbox app.Inbox)
         items := disk.scan(f[1], f[2], f[3])
         inbox.post(app.external("disk", "{f[0]}\n{encode_items(items)}"))
 
-## Posts a "tick" every `ms` until `stop` is set (the debounced save).
-pub fn ticker(inbox app.Inbox, stop Mutex[int], ms int)
+## Posts a "tick" every `ms` until `stop` is set (the debounced save), and only every
+## `CALM_TICKS`th while `calm` is set: a window nobody touches draws once a second.
+pub fn ticker(inbox app.Inbox, stop Mutex[int], calm Mutex[int], ms int)
+    mut n := 0
     while stop.get() == 0
         time.sleep_ms(ms)
-        inbox.post(app.external("tick", ""))
+        n += 1
+        if calm.get() == 0 or n >= CALM_TICKS
+            n = 0
+            inbox.post(app.external("tick", ""))
+
+CALM_TICKS := 5
 
 fn group_index(g disk.Group) int
     match g
