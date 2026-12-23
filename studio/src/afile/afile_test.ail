@@ -249,13 +249,13 @@ fn loudnorm_by_steps(c audio.Clip, lufs float, tp float) audio.Clip
         return
     assert_eq(audio.frames(e), -1)
 
-## Damaged files that trap std.audio's decoders: a number too big for a FLAC frame, an M4A
-## whose sample table runs past its end (std.media.mp4).
+## Damaged files: a number too big for a FLAC frame, and an M4A whose sample table runs past
+## its end.
 @test @needs(fs) fn a_damaged_file_is_an_error_not_a_crash() !
-    for name in ["damaged.flac", "damaged.m4a"]
+    for name, why in {"damaged.flac": "flac: a sample out of range", "damaged.m4a": "aac: mp4: a table of 4278190081 entries runs past the end of the file"}
         f := path.join("src/afile/testdata", name)
         got := read(f) else err
-            assert_eq(err.msg, "{name}: the file is damaged")
+            assert_eq(err.msg, "{name}: {why}")
             continue
         assert_eq((name, audio.frames(got)), (name, -1))
     assert_eq(info("src/afile/testdata/damaged.m4a").seconds, 0.0)

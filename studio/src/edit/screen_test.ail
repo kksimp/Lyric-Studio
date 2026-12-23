@@ -86,6 +86,21 @@ fn kind_name(e Effect) str
     assert_eq(kinds(sc.take_effects()), ["save-stack"])
     assert(sc.model.stack.is_empty())
 
+## The effect editor's Save on a layer that is there already changes that layer. The loop
+## that did it assigned its `for mut` variable, which AIL dropped (kksimp/ail#3142).
+@test fn saving_an_effect_again_changes_it()
+    mut sc := opened()
+    fx := layers.VocalFX(id: "f1", kind: layers.FxKind.Reverb, start: 1.0, end: 2.0)
+    sc.effect_saved(fx)
+    sc.effect_saved(layers.VocalFX(id: "f2", kind: layers.FxKind.Echo, start: 3.0, end: 4.0))
+    mut louder := fx
+    louder.amount = -2.0
+    louder.size = 0.9
+    sc.effect_saved(louder)
+    assert_eq(sc.model.stack.vocal_fx.len(), 2)
+    assert_eq(sc.model.stack.vocal_fx[0], louder)
+    assert_eq(sc.model.stack.vocal_fx[1].id, "f2")
+
 @test fn hiding_a_layer_rebuilds_the_mix_from_before_it()
     mut sc := opened()
     sc.now_ms = 1000
