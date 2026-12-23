@@ -123,34 +123,74 @@ pub fn build_lyric_messages(req Json) List[common.Message]
     msgs.push(msg("user", "{lyric_sheet(context(req))}{about}\n\nREQUEST: {req.str("message") else ""}"))
     msgs
 
-## What the app can count and the model can't, for the lines a request names
-## ("line 18 is too long"): syllables, and words that rhyme when it asks for a rhyme.
+## The lines a lyric request names, from 1: "line 4", "lines 5 and 6", "lines 9 to 12";
+## not the one a line should rhyme with (that is `rhyme_with`).
+fn named_lines(message str) List[int]
+    said := message.to_lower()
+    re := regex.compile(r"(rhym\w*\s+with\s+)?\blines?\s+#?(\d+)(?:\s*(and|to|through|-|&)\s*(?:line\s+)?#?(\d+))?") else return []
+    mut out := List[int]()
+    mut from := 0
+    while c := re.captures_at(said, from)
+        from = c.end.max(from + 1)
+        if c.groups[1] != none
+            continue
+        a := (c.groups[2] else "").to_int() else continue
+        b := (c.groups[4] else "").to_int() else a
+        sep := c.groups[3] else ""
+        for n in (if sep == "and" or sep == "&" then [a, b] elif b >= a and b - a < 12 then [k for k in a..b + 1] else [a])
+            if not out.contains(n)
+                out.push(n)
+    out
+
+## The line it should rhyme with, when the request names one.
+fn rhyme_line(message str) int?
+    re := regex.compile(r"rhym\w*\s+with\s+line\s+#?(\d+)") else return none
+    (regex.group_all(re, message.to_lower(), 1).first()?.to_int())
+
+## What the word at the end of line `n` (from 0) should rhyme with, when a request asks for a rhyme.
+fn rhyme_word(lines List[polish.Line], n int, message str, book sounds.Book) (str, int)?
+    if not message.to_lower().contains("rhym")
+        return none
+    m := if r := rhyme_line(message) then r - 1 else (polish.partner(lines, n, book) else return none)
+    if m < 0 or m >= lines.len() or m == n
+        return none
+    (syl.clean(syl.sung_words(lines[m].text).last() else ""), m)
+
+## What the app knows better than the model, for the lines a request names ("line 18 is
+## too long"): which line that is, its syllables, and words that rhyme when it asks for a rhyme.
 pub fn line_notes(lyrics str, message str, book sounds.Book) List[str]
     lines := polish.parse(lyrics)
     info, _ := polish.notes_for(lines, 0.0, [])
     said := message.to_lower()
-    clean := if asks_clean(message) then ["The new line must not have any of these words: fuck, shit, damn, hell, ass, bitch."] else []
-    re := regex.compile(r"\bline\s+#?(\d+)") else return clean
     length := ["long", "short", "syllab", "fit", "flow", "tight", "rush", "wordy", "rhym", "option", "idea", "version"].any(|w| said.contains(w))
     mut out := List[str]()
-    for d in regex.group_all(re, said, 1)
-        n := (d.to_int() else 0) - 1
-        if not length or n < 0 or n >= info.len() or out.len() >= 2
+    named := named_lines(message)
+    for at in named[..named.len().min(4)]
+        n := at - 1
+        if n < 0 or n >= info.len()
+            out.push("There is no line {at}: the last line is {info.len()}.")
+            continue
+        out.push("Line {at} is \"{lines[n].text}\".")
+        if not length or named.len() > 2
             continue
         rest := [r.syllables for r in info if r.section == info[n].section and r.n != n and r.syllables > 0]
         around := if rest.is_empty() then "" else "; the lines around it have about {py.round_even(py.median(rest))}"
-        out.push("Line {n + 1} has {info[n].syllables} syllables{around}.")
+        out.push("It has {info[n].syllables} syllables{around}.")
+        if asks_shorter(message) and info[n].syllables > 2
+            out.push("The new line must have fewer: {(info[n].syllables - 2).max(1)} or so.")
         if said.contains("different rhyme") or said.contains("new rhyme")
             if last := syl.sung_words(lines[n].text).last()
                 out.push("The new line must not end with \"{syl.clean(last)}\".")
-        if said.contains("rhym") and out.len() <= 2
-            m := polish.partner(lines, n, book) else continue
-            word := syl.clean(syl.sung_words(lines[m].text).last() else "")
+        if at == named[0]
+            word, m := rhyme_word(lines, n, message, book) else continue
             own := syl.clean(syl.sung_words(lines[n].text).last() else "")
-            words := [w for w in book.like(word, 10) if w != own]
+            words := [w for w in book.common(word, 10) if w != own]
             if not words.is_empty()
                 out.push("Words that rhyme with \"{word}\" (line {m + 1}): {words.join(", ")}.")
-    out.extend(clean)
+    if asks_clean(message)
+        out.push("The new line must not have any of these words: fuck, shit, damn, hell, ass, bitch.")
+    elif asks_dirty(message)
+        out.push("The new line must have one of these words: fuck, shit, bitch, ass.")
     out
 
 ## The JSON object in an answer: as it is, else with its brackets repaired.
@@ -186,19 +226,138 @@ pub fn parse(text str) py.Val
     reply := if r := py.get(d, "reply") then py.py_str(r) else ""
     py.obj([py.kv("reply", py.str_(cut(reply, 300))), py.kv("actions", py.arr(acts))])
 
+fn asks_dirty(message str) bool
+    said := " {message.to_lower()} "
+    # not " dirt": a line can be about a dirt road
+    [" dirtier", " more explicit", " nastier", " raunchier", "put a swear", "add a swear", "make it swear", " curse in", " cuss"].any(|w| said.contains(w)) and not asks_clean(message)
+
+fn asks_shorter(message str) bool
+    said := message.to_lower()
+    ["shorter", "shorten", "too long", "wordy", "trim"].any(|w| said.contains(w))
+
 fn asks_clean(message str) bool
     said := " {message.to_lower()} "
     [" clean", " radio", " censor", " no swear", " without swear", " no curs"].any(|w| said.contains(w))
 
+## The bars an edit request names, when it names one stretch: "bars 20 to 23", "bar 8".
+fn named_bars(message str) (int, int)?
+    said := message.to_lower()
+    re := regex.compile(r"\bbars?\s+(\d+)(?:\s*(?:to|through|until|-|and)\s*(?:bar\s+)?(\d+))?") else return none
+    c := re.captures_at(said, 0) else return none
+    if re.captures_at(said, c.end) != none
+        return none
+    a := (c.groups[1] else "").to_int() else return none
+    b := (c.groups[2] else "").to_int() else a
+    if b < a then none else (a, b)
+
+fn without_section(a py.Val, bars py.Member) py.Val
+    mut ms := match a
+        py.Val.Obj(members) => [m for m in members if m.key != "section" and m.key != "occurrence"]
+        _ => return a
+    ms.push(bars)
+    py.obj(ms)
+
+## A score action the model gave a section, when the request names bars and not that
+## section ("from bar 20 to bar 23" came back as the bridge): the bars asked for.
+fn at_the_bars(message str, v py.Val) py.Val
+    from, to := named_bars(message) else return v
+    said := message.to_lower()
+    acts := py.items(py.get(v, "actions"))
+    moved := |a py.Val| word_of(a, "type").starts_with("score_") and word_of(a, "section") != "" and py.get(a, "bars") == none and not said.contains(word_of(a, "section").to_lower())
+    if not acts.any(moved)
+        return v
+    bars := py.kv("bars", py.arr([py.int_(from), py.int_(to)]))
+    fixed := [if moved(a) then without_section(a, bars) else a for a in acts]
+    py.obj([py.kv("reply", py.get(v, "reply") else py.str_("")), py.kv("actions", py.arr(fixed))])
+
 ## The answer for a request: `parse`, and for a clean version of a line in the
-## lyric chat, without the suggestions that still swear (when others are left).
+## lyric chat, without the suggestions that still swear, and for a shorter one without
+## those that are no shorter (when others are left).
 pub fn answered(req Json, text str) py.Val
     v := parse(text)
-    if (req.str("mode") else "") != "lyrics" or not asks_clean(req.str("message") else "")
+    message := req.str("message") else ""
+    if (req.str("mode") else "") != "lyrics"
+        return at_the_bars(message, v)
+    if not (asks_clean(message) or asks_shorter(message))
         return v
+    lines := polish.parse(context(req).str("lyrics") else "")
     acts := py.items(py.get(v, "actions"))
-    fine := acts.filter(|a| not polish.has_swear(if t := py.get(a, "text") then py.py_str(t) else ""))
+    fine := acts.filter(|a| misses(message, lines, a) == "")
     if fine.is_empty() then v else py.obj([py.kv("reply", py.get(v, "reply") else py.str_("")), py.kv("actions", py.arr(fine))])
+
+fn word_of(a py.Val, key str) str
+    if v := py.get(a, key) then py.py_str(v) else ""
+
+## What a new line gets wrong about a request for a clean or a shorter one; "" when it's fine.
+fn misses(message str, lines List[polish.Line], a py.Val) str
+    n := word_of(a, "line").to_int() else return ""
+    new := word_of(a, "text")
+    if word_of(a, "type") != "replace_line"
+        return ""
+    if asks_clean(message) and polish.has_swear(new)
+        return "That still swears. Write line {n} without any swear word, not even damn or hell"
+    if n < 1 or n > lines.len()
+        return ""
+    old := syl.line_syllables(lines[n - 1].text)
+    if asks_shorter(message) and named_lines(message).contains(n) and syl.line_syllables(new) >= old
+        return "That is no shorter. Write line {n} with fewer words: at most {(old - 1).max(1)} syllables"
+    ""
+
+## A lyric line as it sounds: letters and digits only.
+fn plain(t str) str
+    t.to_lower().chars().filter(|c| c.is_alpha() or c.is_digit()).join("")
+
+## What is wrong with a lyric chat's new lines, in words for the model; none when one of them will do.
+fn wrong_with(req Json, text str) str?
+    if (req.str("mode") else "") != "lyrics"
+        return none
+    message := req.str("message") else ""
+    acts := py.items(py.get(parse(text), "actions"))
+    lines := polish.parse(context(req).str("lyrics") else "")
+    book := sounds.load()
+    # "swap lines 5 and 6", "the same as line 2": a line that is there already is what they want
+    said := message.to_lower()
+    repeats := named_lines(message).len() != 1 or rhyme_line(message) == none and ["same", "copy", "repeat", "swap", "switch", "like line", "as line"].any(|w| said.contains(w))
+    mut first := ""
+    for a in acts
+        n := word_of(a, "line").to_int() else return none
+        kind := word_of(a, "type")
+        new := word_of(a, "text")
+        if kind != "replace_line" or n < 1 or n > lines.len()
+            return none
+        mut why := ""
+        if plain(new) == plain(lines[n - 1].text)
+            why = "That is line {n} as it already is. Write a really different line {n}, with other words"
+        elif k := lines.enumerate().find(|l| not repeats and l.0 != n - 1 and plain(l.1.text) == plain(new))
+            why = "That is line {k.0 + 1}, not a new line. Write a new line {n} in place of \"{lines[n - 1].text}\""
+        elif misses(message, lines, a) != ""
+            why = misses(message, lines, a)
+        elif asks_dirty(message) and not polish.has_swear(new)
+            why = "That has no swear word. Write line {n} with fuck, shit, bitch or ass in it"
+        elif r := rhyme_word(lines, n - 1, message, book)
+            if not book.rhymes(new, r.0)
+                words := book.common(r.0, 10)
+                if not words.is_empty()
+                    why = "\"{syl.clean(syl.sung_words(new).last() else "")}\" doesn't rhyme with \"{r.0}\". End line {n} with one of these: {words.join(", ")}"
+        if why == ""
+            return none
+        if first == ""
+            first = why
+    if first == "" then none else "{first}. The request is still: {message}"
+
+## A second question when no new line in the lyric chat's answer will do (the same line
+## again, a "clean" line that swears): the first answer, and what is wrong with it.
+pub fn again(req Json, text str) common.Ask?
+    why := wrong_with(req, text) else return none
+    mut q := question(req)
+    q.messages.push(msg("assistant", text.trim()))
+    q.messages.push(msg("user", why))
+    q
+
+## The answer to keep after asking `again`: the second, unless something is still wrong with it
+## or it has no new line at all.
+pub fn better(req Json, first str, second str) str
+    if wrong_with(req, second) == none and py.items(py.get(parse(second), "actions")).len() > 0 then second else first
 
 ## The question behind a chat request: the lyric chat's when its "mode" is "lyrics",
 ## else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
@@ -241,8 +400,10 @@ pub fn reply_so_far(text str) str
 pub fn chat_main(limit_gb float) int ! Fail
     req := parse_json(common.read_stdin()) else err
         return Fail(msg: "the chat request isn't JSON: {err}")
-    text := common.answer(question(req), limit_gb) else
+    mut text := common.answer(question(req), limit_gb) else
         return Fail(msg: "The local AI isn't installed or stopped early. It needs ail-llm and the Qwen3.5 4B model.")
+    if q := again(req, text)
+        text = better(req, text, common.answer(q, limit_gb) else text)
     print(py.dumps(answered(req, text)))
     0
 
@@ -268,6 +429,38 @@ pub fn chat_main(limit_gb float) int ! Fail
     for part in ["REQUEST: add a bass drop at 1:16", "Chorus #1: lines 4-7", "L24 76.4 one line", "808 at 1:16 (on), hi-hat (off)", "Presets: Big hook"]
         assert(last.contains(part))
 
+@test fn a_line_given_back_is_asked_for_again()
+    req := parse_json("""\{"mode": "lyrics", "message": "revise line 2", "context": \{"lyrics": "[Verse]\\nOne line\\nTwo lines, here"}}""")?
+    act := |n int, t str| """\{"type": "replace_line", "line": {n}, "text": "{t}"}"""
+    said := |acts str| """\{"reply": "I revised it.", "actions": [{acts}]}"""
+    q := again(req, said(act(2, "two lines here")))?
+    assert_eq(q.messages.len(), question(req).messages.len() + 2)
+    assert(q.messages.last()?.content.contains("That is line 2 as it already is."))
+    # a new line, one new option among them, or no edit at all: the answer stands
+    assert(again(req, said(act(2, "Three lines"))) == none)
+    assert(again(req, said("{act(2, "Two lines, here")}, {act(2, "Three lines")}")) == none)
+    assert(again(req, said("")) == none)
+    assert(again(req, "no") == none)
+    assert_eq(better(req, said(act(2, "two lines here")), said(act(2, "Three lines"))), said(act(2, "Three lines")))
+    assert_eq(better(req, said(act(2, "two lines here")), said("")), said(act(2, "two lines here")))
+
+fn asked_again(m str, t str) str
+    req := parse_json("""\{"mode": "lyrics", "message": "{m}", "context": \{"lyrics": "[Verse]\\nOne night\\nTwo lines, here"}}""") else return "?"
+    q := again(req, """\{"reply": "Done.", "actions": [\{"type": "replace_line", "line": 2, "text": "{t}"}]}""") else return ""
+    if last := q.messages.last() then last.content else "?"
+
+@test fn a_new_line_that_misses_the_request_is_asked_for_again()
+    assert(asked_again("clean up line 2", "Two damn lines").starts_with("That still swears."))
+    assert_eq(asked_again("clean up line 2", "Two good lines"), "")
+    assert(asked_again("line 2 is too long", "Two lines, over here now").starts_with("That is no shorter."))
+    assert_eq(asked_again("line 2 is too long", "Two lines"), "")
+    assert(asked_again("make line 2 dirtier", "Two good lines").starts_with("That has no swear word."))
+    assert_eq(asked_again("make line 2 dirtier", "Two shit lines"), "")
+    assert_eq(asked_again("make line 2 the same as the first", "One night"), "")
+    assert_eq(asked_again("swap lines 1 and 2", "One night"), "")
+    assert_eq(asked_again("line 2 about a dirt road", "Two good lines"), "")
+    assert(asked_again("line 2 should say ninety", "One night").starts_with("That is line 1, not a new line."))
+
 @test fn a_clean_version_is_clean()
     text := """\{"reply": "Clean.", "actions": [\{"type": "replace_line", "line": 1, "text": "I don't give a damn"}, \{"type": "replace_line", "line": 1, "text": "I don't care"}]}"""
     req := |m str| Json.Obj([JsonMember(key: "mode", value: Json.Str("lyrics")), JsonMember(key: "message", value: Json.Str(m))])
@@ -278,11 +471,30 @@ pub fn chat_main(limit_gb float) int ! Fail
     book := sounds.read(fs.read_text("data/rhymes.txt")?)
     sheet := "[Verse]\nLeft it on the table\nTold you I was never going to be able to sit\nUnder the light\nAll in one day"
     notes := line_notes(sheet, "line 3 is weak, rhyme it better", book)
-    assert_eq(notes[0], "Line 3 has 4 syllables; the lines around it have about 6.")
-    assert(notes[1].contains("rhyme with \"day\" (line 4)"))
+    assert_eq(notes[0], "Line 3 is \"Under the light\".")
+    assert_eq(notes[1], "It has 4 syllables; the lines around it have about 6.")
+    assert(notes[2].contains("rhyme with \"day\" (line 4)"))
     assert_eq(line_notes(sheet, "make the hook shorter", book), [])
-    assert_eq(line_notes(sheet, "line 40 is too long", book), [])
-    assert_eq(line_notes(sheet, "line 3 should say under the lamp", book), [])
+    assert_eq(line_notes(sheet, "line 40 is too long", book), ["There is no line 40: the last line is 4."])
+    assert_eq(line_notes(sheet, "line 3 should say under the lamp", book), ["Line 3 is \"Under the light\"."])
+    assert_eq(line_notes(sheet, "make line 3 rhyme with line 2", book)[0], "Line 3 is \"Under the light\".")
+    assert(line_notes(sheet, "make line 3 rhyme with line 1", book).join(" ").contains("rhyme with \"table\" (line 1)"))
+
+@test fn the_bars_a_request_names_are_kept()
+    text := """\{"reply": "No hats there.", "actions": [\{"type": "score_hits", "op": "remove", "section": "Bridge", "occurrence": 1}]}"""
+    bars := |m str| py.get(py.items(py.get(answered(Json.Obj([JsonMember(key: "message", value: Json.Str(m))]), text), "actions"))[0], "bars")
+    assert_eq(bars("hats out from bar 20 to bar 23"), py.arr([py.int_(20), py.int_(23)]))
+    assert_eq(bars("hats out of bar 8"), py.arr([py.int_(8), py.int_(8)]))
+    assert_eq(bars("hats out of the bridge"), none)
+    assert_eq(bars("hats out of the bridge, it starts at bar 60"), none)
+    assert_eq(bars("hats out of bars 4 to 7 and bars 12 to 15"), none)
+
+@test fn a_request_names_its_lines()
+    assert_eq(named_lines("line 4 is weak"), [4])
+    assert_eq(named_lines("swap Lines 5 and 6"), [5, 6])
+    assert_eq(named_lines("redo lines 9 to 12"), [9, 10, 11, 12])
+    assert_eq(named_lines("line 3 should rhyme with line 1"), [3])
+    assert_eq(named_lines("make the hook shorter"), [])
 
 @test fn a_score_take_adds_the_score_actions()
     req := parse_json("""\{"message": "no hats in the bridge", "context": \{"score": \{"map": "Score tracks (id: name, level, sound, notes):\\n  drums: Drums", "mode": "written"}}}""")?

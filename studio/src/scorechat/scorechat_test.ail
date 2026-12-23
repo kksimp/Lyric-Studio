@@ -234,6 +234,9 @@ CHORUS := (12.5, 16.5)
         p0 := b0[i].midi else 0.0
         p1 := b1[i].midi else 0.0
         assert_eq(p1, if b0[i].t >= CHORUS.0 - 1e-6 then p0 - 12.0 else p0)
+    # the model also asks for it as a setting
+    c := run(s, """\{"type": "score_sound", "track": "bass", "setting": "pitch", "change": -12, "section": "chorus"}""")
+    assert_eq([n.midi for n in track(c.score, "bass").notes], [n.midi for n in b1])
     m := run(s, """\{"type": "score_notes", "track": "bass", "steps": 1, "section": "verse"}""")
     assert_eq(m.changed, ["bass"])
     assert(refusal(s, """\{"type": "score_notes", "track": "drums", "semitones": 2}""").contains("hits, not pitches"))
