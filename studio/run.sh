@@ -52,6 +52,9 @@ case "${1:-}" in
     test)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
+        # The player tests' stand-in audio hosts, one program under two names.
+        mkdir -p build && "$ail" build testhost -o build/route-host >&2
+        cp build/route-host build/late-host
         "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio --demo "$@" ;;
