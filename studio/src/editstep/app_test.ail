@@ -208,3 +208,15 @@ fn scroll_at(mut a EditApp, x float, y float, dx float, dy float)
         assert_eq(f.sections, lines.sections(a.host.input(a.screen)?))
         seen.push(f.panel.word?.note_moved)
     assert_eq(seen, [2.0, 3.0, 0.0])
+
+@test fn the_timeline_follows_the_playhead_while_it_plays()
+    mut a := new_app(edit.demo("timeline"), true)
+    a.screen.model.layout = edit.Layout.Timeline
+    a.screen.player_at(60.0, true, a.screen.duration.max(120.0))
+    a.refresh()
+    assert(a.view.tl_x > 0.0)
+    # with Follow off the timeline stays where it was put
+    a.view.follow = false
+    a.view.tl_x = 0.0
+    a.refresh()
+    assert_eq(a.view.tl_x, 0.0)
