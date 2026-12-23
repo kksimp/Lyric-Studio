@@ -1026,6 +1026,22 @@ fn entry(m Main, id str) app.MenuEntry
     m.edit_effects()
     assert(fs.read_text(path.join(dir, "Two.plan.json"))?.contains("98"))
 
+@needs(fs) @test fn ctrl_a_selects_all_where_there_is_no_command_key()
+    mut m := demo_main("library")
+    m.sh.right_buttons = true
+    mut e := app.key("a")
+    e.ctrl = true
+    m.update(e)
+    m.update(app.key("z"))
+    assert_eq(m.lyr.screen.file.lyrics.trim(), "z")
+
+@needs(fs) @test fn a_new_beat_take_shows_its_sources_tempo()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
+    fs.write_text(path.join(dir, "Base.plan.json"), "\{\"bpm\": 107}")?
+    assert_eq(m.take_of(path.join(dir, "Base (new beat 1).wav")).plan, "107 BPM")
+
 @needs(fs) @test fn the_old_apps_voice_and_release_details_are_there()
     mut m := demo_main("library")
     m.sh.lib.prefs.others = {"voice.name": "Me", "voice.range.Me": "43.5,64.0", "release.artist": "Test Artist", "export.bits": "24", "export.streaming": "false"}

@@ -156,3 +156,18 @@ fn layouts() List[Layout]
     h := hit_of(c, "relearn")?
     ui.hover = "{h.id}/{h.part}/{h.v}"
     assert(theme.lit(c, ui).ops.len() > c.ops.len())
+
+@test fn a_long_take_name_keeps_its_end_and_the_menu_has_it_whole()
+    mut sc := demo_screen("timeline")
+    long := "Draft 2026-12-21 11.00.00 + layers (AI blend) + line 2 re-sung + line 4 re-sung (kept beat)"
+    sc.renders = ["/r/{long}.wav"]
+    sc.model.take = "/r/{long}.wav"
+    c := paint(sc, new_view(), theme.new_ui(true), small_area())
+    assert_eq(hit_of(c, "take")?.items, [long])
+    ui := theme.new_ui(true)
+    mut scratch := kit.Canvas.new()
+    shown := middle_cut(mut scratch, ui, long, kit.BODY, 160.0)
+    assert(shown.ends_with("beat)") and shown.starts_with("Draft"))
+    assert(ui.text_w(mut scratch, shown, kit.BODY, 400) <= 175.0)
+    assert(middle_cut(mut scratch, ui, long, kit.BODY, 90.0).starts_with("…"))
+    assert_eq(middle_cut(mut scratch, ui, "Draft 1", kit.BODY, 160.0), "Draft 1")
