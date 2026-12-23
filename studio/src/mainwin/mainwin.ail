@@ -135,7 +135,8 @@ pub struct Main
     captured bool = false
     ## Whether the pointer is over the pane (the shell is told when it leaves).
     in_pane bool = false
-    ## Where the pointer last was: the hosts send a scroll with no position.
+    ## Whether File > Open…'s chooser is asked for.
+    opening bool = false
     ## The player's last problem, shown once.
     player_problem str? = none
 
@@ -481,13 +482,6 @@ fn Main.renamed(mut self, was song.Song)
             self.ed.screen.song.status = e.file.status
         Nothing | Voice | Profiles => return
 
-## A key with no character, which no text field may type: macOS names the keys it has no
-## character for (Help/Insert, F13 and up, Find...) with Apple's private-use characters U+F700 to
-## U+F8FF, and the Mac host passes them on as the key's text.
-pub fn function_char(text str) bool
-    cs := text.chars()
-    cs.len() == 1 and cs[0].code() >= 0xF700 and cs[0].code() <= 0xF8FF
-
 ## Shortcuts the window keeps for itself: ⌘N and ⌘1 to ⌘3.
 fn shell_key(ev app.Event) bool
     ev.meta and shell.shell_shortcut(ev.text)
@@ -559,10 +553,129 @@ fn Main.menu_answer(self, ev app.Event) app.Event
         e.id = p.id
     e
 
+# ---- The menu bar and files from outside --------------------------------------
+
+## The id of File > Open…'s chooser.
+OPEN_SONG := "open-song"
+
+## The keys of the menu bar's shortcuts (`Main.menus`).
+MENU_KEYS := ["n", "o", "s", "1", "2", "3"]
+
+## A sheet, a question or a message is over the window: the menus wait.
+fn Main.busy(self) bool
+    self.ask != none or self.sheet != SheetKind.NoSheet or self.hist_open or self.modal()
+
+fn step_entry(id str, label str, key str, here bool, on bool) app.MenuEntry
+    mut e := app.menu_command(id, label, key)
+    e.checked = here
+    e.enabled = on
+    e
+
+## The Swift app's menus: New Song, Open… and Save in File, and the steps. The host adds the
+## app's own menu (with Settings…), Edit and Window (std.app.50).
+fn Main.menus(self) List[app.BarMenu]
+    free := not self.busy()
+    songs := self.sh.area == shell.Area.Songs and self.sh.lib.selected() != none
+    [
+        app.bar_menu("File", [
+            step_entry("new", "New Song", "cmd+n", false, free),
+            step_entry("open", "Open…", "cmd+o", false, free),
+            app.menu_separator(),
+            step_entry("save", "Save", "cmd+s", false, free),
+        ]),
+        app.bar_menu("Step", [
+            step_entry("lyrics", "Lyrics", "cmd+1", songs and self.sh.step == shell.Step.Lyrics, free and songs),
+            step_entry("beat", "Beat", "cmd+2", songs and self.sh.step == shell.Step.Beat, free and songs),
+            step_entry("edit", "Edit", "cmd+3", songs and self.sh.step == shell.Step.Edit, free and songs),
+        ]),
+    ]
+
+fn command_key(k str) app.Event
+    mut e := app.key(k)
+    e.meta = true
+    e
+
+## A choice from the menu bar, by click or shortcut, does what its key does.
+fn Main.menu_chosen(mut self, id str)
+    if self.busy()
+        return
+    match id
+        "new" => self.to_shell(command_key("n"))
+        "open" => self.opening = true
+        "save" => self.save_everything()
+        "lyrics" => self.to_shell(command_key("1"))
+        "beat" => self.to_shell(command_key("2"))
+        "edit" => self.to_shell(command_key("3"))
+        _ => return
+
+## ⌘S: every song, and the profile being edited.
+fn Main.save_everything(mut self)
+    self.sync_song()
+    self.sh.flush_save()
+    self.sh.lib.save_all()
+    if self.pane == Pane.Profiles
+        self.feed(self.to_pane(command_key("s")))
+        self.after_pane()
+
+## A file from outside: opened from Finder or the Dock, or dropped on the window (then `id`
+## names the canvas). A song opens; a sound dropped on Sound profiles is measured there, as its
+## "measure" button does; a picture dropped on the Export sheet becomes the cover.
+fn Main.opened(mut self, ev app.Event)
+    kind := path.ext(ev.text).to_lower()
+    dropped := ev.id != ""
+    if dropped and self.sheet == SheetKind.Export and self.ask == none and ["jpg", "jpeg", "png"].contains(kind)
+        self.sheet_feed(picked_file("cover", ev.text))
+        return
+    if dropped and self.busy()
+        return
+    if kind == "lyric"
+        self.to_shell(ev)
+    elif not dropped
+        return
+    elif self.pane == Pane.Profiles and profiles.AUDIO_TYPES.contains(kind)
+        if not self.pr.busy
+            self.feed(picked_file("measure", ev.text))
+            self.after_pane()
+    elif profiles.AUDIO_TYPES.contains(kind)
+        self.sh.lib.last_error = "Drop a .lyric song here to open it. To use the sound of a song you own, open Sound profiles and drop it there."
+        self.sh.render()
+    else
+        self.sh.lib.last_error = "Lyric Studio can't open {path.base(ev.text)}. Drop a .lyric song here."
+        self.sh.render()
+
+fn picked_file(id str, file str) app.Event
+    mut e := app.event(app.EventKind.Picked)
+    e.id = id
+    e.text = file
+    e
+
+## The answer of File > Open…'s chooser ("" when it was cancelled).
+fn Main.open_picked(mut self, ev app.Event)
+    self.opening = false
+    if ev.kind == app.EventKind.PickError
+        self.sh.lib.last_error = "Couldn't open the chooser: {ev.text}"
+        self.sh.render()
+    elif ev.text != ""
+        mut e := app.event(app.EventKind.Open)
+        e.text = ev.text
+        self.to_shell(e)
+
 @allow("expr.match.3") fn Main.handle(mut self, input app.Event)
+    match input.kind
+        Popup if input.id == app.MENU_BAR =>
+            self.menu_chosen(input.text)
+            return
+        Picked | PickError if input.id == OPEN_SONG =>
+            self.open_picked(input)
+            return
+        Open =>
+            self.opened(input)
+            return
+        _ => self.opening = self.opening
     mut ev := self.menu_answer(input)
-    # Linux and Windows have Ctrl where macOS has ⌘: Ctrl+A selects all, Ctrl+C copies
-    if self.sh.right_buttons and ev.kind == app.EventKind.Key and ev.ctrl and not ev.meta and not ev.alt
+    # Linux and Windows have Ctrl where macOS has ⌘: Ctrl+A selects all, Ctrl+C copies.
+    # The menu bar's own shortcuts come from the host as menu choices.
+    if self.sh.right_buttons and ev.kind == app.EventKind.Key and ev.ctrl and not ev.meta and not ev.alt and not MENU_KEYS.contains(ev.text)
         ev.ctrl = false
         ev.meta = true
     if self.ask != none
@@ -666,15 +779,14 @@ fn Main.menu_answer(self, ev app.Event) app.Event
         Key | KeyUp | Paste | Compose =>
             if ev.kind == app.EventKind.Key and ev.meta and ev.text == ","
                 self.open_settings()
-            elif ev.kind != app.EventKind.Paste and function_char(ev.text)
-                return
+            elif ev.kind == app.EventKind.Key and ev.meta and not ev.shift and (ev.text == "o" or ev.text == "s")
+                self.menu_chosen(if ev.text == "o" then "open" else "save")
             elif shell_key(ev) or self.modal() or self.sh.typing() or self.pane == Pane.Nothing
                 self.to_shell(ev)
             else
                 self.feed(self.to_pane(ev))
                 self.after_pane()
         Down | Click | Up | Move | Leave | Scroll => self.pointer(ev)
-        Open => self.to_shell(ev)
         Start =>
             self.can_notify = ev.notify
             self.to_shell(ev)
@@ -798,7 +910,15 @@ impl app.App for Main
         p.id = "main"
         p
 
+    fn menu_bar(self) List[app.BarMenu]
+        self.menus()
+
+    fn drops(self) bool
+        true
+
     fn pick(self) app.Picker?
+        if self.opening
+            return app.Picker(id: OPEN_SONG, prompt: "Open a song", folders: false, start: "", types: ["lyric"])
         if self.sheet == SheetKind.Export
             return self.ex.pick()
         if self.pane == Pane.Profiles

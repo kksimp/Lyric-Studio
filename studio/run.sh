@@ -3,6 +3,7 @@
 # Builds with the AIL commit pinned in .ail-version (cloned into .ail-src on first use).
 #   ./run.sh test            every @test
 #   ./run.sh build           build/studio
+#   ./run.sh models      download the models into the engine folder
 #   ./run.sh FILE.lyric      the song's summary (for now)
 #   ./run.sh demo NAME       a window with one lane's widgets (editor, fields)
 #   ./run.sh app [--install]  macOS: build/Lyric Studio AIL.app (--install: into ~/Applications)
@@ -51,6 +52,9 @@ case "${1:-}" in
     test)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
+        # The player tests' stand-in audio hosts, one program under two names.
+        mkdir -p build && "$ail" build testhost -o build/route-host >&2
+        cp build/route-host build/late-host
         "$ail" test src ;;
     build) mkdir -p build && "$(ail_bin)" build src -o build/studio ;;
     demo) shift; mkdir -p build && "$(ail_bin)" build src -o build/studio >&2 && AIL_ROOT="$PWD/.ail-src" LYRIC_STUDIO_BIN="$PWD/build/studio" build/studio --demo "$@" ;;
@@ -97,6 +101,10 @@ case "${1:-}" in
         # .lyric type at once (the Swift app's build.sh does the same).
         "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister" -f "$dest" || true
         echo "Built: $dest" ;;
+    models)
+        # Downloads the models into the engine folder (Settings' choice is LYRIC_STUDIO_ENGINE here).
+        mkdir -p build && "$(ail_bin)" build src -o build/studio >&2
+        build/studio engine setup ;;
     goldens)
         # The Python engine the glue modules were ported from, checked out from git.
         tmp="$(mktemp -d)"
@@ -104,7 +112,7 @@ case "${1:-}" in
         python3 tools/engine_goldens.py "$tmp/engine"
         python3 tools/gen_chat_text.py "$tmp/engine"
         rm -rf "$tmp" ;;
-    "") echo "usage: ./run.sh test | build | demo NAME | FILE.lyric" >&2; exit 2 ;;
+    "") echo "usage: ./run.sh test | build | models | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *)
         ail="$(ail_bin)"
         [ -n "${AIL_AUDIO_HOST:-}" ] || audio_host "$ail"
