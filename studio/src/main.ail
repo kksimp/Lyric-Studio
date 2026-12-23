@@ -41,6 +41,7 @@ use mixing
 use harmony
 use editstep
 use glue.cli
+use glue.common
 use words
 use sheets
 use settings
@@ -121,7 +122,10 @@ fn main() !
             else err
                 io.eprint("studio fx: {err}")
                 io.exit(1)
-        "engine" => io.exit(cli.main(args[1..]))
+        "engine" =>
+            beside := TaskGroup()
+            beside.add(spawn engine.stop_with_app())
+            io.exit(cli.main(args[1..]))
         "words" => io.exit(words.run(args[1..]))
         "instruments" => io.exit(instruments.cli(args[1..]))
         _ =>
@@ -207,6 +211,7 @@ fn window(demo str, step str, area str)
     # the screens' engine calls and renders
     a.worker = true
     mainwin.sweep_mixes()
+    g.add(spawn common.sweep_library(a.sh.lib.app_data()))
     g.add(spawn engine.serve_assist(a.eng.assist, engine.IDLE_MS))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))

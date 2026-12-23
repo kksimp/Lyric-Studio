@@ -152,6 +152,26 @@ pub fn drum_notes(hits List[tracks.Hit]) List[DrumNote]
 pub fn bass_notes(notes List[tracks.Note]) List[BassNote]
     notes.map(|n| BassNote(t: n.start, d: n.end - n.start, p: n.midi))
 
+## The notes as loud as the bass plays them, so a bass that fades out or comes in softly is
+## kept that way. The loudest tenth plays at full level; the track's gain does the rest.
+fn with_levels(notes List[BassNote], bass dsp.Audio, sr int) List[BassNote]
+    mut rms := List[float]()
+    for n in notes
+        # how it starts: an 808 dies away, so a long note isn't a quiet one
+        a := (n.t * sr.to_float()).to_int().max(0).min(bass.frames())
+        b := (a + (n.d.min(0.3) * sr.to_float()).to_int()).min(bass.frames())
+        mut sum := 0.0
+        for c in bass.ch
+            for i in a..b
+                sum += c[i] * c[i]
+        rms.push((sum / ((b - a) * bass.ch.len()).max(1).to_float()).sqrt())
+    if rms.is_empty()
+        return notes
+    full := rms.sorted()[rms.len() - 1 - rms.len() / 10]
+    if full <= 0.0
+        return notes
+    [BassNote(t: notes[i].t, d: notes[i].d, p: notes[i].p, v: (rms[i] / full).max(0.01).min(1.0)) for i in 0..notes.len()]
+
 ## The tone curve and closeness a note track carries (kept by every score reader as unknown members).
 fn matched_members(m Matched) List[JsonMember]
     if m.tone.hz.is_empty() then [kv("closeness", m.close.to_json("notes"))] else [
@@ -241,7 +261,7 @@ pub fn keep(take str, stems_dir str, force_notes bool, way ToneWay, players Play
 
     progress(0.3, "Replaying the drums")
     dn := drum_notes(rows.drums)
-    bn := bass_notes(rows.bass)
+    bn := with_levels(bass_notes(rows.bass), bass, sr)
     mut dt := drum_track(dn, kit_dir)
     mut bt := bass_track(bn)
     draw := if players == Players.Proto then play_drums(dn, kit, n) else replay(dt, sr, n)?

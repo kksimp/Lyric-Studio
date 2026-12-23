@@ -536,16 +536,17 @@ pub fn bake_cmd(a BakeArgs) int
                         return error_event("{err}")
             scorerender.mark_audio_only(out_wav, take, "bake") else err
                 return error_event(err.msg)
-    move_file(cur, out_wav) else err
-        return error_event(err.msg)
-    mp3 := path.join(a.out, "{a.name}.mp3")
-    afile.mp3_file(out_wav, mp3, 192) else err
-        return error_event(err.msg)
+    # the plan first: a take is never in the list without its tempo and key
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
         safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
             return error_event("{err}")
+    move_file(cur, out_wav) else err
+        return error_event(err.msg)
+    mp3 := path.join(a.out, "{a.name}.mp3")
+    afile.mp3_file(out_wav, mp3, 192) else err
+        return error_event(err.msg)
     common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("bake")), py.kv("fraction", py.int_(1)),
         py.kv("overall", py.int_(1)), py.kv("message", py.str_("Done"))])
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
