@@ -1269,3 +1269,22 @@ fn entry(m Main, id str) app.MenuEntry
     assert_eq(m.peak_files.recv() else "", take)
     m.update(app.external("peaks", "{take}\n0.1 0.5 1.0"))
     assert_eq(m.bt.takes[0].peaks.len(), 200)
+
+@needs(fs) @test fn ticks_slow_down_only_while_nothing_goes_on()
+    mut m := demo_main("library")
+    m.update(app.external("tick", ""))
+    assert_eq(m.calm.get(), 0)
+    m.busy_at = time.now_ms() - CALM_AFTER_MS - 1
+    m.timers = []
+    m.update(app.external("tick", ""))
+    assert_eq(m.calm.get(), 1)
+    # any other event brings the quick ticks back
+    mut mv := app.event(app.EventKind.Move)
+    mv.id = "main"
+    m.update(mv)
+    assert_eq(m.calm.get(), 0)
+    # and so does a save that is due
+    m.busy_at = time.now_ms() - CALM_AFTER_MS - 1
+    m.sh.save_due = time.now_ms() + 60000
+    m.update(app.external("tick", ""))
+    assert_eq(m.calm.get(), 0)

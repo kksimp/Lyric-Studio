@@ -142,6 +142,11 @@ pub struct Main
     in_pane bool = false
     ## Whether File > Open…'s chooser is asked for.
     opening bool = false
+    ## Set while nothing goes on and nobody touches the window: ticks come slower
+    ## (`shell.ticker`).
+    pub calm Mutex[int]
+    ## When something other than a tick last happened (ms since 1970).
+    busy_at int = 0
     ## The player's last problem, shown once.
     player_problem str? = none
 
@@ -170,6 +175,7 @@ pub fn new_main(sh shell.Shell) Main
         qb: beat.open(blank, ""),
         sheet_job: Mutex(engine.Job.new("", engine.Mode.Draft)),
         peak_files: Channel[str](64),
+        calm: Mutex(0),
         lyr: lyrics.window(lyrics.screen(blank)),
         bt: beat.open(blank, ""),
         ed: editstep.new_app(edit.open(blank, "", "", [], none), true),
@@ -815,6 +821,20 @@ fn Main.open_picked(mut self, ev app.Event)
             self.to_shell(ev)
             self.feed(self.to_pane(ev))
 
+# How long after the last event ticks slow down.
+CALM_AFTER_MS := 5000
+
+# Slows the ticks down once nothing has happened for a while. Anything still running posts
+# events of its own (the player, a render, an answer), and each brings the quick ticks back.
+fn Main.rest(mut self, ev app.Event, now int)
+    if not (ev.kind == app.EventKind.External and ev.id == "tick")
+        self.busy_at = now
+    on := now - self.busy_at >= CALM_AFTER_MS and self.timers.is_empty() and not self.sh.waiting() and not self.rendering
+        and not self.player.now().is_playing
+    want := if on then 1 else 0
+    if self.calm.get() != want
+        self.calm.set(want)
+
 # ---- Drawing ----------------------------------------------------------------
 
 fn node_ops(n app.Node) List[app.Op]
@@ -876,7 +896,9 @@ impl app.App for Main
         # drawn once, after everything the event changed
         if self.pane == Pane.Edit
             self.ed.refresh()
-        self.look_at_chat(time.now_ms())
+        now := time.now_ms()
+        self.look_at_chat(now)
+        self.rest(ev, now)
 
     fn view(self) app.Node
         app.canvas("main", 0.0, 0.0, self.ops())
