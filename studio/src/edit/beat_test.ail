@@ -167,6 +167,16 @@ fn bjs(text str) Json
     assert_eq(sc.model.take?, new_take)
     assert(sc.model.pending_note?.starts_with("Line 1 is new. If its words landed elsewhere"))
 
+@test fn a_line_switched_to_another_take_asks_for_no_notes_to_come_along()
+    take := "/r/a (new beat 1).wav"
+    mut sc := beat_screen([take, "/r/a.wav"])
+    sc.score_loaded(take, "/r/a (new beat 1).score.json", written("/r/a.wav", 1))
+    # the switch was made in this take and its line was listened to again: the notes are its own
+    sc.job_done(JobKind.Retime(line: 0, take: take, summary: "Line 1 now uses take 2."), Json.Null, "", "", "")
+    assert_eq(engine_args(sc.take_effects()), [])
+    assert_eq(sc.model.take?, take)
+    assert_eq(sc.model.pending_note?, "Line 1 now uses take 2.")
+
 @test fn a_failed_carry_still_opens_the_new_take()
     mut sc := beat_screen(["/r/a (new beat 1).wav", "/r/a.wav"])
     sc.score_loaded("/r/a (new beat 1).wav", "/r/a (new beat 1).score.json", written("/r/a.wav", 1))
