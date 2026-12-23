@@ -2,10 +2,9 @@
 # (claude/project-thread-iqdd3z).
 #
 # Auto-tune tracks pitch with WORLD's DIO + StoneMask (std.audio.pitch), as the Python does through
-# pyworld (f0track.dio is the whole-song form of std's), and moves it with PSOLA, formants kept,
+# pyworld, and moves it with PSOLA, formants kept,
 # where the Python ran Rubber Band's R3 engine (no outside program).
 use dsp
-use f0track
 use std.stats
 use std.audio.pitch as wpitch
 
@@ -311,7 +310,7 @@ pub fn autotune(x dsp.Audio, sr int, key str, strength float) dsp.Audio
     period := 5.0
     # the mid channel in float32, as NumPy's mean of the float32 take gives it
     mid := [v.to_f32().to_float() for v in x.mono()]
-    track := f0track.dio(mid, sr, 60.0, 1000.0, period)
+    track := wpitch.dio(mid, 1, sr, f0_floor: 60.0, f0_ceil: 1000.0, frame_ms: period)
     f0 := wpitch.stonemask(mid, 1, sr, track)
     t := track.times
     allowed := scale_notes(key)
