@@ -318,6 +318,28 @@ fn chatted(answer str) Screen
     _ := s.update(ChatUndo)
     assert_eq(s.file.lyrics, LYRICS)
 
+@test fn the_chats_undo_never_takes_back_what_was_typed_after()
+    mut s := chatted(ACTIONS)
+    _ := s.update(ChatUseAll)
+    after := s.file.lyrics
+    # two uses, then one undo: still the chat's own work, so the next undo is offered
+    typed := "{after}\na whole new verse\ntyped by hand"
+    _ := s.update(Edited(typed))
+    _ := s.update(ChatUndo)
+    assert_eq(s.file.lyrics, typed)                 # going back to before the cards would drop the verse
+    assert(s.chat.undo.is_empty())                  # so the arrow is gone
+
+@test fn the_chats_undo_goes_back_step_by_step()
+    mut s := chatted(ACTIONS)
+    _ := s.update(ChatUse(0))
+    one := s.file.lyrics
+    _ := s.update(ChatUse(0))
+    assert_eq(s.chat.undo.len(), 2)
+    _ := s.update(ChatUndo)
+    assert_eq(s.file.lyrics, one)
+    _ := s.update(ChatUndo)
+    assert_eq(s.file.lyrics, LYRICS)
+
 @test fn use_finds_a_moved_line_and_skips_a_changed_one()
     mut s := chatted(ACTIONS)
     s.file.lyrics = "zero\n{LYRICS}"

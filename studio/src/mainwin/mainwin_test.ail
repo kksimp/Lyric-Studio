@@ -483,6 +483,37 @@ fn meta_key(k str) app.Event
     p := store.load("AA mix") else unreachable("profile")
     assert_eq(p.measured[0].words, ["bright"])
 
+@needs(fs) @test fn a_profile_changed_and_left_is_not_lost()
+    mut m := demo_main("library")
+    store := profiles.store_for(m.sh.lib.folder())
+    store.save(profiles.Profile(name: "AA mix"))?
+    store.save(profiles.Profile(name: "BB mix"))?
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    m.pr.open(profiles.Profile(name: "BB mix"))
+    # a song is measured (minutes of work) and lands in the open profile
+    mut ev := app.event(app.EventKind.Picked)
+    ev.id = "measure"
+    ev.text = "/x/My Song.mp3"
+    m.update(ev)
+    q := m.sent.last() else unreachable("the call")
+    m.answered("{q.id}\nok\n\{\"words\": [\"dark\"], \"bpm\": 120}")
+    assert_eq(m.pr.draft.measured.len(), 1)
+    # the tab is left without pressing Save, and opened again
+    m.sh.area = shell.Area.Songs
+    m.sync_nav()
+    p := store.load("BB mix") else unreachable("profile")
+    assert_eq(p.measured.len(), 1)
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    assert_eq(m.pr.selected, "BB mix")              # and the same profile is open, not the first
+    assert_eq(m.pr.draft.measured.len(), 1)
+    # another profile is opened from the list: the one being changed is kept first
+    m.pr.draft.style = "warm tape"
+    m.pr.saved = false
+    m.pr.open(profiles.Profile(name: "AA mix"))
+    assert_eq((store.load("BB mix") else unreachable("profile")).style, "warm tape")
+
 @needs(fs) @test fn matching_a_mix_needs_a_profile_and_makes_a_take()
     mut m := demo_main("library")
     m.update(meta_key("2"))
