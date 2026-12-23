@@ -198,18 +198,26 @@ pub fn Track.frames(self) int
 ## resing.swap_vocal.
 pub fn swap_vocal(mix Track, old_v Track, new_v Track, a int, b int, fade float, sr int, match_level bool) (Track, float)
     mut out := mix
+    gain := swap_into(mut out.ch, old_v, new_v, a, b, fade, sr, match_level)
+    (out, gain)
+
+## `swap_vocal` into the mix's own channels; the gain. The vocals start at the mix's
+## frame `from` and may be just the stretch around [a, b): silence elsewhere.
+pub fn swap_into(mut mix List[List[float]], old_v Track, new_v Track, a int, b int, fade float, sr int, match_level bool, from int = 0) float
     n := b - a
     if n <= 0
-        return (out, 1.0)
-    nc := mix.ch.len()
+        return 1.0
+    nc := mix.len()
+    old := [stretch_at(old_v.ch[c], a - from, n) for c in 0..nc]
+    new := [stretch_at(new_v.ch[c], a - from, n) for c in 0..nc]
     mut gain := 1.0
     if match_level
         mut so := 0.0
         mut sv := 0.0
         for c in 0..nc
-            for i in a..b
-                so += old_v.ch[c][i] * old_v.ch[c][i]
-                sv += new_v.ch[c][i] * new_v.ch[c][i]
+            for i in 0..n
+                so += old[c][i] * old[c][i]
+                sv += new[c][i] * new[c][i]
         cnt := (n * nc).to_float()
         ro := (so / cnt).sqrt()
         rv := (sv / cnt).sqrt()
@@ -224,24 +232,29 @@ pub fn swap_vocal(mix Track, old_v Track, new_v Track, a int, b int, fade float,
             r := 0.5 - 0.5 * t.cos()
             env[q] = r
             env[n - 1 - q] = r
+    was := [mix[c][a..b] for c in 0..nc]
     mut peak := 0.0
     mut vpeak := 0.0
     for c in 0..nc
-        for i in a..b
-            e := env[i - a]
-            v := mix.ch[c][i] + e * (gain * new_v.ch[c][i] - old_v.ch[c][i])
-            out.ch[c][i] = v
+        for i in 0..n
+            v := was[c][i] + env[i] * (gain * new[c][i] - old[c][i])
+            mix[c][a + i] = v
             peak = peak.max(v.abs())
-            vpeak = vpeak.max((e * gain * new_v.ch[c][i]).abs())
+            vpeak = vpeak.max((env[i] * gain * new[c][i]).abs())
     if peak > 0.98
         over := (peak - 0.98) / (1e-6).max(vpeak)
         g2 := gain * (1.0 - (0.9).min(over))
         for c in 0..nc
-            for i in a..b
-                e := env[i - a]
-                v := mix.ch[c][i] + e * (g2 * new_v.ch[c][i] - old_v.ch[c][i])
-                out.ch[c][i] = (-1.0).max((1.0).min(v))
-    (out, gain)
+            for i in 0..n
+                v := was[c][i] + env[i] * (g2 * new[c][i] - old[c][i])
+                mix[c][a + i] = (-1.0).max((1.0).min(v))
+    gain
+
+# `n` samples of `x` from `at`, silence where it has none
+fn stretch_at(x List[float], at int, n int) List[float]
+    if at >= 0 and at + n <= x.len()
+        return x[at..at + n]
+    [if at + i >= 0 and at + i < x.len() then x[at + i] else 0.0 for i in 0..n]
 
 @test fn region_stays_in_the_pauses()
     ws := [
@@ -279,3 +292,18 @@ pub fn swap_vocal(mix Track, old_v Track, new_v Track, a int, b int, fade float,
     assert_eq(sung_region(Span(start: 9.5, end: 9.9), 10.0).end, 10.0)
     _ := word_region(ws, 4, 10.0) else return
     assert(false)
+
+@test fn a_swap_with_just_the_stretch_matches_the_whole_song()
+    n := 3000
+    song := [0.4 * (i.to_float() * 0.05).sin() for i in 0..n]
+    old := [if i >= 900 and i < 2100 then 0.3 * (i.to_float() * 0.03).sin() else 0.0 for i in 0..n]
+    new := [if i >= 900 and i < 2090 then 0.9 * (i.to_float() * 0.02).cos() else 0.0 for i in 0..n]
+    for hot in [1.0, 2.2]                                   # 2.2: past 0.98, so the new voice is turned down
+        mix := Track(ch: [[v * hot for v in song], [v * hot for v in song]])
+        want, g0 := swap_vocal(mix, Track(ch: [old, old]), Track(ch: [new, new]), 1000, 2095, 0.01, 10000, true)
+        mut got := mix.ch
+        g := swap_into(mut got, Track(ch: [old[900..2100], old[900..2100]]), Track(ch: [new[900..2090], new[900..2090]]), 1000, 2095, 0.01, 10000, true, from: 900)
+        assert_eq(g, g0)
+        assert_eq(got, want.ch)
+        assert_eq(got[0][..1000], mix.ch[0][..1000])
+        assert_eq(got[0][2095..], mix.ch[0][2095..])
