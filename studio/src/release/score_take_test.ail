@@ -1,0 +1,74 @@
+# The instrumental of a take whose beat is written notes (a score take): its vocal file is the
+# voice as it was recorded, and its mix is the tracks brought to the song's loudness.
+
+use dsp
+use listen
+use safety
+use mixing
+use score
+use score.render as scorerender
+
+BEAT_SR := 48000
+
+## A 440 Hz "word" from a to b seconds in 3 s of silence, with 10 ms fades.
+fn sung_word(a float, b float) List[float]
+    [
+        if t < a
+            or t > b then 0.0 else 0.5 * (2.0 * float.PI * 440.0 * t).sin() * ((t - a) / 0.01).min(1.0) * ((b - t) / 0.01).min(1.0)
+        for t in [i.to_float() / BEAT_SR.to_float() for i in 0..3 * BEAT_SR]
+    ]
+
+fn rms(xs List[float], a float, b float, rate int) float
+    lo := (a * rate.to_float()).to_int()
+    hi := (b * rate.to_float()).to_int().min(xs.len())
+    mut s := 0.0
+    for i in lo..hi
+        s += xs[i] * xs[i]
+    (s / (hi - lo).max(1).to_float()).sqrt()
+
+@needs(fs) @test fn the_instrumental_of_a_written_beat_has_no_ghost_of_the_voice() !
+    dir := path.join(test.temp_dir(), "r")
+    stems := path.join(dir, ".stems/T")
+    fs.make_dir(stems)?
+    v := sung_word(2.2, 2.6)
+    fs.write_bytes(path.join(stems, "vocals.wav"), mixing.wav16(dsp.Audio(ch: [v, v]), BEAT_SR))?
+    file := path.join(dir, "T.score.json")
+    score.save_score(
+        score.Score(
+            mode: "written",
+            sample_rate: BEAT_SR,
+            duration: 3.0,
+            grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0),
+            seed: 1,
+            lyric_aware: true,
+            tracks: [
+                score.note_track("bass", "808", "bass", score.eight08(0.6, 1.0, 0.5), [score.tone(0.0, 0.4, 26.0, 0.8)]),
+                score.audio_track("vocals", "Vocal", "vocals.wav"),
+            ],
+        ),
+        file,
+    )?
+    _ := scorerender.render(file, scorerender.Options(lufs: -20.0))?
+    take := path.join(dir, "T.wav")
+    mix := read_float(take, SR)?
+    sung := rms(mix.left, 2.25, 2.55, SR)
+    assert(sung > 0.01, "the voice is in the mix: {sung}")
+    beat := instrumental(take)?
+    left := rms(beat.left, 2.25, 2.55, SR)
+    assert(left < 0.05 * sung, "the voice left in the instrumental: {left} of {sung}")
+
+fn no_ears() safety.Ears
+    safety.Ears(vocals: |song, _w| song, pitch: |_f| safety.Pitch(f0: [220.0 for _ in 0..200], hop_s: 0.02))
+
+@needs(fs) @test fn a_take_without_word_timing_still_gets_its_instrumental() !
+    dir := test.temp_dir()
+    tone := |v float| listen.wav32([v * (i.to_float() * 0.05).sin() for i in 0..3 * SR], [v * (i.to_float() * 0.05).sin() for i in 0..3 * SR], SR)
+    take := path.join(dir, "Song.wav")
+    fs.write_bytes(take, tone(0.5))?
+    # split already (the Tracks step), words never found
+    fs.make_dir(path.join(dir, ".stems/Song"))?
+    fs.write_bytes(path.join(dir, ".stems/Song/vocals.wav"), tone(0.3))?
+    out := path.join(dir, "out")
+    r := release(Engine(dir: dir), take, Meta(title: "Song", artist: "A"), out, none, 16, true, none, Map[str, safety.Name](), no_ears(), 0, |_f, _m| assert(true))?
+    assert_eq([f.0 for f in r.files], ["audio", "instrumental"])
+    assert(fs.exists(path.join(out, "Song (Instrumental).wav")))
