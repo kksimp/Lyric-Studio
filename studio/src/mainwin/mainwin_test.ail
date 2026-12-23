@@ -1,6 +1,7 @@
 # Tests of the one window: which screen shows, where events go, and the song
 # staying the same across the screens and the library.
 
+use voice
 use std.app
 use std.kit
 use song
@@ -965,3 +966,20 @@ fn right_click(mut m Main, x float, y float)
     dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
     fs.write_text(path.join(dir, "Base.plan.json"), "\{\"bpm\": 107}")?
     assert_eq(m.take_of(path.join(dir, "Base (new beat 1).wav")).plan, "107 BPM")
+
+@needs(fs) @test fn the_old_apps_voice_and_release_details_are_there()
+    mut m := demo_main("library")
+    m.sh.lib.prefs.others = {"voice.name": "Me", "voice.range.Me": "43.5,64.0", "release.artist": "Test Artist", "export.bits": "24", "export.streaming": "false"}
+    dir := path.join(m.sh.lib.app_data(), "Voices/Me")
+    fs.make_dir(dir)?
+    fs.write_text(path.join(dir, "ref.wav"), "x")?
+    m.pane = Pane.Voice
+    m.open_voice()
+    assert_eq(m.vc.screen.voice_name, "Me")
+    assert(m.vc.screen.ready)
+    assert_eq(m.vc.screen.range, voice.Range(low: 43.5, high: 64.0))
+    m.vc.screen.rename("Other")
+    m.after_pane()
+    assert_eq(m.sh.lib.prefs.others["voice.name"], "Other")
+    p := m.export_prefs()
+    assert_eq((p.artist, p.bits, p.streaming), ("Test Artist", 24, false))

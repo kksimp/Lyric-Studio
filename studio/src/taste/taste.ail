@@ -5,6 +5,8 @@
 # Kept in "<Lyric Studio>/Taste.json" in the Swift app's format, so both apps share it.
 use song
 
+use kept
+
 
 pub enum Signal
     ## Thumbs up, thumbs down, or taken back (the latest one counts).
@@ -55,6 +57,10 @@ pub struct Event
     pub bpm int? = none
     pub key str? = none
     pub signal Signal
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+EVENT_KEYS := ["date", "take", "song", "style", "bpm", "key", "signal"]
 
 pub fn now_date() float
     time.now_ms().to_float() / 1000.0 - SWIFT_EPOCH
@@ -208,7 +214,7 @@ pub fn event_json(e Event) Json
     o = o.with_opt("bpm", e.bpm)
     o = o.with_opt("key", e.key)
     o.set("signal", Json.Str(signal_name(e.signal)))
-    o
+    kept.with_rest(o, e.rest)
 
 pub fn event_from(j Json) Event?
     signal := signal_from(j.text("signal", "")) else return none
@@ -221,6 +227,7 @@ pub fn event_from(j Json) Event?
         bpm: j.int("bpm"),
         key: j.str("key"),
         signal: signal,
+        rest: kept.rest(j, EVENT_KEYS),
     )
 
 pub MAX_EVENTS := 5000
@@ -229,6 +236,8 @@ pub MAX_EVENTS := 5000
 pub struct Store
     pub file str
     pub events List[Event] = []
+    ## Entries this app can't read, kept in the file ahead of the others.
+    pub unknown List[Json] = []
 
 ## Opens "<root>/Taste.json" (root is the "Lyric Studio" folder); "" keeps it in memory (tests).
 pub fn open(root str) Store
@@ -236,14 +245,17 @@ pub fn open(root str) Store
         return Store(file: "")
     file := path.join(root, "Taste.json")
     mut events := List[Event]()
+    mut unknown := List[Json]()
     if text := fs.read_text(file)
         j := parse_json(text) else Json.Null
         for x in j.as_arr() else []
             if e := event_from(x)
                 events.push(e)
+            else
+                unknown.push(x)
     else err
         _ := err
-    Store(file: file, events: events)
+    Store(file: file, events: events, unknown: unknown)
 
 pub fn Store.record(mut self, e Event)
     self.events.push(e)
@@ -252,9 +264,10 @@ pub fn Store.record(mut self, e Event)
     if self.file == ""
         return
     fs.make_dir(path.dir(self.file)) else return
+    kept.set_aside_if_unreadable(self.file) else return
     fs.write_atomic(
         self.file,
-        Json.Arr([event_json(x) for x in self.events]).to_text(),
+        Json.Arr(self.unknown.concat([event_json(x) for x in self.events])).to_text(),
     ) else return
 
 pub fn Store.rating_of(self, take str) Signal?
@@ -331,3 +344,21 @@ fn ev(take str, style str, signal Signal, bpm int? = none) Event
     assert_eq(again.events, st.events)
     assert_eq(again.rating_of("/x/a.wav"), Liked)
     assert_eq(again.profile().liked, ["dark"])
+
+@needs(fs) @test fn what_this_app_does_not_know_is_kept()
+    root := test.temp_dir()
+    f := path.join(root, "Taste.json")
+    fs.write_text(f, r"""[{"date":1,"take":"a","song":"S","style":"x","signal":"shared"},{"date":2,"take":"a","song":"S","style":"x","signal":"liked","who":"me"}]""")?
+    mut st := open(root)
+    assert_eq(st.events.len(), 1)
+    st.record(ev("b", "dark", Liked))
+    j := parse_json(fs.read_text(f)?)?.as_arr()?
+    assert_eq([e.str("signal") for e in j], ["shared", "liked", "liked"])
+    assert_eq(j[1].str("who"), "me")
+
+@needs(fs) @test fn a_damaged_log_is_set_aside_not_lost()
+    root := test.temp_dir()
+    fs.write_text(path.join(root, "Taste.json"), "[\{\"date\":")?
+    mut st := open(root)
+    st.record(ev("b", "dark", Liked))
+    assert_eq(fs.read_text(path.join(root, "Taste (unreadable).json"))?, "[\{\"date\":")
