@@ -34,21 +34,21 @@ pub struct LinesHost
     ## The sections last built and what from: building them reads every word and every track
     ## row of the take, and most frames change none of it.
     built List[lines.LineSection] = []
-    built_from BuiltFrom? = none
+    built_from BuiltFrom
 
 ## What `lines.sections` was built from. The track files are known by the take they were read
-## for: they are only read with it (`read_tracks`).
+## for: they are only read with it (`read_tracks`). The empty one is what no take was built from.
 struct BuiltFrom
-    lyrics str
-    timing timing.WordTiming
-    edits timing.WordEdits
-    grid tracks.BeatGrid?
-    layers List[lines.LayerSpan]
-    notes Map[int, float]
-    read_for str
+    lyrics str = ""
+    timing timing.WordTiming? = none
+    edits timing.WordEdits? = none
+    grid tracks.BeatGrid? = none
+    layers List[lines.LayerSpan] = []
+    notes Map[int, float] = {}
+    read_for str = ""
 
 pub fn new_host(rows_setting str) LinesHost
-    LinesHost(page: lines.new_page(rows_setting), at: NOWHERE, side: NOWHERE)
+    LinesHost(page: lines.new_page(rows_setting), at: NOWHERE, side: NOWHERE, built_from: BuiltFrom())
 
 ## Read the take's track files once it has loaded (the page shows words only without them).
 pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
@@ -59,7 +59,7 @@ pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
         self.page.close_reword()
     self.read_for = take
     self.read_at = sc.tracks_read
-    self.built_from = none
+    self.built_from = BuiltFrom()
     if take == ""
         self.info = none
         self.rows = none
@@ -136,31 +136,37 @@ pub fn LinesHost.input(self, sc edit.Screen) lines.PageInput?
         notes: sc.model.word_notes(),
     )
 
-fn LinesHost.source(self, sc edit.Screen) BuiltFrom?
-    t := sc.model.word_timing else return none
-    e := sc.model.edits else return none
-    BuiltFrom(
-        lyrics: sc.song.lyrics,
-        timing: t,
-        edits: e,
-        grid: self.grid(sc),
-        layers: layer_spans(sc.model.stack),
-        notes: sc.model.word_notes(),
-        read_for: self.read_for,
-    )
+## Whether `built` still holds. Asked for every frame, so it compares the take's words where
+## they are instead of copying them.
+fn LinesHost.fresh(self, sc edit.Screen) bool
+    self.built_from.timing != none
+        and self.built_from.read_for == self.read_for
+        and self.built_from.lyrics == sc.song.lyrics
+        and self.built_from.timing == sc.model.word_timing
+        and self.built_from.edits == sc.model.edits
+        and self.built_from.grid == self.grid(sc)
+        and self.built_from.layers == layer_spans(sc.model.stack)
+        and self.built_from.notes == sc.model.word_notes()
 
 ## Builds the sections again when something they are built from changed.
 fn LinesHost.build(mut self, sc edit.Screen)
-    now := self.source(sc) else return
-    if self.built_from == now
+    if self.fresh(sc)
         return
     inp := self.input(sc) else return
     self.built = lines.sections(inp)
-    self.built_from = now
+    self.built_from = BuiltFrom(
+        lyrics: inp.lyrics,
+        timing: inp.timing,
+        edits: inp.edits,
+        grid: inp.grid,
+        layers: inp.layers,
+        notes: inp.notes,
+        read_for: self.read_for,
+    )
 
 ## The page's sections now: the ones `build` made while they still hold.
 fn LinesHost.sections(self, sc edit.Screen, inp lines.PageInput) List[lines.LineSection]
-    if self.built_from != none and self.built_from == self.source(sc)
+    if self.fresh(sc)
         return self.built
     lines.sections(inp)
 

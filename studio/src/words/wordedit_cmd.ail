@@ -8,6 +8,7 @@
 # {"event": "done", "wav", "timing", "start", "end", "changed", "regions"}.
 
 use std.audio
+use std.gc
 use std.audio.pitch
 use afile
 use safefile
@@ -146,8 +147,11 @@ fn make_edit(timing_path str, edits List[WordEdit], args List[str]) !Edited
         return Fail(msg: NOTHING_CHANGED)
     anchors := edit_anchors(t.words, edits, total) else
         return Fail(msg: PAST_THE_END)
-    mut v2 := warp(vocals, sr, anchors, |seg, want| stretch_piece(seg, want, sr))
+    # The take is read before the vocal is warped: converting it to the vocal's rate holds a
+    # second copy of the song for a moment, and that moment is cheaper with one track fewer.
     mut orig := read_take_at(take, sr)?
+    _ := gc.hint()
+    mut v2 := warp(vocals, sr, anchors, |seg, want| stretch_piece(seg, want, sr))
     n := v2.frames().min(vocals.frames()).min(orig.frames())
     windows := edit_windows(t.words, new, changed, n.to_float() / sr.to_float())
     mut t2 := t

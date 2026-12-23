@@ -416,6 +416,34 @@ fn View.settings(self, mut c kit.Canvas, x float, y float, w float) float
                 retune_label(fx.strength),
             ) + 9.0
             yy += forms.caption(mut c, ui, x, yy, "Snaps to the song's key from its plan.", w) + 9.0
+        Distort =>
+            ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "Character", kit.BODY, p.text, 400)
+            tags := [t.0 for t in layers.DISTORT_CHARACTERS]
+            cr := controls.segmented(
+                mut c,
+                ui,
+                rs,
+                "character",
+                x + LABEL_W,
+                yy,
+                [t.1 for t in layers.DISTORT_CHARACTERS],
+                tags.index_of(fx.character else "warm") else 0,
+                w: 240.0,
+            )
+            yy += cr.h + 9.0
+            yy += self.knob(
+                mut c,
+                x,
+                yy,
+                w,
+                "rough",
+                "Strength",
+                fx.strength else layers.DISTORT_STRENGTH,
+                0.0,
+                1.0,
+                rough_label(fx.strength),
+            ) + 9.0
+            yy += forms.caption(mut c, ui, x, yy, "For a telephone voice, pick Radio voice instead.", w) + 9.0
         Stutter =>
             ui.text(mut c, x, ui.text_top(yy, 22.0, kit.BODY), "Slice", kit.BODY, p.text, 400)
             tags := [t.0 for t in STUTTER_CHOICES]
@@ -858,6 +886,7 @@ fn View.act(mut self, a kit.Act)
                 "feedback" => self.ed.fx.feedback = v
                 "wash" => self.ed.set_wash(v)
                 "retune" => self.ed.fx.strength = v
+                "rough" => self.ed.fx.strength = v
                 "position" => self.ed.fx.position = v
                 "bass" => self.ed.fx.bass = v
                 "treble" => self.ed.fx.treble = v
@@ -869,6 +898,7 @@ fn View.act(mut self, a kit.Act)
                 "kind" => self.ed.set_kind(self.kinds()[i])
                 "echo" => self.ed.set_echo_choice(ECHO_CHOICES[i].0)
                 "interval" => self.ed.fx.interval = layers.INTERVALS[i].0
+                "character" => self.ed.fx.character = layers.DISTORT_CHARACTERS[i].0
                 "slice" => self.ed.fx.note = STUTTER_CHOICES[i].0
                 "sweep-speed" => self.ed.fx.note = PAN_SWEEP_CHOICES[i].0
                 "filter" => self.ed.set_filter_opens(i == 0)

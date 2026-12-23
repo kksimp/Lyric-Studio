@@ -23,6 +23,7 @@
 # The cover lettering is drawn in AIL (letter.ail, std.font).
 
 use std.audio
+use std.gc
 use afile
 use audiomodels
 use glue.common
@@ -136,7 +137,10 @@ pub struct Exported
 ## `tp`; afile.loudnorm, ffmpeg's two-pass linear loudnorm before). `audio`
 ## (float, 44.1 kHz) replaces the take's own audio (the instrumental).
 pub fn export(take str, out str, bits int, lufs float, tp float, audio listen.Wav?) Exported ! Fail
-    src := if a := audio then clip_of(a) else afile.read(sources(take).audio)?
+    export_clip(out, bits, lufs, tp, if a := audio then clip_of(a) else afile.read(sources(take).audio)?)
+
+## `export` of audio already read.
+pub fn export_clip(out str, bits int, lufs float, tp float, src audio.Clip) Exported ! Fail
     before := afile.lufs(src)
     done := afile.convert(afile.loudnorm(src, lufs, tp), SR, 2)
     write_clip(out, done, bits)?
@@ -330,6 +334,10 @@ pub fn safe_name(s str) str
 ## The beat: the mix minus the separated vocal. A take that was never split is split now
 ## (about a minute), into the folder where the Edit step looks for its tracks.
 pub fn instrumental(take str) listen.Wav ! str
+    wav_of(instrumental_clip(take)?)
+
+## The same as a stereo clip at 44.1 kHz, as `export_clip` takes it.
+pub fn instrumental_clip(take str) audio.Clip ! str
     src := sources(take)
     mut v := ""
     if f := scorerender.score_beside(src.audio)
@@ -342,11 +350,17 @@ pub fn instrumental(take str) listen.Wav ! str
         stems := audiomodels.separate(src.audio, path.join(path.dir(src.audio), ".stems")) else err
             return "Couldn't take the vocal out of the song: {err.msg}"
         v = stems["vocals"]
-    mix := read_float(src.audio, SR)?
-    voc := read_float(v, SR)?
-    n := mix.frames()
-    at := |xs List[float], i int| if i < xs.len() then xs[i] else 0.0
-    listen.Wav(rate: SR, left: [mix.left[i] - at(voc.left, i) for i in 0..n], right: [mix.right[i] - at(voc.right, i) for i in 0..n])
+    # The vocal is taken out of the mix where the mix lies, sample by sample: a second copy of
+    # the song for the result, and one per channel on the way, made this job need the most memory.
+    mut mix := afile.read_at(src.audio, SR, 2) else err
+        return err.msg
+    _ := gc.hint()
+    voc := afile.read_at(v, SR, 2) else err
+        return err.msg
+    n := mix.samples.len().min(voc.samples.len())
+    par for i in 0..n
+        mix.samples[i] = mix.samples[i] - voc.samples[i]
+    mix
 
 # ---------------------------------------------------------------- album art
 
@@ -622,9 +636,9 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
     # with or without word timing: a take whose vocal was never split is split now
     if with_instrumental
         step(done, "Making the instrumental")
-        beat := instrumental(take) else err
+        beat := instrumental_clip(take) else err
             return Fail(msg: err)
-        c := export(take, path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
+        c := export_clip(path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
         files.push(("instrumental", path.base(c.file)))
         checks.push(Check(name: "Instrumental", ok: true, detail: "For TikTok, sync licensing or a separate instrumental release"))
         done += 1

@@ -3,6 +3,8 @@
 # `engine.py tracks rows` (tracks.rows / build_rows, claude/project-thread-iqdd3z
 # at 8461078, 2026-12-19). The tracks are in D/<take name>/.
 
+use std.gc
+
 ## Each track's file and the message shown while it is read, in rows.json order.
 ROW_TRACKS := [("vocals", "vocals.wav", "Following the vocal"), ("drums", "drums.wav", "Finding the drum hits"),
     ("bass", "bass.wav", "Following the bass notes"), ("music", "other.wav", "Drawing the music")]
@@ -25,7 +27,8 @@ pub fn build_rows(folder str) str ! Fail | fs.IoError
         progress("rows", 0.6 + 0.1 * i.to_float(), msg)
         got := read_track(p)?
         # common._wav_read: mono doubled, past two channels dropped
-        t := if got.t.ch.len() == 1 then got.t else Track(ch: got.t.ch[0..2])
+        # (two channels are used as read: cutting them out again would copy the track)
+        t := if got.t.ch.len() <= 2 then got.t else Track(ch: got.t.ch[0..2])
         env.push(ev(name, Json.Arr([Json.Num(r2(v)) for v in envelope(peak_of(t), got.sr)])))
         if name == "drums"
             drums = Json.Arr([h.to_json() for h in drum_hits_of(t, got.sr)])
@@ -33,6 +36,8 @@ pub fn build_rows(folder str) str ! Fail | fs.IoError
             bass = Json.Arr([n.to_json(true) for n in bass_notes_of(t, got.sr)])
         elif name == "vocals"
             melody = Json.Arr([n.to_json(false) for n in melody_notes_of(t, got.sr)])
+        # each track is a whole song in memory: let it go before the next is read
+        _ := gc.hint()
     out := path.join(folder, "rows.json")
     rows := Json.Obj([ev("version", Json.Num(1.0)), ev("hop", Json.Num(HOP)), ev("env", Json.Obj(env)), ev("drums", drums),
         ev("bass", bass), ev("melody", melody)])
