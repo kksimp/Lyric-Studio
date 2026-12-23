@@ -352,7 +352,7 @@ fn kind_name(e Effect) str
     assert_eq(kinds(sc.take_effects()), ["pause", "save-song", "engine resing-pick"])
     sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "", "")
     assert_eq(kinds(sc.take_effects()), ["stop", "load-take"])
-    assert_eq(sc.model.pending_note?, "Line 2 now uses take 2. Only its vocal changed. Undo goes back.")
+    assert_eq(sc.model.pending_note?, "Line 2 now uses take 3. Only its vocal changed. Undo goes back.")
 
 @test fn a_switched_line_is_listened_to_again()
     mut sc := opened()
@@ -398,9 +398,28 @@ fn kind_name(e Effect) str
 @test fn a_take_of_a_line_can_be_heard_before_it_is_chosen()
     mut sc := opened()
     _ := sc.take_effects()
-    sc.hear_line_take("/r/.stems/a/lines/L1-t2.wav")
+    song := sc.playing
+    length := sc.duration
+    sc.hear_line_take("/r/.stems/a/lines/L1-t2.wav", 3.8)
     assert_eq(kinds(sc.take_effects()), ["play"])
     assert_eq(sc.playing?, "/r/.stems/a/lines/L1-t2.wav")
+    # the playhead runs along the line, not from the start of the song
+    sc.player_at(0.5, true, 3.6)
+    assert_eq(sc.time, 4.3)
+    assert_eq(sc.duration, length)
+    # at its end the song is back, parked on the line
+    sc.player_at(3.6, false, 3.6)
+    assert_eq(kinds(sc.take_effects()), ["load"])
+    assert_eq(sc.playing, song)
+    assert(sc.clip == none)
+
+@test fn a_sheet_opened_from_a_line_starts_at_that_line()
+    mut sc := opened()
+    sc.playing = none
+    sc.seek_for(3.8)
+    assert_eq(sc.time, 3.8)
+    sc.seek_for(7.5)
+    assert_eq(sc.time, 7.5)
 
 @test fn hearing_a_range_stops_at_its_end()
     mut sc := opened()

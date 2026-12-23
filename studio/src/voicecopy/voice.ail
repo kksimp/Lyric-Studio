@@ -27,6 +27,7 @@ use words
 use glue.py
 use glue.common
 use safefile
+use layers
 
 # ---------------------------------------------------------------- plumbing
 
@@ -373,6 +374,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
         safefile.write_text(path.join(c.out_dir, "{c.name}.words.json"), py.dumps(without(tv, "stems"))) else err
             return fail("{err}")
     copy_if("{base}.plan.json", path.join(c.out_dir, "{c.name}.plan.json"))?
+    carry_layers("{base}.wav", wav)?
     copy_if(conv, path.join(c.out_dir, "{c.name}.voice.wav"))?      # your-voice vocal alone
     [py.kv("wav", py.str_(wav)), py.kv("mp3", py.str_(mp3)), py.kv("shift", py.int_(shift)), py.kv("trained", py.bool_(trained_flag)),
         py.kv("watchdog", py.strs(notes)), py.kv("breaths", py.int_(n_breaths)), py.kv("peak_gb", py.num(peak_gb)),
@@ -421,6 +423,26 @@ fn without(v py.Val, key str) py.Val
     match v
         Obj(ms) => py.obj(ms.filter(|m| m.key != key))
         _ => v
+
+## The sounds and effects of `take` go on to `made`, the same song in your voice. Harmonies
+## made from the old voice don't: they are asked for again.
+fn carry_layers(take str, made str) ! Fail
+    mut st := layers.load(take)
+    for i in 0..st.vocal_fx.len()
+        st.vocal_fx[i].stem_path = none
+    st.save(made) else err
+        return fail("{err}")
+
+@test @needs(fs) fn a_song_in_your_voice_keeps_its_effects_but_not_the_old_voices_harmonies() !
+    d := test.temp_dir()
+    mut fx := layers.new_fx(layers.FxKind.AiBackup, 1.0, 2.0)
+    fx.stem_path = "/old/voice.wav"
+    made := layers.LayerStack(vocal_fx: [layers.new_fx(layers.FxKind.Reverb, 0.0, 4.0), fx])
+    made.save(path.join(d, "A.wav"))?
+    carry_layers(path.join(d, "A.wav"), path.join(d, "A + Me.wav"))?
+    got := layers.load(path.join(d, "A + Me.wav")).vocal_fx
+    assert_eq(got.len(), 2)
+    assert(got[1].stem_path == none)
 
 ## Copies a file when it exists.
 fn copy_if(a str, b str) ! Fail

@@ -149,6 +149,8 @@ pub struct Screen
     pub tracks_read int = 0
     ## "Hear just this line": pause here.
     pub line_stop float? = none
+    ## A line's take being heard on its own: its file, and where in the song it starts.
+    pub clip (str, float)? = none
     pub effects List[Effect] = []
     ## The clock, for undo merging (the shell sets it before each event).
     pub now_ms int = 0
@@ -335,6 +337,13 @@ fn Screen.saved(mut self)
 # ---- Playing ----------------------------------------------------------------------
 
 pub fn Screen.player_at(mut self, t float, playing bool, duration float)
+    if at := self.clip_start()
+        # a line's take plays from 0: show it where the line is in the song
+        self.time = at + t
+        self.is_playing = playing
+        if not playing and duration > 0.0 and t >= duration - 0.05
+            self.seek(at)                 # over: back to the song, on this line
+        return
     self.time = t
     self.is_playing = playing
     self.duration = duration
@@ -356,8 +365,24 @@ pub fn Screen.toggle_play(mut self)
         return
     self.emit(if self.is_playing then Effect.Pause else Effect.Resume)
 
+## Where in the song the clip being heard starts (none when the song itself is loaded).
+fn Screen.clip_start(self) float?
+    c := self.clip else return none
+    if self.playing == c.0 then c.1 else none
+
+## Go to `t` in the song. A line's take that was being heard gives way to the song.
+pub fn Screen.seek(mut self, t float)
+    self.time = t                         # at once: a sheet that opens next starts there
+    if self.clip_start() == none
+        self.emit(Effect.Seek(t: t))
+        return
+    self.clip = none
+    src := self.source() else return
+    self.playing = src
+    self.emit(Effect.Play(path: src, from: t, play: self.is_playing))
+
 pub fn Screen.skip(mut self, d float)
-    self.emit(Effect.Seek(t: (self.time + d).max(0.0).min(self.duration)))
+    self.seek((self.time + d).max(0.0).min(self.duration))
 
 ## Click a word: select it and park the playhead just before it.
 pub fn Screen.select(mut self, i int)
@@ -371,7 +396,7 @@ pub fn Screen.select(mut self, i int)
         self.playing = src
         self.emit(Effect.Play(path: src, from: at, play: false))
     else
-        self.emit(Effect.Seek(t: at))
+        self.seek(at)
 
 ## ← / →: the previous or next word.
 pub fn Screen.step_word(mut self, forward bool)
@@ -846,8 +871,11 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
                 self.model.note = "Couldn't switch the take of line {line + 1}: {err_}"
                 self.line_pick_now = none
                 return
-            which := if id == "original" then "the line as it was first sung" else "take {id.strip_prefix("t") else id}"
-            summary := "Line {line + 1} now uses {which}. Only its vocal changed. Undo goes back."
+            # the list counts the line as first sung as take 1, so try t1 is take 2
+            n := (id.strip_prefix("t") else "").to_int() else 0
+            which := if id == "original" then "the line as it was first sung" else "take {n + 1}"
+            back := if (self.line_pick_now?.1 else 0) < 0 then "Redo" else "Undo"
+            summary := "Line {line + 1} now uses {which}. Only its vocal changed. {back} goes back."
             t := self.model.take else return
             self.line_pick_done(t)
             region := [x.as_num() else 0.0 for x in (result.arr("region") else [])]
@@ -895,12 +923,14 @@ fn Screen.line_pick_done(mut self, take str)
         self.line_picks.push(step)
         self.line_unpicks = []
 
-## Plays one take of a line before you choose it: `file` is the line with that take in it.
-pub fn Screen.hear_line_take(mut self, file str)
+## Plays one take of a line before you choose it: `file` is the line with that take in it,
+## `start` where it goes in the song.
+pub fn Screen.hear_line_take(mut self, file str, start float)
     if not self.idle()
         return
     self.line_stop = none
     self.playing = file
+    self.clip = (file, start)
     self.emit(Effect.Play(path: file, from: 0.0, play: true))
 
 ## A Save or Bake made `take`: its timing follows the edits, and it opens.
@@ -1174,12 +1204,13 @@ pub fn Screen.move_word(mut self, i int, t float)
 ## Put the playhead at `t` without starting playback (loads the take when nothing is loaded).
 pub fn Screen.seek_for(mut self, t float)
     at := t.max(0.0)
+    self.time = at
     if self.playing == none
         src := self.source() else return
         self.playing = src
         self.emit(Effect.Play(path: src, from: at, play: false))
     else
-        self.emit(Effect.Seek(t: at))
+        self.seek(at)
 
 ## "Hear just this line": play from `from` and stop at `stop`.
 pub fn Screen.hear_range(mut self, from float, stop float)
@@ -1188,7 +1219,7 @@ pub fn Screen.hear_range(mut self, from float, stop float)
         self.playing = src
         self.emit(Effect.Play(path: src, from: from, play: true))
     else
-        self.emit(Effect.Seek(t: from))
+        self.seek(from)
         if not self.is_playing
             self.emit(Effect.Resume)
     self.line_stop = stop

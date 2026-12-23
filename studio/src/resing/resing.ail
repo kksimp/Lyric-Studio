@@ -166,8 +166,7 @@ fn read_json(p str) Json?
 
 ## The repaint request for the window (everything but the seed), in the
 ## engine's key order.
-pub fn request(caption str, lyrics str, r0 float, r1_ float, w0 float, w1 float, plan Json?) List[py.Member]
-    m := common.final()
+pub fn request(caption str, lyrics str, r0 float, r1_ float, w0 float, w1 float, plan Json?, m common.Mode) List[py.Member]
     mut req := [py.kv("synth_model", py.str_(m.synth)), py.kv("task_type", py.str_("repaint")),
         py.kv("caption", py.str_(if caption != "" then caption else "same song, same style and mix")),
         py.kv("lyrics", py.str_(lyrics)), py.kv("repainting_start", py.num(r3(r0 - w0))), py.kv("repainting_end", py.num(r3(r1_ - w0))),
@@ -315,7 +314,7 @@ fn run(args List[str]) int ! Fail
     caption := clean_caption(if caption0 != "" then caption0 else "same song, same style and mix")
     told := words.window_lyrics(timing.words, lines, w0, w1)
     lyrics := if told != "" then told elif line >= 0 and line < lines.len() then lines[line] else ""
-    base_req := request(caption, lyrics, sung.start, sung.end, w0, w1, plan)
+    base_req := request(caption, lyrics, sung.start, sung.end, w0, w1, plan, common.final())
 
     # the old vocal of the stretch, split the same way the new one will be (so they subtract cleanly)
     progress(0.06, "Listening to the line as it is now")
@@ -438,7 +437,7 @@ fn on_dit(line str, f0 float, sp float, what str, label str)
 
 @test fn request_keeps_the_engine_order()
     plan := parse_json("\{\"bpm\": 120, \"keyscale\": \"\", \"caption\": \"x\"}")?
-    req := request("", "a line", 12.0, 14.5, 2.0, 24.5, plan)
+    req := request("", "a line", 12.0, 14.5, 2.0, 24.5, plan, common.final())
     keys := [m.key for m in req]
     assert_eq(keys.join(","), "synth_model,task_type,caption,lyrics,repainting_start,repainting_end,duration,inference_steps,guidance_scale,shift,output_format,bpm")
     assert_eq(py.dumps(py.obj(req[2..4])), "\{\"caption\": \"same song, same style and mix\", \"lyrics\": \"a line\"}")
