@@ -143,12 +143,13 @@ fn make(args List[str]) int ! Fail
         progress(0.93, "Putting the new music under your vocal")
         out, gain := words.swap_vocal(track(mix), track(old_music), track(new_music), s0, s1, BEAT_FADE, SR, true)
         out_wav := path.join(out_dir, "{name}.wav")
-        write_take(out_wav, audio(out))?
-        mp3 := path.join(out_dir, "{name}.mp3")
-        afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
+        # the plan first: a take is never in the list without its tempo and key
         if plan_p != "" and fs.exists(plan_p)
             safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
                 return fail("{err}")
+        write_take(out_wav, audio(out))?
+        mp3 := path.join(out_dir, "{name}.mp3")
+        afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
         progress_done()
         common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
             py.kv("region", py.arr([py.num(part.start), py.num(part.end)])), py.kv("seed", py.int_(seed + k)), py.kv("tries", py.int_(k + 1)),

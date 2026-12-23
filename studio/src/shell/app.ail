@@ -21,6 +21,8 @@ use theme
 
 ## How long typing must pause before the song is saved (the Swift app's 800 ms).
 pub SAVE_DELAY_MS := 800
+## The longest a change waits for that pause.
+pub SAVE_AT_MOST_MS := 3000
 
 pub struct Shell
     pub lib library.Library
@@ -64,6 +66,8 @@ pub struct Shell
     pub home str = ""
     ## A pending debounced save: the song and when to write it.
     save_due int = 0
+    ## When the first change that is not saved yet was made; 0 when all is saved.
+    save_since int = 0
     save_path str = ""
     menu app.Popup? = none
     menu_song str = ""
@@ -167,16 +171,23 @@ pub fn Shell.new_song(mut self)
     self.area = Area.Songs
 
 ## A song's text changed (the lyric, beat and edit screens call this): it is
-## saved once typing pauses for `SAVE_DELAY_MS`.
+## saved once typing pauses for `SAVE_DELAY_MS`, or after `SAVE_AT_MOST_MS` of
+## typing without a pause. Another song that was still waiting is saved now.
 pub fn Shell.song_changed(mut self, song_path str)
+    if self.save_path != song_path
+        self.flush_save()
+    now := time.now_ms()
+    if self.save_since == 0
+        self.save_since = now
     self.save_path = song_path
-    self.save_due = time.now_ms() + SAVE_DELAY_MS
+    self.save_due = (now + SAVE_DELAY_MS).min(self.save_since + SAVE_AT_MOST_MS)
 
 pub fn Shell.flush_save(mut self)
     if self.save_path != ""
         self.lib.save(self.save_path)
         self.save_path = ""
         self.save_due = 0
+        self.save_since = 0
 
 ## Moves to a step if it makes sense right now (beat needs lyrics, edit needs a take).
 pub fn Shell.go(mut self, target Step)
@@ -821,6 +832,35 @@ fn type_into(mut s Shell, keys List[str])
     assert_eq(s.title(), "Night")
     assert_eq(s.title_box.text(), "Night")
     assert(was != "Night")
+
+## A crash while typing without a pause lost every word since the last pause: the save only waited for one.
+@needs(fs) @test fn typing_without_a_pause_is_saved_every_few_seconds()
+    mut s := temp_shell()
+    p := s.lib.new_song()
+    s.select(p)
+    s.song_changed(p)
+    first := s.save_due
+    assert(first - s.save_since <= SAVE_DELAY_MS)
+    # still typing, long after the first change that is not on the disk
+    s.save_since -= SAVE_AT_MOST_MS
+    s.song_changed(p)
+    assert(s.save_due <= time.now_ms())
+    s.tick()
+    assert_eq(s.save_path, "")
+    # the next change starts a new wait
+    s.song_changed(p)
+    assert(s.save_due > time.now_ms())
+
+## A render that ends in another song changed that song and forgot that the open one was waiting to be saved.
+@needs(fs) @test fn a_change_in_another_song_saves_the_one_that_was_waiting()
+    mut s := temp_shell()
+    a := s.lib.new_song()
+    b := s.lib.new_song()
+    i := s.lib.index_of(a) else unreachable("listed")
+    s.lib.songs[i].file.lyrics = "[Verse 1]\nwords not on the disk yet\n"
+    s.song_changed(a)
+    s.song_changed(b)
+    assert(fs.read_text(a)?.contains("words not on the disk yet"))
 
 @needs(fs) @test fn search_takes_a_paste_and_the_delete_key_and_escape_clears_it()
     mut s := temp_shell()
