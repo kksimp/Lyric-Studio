@@ -602,6 +602,8 @@ pub fn serve_settings(asks Channel[str], inbox app.Inbox)
                 line := c.err.recv() =>
                     if line == settings.ASK_NOTIFY
                         inbox.post(app.external("ask-notify", ""))
+                    elif ms := line.strip_prefix(settings.SOUND_DELAY)
+                        inbox.post(app.external("sound-delay", ms))
                     else
                         io.eprint(line)
                 _ := c.out.recv() => continue
@@ -625,6 +627,11 @@ pub fn Main.open_settings(mut self)
     self.settings_open = true
     look := if self.dark then "dark" else "light"
     self.settings_asks.send(if self.can_notify then "{look} notify" else look)
+
+## The fine-tune chosen in Settings (milliseconds, as saved): the words and playheads follow it at once.
+pub fn Main.set_sound_delay(mut self, ms str)
+    self.player.set_manual_offset_ms(playback.offset_ms(ms))
+    self.show_player()
 
 ## Settings closed: the library and engine folders it saved take effect.
 pub fn Main.settings_closed(mut self, problem str)
