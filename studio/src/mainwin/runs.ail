@@ -482,7 +482,13 @@ pub fn Main.run_queue(mut self)
         if text := self.queue.done_note()
             self.notes.push(app.notify("Render queue done", text))
         return
-    e := self.sh.lib.song_at(item.song_path) else
+    # queued before the library folder was moved: the same song, where it is now
+    mut song_path := item.song_path
+    if self.sh.lib.song_at(song_path) == none
+        if found := self.sh.lib.moved_song(song_path, item.title)
+            song_path = found
+            self.queue.repoint(item.id, found)
+    e := self.sh.lib.song_at(song_path) else
         self.queue.missing_song(item.id, now)
         self.save_queue()
         self.run_queue()
@@ -491,7 +497,7 @@ pub fn Main.run_queue(mut self)
     # the song's own style as it was queued, with the profile's description in front
     mut asked := e.file
     asked.style = item.style
-    self.start_render(item.song_path, self.style_for(asked), item.render_mode(), item.id)
+    self.start_render(song_path, self.style_for(asked), item.render_mode(), item.id)
     self.sh.rendering = true
 
 # ---- The player ----------------------------------------------------------------

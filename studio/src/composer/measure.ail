@@ -1,0 +1,377 @@
+# Measuring a written beat, so two ways of writing can be compared on the same lyrics
+# without anyone's ears: how much the bars repeat, how far the sections differ, whether
+# the notes fit the key and the voice, and how much the beat follows the words.
+#   `studio engine score measure S [--against T]`
+# Nothing here changes a beat. Loudness is left out everywhere: the small seeded nudges
+# to it would make every bar look new.
+
+use score
+
+## What sounds together in the measures: the drum kit, the 808 (every 808 track), and
+## the music (keys, pad, bell, guitar).
+pub GROUPS := ["drums", "808", "music"]
+
+pub fn group_of(track str) str
+    if track == "drums"
+        return "drums"
+    if track == "bass" or track.starts_with("bass-")
+        return "808"
+    if track == "fx" or track == "vocals"
+        return ""
+    "music"
+
+## A sung word with the note it is sung on (words.json).
+pub struct Sung
+    pub start float
+    pub end float
+    pub note float
+
+pub struct GroupMeasure
+    pub group str
+    ## Bars in which the group plays.
+    pub bars int = 0
+    ## How many different bars it plays.
+    pub distinct int = 0
+    ## The share of its bars that are exactly an earlier bar.
+    pub repeat float = 0.0
+    ## The same with pitches counted from each bar's lowest note, so a pattern that only
+    ## moves with the chord counts as a repeat.
+    pub shape_repeat float = 0.0
+    ## The longest run of bars that each repeat (in shape) one of the four bars before: a loop.
+    pub loop_run int = 0
+
+pub struct Measures
+    pub bars int = 0
+    pub groups List[GroupMeasure] = []
+    ## 0 (the same) to 1 (nothing shared): neighbouring sections, and sections that play
+    ## the same role (verse 1 and verse 2); none when there are no such pairs.
+    pub sections_differ float? = none
+    pub same_role_differ float? = none
+    ## The share of the pitched notes' time on the key's scale.
+    pub in_key float = 1.0
+    ## The share of the time a pitched note sounds under a sung note that it sits a
+    ## half step from it; none with fewer than 20 sung notes.
+    pub rub float? = none
+    ## The share of stressed words with a kick, a snare or an 808 note on them.
+    pub stress_hit float? = none
+    ## Notes started per second inside the pauses between words, over the same outside them.
+    pub pause_lift float? = none
+    ## Drum fills (three or more snares off the backbeat in a bar), and the share of them
+    ## that sit where nothing is sung.
+    pub fills int = 0
+    pub fills_by_words float? = none
+    ## Holes of a beat or more in the drums inside a section, away from its last bar.
+    pub drops int = 0
+
+fn r3m(x float) float
+    (x * 1000.0).round() / 1000.0
+
+## The bar a note belongs to; a note up to a hundredth of a bar early leads into the next.
+fn bar_of(g Grid, t float) int
+    ((t - g.bar0) / g.bar + 0.01).floor().to_int()
+
+## Where in its bar a note starts, in 96ths.
+fn pos_of(g Grid, t float) int
+    b := bar_of(g, t)
+    ((t - g.bar_start(b)) / g.bar * 96.0).round().to_int().max(0)
+
+fn what_of(n Note, low float) str
+    if n.name != "" then n.name else "{(n.p - low).round().to_int()}"
+
+## Each bar's notes of one group as text, exact and by shape: bar -> (exact, shape).
+fn bar_texts(g Grid, tracks Map[str, List[Note]], group str) Map[int, (str, str)]
+    mut by_bar := Map[int, List[Note]]()
+    for id, ns in tracks
+        if group_of(id) != group
+            continue
+        for n in ns
+            b := bar_of(g, n.t)
+            if not by_bar.contains(b)
+                by_bar[b] = []
+            by_bar[b].push(n)
+    mut out := Map[int, (str, str)]()
+    for b, ns in by_bar
+        mut low := 1000.0
+        for n in ns
+            if n.name == ""
+                low = low.min(n.p)
+        len := |n Note| (n.d / g.step()).round().to_int()
+        exact := ["{pos_of(g, n.t)}:{what_of(n, 0.0)}:{len(n)}" for n in ns].sorted(by: |x| x)
+        shape := ["{pos_of(g, n.t)}:{what_of(n, low)}:{len(n)}" for n in ns].sorted(by: |x| x)
+        out[b] = (exact.join(" "), shape.join(" "))
+    out
+
+fn measure_group(g Grid, tracks Map[str, List[Note]], group str) GroupMeasure
+    texts := bar_texts(g, tracks, group)
+    order := [b for b, _ in texts].sorted(by: |b| b)
+    mut seen := Set[str]()
+    mut seen_shape := Set[str]()
+    mut repeats := 0
+    mut shape_repeats := 0
+    mut run := 0
+    mut best_run := 0
+    for b in order
+        t := texts[b]
+        if seen.contains(t.0)
+            repeats += 1
+        if seen_shape.contains(t.1)
+            shape_repeats += 1
+        seen.add(t.0)
+        seen_shape.add(t.1)
+        mut looped := false
+        for back in 1..5
+            if prev := texts.get(b - back)
+                if prev.1 == t.1
+                    looped = true
+        run = if looped then run + 1 else 0
+        best_run = best_run.max(run)
+    n := order.len()
+    if n == 0
+        return GroupMeasure(group: group)
+    GroupMeasure(
+        group: group,
+        bars: n,
+        distinct: seen.len(),
+        repeat: r3m(repeats.to_float() / n.to_float()),
+        shape_repeat: r3m(shape_repeats.to_float() / n.to_float()),
+        loop_run: best_run,
+    )
+
+## What a stretch of bars plays, per bar: "group|where|what" -> how often a bar.
+fn profile(g Grid, tracks Map[str, List[Note]], first int, count int) Map[str, float]
+    mut by_bar := Map[int, List[(str, Note)]]()
+    for id, ns in tracks
+        grp := group_of(id)
+        if grp == ""
+            continue
+        for n in ns
+            b := bar_of(g, n.t)
+            if b < first or b >= first + count
+                continue
+            if not by_bar.contains(b)
+                by_bar[b] = []
+            by_bar[b].push((grp, n))
+    mut out := Map[str, float]()
+    for _, items in by_bar
+        mut low := Map[str, float]()
+        for grp, n in items
+            if n.name == ""
+                low[grp] = (low.get(grp) else 1000.0).min(n.p)
+        for grp, n in items
+            k := "{grp}|{pos_of(g, n.t)}|{what_of(n, low.get(grp) else 0.0)}"
+            out[k] = (out.get(k) else 0.0) + 1.0 / count.max(1).to_float()
+    out
+
+## 0 when two stretches play the same, 1 when they share nothing.
+fn apart(a Map[str, float], b Map[str, float]) float
+    mut lo := 0.0
+    mut hi := 0.0
+    for k, x in a
+        y := b.get(k) else 0.0
+        lo += x.min(y)
+        hi += x.max(y)
+    for k, y in b
+        if not a.contains(k)
+            hi += y
+    if hi <= 0.0 then 0.0 else 1.0 - lo / hi
+
+fn mean_of(xs List[float]) float?
+    if xs.is_empty()
+        return none
+    r3m(xs.sum() / xs.len().to_float())
+
+## A section's role for comparing: its name without a number ("Verse 2" -> "verse").
+fn role_text(name str) str
+    mut s := name.to_lower().trim()
+    while s.len() > 0 and (s.ends_with(" ") or (s.char_at(s.len() - 1) else 'a').is_digit())
+        s = s.slice(0, s.len() - 1)
+    s
+
+fn sounding(ns List[Note]) List[Note]
+    [n for n in ns if n.name == "" and n.d > 0.0]
+
+## Measures a beat: its notes by track, on the grid `g`, in `key`, over the map's
+## sections, words and pauses. `sung` may be empty.
+pub fn measure(tracks Map[str, List[Note]], m LyricMap, key Key, sung List[Sung]) Measures
+    g := m.grid
+    mut out := Measures(bars: m.bars.len())
+    for grp in GROUPS
+        out.groups.push(measure_group(g, tracks, grp))
+    # sections
+    mut profiles := List[(str, Map[str, float])]()
+    for s in m.sections
+        if s.bars > 0
+            profiles.push((role_text(s.name), profile(g, tracks, s.bar, s.bars)))
+    mut next_to := List[float]()
+    mut same_role := List[float]()
+    for i in 0..profiles.len()
+        if i + 1 < profiles.len()
+            next_to.push(apart(profiles[i].1, profiles[i + 1].1))
+        for j in (i + 1)..profiles.len()
+            if profiles[i].0 == profiles[j].0
+                same_role.push(apart(profiles[i].1, profiles[j].1))
+    out.sections_differ = mean_of(next_to)
+    out.same_role_differ = mean_of(same_role)
+    # the key, and the voice
+    scale := key.scale()
+    mut total := 0.0
+    mut on := 0.0
+    mut under := 0.0
+    mut rubbing := 0.0
+    for id, ns in tracks
+        if group_of(id) != "808" and group_of(id) != "music"
+            continue
+        for n in sounding(ns)
+            pc := ((n.p.round().to_int() % 12) + 12) % 12
+            total += n.d
+            if scale.contains(pc)
+                on += n.d
+            for w in sung
+                both := (n.t + n.d).min(w.end) - n.t.max(w.start)
+                if both <= 0.0
+                    continue
+                under += both
+                gap := (((w.note.round().to_int() - pc) % 12) + 12) % 12
+                if gap == 1 or gap == 11
+                    rubbing += both
+    out.in_key = if total > 0.0 then r3m(on / total) else 1.0
+    if sung.len() >= 20 and under > 0.0
+        out.rub = r3m(rubbing / under)
+    # the words
+    mut low_hits := List[float]()
+    for id, ns in tracks
+        for n in ns
+            if n.name == "kick" or n.name == "snare" or group_of(id) == "808"
+                low_hits.push(n.t)
+    low_hits = low_hits.sorted(by: |t| (t * 1000000.0).round().to_int())
+    stressed := [w for w in m.words if w.stress]
+    if not stressed.is_empty()
+        mut met := 0
+        for w in stressed
+            if low_hits.any(|t| (t - w.t).abs() <= 0.04)
+                met += 1
+        out.stress_hit = r3m(met.to_float() / stressed.len().to_float())
+    pauses := [x for x in m.gaps if x.end - x.start >= 0.45]
+    first_t := g.bar_start((m.bars.first() else MapBar(bar: 0, t: 0.0, section: "", density: 0, stress_steps: [], starts_section: false)).bar)
+    last_t := g.bar_start((m.bars.last() else MapBar(bar: 0, t: 0.0, section: "", density: 0, stress_steps: [], starts_section: false)).bar + 1)
+    mut paused := 0.0
+    for x in pauses
+        paused += x.end - x.start
+    if paused > 0.0 and last_t - first_t > paused
+        mut inside := 0
+        mut outside := 0
+        for id, ns in tracks
+            if group_of(id) == ""
+                continue
+            for n in ns
+                if n.t < first_t or n.t >= last_t
+                    continue
+                if pauses.any(|x| n.t >= x.start and n.t < x.end)
+                    inside += 1
+                else
+                    outside += 1
+        if outside > 0
+            out.pause_lift = r3m((inside.to_float() / paused) / (outside.to_float() / (last_t - first_t - paused)))
+    # fills and drops
+    drums := tracks.get("drums") else []
+    step := g.step()
+    spb := g.steps_per_bar
+    mut fill_bars := Map[int, List[float]]()
+    for n in drums
+        if n.name != "snare"
+            continue
+        pos := ((n.t - g.bar_start(bar_of(g, n.t))) / step).round().to_int()
+        if pos % (spb / 4) == 0
+            and (n.t - g.bar_start(bar_of(g, n.t)) - pos.to_float() * step).abs() < 0.01
+            continue
+        b := bar_of(g, n.t)
+        if not fill_bars.contains(b)
+            fill_bars[b] = []
+        fill_bars[b].push(n.t)
+    mut fills := 0
+    mut by_words := 0
+    for _, ts in fill_bars
+        if ts.len() < 3
+            continue
+        fills += 1
+        # by the words: most of its hits fall where nothing is sung
+        free := [
+            t
+            for t in ts if not m.words.any(|w| t >= w.t - 0.02 and t < w.end.max(w.t + 0.05))
+        ].len()
+        if 3 * free >= 2 * ts.len()
+            by_words += 1
+    out.fills = fills
+    if fills > 0
+        out.fills_by_words = r3m(by_words.to_float() / fills.to_float())
+    beat_len := g.bar / g.beats_per_bar.to_float()
+    for s in m.sections
+        a := g.bar_start(s.bar)
+        e := g.bar_start(s.bar + s.bars - 1)
+        ts := [
+            n.t
+            for n in drums if n.t >= a and n.t < e
+        ].sorted(by: |t| (t * 1000000.0).round().to_int())
+        if ts.len() < 8
+            continue
+        for i in 1..ts.len()
+            if ts[i] - ts[i - 1] >= beat_len - 1e-6
+                out.drops += 1
+    out
+
+## The share of bars two beats on the same grid play differently, by group.
+pub fn bars_apart(g Grid, a Map[str, List[Note]], b Map[str, List[Note]]) Map[str, float]
+    mut out := Map[str, float]()
+    for grp in GROUPS
+        x := bar_texts(g, a, grp)
+        y := bar_texts(g, b, grp)
+        mut all := Set[int]()
+        for k, _ in x
+            all.add(k)
+        for k, _ in y
+            all.add(k)
+        mut differ := 0
+        for k in all
+            if (x.get(k) else ("", "")).0 != (y.get(k) else ("", "")).0
+                differ += 1
+        out[grp] = if all.is_empty() then 0.0 else r3m(differ.to_float() / all.len().to_float())
+    out
+
+fn opt_num(x float?) Json
+    if v := x then Json.Num(v) else Json.Null
+
+pub fn Measures.to_json(self) Json
+    mut groups := List[JsonMember]()
+    for x in self.groups
+        groups.push(JsonMember(key: x.group, value: Json.Obj([
+            JsonMember(key: "bars", value: Json.Num(x.bars.to_float())),
+            JsonMember(key: "distinct", value: Json.Num(x.distinct.to_float())),
+            JsonMember(key: "repeat", value: Json.Num(x.repeat)),
+            JsonMember(key: "shape_repeat", value: Json.Num(x.shape_repeat)),
+            JsonMember(key: "loop_run", value: Json.Num(x.loop_run.to_float())),
+        ])))
+    Json.Obj([
+        JsonMember(key: "bars", value: Json.Num(self.bars.to_float())),
+        JsonMember(key: "groups", value: Json.Obj(groups)),
+        JsonMember(key: "sections_differ", value: opt_num(self.sections_differ)),
+        JsonMember(key: "same_role_differ", value: opt_num(self.same_role_differ)),
+        JsonMember(key: "in_key", value: Json.Num(self.in_key)),
+        JsonMember(key: "rub", value: opt_num(self.rub)),
+        JsonMember(key: "stress_hit", value: opt_num(self.stress_hit)),
+        JsonMember(key: "pause_lift", value: opt_num(self.pause_lift)),
+        JsonMember(key: "fills", value: Json.Num(self.fills.to_float())),
+        JsonMember(key: "fills_by_words", value: opt_num(self.fills_by_words)),
+        JsonMember(key: "drops", value: Json.Num(self.drops.to_float())),
+    ])
+
+## A score's notes as the composer's, by track (recordings left out).
+pub fn notes_of(s score.Score) Map[str, List[Note]]
+    mut out := Map[str, List[Note]]()
+    for t in s.tracks
+        if t.is_audio()
+            continue
+        out[t.id] = [
+            Note(t: n.t, d: n.d, p: n.midi else 0.0, name: n.name else "", v: n.v)
+            for n in t.notes
+        ]
+    out

@@ -527,7 +527,27 @@ pub fn Library.refresh_info(mut self, song_path str)
     self.info.push((song_path, i))
     self.info_revision += 1
 
+## The song that was at `old_path` before the library folder was moved or renamed: the one
+## song here with that file name and that title, when the old file is gone. None when there is
+## no such song or more than one, so a render never goes to the wrong song.
+pub fn Library.moved_song(self, old_path str, title str) str?
+    if fs.exists(old_path)
+        return none
+    same := [e.path for e in self.songs if not e.removed and path.base(e.path) == path.base(old_path) and e.file.title == title]
+    if same.len() == 1 then same[0] else none
+
 # ---- Tests -----------------------------------------------------------------
+
+@needs(fs) @test fn a_moved_song_is_found_only_when_it_is_the_one() !
+    mut lib := test_library()
+    a := lib.new_song()
+    title := (lib.song_at(a)?).file.title
+    was := path.join("/old/place/Songs", path.base(a))
+    assert_eq(lib.moved_song(was, title), a)
+    assert_eq(lib.moved_song(was, "Another title"), none)
+    assert_eq(lib.moved_song("/old/place/Songs/Else.lyric", title), none)
+    # still where it was: that file is the song
+    assert_eq(lib.moved_song(a, title), none)
 
 fn test_library() Library
     dir := fs.make_temp_dir("lyric-library") else unreachable("temp dir")

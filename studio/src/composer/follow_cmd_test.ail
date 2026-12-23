@@ -1,0 +1,143 @@
+# `score write --writing`, and the commands that write a saved beat again, end to end on a
+# made-up take in a temp folder.
+
+use score
+
+fn jm(k str, v Json) JsonMember
+    JsonMember(key: k, value: v)
+
+## The made-up hard song as a take ready for `score write`: (take, lyric map file).
+fn made_up_take(root str)(str, str) ! fs.IoError
+    dir := path.join(root, "Songs/S/Renders/S")
+    stems := path.join(dir, ".stems/Take")
+    fs.make_dir(stems)?
+    fs.write_text(path.join(stems, "vocals.wav"), "not really audio")?
+    fs.write_text(
+        path.join(dir, "Take.plan.json"),
+        r"""{"keyscale": "A minor", "duration": 80.0}""",
+    )?
+    m := hard_song()
+    lm := Json.Obj([
+        jm("version", Json.Num(1.0)),
+        jm("grid", m.grid.to_json()),
+        jm("words", Json.Arr([
+            Json.Obj([
+                jm("t", Json.Num(w.t)),
+                jm("end", Json.Num(w.end)),
+                jm("word", Json.Str(w.word)),
+                jm("stress", Json.Bool(w.stress)),
+                jm("rhyme", Json.Bool(w.rhyme)),
+                jm("hit", Json.Bool(w.hit)),
+            ])
+            for w in m.words
+        ])),
+        jm("gaps", Json.Arr([
+            Json.Obj([jm("start", Json.Num(x.start)), jm("end", Json.Num(x.end))])
+            for x in m.gaps
+        ])),
+        jm("bars", Json.Arr([
+            Json.Obj([
+                jm("bar", Json.Num(b.bar.to_float())),
+                jm("section", Json.Str(b.section)),
+                jm("density", Json.Num(b.density.to_float())),
+                jm("starts_section", Json.Bool(b.starts_section)),
+                jm("stress_steps", Json.Arr([Json.Num(s.to_float()) for s in b.stress_steps])),
+            ])
+            for b in m.bars
+        ])),
+        jm("sections", Json.Arr([
+            Json.Obj([
+                jm("name", Json.Str(s.name)),
+                jm("bar", Json.Num(s.bar.to_float())),
+                jm("bars", Json.Num(s.bars.to_float())),
+                jm("mood", Json.Str(s.mood)),
+            ])
+            for s in m.sections
+        ])),
+    ])
+    mp := path.join(root, "Take.lyricmap.json")
+    fs.write_text(mp, lm.to_text())?
+    (path.join(dir, "Take.wav"), mp)
+
+@needs(fs) @test fn a_beat_is_written_by_the_song_only_when_asked()
+    made := made_up_take(test.temp_dir())?
+    take := made.0
+    mp := made.1
+    dir := path.dir(take)
+    assert_eq(
+        write_cmd([take, "--lyricmap", mp, "--seed", "2", "--writing", "classic", "--no-render"]),
+        0,
+    )
+    assert_eq(
+        write_cmd([take, "--lyricmap", mp, "--seed", "2", "--writing", "song", "--no-render"]),
+        0,
+    )
+    assert_eq(write_cmd([take, "--lyricmap", mp, "--seed", "2", "--no-render"]), 0)
+    assert_eq(write_cmd([take, "--lyricmap", mp, "--writing", "loud", "--no-render"]), 1)
+    old := score.load_score(path.join(dir, "Take (new beat 1).score.json"))?
+    new := score.load_score(path.join(dir, "Take (new beat 2).score.json"))?
+    plain := score.load_score(path.join(dir, "Take (new beat 3).score.json"))?
+    assert(not fs.exists(path.join(dir, "Take (new beat 4).score.json")))
+    assert_eq(forced_of(old).get(WRITING), none)
+    assert_eq(forced_of(new).get(WRITING), BY_SONG)
+    assert(score.validate(new).is_empty())
+    assert(notes_of(old) != notes_of(new))
+    # the classic way is what the composer wrote before there was a choice
+    m := read_map(mp)?
+    was := compose(m, builtin(), Plan(seed: 2, key: Key(tonic: 9, minor: true)))
+    for id, ns in notes_of(old)
+        assert_eq(ns.len(), was.tracks[id].len())
+    # not told, a new beat is written the way new beats are
+    assert_eq(forced_of(plain).get(WRITING) else CLASSIC, NEW_BEATS)
+
+@needs(fs) @test fn a_beat_by_the_song_is_written_again_by_the_song()
+    made := made_up_take(test.temp_dir())?
+    take := made.0
+    sp := path.join(path.dir(take), "Take (new beat 1).score.json")
+    assert_eq(write_cmd([take, "--lyricmap", made.1, "--writing", "song", "--no-render"]), 0)
+    before := score.load_score(sp)?
+    assert_eq(rewrite_cmd([sp, "--track", "drums", "--bars", "4-7", "--no-render"]), 0)
+    after := score.load_score(sp)?
+    assert_eq(forced_of(after).get(WRITING), BY_SONG)
+    for i, t in before.tracks.enumerate()
+        if t.id != "drums"
+            assert(t == after.tracks[i])
+    g := from_score_grid(before.grid)
+    drums := |s score.Score, inside bool| [
+        n
+        for n in (s.track("drums") else score.audio_track("x", "x", "x")).notes if (n.t >= g.bar_start(4) and n.t < g.bar_start(8))
+            == inside
+    ]
+    assert(drums(before, false) == drums(after, false))
+    assert(drums(before, true) != drums(after, true))
+    # written again with the seed it had, the bars come back as the song wrote them
+    assert_eq(
+        rewrite_cmd([sp, "--track", "drums", "--bars", "4-7", "--seed", "1", "--no-render"]),
+        0,
+    )
+    back := score.load_score(sp)?
+    assert(drums(back, true) == drums(before, true))
+    assert_eq(measure_cmd([sp]), 0)
+    assert_eq(measure_cmd([sp, "--against", sp]), 0)
+    assert_eq(measure_cmd([path.join(path.dir(take), "nothing.score.json")]), 1)
+
+# On refit_test.ail's song: twelve bars, the words of bars 5 and 6 sung later.
+@test fn a_beat_by_the_song_refits_like_any_other()
+    for seed in 1..5
+        s := written_beat(seed, {WRITING: BY_SONG})
+        did := do_refit(s, 5, 6)
+        assert(not did.changed.is_empty(), "seed {seed}")
+        # every note in those bars was the composer's own: none taken for a hand edit
+        assert_eq(did.kept, 0)
+        only_inside(s, did.score, 5, 6)
+        assert(score.validate(did.score).is_empty())
+        assert_eq(forced_of(did.score).get(WRITING), BY_SONG)
+        # a second refit changes nothing, and the first words bring the first beat back
+        again := do_refit(did.score, 5, 6)
+        assert(again.changed.is_empty(), "seed {seed}: {again.changed}")
+        m := read_words(sung_first())
+        first := words_now(sung_first(), s, m) else unreachable("first")
+        undone := refit(again.score, m, builtin(), first, 5, 6) else err
+            unreachable("{err}")
+        for i, t in s.tracks.enumerate()
+            assert_eq(undone.score.tracks[i].notes, t.notes)

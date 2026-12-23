@@ -33,6 +33,10 @@
 # Randomness: each choice draws from a generator seeded by (seed, track, bar), so
 # changing one track's seed over some bars changes nothing else (score rewrite).
 # Seed 1 takes the best fit; with the prototype's picks forced (--pick) it plays the prototype's beat.
+#
+# This file is the classic writing, and every beat saved before follow.ail was written this
+# way: what it writes for a given record must not change (saved_test.ail pins it). A beat
+# with the pick writing=song is written by follow.ail instead.
 
 ## One note. `p` is a MIDI number on pitched tracks; `name` is the drum or effect
 ## name ("kick", "riser") on the others.
@@ -226,6 +230,8 @@ fn kicks_of(r Recipe, p Plan, b MapBar, i int, dseed int, half_time bool) List[i
 # --- the composer -------------------------------------------------------------------
 
 pub fn compose(m LyricMap, r Recipe, p Plan) Beat
+    if p.by_song()
+        return compose_song(m, r, p)
     g := m.grid
     S := g.step()
     steps := g.steps_per_bar
@@ -552,9 +558,16 @@ pub fn compose(m LyricMap, r Recipe, p Plan) Beat
             if w.hit
                 out["drums"].push(hit(w.t, "kick", 1.0))
                 out["drums"].push(hit(w.t, "crash", 0.35))
+    finish_beat(m, mut out, mut rd)
+
+## The beat from the notes as written: each section's 808 on its own sound's track, the
+## picks no note needs dropped, every track sorted by time.
+fn finish_beat(m LyricMap, mut out Map[str, List[Note]], mut rd Reading) Beat
     mut sorted := Map[str, List[Note]]()
     # an 808 note in a section with its own sound moves to that sound's track
     g0 := m.grid
+    bars := m.bars
+    n := bars.len()
     mut bass_out := Map[str, List[Note]]()
     bass_out["bass"] = []
     for x in out["bass"]

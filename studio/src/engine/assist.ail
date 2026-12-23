@@ -289,8 +289,10 @@ pub fn request(id int, a Ask) str
     j.set("max_tokens", Json.Num(a.max_tokens.to_float()))
     if a.prefill != ""
         j.set("prefill", Json.Str(a.prefill))
-    # the clock picks the seed, as for a run of its own
-    j.set("seed", Json.Num((time.mono_ns() / 1000 % 1000000007).to_float()))
+    # the clock picks the seed, as for a run of its own; none for a greedy ask, because any
+    # sampling member, the seed too, makes ail-llm sample
+    if not common.sampler_args(a.sampler).is_empty()
+        j.set("seed", Json.Num((time.mono_ns() / 1000 % 1000000007).to_float()))
     j.to_text()
 
 ## Passes on the answer to request `id`; false when none came.
