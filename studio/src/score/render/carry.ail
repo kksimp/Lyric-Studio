@@ -191,6 +191,47 @@ pub fn carry(file str, new_take str, o Options) Carried ! Fail
                 return Fail(msg: "Couldn't remove {f}: {err}")
     Carried(paths: q, start: span.0, end: span.1)
 
+## A line of the score take at `file` goes over to another of its takes (`resing-pick`).
+## `was` is the line's take in the song now and `want` the one asked for: the mix over the same
+## stretch, from frame `at` on, at `clip_rate`. What differs between the two is voice alone, so
+## that difference goes into the take's vocal, at the vocal's level, and the mix is played
+## again from the score. Pasting the clip into the mix would not last: the next change to the
+## beat plays the mix from the vocal again, and the clip has the beat as it was when the line
+## was sung. `level` is the mix's level against its tracks as an earlier switch of this line
+## found it (0: find it now); the one used is returned, so going back takes out what was put in.
+pub fn swap_line(file str, was dsp.Audio, want dsp.Audio, at int, clip_rate int, level float, o Options) float ! Fail
+    s := score.load_score(file)?
+    p := paths_of(file)
+    voice := s.track(VOCAL_ID) else return Fail(msg: "This score has no vocal track.")
+    if was.channels() < 2 or want.channels() < 2 or at < 0 or clip_rate <= 0
+        return Fail(msg: "That take of the line can't be read.")
+    rate := s.sample_rate
+    frames := (s.duration * rate.to_float()).round().to_int()
+    vocal := path.join(p.stems, "vocals.wav")
+    mut v := fit(planar(afile.read_at(vocal, rate, 2)?), frames)
+    n := was.frames().min(want.frames())
+    whole := (s.duration * clip_rate.to_float()).round().to_int().max(at + n)
+    mut diff := dsp.silence(2, whole)
+    for c in 0..2
+        for i in 0..n
+            diff.ch[c][at + i] = want.ch[c][i] - was.ch[c][i]
+    d := fit(planar(afile.convert(interleaved(diff, clip_rate), rate, 2)), frames)
+    k := rate.to_float() / clip_rate.to_float()
+    pad := (EDGE * rate.to_float()).to_int()
+    lo := ((at.to_float() * k).to_int() - pad).max(0)
+    hi := (((at + n).to_float() * k).to_int() + pad).min(frames)
+    mut g := level
+    if g <= 0.0
+        sum := sum_of(s, p, rate, frames)?
+        mix := read_audio(p.mix, rate, frames)?
+        g = level_of(mix, sum, (lo - rate).max(0), (hi + rate).min(frames)) * dsp.db_to_gain(voice.gain_db)
+    for c in 0..2
+        for i in lo..hi
+            v.ch[c][i] += d.ch[c][i] / g
+    write_wav(vocal, v, rate)?
+    _ := render(file, Options(only: VOCAL_ID, tones: o.tones, lufs: o.lufs, progress: o.progress))?
+    g
+
 ## `s` with the layers as an audio track of their own, its file in the new take's folder.
 fn with_layers(s score.Score, p Paths, q Paths, part str, frames int) score.Score ! Fail
     rate := s.sample_rate

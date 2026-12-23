@@ -61,3 +61,34 @@ fn new_line(at float) dsp.Audio
         assert(err.msg.contains("is the take the score is from"))
         return
     assert(false)
+
+@test fn a_line_switched_to_another_take_stays_switched_when_the_beat_plays_again()
+    file := setup("swap-line", test_score(""))
+    r := render(file, tones()) else err
+        unreachable("{err}")
+    mix := wav_of(r.paths.mix)
+    vocal := path.join(r.paths.stems, "vocals.wav")
+    first := wav_of(vocal)
+    # the line's two takes as a re-sing keeps them: the mix over 0.5 to 1.1 s, as it was and
+    # with another voice on it
+    at := 4000
+    was := mix.cut(at, 8800)
+    want := mix.plus(new_line(0.1)).cut(at, 8800)
+    g := swap_line(file, was, want, at, TEST_SR, 0.0, tones()) else err
+        unreachable("{err}")
+    assert(g > 0.0)
+    switched := wav_of(vocal)
+    assert_eq(span_diff(first, switched, 0.0, 0.5), 0.0)
+    assert_eq(span_diff(first, switched, 1.1, 2.0), 0.0)
+    assert(span_diff(first, switched, 0.6, 1.0) > 0.05)
+    heard := wav_of(r.paths.mix)
+    assert(span_diff(heard, mix.plus(new_line(0.1)), 0.0, 2.0) < 0.03, "{span_diff(heard, mix.plus(new_line(0.1)), 0.0, 2.0)}")
+    # the beat changes and everything is played again: the line is still the take chosen
+    _ := render(file, tones()) else err
+        unreachable("{err}")
+    assert(span_diff(wav_of(r.paths.mix), heard, 0.0, 2.0) < 0.001)
+    # going back, at the level the switch found, gives the vocal back to within a 16-bit step
+    _ := swap_line(file, want, was, at, TEST_SR, g, tones()) else err
+        unreachable("{err}")
+    assert(span_diff(first, wav_of(vocal), 0.0, 2.0) < 0.0001, "{span_diff(first, wav_of(vocal), 0.0, 2.0)}")
+    assert(span_diff(wav_of(r.paths.mix), mix, 0.0, 2.0) < 0.001)
