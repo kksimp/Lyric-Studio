@@ -305,6 +305,7 @@ fn Main.open_voice(mut self)
             voice.carry_range(voices, k.slice(VOICE_RANGE.len(), k.len()), r)
     mut v := voice.open(voices, if has_song then s else none, self.voice_take, renders, true,
         name: lib.prefs.others.get(VOICE_NAME) else "")
+    v.all_takes = self.all_takes()
     v.effects.push(voice.Effect.CheckMic)
     self.vc.screen = v
     self.vc.ui.p = self.sh.ui.p
@@ -312,6 +313,18 @@ fn Main.open_voice(mut self)
     self.voice_scroll = 0.0
     # the copier runs its effects and draws on its next event
     self.vc.update(app.event(app.EventKind.Start))
+
+fn Main.all_takes(self) List[voice.SongTake]
+    lib := self.sh.lib
+    voice.takes_of([(e.file.title, lib.renders_folder(e.path)) for e in lib.songs])
+
+# A voice job ended: a song sung in the voice is a new take of its song.
+fn Main.voice_done(mut self)
+    folder := path.dir(self.vc.screen.active_take())
+    for e in self.sh.lib.songs
+        if self.sh.lib.renders_folder(e.path) == folder
+            self.sh.lib.refresh_info(e.path)
+    self.vc.screen.all_takes = self.all_takes()
 
 fn Main.open_profiles(mut self)
     lib := self.sh.lib
@@ -781,7 +794,10 @@ fn Main.open_picked(mut self, ev app.Event)
                     if self.pane == Pane.Beat
                         self.bt.update(ev)
                 # the mic, the player and the voice engine jobs are the copier's too
+                was := self.vc.screen.busy()
                 self.vc.update(ev)
+                if was and not self.vc.screen.busy()
+                    self.voice_done()
             self.after_pane()
         Close =>
             self.sync_song()

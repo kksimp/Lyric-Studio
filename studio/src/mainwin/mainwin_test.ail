@@ -1258,6 +1258,17 @@ fn entry(m Main, id str) app.MenuEntry
     p := m.export_prefs()
     assert_eq((p.artist, p.bits, p.streaming), ("Test Artist", 24, false))
 
+## The tab's take picker was empty: nothing listed the songs' takes for it.
+@needs(fs) @test fn the_voice_tab_lists_every_songs_takes()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := (m.bt.takes.first() else unreachable("take")).path
+    m.pane = Pane.Voice
+    m.voice_take = ""
+    m.open_voice()
+    v := m.vc.screen
+    assert(v.all_takes.any(|t| path.stem(t.path) == path.stem(take)), "{v.all_takes.len()} takes")
+
 @needs(fs) @test fn the_first_songs_takes_get_their_waveforms_once_the_tasks_run()
     mut m := demo_main("library")
     m.update(meta_key("2"))

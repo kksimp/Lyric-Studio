@@ -153,6 +153,21 @@ fn take(mut v Screen, heard List[Heard], check ClipCheck) List[Effect]
     assert_eq(v.range?.text(), "F2 to B3")
     assert_eq(kinds(v.take_effects()), ["listen", "stop listening", "write range.txt"])
 
+## The range is found in step 1 and the voice named in step 2: the name lost the range.
+@test @needs(fs) fn a_voice_named_after_finding_the_range_keeps_it()
+    mut v := fresh()
+    v.range = Range(low: 43.0, high: 62.0)
+    v.rename("R")
+    v.rename("Reader")
+    assert_eq(v.range?.text(), "G2 to D4")
+    v.press("record")
+    assert_eq(kinds(v.take_effects()), ["write range.txt", "record take", "listen"])
+    # a voice with takes keeps its range to itself
+    v.recording = false
+    v.clips.push("001.wav")
+    v.rename("Someone else")
+    assert_eq(v.range, none)
+
 @test fn the_range_finder_says_why_it_failed()
     mut v := fresh()
     v.press("find_range")
@@ -310,3 +325,13 @@ fn ready_screen() Screen ! fs.IoError
     f := draw(s, theme.new_ui(true), page_w: 600.0)
     for h in f.c.hits
         assert(h.x + h.w <= 600.0)
+
+## A take of another song picked on the tab was saved in the open song's folder.
+@test @needs(fs) fn a_picked_takes_new_version_goes_beside_it()
+    mut v := fresh()
+    v.renders_folder = "/songs/Open song"
+    v.ready = true
+    v.choose("pick_take", "/songs/Other/Draft.wav")
+    v.press("whole_song")
+    a := engine_args(v.take_effects())
+    assert_eq(a[a.index_of("--out-dir")? + 1], "/songs/Other")
