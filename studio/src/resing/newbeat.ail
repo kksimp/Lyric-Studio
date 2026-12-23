@@ -77,10 +77,9 @@ fn make(args List[str]) int ! Fail
         return fail("{err}")
     defer words.remove_tree(work)
 
+    gc.tune(64, 25)                                 # a few huge lists: collect often, it costs little
     progress(0.02, "Finding those bars")
-    src := path.join(work, "source.wav")
-    afile.write(src, afile.read_at(take, SR, 2)?, 16)?
-    mix := read_take(src)?
+    mut mix := afile.stereo16(take, SR)?
     total := mix.frames().to_float() / SR.to_float()
     part := beat_region(from, to, total) else err
         return failed("input", err.msg)
@@ -107,8 +106,9 @@ fn make(args List[str]) int ! Fail
     zone_old := path.join(work, "zone-old.wav")
     write_take(zone_old, mix.cut(z0, z1))?
     old_zone := separate_vocal(zone_old, work, "old")?
-    old_music := minus(mix, placed(mix, old_zone, z0, old_zone.frames().min(z1 - z0)))
-    was := loudness(old_music, s0, s1)
+    # the music is kept as just this stretch of the song: its frame 0 is the song's frame z0
+    old_music := minus(mix.cut(z0, z1), fitted(old_zone, z1 - z0))
+    was := loudness(old_music, s0 - z0, s1 - z0)
     seed := if seed_arg >= 0 then seed_arg else (time.now_ms() / 1000) % 100000
     log := path.join(work, "engine.log")
     mut peak := 0
@@ -135,19 +135,18 @@ fn make(args List[str]) int ! Fail
         write_take(zone_new, gen.cut(z0 - ww0, z1 - ww0))?
         new_zone := separate_vocal(zone_new, sub, "new")?
         n := new_zone.frames().min(z1 - z0)
-        voice := placed(mix, new_zone, z0, n)
-        new_music := minus(placed(mix, gen.cut(z0 - ww0, z0 - ww0 + n), z0, n), voice)
+        new_music := fitted(minus(gen.cut(z0 - ww0, z0 - ww0 + n), fitted(new_zone, n)), z1 - z0)
         words.remove_tree(sub)
-        if was > 0.003 and loudness(new_music, s0, s1) < TOO_QUIET * was
+        if was > 0.003 and loudness(new_music, s0 - z0, s1 - z0) < TOO_QUIET * was
             continue
         progress(0.93, "Putting the new music under your vocal")
-        out, gain := words.swap_vocal(track(mix), track(old_music), track(new_music), s0, s1, BEAT_FADE, SR, true)
+        gain := words.swap_into(mut mix.ch, track(old_music), track(new_music), s0, s1, BEAT_FADE, SR, true, from: z0)
         out_wav := path.join(out_dir, "{name}.wav")
         # the plan first: a take is never in the list without its tempo and key
         if plan_p != "" and fs.exists(plan_p)
             safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
                 return fail("{err}")
-        write_take(out_wav, audio(out))?
+        write_take(out_wav, mix)?
         mp3 := path.join(out_dir, "{name}.mp3")
         afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
         progress_done()

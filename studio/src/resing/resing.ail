@@ -101,16 +101,13 @@ fn track(x dsp.Audio) words.Track
 fn audio(t words.Track) dsp.Audio
     dsp.Audio(ch: t.ch)
 
-fn zeros_like(x dsp.Audio) dsp.Audio
-    dsp.silence(x.channels(), x.frames())
-
-## `x` placed at frame `at` of a silent track as long as `like`.
-fn placed(like dsp.Audio, x dsp.Audio, at int, n int) dsp.Audio
-    mut out := zeros_like(like)
-    for c in 0..out.channels()
-        for i in 0..n
-            out.ch[c][at + i] = x.ch[c.min(x.channels() - 1)][i]
-    out
+## `x` cut or padded with silence to `n` frames (the splitter can give a sample
+## more or less than it was handed).
+fn fitted(x dsp.Audio, n int) dsp.Audio
+    short := n - x.frames()
+    if short <= 0
+        return x.cut(0, n)
+    dsp.Audio(ch: [c.concat(dsp.zeros(short)) for c in x.ch])
 
 ## The vocal splitter and the listener (words' Engine) in the engine folder.
 fn splitter() words.Engine
@@ -274,10 +271,9 @@ fn run(args List[str]) int ! Fail
     defer words.remove_tree(work)
 
     what := if word >= 0 then "word" else "line"
+    gc.tune(64, 25)                                 # a few huge lists: collect often, it costs little
     progress(0.02, "Finding the {what}")
-    src := path.join(work, "source.wav")
-    afile.write(src, afile.read_at(take, SR, 2)?, 16)?
-    mix := read_take(src)?
+    mut mix := afile.stereo16(take, SR)?
     total := mix.frames().to_float() / SR.to_float()
     span := words.line_region(timing.words, line, total) else err
         return failed("input", "{err}")
@@ -326,11 +322,12 @@ fn run(args List[str]) int ! Fail
     zone_old := path.join(work, "zone-old.wav")
     write_take(zone_old, mix.cut(z0, z1))?
     old_zone := separate_vocal(zone_old, work, "old")?
-    old_v := placed(mix, old_zone, z0, old_zone.frames().min(z1 - z0))     # the splitter can give a sample more or less
-    was_heard := hear(old_v.cut(rr0, rr1), work, "old") else []
+    # the vocals are kept as just this stretch of the song: their frame 0 is the song's frame z0
+    old_v := fitted(old_zone, z1 - z0)
+    was_heard := hear(old_v.cut(rr0 - z0, rr1 - z0), work, "old") else []
     was := words.score_line(reference_, was_heard)
     seed := if seed_arg >= 0 then seed_arg else (time.now_ms() / 1000) % 100000
-    mut best_new := zeros_like(mix)
+    mut best_new := old_v
     mut best := Try(seed: 0, score: -1.0, right: 0, heard: "")
     mut pick := 0
     mut results := List[Try]()
@@ -359,14 +356,14 @@ fn run(args List[str]) int ! Fail
         zone_new := path.join(sub, "zone-new.wav")
         write_take(zone_new, gen.cut(z0 - ww0, z1 - ww0))?
         nz := separate_vocal(zone_new, sub, "new")?
-        new_v := placed(mix, nz, z0, nz.frames().min(z1 - z0))
+        new_v := fitted(nz, z1 - z0)
         progress(f0 + sp * 0.85, "Checking the words")
         sings := if word >= 0
-            line_with, _ := words.swap_vocal(track(old_v), track(old_v), track(new_v), s0, s1, fade, SR, true)
+            line_with, _ := words.swap_vocal(track(old_v), track(old_v), track(new_v), s0 - z0, s1 - z0, fade, SR, true)
             audio(line_with)
         else
             new_v
-        heard := hear(sings.cut(rr0, rr1), sub, "line") else err
+        heard := hear(sings.cut(rr0 - z0, rr1 - z0), sub, "line") else err
             progress(f0 + sp * 0.9, "Couldn't check the words ({err.msg.slice(0, err.msg.len().min(80))})")
             []
         s := words.score_line(reference_, heard)
@@ -399,13 +396,14 @@ fn run(args List[str]) int ! Fail
             py.kv("peak_gb", py.num(gb(peak)))])
         return 0
     progress(0.93, "Putting the new voice on the original beat")
-    out, gain := words.swap_vocal(track(mix), track(old_v), track(best_new), s0, s1, fade, SR, true)
+    gain := words.swap_into(mut mix.ch, track(old_v), track(best_new), s0, s1, fade, SR, true, from: z0)
     out_wav := path.join(out_dir, "{name}.wav")
     # the plan first: a take is never in the list without its tempo and key
     if plan_p != "" and fs.exists(plan_p)
         safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
             return fail("{err}")
-    write_take(out_wav, audio(out))?           # every sample outside the line is the very same number
+    write_take(out_wav, mix)?           # every sample outside the line is the very same number
+    mix = dsp.silence(2, 0)
     mp3 := path.join(out_dir, "{name}.mp3")
     afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
     progress_done()

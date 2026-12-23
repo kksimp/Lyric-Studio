@@ -49,38 +49,13 @@ fn gb(b int) float
 fn fail(msg str) Fail
     Fail(msg: msg)
 
-## Any audio file as mono at `sr` (voice._read: ffmpeg to 32-bit PCM). A WAV
-## already mono at that rate is read directly.
-pub fn read_mono(p str, sr int, work str) List[float] ! Fail
-    if p.ends_with(".wav")
-        if b := fs.read_bytes(p)
-            if got := dsp.read_wav(b)
-                if got.1 == sr and got.0.channels() == 1
-                    return got.0.ch[0]
-            else err
-                _ := err                            # another format: afile converts it
-        else err
-            return fail("{err}")
-    out := path.join(work, "read{time.mono_ns() % 1000000000}.wav")
-    afile.write(out, afile.read_at(p, sr, 1)?, 32)?
-    b := fs.read_bytes(out) else err
-        return fail("{err}")
-    got := dsp.read_wav(b) else err
-        return fail("{p}: {err}")
-    fs.remove(out) else err
-        io.eprint("{err}")
-    got.0.ch[0]
+## Any audio file as mono at `sr` (voice._read).
+pub fn read_mono(p str, sr int) List[float] ! Fail
+    afile.mono(p, sr, 0.0, 0.0)
 
 fn write_mono(p str, x List[float], sr int) ! Fail
     safefile.write_bytes(p, wav16_mono(x, sr)) else err
         return fail("{err}")
-
-fn read_stereo(p str) dsp.Audio ! Fail
-    b := fs.read_bytes(p) else err
-        return fail("{err}")
-    got := mixing.read_take(b) else err
-        return fail("{p}: {err}")
-    got.0
 
 fn make_temp(prefix str, dir str) str ! Fail
     fs.make_dir(dir) else err
@@ -117,7 +92,7 @@ pub fn prepare(vdir str) List[py.Member] ! Fail
     mut total := 0.0
     mut quiet := 0
     for c in clips
-        x := read_mono(c, SR, work)?
+        x := read_mono(c, SR)?
         q := clip_quality(x, SR)
         if q.peak < 0.001
             quiet += 1
@@ -220,6 +195,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
         _ := prepare(c.vdir)?
     base := strip_ext(c.take)
     src := if fs.exists("{base}.wav") then "{base}.wav" else c.take
+    gc.tune(64, 25)                                 # a few huge lists: collect often, it costs little
     ev_progress("voice", 0.03, "Finding the vocal")
     eng := words.Engine(folder: common.engine_dir())
     stems := eng.separate(src, path.join(path.dir(src), ".stems")) else err
@@ -228,7 +204,7 @@ pub fn convert(c Convert) List[py.Member] ! Fail
         return fail("{err}")
     work := make_temp("voice-", c.out_dir)?
     defer words.remove_tree(work)
-    mut v := read_mono(stems["vocals"], sr, work)?
+    mut v := read_mono(stems["vocals"], sr)?
     pieces := chunks(v, sr, CHUNK_SECONDS)
     mut shift := 0
     if c.shift == "auto"
@@ -249,8 +225,8 @@ pub fn convert(c Convert) List[py.Member] ! Fail
             v[a0 + i] = dry[i]
     trained := if c.model == "trained" then trained_model(c.vdir) else none
     ck := if t := trained then t.0 else none
-    e_all := env_db(v, sr)
-    floor := dsp.maxf(e_all) - 45.0
+    top := dsp.maxf(env_db(v, sr))
+    floor := top - 45.0
     mut chunk_jobs := List[py.Val]()
     mut keep := List[str?]()
     for k in 0..pieces.len()
@@ -289,15 +265,24 @@ pub fn convert(c Convert) List[py.Member] ! Fail
         return fail("Stopped: the voice model went over the memory limit.")
     if run.status != 0
         return fail("The voice model failed: {common.log_tail(log, n: 3).join(" ")}")
-    # the converted pieces back where they were, matched to the original's level
     ev_progress("voice", 0.92, "Putting it back in the song")
+    mut mask := if c.polish then vocalpolish.unvoiced_mask(v, sr) else []
+    # a preview is finished on its own stretch of the song, from the whole second `s0`
+    s0 := if c.preview then (pieces[span.0].0 / sr - 2).max(0) else 0
+    if c.preview
+        end := v.len().min(pieces[span.1 - 1].1 + sr)
+        v = v[s0 * sr..end]
+        if c.polish
+            mask = mask[s0 * sr..end]
+    # the converted pieces back where they were, matched to the original's level
     mut out := dsp.zeros(v.len())
     fade := (0.01 * sr.to_float()).to_int()
     for k in 0..pieces.len()
         od := keep[k] else continue
-        a, b := pieces[k]
+        a := pieces[k].0 - s0 * sr
+        b := pieces[k].1 - s0 * sr
         f := piece_file(od)?
-        mut y := pad_to(read_mono(f, sr, work)?, b - a)
+        mut y := pad_to(read_mono(f, sr)?, b - a)
         g := (rms(v[a..b]) + 1e-9) / (rms(y) + 1e-9)
         y = [s * g for s in y]
         linspace_fade(mut y, fade)
@@ -307,9 +292,9 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     mut n_breaths := 0
     if c.polish
         ev_progress("voice", 0.94, "Making it sound human (breaths, dynamics, polish)")
-        out = vocalpolish.follow_dynamics(out, v, sr)
-        out = vocalpolish.protect(out, v, sr)
-        bank := vocalpolish.breath_bank(c.vdir, sr, |p| read_mono_str(p, sr, work)) else []
+        out = vocalpolish.follow_dynamics(out, v, sr, top: top)
+        out = vocalpolish.protect(out, v, sr, mask: mask)
+        bank := vocalpolish.breath_bank(c.vdir, sr, |p| read_mono_str(p, sr)) else []
         breathed, nb := vocalpolish.add_breaths(out, v, sr, bank)
         out = breathed
         n_breaths = nb
@@ -320,28 +305,24 @@ pub fn convert(c Convert) List[py.Member] ! Fail
     conv := path.join(work, "voice.wav")
     write_mono(conv, out, sr)?
     # the take with its vocal swapped: mix - AI vocal + your voice (beat untouched)
-    mix48 := path.join(work, "mix48.wav")
-    voc48 := path.join(work, "voc48.wav")
-    new48 := path.join(work, "new48.wav")
-    afile.write(mix48, afile.read_at(src, 48000, 2)?, 16)?
-    afile.write(voc48, afile.read_at(stems["vocals"], 48000, 2)?, 16)?
-    afile.write(new48, afile.read_at(conv, 48000, 2)?, 16)?
-    m := read_stereo(mix48)?
-    ov := read_stereo(voc48)?
-    mut nv := read_stereo(new48)?
+    n_part := v.len()
+    v = []                                          # done with: nothing below needs the 44.1 kHz lists
+    out = []
+    mask = []
+    from := s0 * 48000
+    mut m := song_part(src, from, c.preview, n_part, sr)?
+    add_to(mut m, song_part(stems["vocals"], from, c.preview, n_part, sr)?, -1.0)
+    nv := afile.stereo16(conv, 48000)?
     if c.polish     # a little clean room back on the dry vocal, so it sits in the beat
-        wet := vocalfx.reverb(nv, 48000, size: 0.2)
-        g := (10.0).pow(-18.0 / 20.0)
-        nv = dsp.Audio(ch: [[nv.ch[ch][i] + wet.ch[ch][i] * g for i in 0..nv.frames()] for ch in 0..2])
-    l := m.frames()
-    res0 := dsp.Audio(ch: [[m.ch[ch][i] - at(ov, ch, i) + at(nv, ch, i) for i in 0..l] for ch in 0..2])
-    res := limiter.limit(res0, 48000)
+        add_to(mut m, vocalfx.reverb(nv, 48000, size: 0.2), (10.0).pow(-18.0 / 20.0))
+    add_to(mut m, nv, 1.0)
+    m = limiter.limit(m, 48000)
     peak_gb := gb(run.peak)
     trained_flag := ck != none
     if c.preview
-        a48 := (pieces[span.0].0.to_float() * 48000.0 / sr.to_float()).to_int()
-        b48 := res.frames().min((pieces[span.1 - 1].1.to_float() * 48000.0 / sr.to_float()).to_int())
-        mut clip := res.cut(a48, b48)
+        a48 := (pieces[span.0].0.to_float() * 48000.0 / sr.to_float()).to_int() - from
+        b48 := m.frames().min((pieces[span.1 - 1].1.to_float() * 48000.0 / sr.to_float()).to_int() - from)
+        mut clip := m.cut(a48, b48)
         f := (clip.frames() / 4).min((0.3 * 48000.0).to_int())
         if f > 0
             for ch in 0..clip.channels()
@@ -354,8 +335,9 @@ pub fn convert(c Convert) List[py.Member] ! Fail
             py.kv("start", py.num(r1(pieces[span.0].0.to_float() / sr.to_float()))), py.kv("peak_gb", py.num(peak_gb)),
             py.kv("chunks", py.int_(n))]
     wav := path.join(c.out_dir, "{c.name}.wav")
-    safefile.write_bytes(wav, mixing.wav16(res, 48000)) else err
+    safefile.write_bytes(wav, mixing.wav16(m, 48000)) else err
         return fail("{err}")
+    m = dsp.silence(2, 0)
     mp3 := path.join(c.out_dir, "{c.name}.mp3")
     afile.write(mp3, afile.read(wav)?, 16, kbps: 320)?
     # same words at the same times; the new take needs its own vocal split
@@ -381,11 +363,23 @@ fn piece_file(od str) str ! Fail
         return
     assert(false, "a missing piece went by unnoticed")
 
-fn at(x dsp.Audio, ch int, i int) float
-    if i < x.frames() then x.ch[ch][i] else 0.0
+# A file of the song in stereo at 48 kHz: all of it, or for a `cut` the frames from `from` on
+# that `n` samples at `sr` cover.
+fn song_part(p str, from int, cut bool, n int, sr int) dsp.Audio ! Fail
+    x := afile.stereo16(p, 48000)?
+    if cut then x.cut(from, from + (n * 48000 + sr - 1) / sr) else x
 
-fn read_mono_str(p str, sr int, work str) List[float] ! str
-    read_mono(p, sr, work) else err
+# `x` times `g` added into the mix, as far as the mix goes.
+fn add_to(mut mix dsp.Audio, x dsp.Audio, g float)
+    for ch in 0..mix.channels()
+        add_channel(mut mix.ch[ch], x.ch[ch], g)
+
+fn add_channel(mut y List[float], x List[float], g float)
+    for i in 0..y.len().min(x.len())
+        y[i] += x[i] * g
+
+fn read_mono_str(p str, sr int) List[float] ! str
+    read_mono(p, sr) else err
         return err.msg
 
 ## A path without trailing slashes.
@@ -422,7 +416,7 @@ pub fn training_set(vdir str, out str) (int, float, int) ! Fail
     mut good := List[List[float]]()
     mut bad := List[List[float]]()
     for c in clips
-        x := read_mono(c, SR, out)?
+        x := read_mono(c, SR)?
         q := clip_quality(x, SR)
         if q.peak < 0.001
             continue
