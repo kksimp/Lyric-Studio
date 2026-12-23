@@ -216,6 +216,8 @@ pub fn Main.sync_nav(mut self)
         self.park_edit()
     if self.pane == Pane.Voice
         self.vc.leave()
+    if self.pane == Pane.Profiles
+        self.pr.keep()
     self.pane = want
     self.song_path = p
     self.take = take
@@ -310,7 +312,11 @@ fn Main.open_voice(mut self)
 fn Main.open_profiles(mut self)
     lib := self.sh.lib
     learned := taste.open(lib.app_data()).profile()
+    was := self.pr.selected else ""
     mut p := profiles.page(profiles.store_for(lib.folder()), learned, self.dark)
+    # the profile that was open last time is open again
+    if again := p.profiles.find(|q| q.name == was)
+        p.open(again)
     p.ui.widths = self.sh.ui.widths
     p.busy = not self.measure_runs.is_empty()
     p.catalog = soundprint.catalog_songs(path.join(lib.app_data(), "My Catalog"))
