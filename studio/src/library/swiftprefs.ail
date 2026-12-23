@@ -56,6 +56,7 @@ CHOICE_KEYS := [
     "release.writers",
     "release.producer",
     "tiktok.count",
+    "soundDelayOffsetMs",
 ]
 CHOICES_SEEN := "swiftChoicesSeen"
 
@@ -115,7 +116,7 @@ fn reads_the_binary_file_macos_writes()
     assert_eq(p.last_song, "/s.lyric")
     assert_eq(p.library_folder, "/l")
 
-CHOICES := r"""<plist version="1.0"><dict><key>voice.name</key><string>Me &amp; co</string><key>voice.range.Me &amp; co</key><string>43.5,64.0</string><key>export.streaming</key><false/><key>export.bits</key><integer>24</integer><key>release.artist</key><string>Test Artist</string><key>release.genre</key><string>Hip-Hop/Rap</string><key>NSWindow Frame main</key><string>0 0</string></dict></plist>"""
+CHOICES := r"""<plist version="1.0"><dict><key>voice.name</key><string>Me &amp; co</string><key>voice.range.Me &amp; co</key><string>43.5,64.0</string><key>export.streaming</key><false/><key>export.bits</key><integer>24</integer><key>release.artist</key><string>Test Artist</string><key>soundDelayOffsetMs</key><real>45</real><key>release.genre</key><string>Hip-Hop/Rap</string><key>NSWindow Frame main</key><string>0 0</string></dict></plist>"""
 
 @needs(fs) @test
 fn choices_come_over_once_even_when_this_app_has_run_before()
@@ -129,6 +130,7 @@ fn choices_come_over_once_even_when_this_app_has_run_before()
     assert_eq(now.others["voice.range.Me & co"], "43.5,64.0")
     assert_eq((now.others["export.streaming"], now.others["export.bits"]), ("false", "24"))
     assert_eq(now.others["release.artist"], "Mine")           # chosen here already
+    assert_eq(now.others["soundDelayOffsetMs"].to_float() else 0.0, 45.0)
     assert(not now.others.contains("release.genre"))          # starts empty here (Kaleb, 2026-12-19)
     assert(not now.others.contains("NSWindow Frame main"))
     assert_eq(now.others["future"], "kept=yes")               # a newer version's setting stays

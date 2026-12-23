@@ -13,6 +13,7 @@ use std.kit.icons
 use std.kit.sheet as ksheet
 use library
 use engine
+use playback
 use theme
 
 ## The window's width (`.frame(width: 560)`); the height follows the form.
@@ -38,6 +39,13 @@ pub NOTIFY_URL := "x-apple.systempreferences:com.apple.Notifications-Settings.ex
 ## until exit) when Allow Notifications is pressed; the app's window, which
 ## started it, asks the system.
 pub ASK_NOTIFY := "ask-notify"
+## The start of the line it writes when the sound delay's fine-tune moves; the milliseconds follow.
+pub SOUND_DELAY := "sound-delay "
+MEASURING := "…"
+pub DELAY_NOTE := "If words light up before you hear them, move this right."
+DELAY_STEP := 5.0
+SLIDER_W := 220.0
+DELAY_W := 56.0
 
 ## What the form asks the app to do.
 pub enum Action
@@ -51,6 +59,10 @@ pub enum Action
     OpenUrl(url str)
     ## Ask macOS for permission to notify.
     AskNotifications
+    ## Measure the output's delay again.
+    MeasureDelay
+    ## The fine-tune is now `ms`; `done` once the slider is let go (then save).
+    SoundDelay(ms float, done bool)
 
 pub struct View
     ## The library folder in use.
@@ -62,6 +74,10 @@ pub struct View
     ## Whether the app's window can post notifications (its host says so); the
     ## button is disabled when not, as the Swift app's is without a bundle.
     pub can_notify bool = false
+    ## The delay the sound output reports, for people.
+    pub measured str = "…"
+    ## The fine-tune, in milliseconds.
+    pub delay_ms float = 0.0
     pub ui kit.Ui
     pub w float = 560.0
     pub h float = 400.0
@@ -85,7 +101,10 @@ pub fn open(library_folder str, engine_folder str, dark bool) View
 ## The form for the saved settings (the library default when none is chosen).
 pub fn from_prefs(p library.Prefs, dark bool) View
     lib := if p.library_folder != "" then p.library_folder else library.default_folder()
-    open(lib, engine.Config(folder: p.engine_folder).dir(), dark)
+    mut v := open(lib, engine.Config(folder: p.engine_folder).dir(), dark)
+    v.delay_ms = playback.offset_ms(p.others.get(playback.MANUAL_OFFSET_KEY) else "")
+    v.cv = v.render()
+    v
 
 pub fn View.actions(mut self) List[Action]
     a := self.out
@@ -119,6 +138,10 @@ enum Row
     Labeled(label str, value str)
     ## Buttons side by side: (id, title, enabled).
     Buttons(items List[(str, str, bool)])
+    ## The measured delay and its button.
+    Measured(value str)
+    ## The fine-tune's slider, its value and Reset.
+    FineTune(ms float)
     ## A caption, wrapped; an icon in front when `icon` is set.
     Note(text str, icon str, color int)
 
@@ -144,6 +167,14 @@ fn View.sections(self) List[(str, List[Row])]
                     icon: if self.engine_lacks == none then "checkmark.circle.fill" else "exclamationmark.triangle.fill",
                     color: engine_color,
                 ),
+            ],
+        ),
+        (
+            "Sound delay",
+            [
+                Row.Measured(value: self.measured),
+                Row.FineTune(ms: self.delay_ms),
+                Row.Note(text: DELAY_NOTE, icon: "", color: p.secondary),
             ],
         ),
         (
@@ -187,7 +218,7 @@ fn View.row_h(self, mut c kit.Canvas, r Row, w float) float
     u := self.ui
     match r
         Labeled => u.line(kit.BODY) + 2.0 * ROW_Y
-        Buttons => controls.bezel_h(kit.ControlSize.Regular) + 2.0 * ROW_Y - 2.0
+        Buttons | Measured | FineTune => controls.bezel_h(kit.ControlSize.Regular) + 2.0 * ROW_Y - 2.0
         Note(text, icon, _) =>
             n := ksheet.wrap(u, mut c, text, note_w(w - 2.0 * ROW_X, icon), kit.CAPTION).len().max(1)
             n.to_float() * u.line(kit.CAPTION) + 2.0 * ROW_Y - 2.0
@@ -226,6 +257,25 @@ fn View.draw_row(self, mut c kit.Canvas, r Row, x float, y float, w float, h flo
                     enabled: enabled,
                 )
                 bx = b.right() + BUTTON_GAP
+        Measured(value) =>
+            ty := u.text_top(y, h, kit.BODY)
+            by := y + ((h - controls.bezel_h(kit.ControlSize.Regular)) / 2.0).round()
+            u.text(mut c, x, ty, "Measured delay", kit.BODY, p.text, 400)
+            bw, _ := controls.button_size(u, mut c, kit.ControlSize.Regular, "Check again", controls.Look.Bordered)
+            controls.button(mut c, u, kit.ControlSize.Regular, "delay-check", x + w - bw, by, "Check again", controls.Look.Bordered, enabled: value != MEASURING)
+            vw := u.text_w(mut c, value, kit.BODY, 400)
+            u.text(mut c, x + w - bw - BUTTON_GAP - vw, ty, value, kit.BODY, p.secondary, 400)
+        FineTune(ms) =>
+            ty := u.text_top(y, h, kit.BODY)
+            by := y + ((h - controls.bezel_h(kit.ControlSize.Regular)) / 2.0).round()
+            u.text(mut c, x, ty, "Fine-tune", kit.BODY, p.text, 400)
+            bw, _ := controls.button_size(u, mut c, kit.ControlSize.Regular, "Reset", controls.Look.Bordered)
+            right := x + w - bw - BUTTON_GAP
+            controls.button(mut c, u, kit.ControlSize.Regular, "delay-reset", x + w - bw, by, "Reset", controls.Look.Bordered, enabled: ms != 0.0)
+            value := "{ms.round().to_int()} ms"
+            u.text(mut c, right - u.text_w(mut c, value, kit.BODY, 400), ty, value, kit.BODY, p.secondary, 400)
+            _ := controls.slider(mut c, u, kit.ControlSize.Regular, "delay", right - DELAY_W - BUTTON_GAP - SLIDER_W, y + ((h - 22.0) / 2.0).round(),
+                SLIDER_W, ms, playback.MANUAL_MIN_MS, playback.MANUAL_MAX_MS, step: DELAY_STEP)
         Note(text, icon, color) =>
             mut tx := x
             mut ty := y + ROW_Y - 1.0
@@ -258,9 +308,17 @@ pub fn View.press(mut self, id str)
         "engine-finder" => self.out.push(Action.Reveal(path: self.engine_folder))
         "library-choose" => self.choosing = "library"
         "engine-choose" => self.choosing = "engine"
+        "delay-check" =>
+            self.measured = MEASURING
+            self.out.push(Action.MeasureDelay)
+        "delay-reset" => self.set_delay(0.0, true)
         "notify-allow" => self.out.push(Action.AskNotifications)
         "notify-settings" => self.out.push(Action.OpenUrl(url: NOTIFY_URL))
         _ => return
+
+pub fn View.set_delay(mut self, ms float, done bool)
+    self.delay_ms = ms
+    self.out.push(Action.SoundDelay(ms: ms, done: done))
 
 ## The folder chooser's answer: the folder, or "" when cancelled.
 pub fn View.picked(mut self, which str, folder str)
@@ -285,6 +343,9 @@ pub fn View.picked(mut self, which str, folder str)
     for a in self.ui.handle(ev, self.cv.hits)
         match a
             Press(id) => self.press(id)
+            Value(id, v, done) =>
+                if id == "delay"
+                    self.set_delay(v, done)
             _ => continue
     self.cv = self.render()
 
@@ -303,9 +364,13 @@ pub struct Window
     pub prefs library.Prefs
     ## Lines for the window's host (show in Finder, open a link), taken by `lines`.
     pub out List[str] = []
+    ## Asks `serve_delay` to measure.
+    pub measures Channel[bool]? = none
 
 impl app.App for Window
     fn update(mut self, ev app.Event)
+        if ev.kind == app.EventKind.External and ev.id == "delay"
+            self.view.measured = ev.text
         self.view.handle(ev)
         for a in self.view.actions()
             self.carry_out(a)
@@ -349,6 +414,21 @@ pub fn Window.carry_out(mut self, a Action)
         Reveal(p) => self.out.push(app.reveal(p))
         OpenUrl(u) => self.out.push(app.open_url(u))
         AskNotifications => io.eprint(ASK_NOTIFY)
+        MeasureDelay =>
+            # the button waits for the answer, so the channel never fills
+            if m := self.measures
+                m.send(true)
+        SoundDelay(ms, done) =>
+            text := "{ms.round().to_int()}"
+            io.eprint("{SOUND_DELAY}{text}")
+            if done
+                self.prefs.save_setting(playback.MANUAL_OFFSET_KEY, text)
+
+## Measures the sound output's delay each time it is asked, beside the window: a device can take a while to open.
+fn serve_delay(asks Channel[bool], inbox app.Inbox)
+    for _a in asks
+        text := if ms := playback.measure(playback.Output.Device) then "{ms} ms" else "No sound output found"
+        inbox.post(app.external("delay", text))
 
 ## Opens the Settings window on the prefs file. `can_notify`: the app's window
 ## started it and can ask for notifications (mainwin's `serve_settings`).
@@ -357,4 +437,14 @@ pub fn run_window(prefs_file str, dark bool, can_notify bool) ! app.AppError
     mut w := Window(view: from_prefs(p, dark), prefs: p)
     w.view.can_notify = can_notify
     w.view.cv = w.view.render()
-    app.run(mut w)?
+    inbox := app.new_inbox()
+    host := app.host_path()?
+    g := TaskGroup()
+    asks := Channel[bool](2)
+    w.measures = asks
+    g.add(spawn serve_delay(asks, inbox))
+    asks.send(true)
+    app.run_with(mut w, host, [], inbox) else err
+        asks.close()
+        return err
+    asks.close()

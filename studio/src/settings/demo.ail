@@ -25,6 +25,8 @@ pub fn demo(name str, dark bool) View?
     mut v := open("/Users/kaleb/Music/Lyric Studio/Songs", "/Users/kaleb/Documents/Projects/music/engine", dark)
     v.set_engine(eng)
     v.engine_folder = "/Users/kaleb/Documents/Projects/music/engine"
+    v.measured = "148 ms"
+    v.delay_ms = 45.0
     if name == "long"
         v.library = "/Users/kaleb/Library/Mobile Documents/com~apple~CloudDocs/Music projects/2026/Lyric Studio/Songs"
         v.engine_folder = "/Volumes/Studio SSD/Projects/music/engine-checkouts/claude-project-thread-iqdd3z/engine"
@@ -84,6 +86,35 @@ pub fn demo(name str, dark bool) View?
     w.carry_out(Action.OpenUrl(url: NOTIFY_URL))
     assert_eq(w.lines(), [app.reveal("/x/Songs"), app.open_url(NOTIFY_URL)])
     assert(w.lines().is_empty())
+
+@needs(fs) @test fn the_fine_tune_moves_the_words_at_once_and_is_saved_when_let_go() !
+    f := path.join(test.temp_dir(), "prefs")
+    fs.write_text(f, "libraryFolder=/x\nlastSong=/s.lyric\nsoundDelayOffsetMs=45.0\nengineFolder=/none\n")?
+    p := library.load_prefs(f)
+    mut v := from_prefs(p, false)
+    assert_eq(v.delay_ms, 45.0)
+    mut w := Window(view: v, prefs: p)
+    r := w.view.cv.rect_of("delay") else unreachable("no slider")
+    mut e := app.event(app.EventKind.Down)
+    e.text = "left"
+    e.x = r.x + r.w - 1.0
+    e.y = r.y + r.h / 2.0
+    w.update(e)
+    assert_eq(w.view.delay_ms, 250.0)
+    assert_eq(library.load_prefs(f).others["soundDelayOffsetMs"], "45.0")
+    e.kind = app.EventKind.Up
+    w.update(e)
+    assert_eq(library.load_prefs(f).others["soundDelayOffsetMs"], "250")
+    # the main window, which read the file before, saves its own things over it
+    mut main_prefs := p
+    main_prefs.last_song = "/other.lyric"
+    main_prefs.keep()
+    now := library.load_prefs(f)
+    assert_eq((now.last_song, now.others["soundDelayOffsetMs"]), ("/other.lyric", "250"))
+    w.view.press("delay-reset")
+    assert_eq(w.view.actions(), [Action.SoundDelay(ms: 0.0, done: true)])
+    w.view.cv = w.view.render()
+    assert_eq(w.view.cv.rect_of("delay-reset"), none)
 
 @needs(fs) @test fn prefs_save_the_chosen_folders()
     dir := fs.make_temp_dir("lyric-settings") else unreachable("temp dir")

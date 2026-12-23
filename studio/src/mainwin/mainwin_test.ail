@@ -18,6 +18,7 @@ use std.time
 use profiles
 use fxedit
 use engine
+use playback
 use std.proc
 use std.audio
 use afile
@@ -832,6 +833,19 @@ fn entry(m Main, id str) app.MenuEntry
     assert(m.sh.lib.last_error == none)
     q := m.sent.last() else unreachable("nothing was asked")
     assert_eq(q.args, ["reference", "/x/Citadel.MP3", "--deep"])
+
+## The old app's Sound delay fine-tune: words light up later by it, from the saved value and as Settings moves it.
+@needs(fs) @test fn the_sound_delay_from_settings_moves_the_highlight()
+    mut m := demo_main("library")
+    mut sh := m.sh
+    sh.lib.prefs.others[playback.MANUAL_OFFSET_KEY] = "100"
+    mut m2 := new_main(sh)
+    with m2.player.state as mut s
+        s.is_playing = true
+        s.current_time = 3.0
+    assert((m2.player.now().heard_time() - 2.9).abs() < 0.0001)
+    m2.update(app.external("sound-delay", "-50"))
+    assert((m2.player.now().heard_time() - 3.05).abs() < 0.0001)
 
 ## ⌘, opened Settings and typed "÷" and U+F746 into the lyrics on the Mac: shortcuts and
 ## keys with no character never reach the lyrics as text.
