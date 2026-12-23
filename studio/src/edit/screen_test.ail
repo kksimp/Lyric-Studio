@@ -203,6 +203,17 @@ fn kind_name(e Effect) str
     assert(sc.model.note?.starts_with("Line 1: 3 tries, none came out better"))
     assert_eq(sc.model.take?, "/r/a.wav")
 
+@test fn tries_kept_without_a_change_show_up_under_takes()
+    mut sc := opened()
+    read := sc.tracks_read
+    res := parse_json("\{\"kept_original\": true, \"tries\": 3, \"kept_tries\": 3, \"words\": 2, \"words_right\": 1, \"was_right\": 1}") else Json.Null
+    sc.job_done(JobKind.Resing(line: 0), res, "/r/x.mp3", "", "")
+    note := sc.model.note else ""
+    assert(note.contains("The line was not changed"), note)
+    assert(note.contains("under Takes"), note)
+    assert_eq(sc.model.take?, "/r/a.wav")
+    assert_eq(sc.tracks_read, read + 1)
+
 @allow("expr.match.3") fn sung_args(es List[Effect]) List[str]
     for e in es
         match e

@@ -391,9 +391,17 @@ fn run(args List[str]) int ! Fail
     else
         not was_heard.is_empty() and (best.score < was.score or (word < 0 and best.score == was.score))
     if not force and kept
-        # never make it worse: none of the tries beat the line as it is, so nothing is written
+        # never make it worse: none of the tries beat the line as it is, so the song is not touched
+        # the tries are kept beside the take all the same (same words only), to hear or switch to
+        mut kept_tries := 0
+        if text == ""
+            kept_tries = line_takes.len()
+            keep(take, take, line, swap.start, swap.end, s0, mix.cut(s0, s1), line_takes, -1, SR) else err
+                io.eprint("the line's tries were not kept: {err.msg}")
+                kept_tries = 0
         progress_done()
         common.emit([py.kv("event", py.str_("done")), py.kv("kept_original", py.bool_(true)), py.kv("file", py.str_(take)),
+            py.kv("kept_tries", py.int_(kept_tries)),
             py.kv("line", py.int_(line)), py.kv("region", region), py.kv("score", py.num(best.score)),
             py.kv("words_right", py.int_(best.right)), py.kv("words", py.int_(reference_.len())), py.kv("tries", py.int_(results.len())),
             py.kv("heard", py.str_(best.heard)), py.kv("results", res_json), py.kv("was_score", py.num(was.score)),

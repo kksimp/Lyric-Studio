@@ -950,9 +950,12 @@ fn Screen.resing_done(mut self, line int, swap WordSwap?, one str?, result Json,
         picked: result.int("picked") else 1,
         kept_original: result.flag("kept_original", false),
         was_right: result.int("was_right") else 0,
+        kept_tries: result.int("kept_tries") else 0,
     )
     if r.kept_original # never worse: nothing changed
         self.model.busy = none
+        if r.kept_tries > 0
+            self.tracks_read += 1                  # the line's Takes are read again
         self.model.note = if s := swap then reword_kept_note(s, r) else if w := one then word_kept_note(w, line, r) else resing_kept_note(line, r)
         return
     take := take_of(file)

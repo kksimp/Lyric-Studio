@@ -686,6 +686,8 @@ pub struct ResingResult
     pub words int = 0
     pub tries int = 1
     pub picked int = 1
+    ## Tries kept under the line's Takes although none was put in the song.
+    pub kept_tries int = 0
     pub kept_original bool = false
     pub was_right int = 0
 
@@ -695,6 +697,8 @@ pub fn resing_kept_note(line int, r ResingResult) str
     mut out := "Line {line + 1}: {tries}, none came out better than what you have"
     if r.words > 0
         out = "{out} (best try {r.words_right} of {r.words} words, the line as it is {r.was_right} of {r.words})"
+    if r.kept_tries > 0
+        return "{out}. The line was not changed. The tries are under Takes for this line: play them, and pick one if you like it more."
     "{out}. Nothing was changed. Tap again for new tries."
 
 ## The note after a re-sing that made a new take.
@@ -715,6 +719,8 @@ pub fn resing_note(line int, r ResingResult, had_layers bool) str
 ## The note after re-singing one word when no try was as good as the word there now.
 pub fn word_kept_note(word str, line int, r ResingResult) str
     tries := if r.tries == 1 then "1 try" else "{r.tries} tries"
+    if r.kept_tries > 0
+        return "“{word}” in line {line + 1}: {tries}, none as clear as what you have. The line was not changed. The tries are under Takes for this line: play them, and pick one if you like it more."
     "“{word}” in line {line + 1}: {tries}, none as clear as what you have. Nothing was changed. Tap again for new tries, or sing the whole line again."
 
 ## The note after one word was sung again.
