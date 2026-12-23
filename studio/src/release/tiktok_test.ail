@@ -93,3 +93,25 @@ fn made_up_mono() List[float]
 @test fn a_start_past_the_end_makes_no_clip()
     got := clips_at([2.0, 200.0, -3.0], 15.0, 30.0)
     assert_eq([(c.start, c.end) for c in got], [(2.0, 17.0), (0.0, 15.0)])
+
+@test fn words_that_come_back_are_a_hook_and_a_lift_counts()
+    # no section names: lines 0-1 and 4-5 are the same words, 2-3 are not
+    mut ws := List[Word]()
+    lines := ["hold me up", "above this town", "city lights are low", "one more mile to go", "hold me up", "above this town"]
+    for li, l in lines.enumerate()
+        for k, w in l.split(" ").enumerate()
+            at := 4.0 + 3.0 * li.to_float() + 0.5 * k.to_float()
+            ws.push(Word(word: w, start: at, end: at + 0.4, line: li))
+    t := Timing(lines: lines, words: ws, vocals: none)
+    lyric := "[A]\nhold me up\nabove this town\n[B]\ncity lights are low\none more mile to go\n[C]\nhold me up\nabove this town\n"
+    sr := 8000
+    # quiet until the last part, which comes in loud
+    mono := [(if i < 16 * sr then 0.05 else 0.4) * (0.3 * i.to_float()).sin() for i in 0..(24 * sr)]
+    blocks := candidates(t, lyric, mono, sr)
+    assert_eq([b.hook for b in blocks], [true, false, true])
+    assert(blocks[2].lift > 12.0)
+    assert(blocks[1].lift.abs() < 0.5)
+    assert(strength(blocks[2]) > blocks[2].loud + 2.9)
+    got := pick(blocks, 2, 4.0, 12.0, 24.0, none)
+    # the loud time of the hook first, then the other part: the hook's words once only
+    assert_eq([c.name for c in got], ["C", "B"])

@@ -1,0 +1,167 @@
+# What a clip's music is doing at each video frame, for the lyric-video styles
+# that move with it (clip_style.ail): the kick, the 808's body, the snare and
+# hats, and a row of spectrum bars. Measured from the take's own mix, so it
+# needs no stems and no beat grid: a song with no plan or an odd tempo still
+# gets its hits where they are heard.
+
+use std.audio.fft
+
+## The rate the clip's music is read at for `beat_of`.
+pub BEAT_RATE := 11025
+
+## Bars in `Beat.bars`.
+pub BARS := 24
+
+## Per video frame, each 0 to 1.
+pub struct Beat
+    ## a low hit (kick, the start of an 808): 1 on the hit, falling away after
+    pub kick List[float]
+    ## how much low end is sounding (an 808 held under the hook)
+    pub sub List[float]
+    ## a bright hit (snare, clap, hat)
+    pub snap List[float]
+    ## the spectrum, `BARS` values a frame, low to high
+    pub bars List[float]
+
+## A clip with no music to follow: nothing moves.
+pub fn still(n int) Beat
+    Beat(
+        kick: [0.0 for _ in 0..n],
+        sub: [0.0 for _ in 0..n],
+        snap: [0.0 for _ in 0..n],
+        bars: [0.0 for _ in 0..(n * BARS)],
+    )
+
+## The value `p` of the way up the sorted values (0 for none).
+fn level_at(xs List[float], p float) float
+    if xs.is_empty()
+        return 0.0
+    s := xs.sorted()
+    s[((s.len() - 1).to_float() * p).to_int()]
+
+## Loudness (RMS) of `x` in windows of `hop` samples, `win` long.
+fn loudness(x List[float], hop float, win int, n int) List[float]
+    mut out := List[float]()
+    for f in 0..n
+        a := (f.to_float() * hop).to_int()
+        b := (a + win).min(x.len())
+        mut s := 0.0
+        for i in a..b
+            s += x[i] * x[i]
+        out.push(if b > a then (s / (b - a).to_float()).sqrt() else 0.0)
+    out
+
+## Hits in a loudness curve (4 points a video frame): where it jumps, against the
+## clip's own strong jumps, each hit then falling away over `fall` seconds. One
+## value a video frame.
+fn hits(env List[float], n int, fps int, fall float) List[float]
+    low := level_at(env, 0.95) * 0.02 + 1e-7
+    mut jump := [0.0]
+    for i in 1..env.len()
+        jump.push((((env[i] + low) / (env[i - 1] + low)).ln()).max(0.0))
+    # the jumps that matter: a kick lifts the low end many times over
+    top := level_at(jump.filter(|j| j > 0.2), 0.8)
+    if top <= 0.0
+        return [0.0 for _ in 0..n]
+    decay := (-1.0 / (fps.to_float() * fall)).exp()
+    mut out := List[float]()
+    mut p := 0.0
+    for f in 0..n
+        mut j := 0.0
+        # this frame's four points, and one ahead: a hit seen a touch early reads as on time
+        for i in (4 * f)..(4 * f + 5).min(jump.len())
+            j = j.max(jump[i])
+        hit := (j / top).min(1.0)
+        p = (p * decay).max(if hit < 0.3 then 0.0 else hit)
+        out.push(p)
+    out
+
+## The clip's music (`mono` at `rate`, starting at the clip's first frame) as
+## `n` video frames of `Beat`.
+pub fn beat_of(mono List[float], rate int, n int, fps int) Beat
+    if mono.len() < rate / 2 or n <= 0
+        return still(n.max(0))
+    # two one-pole low-passes at 110 Hz: the kick and the 808
+    a := 1.0 - (-2.0 * 3.141592653589793 * 110.0 / rate.to_float()).exp()
+    # and what is left above about 3 kHz: snare, clap, hats
+    b := 1.0 - (-2.0 * 3.141592653589793 * 3000.0 / rate.to_float()).exp()
+    mut low := List[float]()
+    mut high := List[float]()
+    mut l1 := 0.0
+    mut l2 := 0.0
+    mut h1 := 0.0
+    for x in mono
+        l1 += a * (x - l1)
+        l2 += a * (l1 - l2)
+        h1 += b * (x - h1)
+        low.push(l2)
+        high.push(x - h1)
+    hop := rate.to_float() / (4 * fps).to_float()
+    win := (hop * 2.0).to_int().max(1)
+    low_env := loudness(low, hop, win, 4 * n)
+    high_env := loudness(high, hop, win, 4 * n)
+    kick := hits(low_env, n, fps, 0.14)
+    snap := hits(high_env, n, fps, 0.07)
+    # the 808's body: the low end against the clip's loud low end, eased
+    loud := level_at(low_env, 0.95)
+    mut sub := List[float]()
+    mut s := 0.0
+    for f in 0..n
+        mut v := 0.0
+        for i in (4 * f)..(4 * f + 4)
+            v = v.max(low_env[i])
+        t := if loud > 1e-6 then (v / loud).min(1.0) else 0.0
+        s = if t > s then s + 0.6 * (t - s) else s + 0.25 * (t - s)
+        sub.push(s)
+    Beat(kick: kick, sub: sub, snap: snap, bars: bars_of(mono, rate, n, fps))
+
+## The spectrum bars: `BARS` bands from 45 Hz to 5 kHz, each against its own
+## loud moments in the clip (the highs are far weaker than the bass, and should
+## still dance), rising at once and falling smoothly.
+fn bars_of(mono List[float], rate int, n int, fps int) List[float]
+    size := 1024
+    plan := fft.real_plan(size)
+    window := [
+        0.5 - 0.5 * (2.0 * 3.141592653589793 * i.to_float() / size.to_float()).cos()
+        for i in 0..size
+    ]
+    # band edges, in FFT bins
+    mut edges := List[int]()
+    for k in 0..=BARS
+        hz := 45.0 * (5000.0 / 45.0).pow(k.to_float() / BARS.to_float())
+        edges.push((hz * size.to_float() / rate.to_float()).round().to_int().max(1))
+    for k in 1..=BARS
+        if edges[k] <= edges[k - 1]
+            edges[k] = edges[k - 1] + 1
+    mut raw := List[float]()
+    for f in 0..n
+        at := (f * rate / fps - size / 2).max(0)
+        mut x := List[float]()
+        for i in 0..size
+            v := if at + i < mono.len() then mono[at + i] else 0.0
+            x.push(v * window[i])
+        mag := fft.magnitudes(fft.rfft_at(plan, x, 0))
+        for k in 0..BARS
+            mut m := 0.0
+            for i in edges[k]..edges[k + 1].min(mag.len())
+                m = m.max(mag[i])
+            raw.push(m)
+    mut out := [0.0 for _ in 0..(n * BARS)]
+    # a band with next to nothing in it (no hats in this clip) stays down: no band is
+    # measured against less than a fortieth of the strongest band
+    mut most := 0.0
+    for k in 0..BARS
+        most = most.max(level_at([raw[f * BARS + k] for f in 0..n], 0.97))
+    for k in 0..BARS
+        col := [raw[f * BARS + k] for f in 0..n]
+        top := level_at(col, 0.97).max(most / 40.0)
+        mut held := 0.0
+        for f in 0..n
+            mut v := 0.0
+            if top > 1e-7
+                # 30 dB of each band's own range
+                db := 20.0 * ((col[f] + 1e-9) / top).log10()
+                v = ((db + 30.0) / 30.0).max(0.0).min(1.0)
+            held = v.max(held * 0.78)
+            out[f * BARS + k] = held
+    out
