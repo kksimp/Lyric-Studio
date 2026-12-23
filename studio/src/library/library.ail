@@ -35,6 +35,9 @@ pub struct Prefs
     ## The Swift app's `externalSongs` already taken over, so a song forgotten
     ## here does not come back from the Swift app's list.
     pub swift_seen List[str] = []
+    ## The other settings, under the Swift app's keys (voice.name, release.artist...), and any
+    ## a newer version saved.
+    pub others Map[str, str] = {}
 
 pub fn load_prefs(file str) Prefs
     mut p := Prefs(file: file)
@@ -49,7 +52,7 @@ pub fn load_prefs(file str) Prefs
             "externalSong" => p.external.push(value)
             "engineFolder" => p.engine_folder = value
             "swiftExternalSeen" => p.swift_seen.push(value)
-            _ => continue
+            _ => p.others[key] = value
     p
 
 pub fn Prefs.save(self)
@@ -62,13 +65,15 @@ pub fn Prefs.save(self)
         out.push("externalSong={e}")
     for e in self.swift_seen
         out.push("swiftExternalSeen={e}")
+    for k, v in self.others
+        out.push("{k}={v}")
     fs.make_dir(path.dir(self.file)) else return
     body := out.join("\n")
     safefile.write_text(self.file, "{body}\n") else return
 
-## `save` for what the song list keeps (the last song, songs from elsewhere): the folders stay
+## `save` for what the main window keeps (the last song, songs from elsewhere, the voice): the folders stay
 ## as the file has them, since Settings, a window of its own, may have just changed them.
-fn Prefs.save_songs(self)
+pub fn Prefs.keep(self)
     mut p := self
     if self.file != "" and fs.exists(self.file)
         now := load_prefs(self.file)
@@ -84,6 +89,7 @@ pub fn Prefs.save_folders(self)
         p.last_song = now.last_song
         p.external = now.external
         p.swift_seen = now.swift_seen
+        p.others = now.others
     p.save()
 
 ## Takes over the Swift app's songs opened from elsewhere that this app has
@@ -190,6 +196,15 @@ pub fn Library.app_data(self) str
 fn file_name(p str) str
     path.stem(p)
 
+## Where the voices and the effect presets are: next to the songs, or, when there are none
+## there, in ~/Music/Lyric Studio, where the Swift app keeps them wherever the songs are.
+pub fn Library.shared(self, name str) str
+    own := path.join(self.app_data(), name)
+    if fs.exists(own) or self.prefs.file == ""
+        return own
+    music := path.join(data_home(), name)
+    if fs.exists(music) then music else own
+
 fn Library.place(self, song_path str) Place
     plain := Place(song: song_path, folder: file_name(song_path))
     places := self.places else return plain
@@ -260,7 +275,7 @@ pub fn Library.selected(self) Entry?
 pub fn Library.select(mut self, song_path str?)
     self.selection = song_path
     self.prefs.last_song = song_path else ""
-    self.prefs.save_songs()
+    self.prefs.keep()
 
 ## Songs with one status, in list order.
 pub fn Library.with_status(self, status song.Status) List[Entry]
@@ -362,7 +377,7 @@ pub fn Library.open(mut self, file str)
         return
     if path.clean(path.dir(p)) != path.clean(self.folder()) and not self.prefs.external.contains(p)
         self.prefs.external.push(p)
-        self.prefs.save_songs()
+        self.prefs.keep()
     self.give_folders([p])
     self.songs.push(entry(p, text))
     self.sort()
@@ -417,7 +432,7 @@ pub fn Library.move_to_trash(mut self, song_path str)
     i := self.index_of(song_path) else return
     if self.is_external(song_path)
         self.prefs.external = [p for p in self.prefs.external if p != song_path]
-        self.prefs.save_songs()
+        self.prefs.keep()
     else
         fs.trash(song_path) else err
             self.last_error = "{err}"
@@ -628,9 +643,20 @@ fn test_library() Library
     other.save_folders()
     # ...and the song list then saves what it knows
     p.last_song = "/b"
-    p.save_songs()
+    p.keep()
     now := load_prefs(file)
     assert_eq((now.engine_folder, now.last_song), ("/new engine", "/b"))
     other.library_folder = "/songs"
     other.save_folders()
     assert_eq(load_prefs(file).last_song, "/b")
+
+@needs(fs) @test fn voices_are_found_when_the_songs_are_on_another_disk()
+    home := test.temp_dir()
+    disk := test.temp_dir()
+    test.env({"HOME": home, "LYRIC_STUDIO_HOME": ""})
+    lib := Library(prefs: Prefs(file: path.join(home, "prefs"), library_folder: path.join(disk, "Songs")))
+    assert_eq(lib.shared("Voices"), path.join(disk, "Voices"))
+    fs.make_dir(path.join(home, "Music/Lyric Studio/Voices/Me"))?
+    assert_eq(lib.shared("Voices"), path.join(home, "Music/Lyric Studio/Voices"))
+    fs.make_dir(path.join(disk, "Voices"))?
+    assert_eq(lib.shared("Voices"), path.join(disk, "Voices"))

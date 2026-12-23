@@ -18,6 +18,54 @@ pub fn new_ui(dark bool) kit.Ui
     ui.accent = ACCENT
     ui
 
+## `color` as text or an icon on the window: as it is in dark mode, deeper in light mode, where
+## the bright amber, orange and yellow can't be read.
+pub fn label_ink(p kit.Palette, color int) int
+    if p.dark
+        return color
+    r := (color >> 16) & 0xff
+    g := (color >> 8) & 0xff
+    b := color & 0xff
+    bright := 0.299 * r.to_float() + 0.587 * g.to_float() + 0.114 * b.to_float()
+    if bright > 130.0 then kit.blend(color, 0x000000, 130.0 / bright * 0.88) else color
+
+## `ui` whose borderless buttons and badges use the readable tint (`label_ink`).
+pub fn ink_ui(ui kit.Ui) kit.Ui
+    if ui.p.dark
+        return ui
+    mut u := ui
+    u.accent = label_ink(ui.p, ui.accent)
+    u
+
+## `c` with a soft light on the button, menu or picker choice under the pointer. The kit draws
+## none, so a small or borderless button gave no sign that it can be clicked.
+pub fn lit(c kit.Canvas, ui kit.Ui) kit.Canvas
+    mut out := c
+    if ui.hover == "" or ui.pressed != ""
+        return out
+    mut i := out.hits.len() - 1
+    while i >= 0
+        h := out.hits[i]
+        i -= 1
+        if not ui.is_hover(h.id, h.part, h.v)
+            continue
+        if glows(h)
+            # round buttons and the step switch stay round
+            r := if h.w == h.h and h.h >= 27.0 or h.id.starts_with("step:") then h.h / 2.0 else 6.0
+            out.round_a(h.x, h.y, h.w, h.h, r.min(h.h / 2.0), ui.p.text, 0.07)
+        return out
+    out
+
+## Buttons, menus and picker choices; not text boxes, list rows, canvases or a layer's card,
+## which has its own light.
+fn glows(h kit.Hit) bool
+    if not (h.part == "button" or h.part == "popup" or h.part == "seg") or h.h > 44.0 or h.w > 700.0 or h.id == "" or h.id == "chat"
+        return false
+    for own in ["search", "title", "chatfield", "tool:", "sp:", "row:", "open:", "word:", "line:", "sound:", "fx:"]
+        if h.id.starts_with(own)
+            return false
+    true
+
 ## Section colors for [Verse], [Chorus] and friends, stable per section name.
 pub fn section_color(p kit.Palette, name str) int
     n := name.to_lower()

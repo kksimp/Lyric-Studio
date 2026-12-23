@@ -10,6 +10,7 @@
 # awake and the notification are the host's: `wants_awake()` and
 # `done_note()` say when.
 use song
+use kept
 
 pub enum Status
     Waiting
@@ -49,6 +50,10 @@ pub struct Item
     ## ms since 1970.
     pub added int = 0
     pub finished int? = none
+    ## What the file has that this app doesn't know, written back as it was.
+    pub rest List[JsonMember] = []
+
+ITEM_KEYS := ["id", "songPath", "title", "mode", "style", "status", "note", "output", "added", "finished"]
 
 pub fn Item.render_mode(self) RenderMode
     mode_of(self.mode)
@@ -72,7 +77,8 @@ pub struct Queue
     ## Goes up each time a queued render ends, so open screens refresh their takes.
     pub finished_count int = 0
     run_started int = 0
-    next_id int = 0
+    ## What the file has that this app doesn't know, written back as it was.
+    rest List[JsonMember] = []
     ## The run ended with renders done: the notification to post.
     pending_note str? = none
 
@@ -94,9 +100,13 @@ pub fn Queue.waiting(self) List[Item]
 pub fn Queue.current(self) Item?
     self.items.find(|i| i.status == Running)
 
-fn Queue.fresh_id(mut self, now int) str
-    self.next_id += 1
-    "q{now}-{self.next_id}"
+# A UUID, as the Swift app writes: one id that isn't makes it read none of the queue.
+fn fresh_id() str
+    uuid.v4().to_str().to_upper()
+
+fn swift_id(id str) str
+    _ := uuid.parse(id) else return fresh_id()
+    id
 
 # ---- Adding and removing ---------------------------------------------------
 
@@ -104,7 +114,7 @@ fn Queue.fresh_id(mut self, now int) str
 ## song first: the engine reads the .lyric file from disk.
 pub fn Queue.add(mut self, path str, s song.Song, style str, mode RenderMode, count int, now int)
     for _ in 0..count.max(1)
-        id := self.fresh_id(now)
+        id := fresh_id()
         self.items.push(Item(
             id: id,
             song_path: path,
@@ -132,7 +142,7 @@ pub fn Queue.again(mut self, id str, mode RenderMode?, now int)
     if self.items[i].status == Running
         return
     mut item := self.items.remove_at(i)
-    item.id = self.fresh_id(now)
+    item.id = fresh_id()
     item.status = Waiting
     item.note = none
     item.output = none
@@ -286,11 +296,11 @@ fn Item.to_json_swift(self) Json
     o.set("added", date_json(self.added))
     if f := self.finished
         o.set("finished", date_json(f))
-    o
+    kept.with_rest(o, self.rest)
 
 fn item_from(j Json) Item?
     Item(
-        id: j.str("id")?,
+        id: swift_id(j.str("id")?),
         song_path: j.str("songPath")?,
         title: j.str("title") else "",
         mode: j.str("mode") else "draft",
@@ -300,6 +310,7 @@ fn item_from(j Json) Item?
         output: j.str("output"),
         added: date_ms(j.get("added") else Json.Null) else 0,
         finished: date_ms(j.get("finished") else Json.Null),
+        rest: kept.rest(j, ITEM_KEYS),
     )
 
 ## The Queue.json text.
@@ -308,13 +319,13 @@ pub fn Queue.to_text(self) str
     o.set("items", Json.Arr([i.to_json_swift() for i in self.items]))
     if t := self.start_at
         o.set("startAt", date_json(t))
-    o.to_text()
+    kept.with_rest(o, self.rest).to_text()
 
 ## A queue read back. A render that was running when the app quit failed; a
 ## planned start still ahead is kept (the caller restarts its timer).
 pub fn load(text str, now int) Queue
     j := parse_json(text) else return Queue()
-    mut q := Queue()
+    mut q := Queue(rest: kept.rest(j, ["items", "startAt"]))
     for ij in j.arr("items") else []
         mut i := item_from(ij) else continue
         if i.status == Running
@@ -446,3 +457,22 @@ fn ok(file str) Outcome
     assert_eq(v.items[0].title, "Von")
     assert_eq(v.items[0].added, 1792000000500)
     assert_eq(v.items[0].render_mode(), Final)
+
+# The Swift app reads none of the queue when one id is not a UUID.
+@test fn ids_are_ones_the_swift_app_reads()
+    mut q := Queue()
+    q.add("/a.lyric", demo_song("A"), "", Final, 2, 1000)
+    q.start(none, 1000)
+    a := q.next(1000) else unreachable("first")
+    q.finished(a.id, Outcome(error: "boom"), 2000)
+    q.again(a.id, none, 3000)
+    older := load(r"""{"items":[{"id":"q1792000000000-1","songPath":"/s.lyric","title":"Von","mode":"final","style":"","status":"waiting","added":1}]}""", 0)
+    for i in q.items.concat(older.items)
+        _ := uuid.parse(i.id)?
+    assert(q.items[0].id != q.items[1].id)
+
+@test fn what_this_app_does_not_know_is_kept()
+    text := r"""{"items":[{"id":"44B7EF7B-CC3A-4866-AF82-9F90DFBB12AC","songPath":"/s.lyric","title":"Von","mode":"final","style":"","status":"waiting","added":1,"seed":7}],"quiet":true}"""
+    j := parse_json(load(text, 0).to_text())?
+    assert_eq(j.bool("quiet"), true)
+    assert_eq(j.arr("items")?[0].int("seed"), 7)

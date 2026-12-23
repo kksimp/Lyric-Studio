@@ -264,6 +264,17 @@ fn Main.open_edit(mut self)
     self.ed = a
     self.edit_effects()
 
+VOICE_NAME := "voice.name"
+VOICE_RANGE := "voice.range."
+
+# The voice worked on last opens next time.
+fn Main.keep_voice_name(mut self)
+    name := self.vc.screen.voice_name.replace("\n", " ")
+    if self.pane != Pane.Voice or name == (self.sh.lib.prefs.others.get(VOICE_NAME) else "My voice")
+        return
+    self.sh.lib.prefs.others[VOICE_NAME] = name
+    self.sh.lib.prefs.keep()
+
 fn Main.open_voice(mut self)
     # a voice still being made, or a song being sung: its progress and its Cancel stay
     if self.vc.screen.busy()
@@ -275,7 +286,12 @@ fn Main.open_voice(mut self)
     s := if e := sel then e.file else song.new_song()
     renders := if e := sel then lib.renders_folder(e.path) else ""
     has_song := sel != none
-    mut v := voice.open(path.join(lib.app_data(), "Voices"), if has_song then s else none, self.voice_take, renders, true)
+    voices := lib.shared("Voices")
+    for k, r in lib.prefs.others
+        if k.starts_with(VOICE_RANGE)
+            voice.carry_range(voices, k.slice(VOICE_RANGE.len(), k.len()), r)
+    mut v := voice.open(voices, if has_song then s else none, self.voice_take, renders, true,
+        name: lib.prefs.others.get(VOICE_NAME) else "")
     v.effects.push(voice.Effect.CheckMic)
     self.vc.screen = v
     self.vc.ui.p = self.sh.ui.p
@@ -297,6 +313,7 @@ fn Main.open_profiles(mut self)
 ## Tells the pane its size (the content area) as a host `resize` would.
 fn Main.resize_pane(mut self)
     _, _, w, h := self.sh.content()
+    self.vc.w = w.min(voice.WIDTH)
     mut r := app.event(app.EventKind.Resize)
     r.id = self.pane_id()
     r.dx = w
@@ -317,7 +334,7 @@ fn Main.pane_id(self) str
 pub fn Main.origin(self) (float, float)
     x, y, w, _ := self.sh.content()
     if self.pane == Pane.Voice
-        return (x + ((w - voice.WIDTH) / 2.0).max(0.0), y - self.voice_scroll)
+        return (x + ((w - self.vc.w) / 2.0).max(0.0), y - self.voice_scroll)
     (x, y)
 
 fn Main.inside(self, ev app.Event) bool
@@ -409,7 +426,10 @@ fn Main.after_pane(mut self)
             for a in self.pr.actions()
                 self.profile_action(a)
             return
-        Nothing | Voice => return
+        Voice =>
+            self.keep_voice_name()
+            return
+        Nothing => return
     self.sync_song()
     self.sync_nav()
 
