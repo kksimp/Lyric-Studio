@@ -8,6 +8,7 @@
 
 use safefile
 use kept
+use moved as place
 
 pub struct Word
     pub line int
@@ -271,7 +272,22 @@ pub fn to_json(t WordTiming) Json
 pub fn load(take str) WordTiming?
     text := fs.read_text(url_for(take)) else return none
     j := parse_json(text) else return none
-    from_json(j) else return none
+    t := from_json(j) else return none
+    found_here(t, path.dir(take))
+
+## `t` with the take, vocal and track folder it names found where the song in `dir` is now: the
+## file may be from before its library folder was moved (`moved`). The file isn't written.
+pub fn found_here(t WordTiming, dir str) WordTiming
+    mut out := t
+    out.take = place.here(t.take, dir)
+    if tr := t.tracks
+        out.tracks = place.here(tr, dir)
+    if st := t.stems
+        mut m := Map[str, str]()
+        for k, v in st
+            m[k] = place.here(v, dir)
+        out.stems = m
+    out
 
 ## Writes the timing back (keeps your per-word picks with the take). Written to a temporary
 ## file and renamed, so a crash never leaves half a file (Swift's `.atomic`).

@@ -30,6 +30,7 @@ use synth
 use fxcmd
 use afile
 use safefile
+use moved
 use score.render as scorerender
 
 
@@ -315,7 +316,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     if timing_path != "" and fs.exists(timing_path)
         if t := read_json_file(timing_path)
             if st := t.get("stems")
-                v := st.str("vocals") else ""
+                v := moved.here(st.str("vocals") else "", path.dir(timing_path))
                 if v != "" and fs.exists(v)
                     vocal_stem = v
 
@@ -364,7 +365,8 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
             fx := fx_list[k]
             if (fx.str("kind") else "") != "stem"
                 continue
-            p := fx.str("path") else ""
+            # the voices are beside the take, wherever the song's folder is now
+            p := moved.here(fx.str("path") else "", path.dir(take))
             if p == "" or not fs.exists(p)
                 name := if p == "" then "" else " \"{path.base(p)}\""
                 return Fail(msg: "The AI harmony{name} is gone. Make it again, or remove it from the mix.")
@@ -589,3 +591,28 @@ fn pairs(j Json?) List[(float, float)]
         assert_eq(err.msg, "The AI harmony \"Harmony 1.wav\" is gone. Make it again, or remove it from the mix.")
         return
     assert(false)
+
+@test @needs(fs) fn a_harmony_layer_is_found_after_the_songs_folder_was_moved() !
+    old := path.join(test.temp_dir(), "Lyric Studio/Renders/Song")
+    fs.make_dir(old)?
+    afile.write16(path.join(old, "Take.wav"), audio.Clip(rate: 48000, channels: 2, samples: [0.1 for _ in 0..9600]))?
+    afile.write16(path.join(old, "Take.harmony-1a2b3c4d.wav"), audio.Clip(rate: 48000, channels: 2, samples: [0.2 for _ in 0..9600]))?
+    new := path.join(test.temp_dir(), "Music/Renders/Song")
+    fs.make_dir(path.dir(new))?
+    fs.rename(old, new)?
+    mut fx := Json.Obj([])
+    fx.set("kind", Json.Str("stem"))
+    # as the take's saved layers still name it
+    fx.set("path", Json.Str(path.join(old, "Take.harmony-1a2b3c4d.wav")))
+    fx.set("amount", Json.Num(0.0))
+    mut spec := Json.Obj([])
+    spec.set("take", Json.Str(path.join(new, "Take.wav")))
+    spec.set("vocal_fx", Json.Arr([fx]))
+    sp := path.join(new, "spec.json")
+    fs.write_text(sp, spec.to_text())?
+    out := path.join(new, "out.wav")
+    _ := compose(sp, out) else err
+        assert(false, err.msg)
+        return
+    got := read_any(out)?
+    assert((got.0.ch[0][2400] - 0.3).abs() < 0.01, "{got.0.ch[0][2400]}")

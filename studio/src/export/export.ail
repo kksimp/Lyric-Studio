@@ -519,7 +519,11 @@ pub fn Sheet.load_meta(mut self)
     if h := j.str("hook_text")
         self.hook_text = h
     if f := j.str("folder")
-        if fs.exists(f)
+        # the library was moved or copied with its Releases folder: the release is in the one here
+        here := path.join(self.releases_dir(), path.base(f))
+        if fs.exists(here)
+            self.release = here
+        elif fs.exists(f)
             self.release = f
 
 pub fn Sheet.save_meta(self)
@@ -682,3 +686,18 @@ fn cover_sheet(renders str) Sheet
     assert_eq(parse_json(fs.read_text(s.meta_file())?)?.str("isrc"), "X1")
     p := prefs_from_json(parse_json(r"""{"release.artist":"A","release.label":"L"}""")?)
     assert_eq(p.to_json().str("release.label"), "L")
+
+@needs(fs) @test fn a_moved_librarys_release_folder_is_still_the_songs()
+    old := path.join(test.temp_dir(), "Lyric Studio")
+    renders := path.join(old, "Renders/O")
+    fs.make_dir(renders)?
+    fs.make_dir(path.join(old, "Releases"))?
+    mut s := open(path.join(renders, "Final 1.wav"), "O", "/x.lyric", "", renders, Prefs(artist: "FA"))
+    s.make_release_folder(path.join(old, "Releases"))
+    fs.write_text(path.join(old, "Releases/FA - O/Cover.jpg"), "jpg")?
+    new := path.join(test.temp_dir(), "Music")
+    fs.rename(old, new)?
+    moved := path.join(new, "Renders/O")
+    again := open(path.join(moved, "Final 1.wav"), "O", "/x.lyric", "", moved, Prefs(artist: "FA"))
+    assert_eq(again.release, path.join(new, "Releases/FA - O"))
+    assert(again.has_cover())

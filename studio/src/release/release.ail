@@ -30,6 +30,7 @@ use listen
 use safety
 use song
 use safefile
+use moved
 use score.render as scorerender
 
 pub SR := 44100
@@ -190,6 +191,8 @@ pub fn read_timing(file str) Timing ! str
         return "can't read {file}: {err}"
     j := parse_json(text) else return "{file} isn't JSON"
     mut t := parse_timing(j)
+    if v := t.vocals
+        t.vocals = moved.here(v, path.dir(file))
     if name := path.base(file).strip_suffix(".words.json")
         own := path.join(path.dir(file), ".stems/{name}/vocals.wav")
         if fs.exists(own)

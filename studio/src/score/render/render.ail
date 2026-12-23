@@ -22,6 +22,7 @@ use mixing
 use afile
 use words
 use safefile
+use moved
 use std.audio
 use std.hash
 use keepbeat.tone as tonem
@@ -48,6 +49,21 @@ pub fn paths_of(score_file str) Paths
 
 pub fn Paths.track_file(self, id str) str
     path.join(path.join(self.stems, "score"), "{id}.wav")
+
+## The file an audio track plays, where the song is now (the score may hold the path its
+## library folder had before it was moved; see `moved`).
+pub fn Paths.sound_of(self, t score.Track) str
+    moved.here(t.file_in(self.stems), self.stems)
+
+## `ins` with its drum kit folder where the song is now. Only for playing: the score keeps the
+## path it has, so a moved song's tracks don't count as changed.
+fn Paths.found(self, ins score.Instrument) score.Instrument
+    mut out := ins
+    for i in 0..out.settings.len()
+        if out.settings[i].key == "kit"
+            if k := out.settings[i].value.as_str()
+                out.settings[i] = JsonMember(key: "kit", value: Json.Str(moved.here(k, self.stems)))
+    out
 
 ## The four groups of the app's track layout, in rows.json order: (row name, file).
 pub GROUPS := [
@@ -209,10 +225,10 @@ pub fn play_track(s score.Score, t score.Track, p Paths, o Options) dsp.Audio ! 
         return dsp.silence(2, frames)
     mut x := dsp.silence(2, frames)
     if t.is_audio()
-        x = read_audio(t.file_in(p.stems), s.sample_rate, frames)?
+        x = read_audio(p.sound_of(t), s.sample_rate, frames)?
     else
         ins := t.instrument else return Fail(msg: "Track \"{t.id}\" has no instrument")
-        x = fit(instrument_audio(ins, t.notes, s.sample_rate, frames, tones: o.tones)?, frames)
+        x = fit(instrument_audio(p.found(ins), t.notes, s.sample_rate, frames, tones: o.tones)?, frames)
         # a kept beat's tone match (keepbeat), before the gain
         if m := t.rest.find(|r| r.key == "tone_match")
             if curve := tonem.tone_from_json(m.value)
@@ -226,8 +242,8 @@ pub fn play_track(s score.Score, t score.Track, p Paths, o Options) dsp.Audio ! 
 fn check_files(s score.Score, p Paths) ! Fail
     ours := [path.join(p.stems, g.1) for g in GROUPS if g.0 != "vocals"]
     for t in s.tracks
-        if t.is_audio() and ours.contains(t.file_in(p.stems))
-            return Fail(msg: "Track \"{t.id}\" plays {t.file_in(p.stems)}, which this render rewrites. Point it at the source take's track instead.")
+        if t.is_audio() and ours.contains(p.sound_of(t))
+            return Fail(msg: "Track \"{t.id}\" plays {p.sound_of(t)}, which this render rewrites. Point it at the source take's track instead.")
 
 ## Plays the score: see the top of this file. The score must validate.
 pub fn render(file str, o Options) Result ! Fail
@@ -294,7 +310,7 @@ pub fn render(file str, o Options) Result ! Fail
     sums = Map[str, dsp.Audio]()
     say(o, 0.85, "Mixing")
     # the source take's own loudness; once it is trashed, what the mix was made to before
-    target := source_lufs(s) else (noted.num("lufs") else o.lufs)
+    target := source_lufs(s, p) else (noted.num("lufs") else o.lufs)
     mastered := planar16(afile.loudnorm(interleaved(all, s.sample_rate), target, -1.0))
     write_wav(p.mix, mastered, s.sample_rate)?
     residual := residual_db(all, mastered)
@@ -321,10 +337,11 @@ fn group_sum(s score.Score, p Paths, group str, file str, frames int) dsp.Audio 
     sum
 
 ## The source take's loudness, when it can be read.
-fn source_lufs(s score.Score) float?
-    if s.source_take == "" or not fs.exists(s.source_take)
+fn source_lufs(s score.Score, p Paths) float?
+    src := moved.here(s.source_take, p.dir)
+    if src == "" or not fs.exists(src)
         return none
-    c := afile.read(s.source_take) else return none
+    c := afile.read(src) else return none
     v := afile.lufs(c)
     if v <= -70.0 then none else v
 

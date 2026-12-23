@@ -8,6 +8,7 @@
 # No I/O here, as in the rest of the screen: runs and saves are `Effect`s for the shell.
 
 use composer
+use moved
 use layers
 use score
 use timing
@@ -49,9 +50,12 @@ pub fn Screen.has_score(self) bool
     self.model.score != none
 
 ## The shell read the take's score (`<Take>.score.json`), after `take_loaded`.
-pub fn Screen.score_loaded(mut self, take str, file str, s score.Score)
+pub fn Screen.score_loaded(mut self, take str, file str, s0 score.Score)
     if self.model.take != take
         return
+    # the take the beat came from, where the song is now (its folder may have been moved)
+    mut s := s0
+    s.source_take = moved.here(s0.source_take, path.dir(file))
     if b := self.rewrite_before
         # a rewrite finished: its new notes are one undo step
         self.rewrite_before = none

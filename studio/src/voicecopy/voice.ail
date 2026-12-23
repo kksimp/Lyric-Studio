@@ -151,10 +151,36 @@ pub struct Convert
     pub model str = "trained"
     pub polish bool = true
 
+## Puts the finished `model-new` in `model`'s place. The old model is moved aside first and
+## removed last, so a crash at any point leaves a whole model that `settle_model` finds: there
+## is never a moment with no model.
+fn swap_model(vdir str) ! fs.IoError
+    model := path.join(vdir, "model")
+    old := path.join(vdir, "model-old")
+    words.remove_tree(old)
+    if fs.exists(model)
+        fs.rename(model, old)?
+    fs.rename(path.join(vdir, "model-new"), model)?
+    words.remove_tree(old)
+
+## After a crash in the middle of `swap_model`: `model` is missing and the old one is in
+## `model-old`. The new one goes in when it is whole, else the old one comes back.
+pub fn settle_model(vdir str)
+    model := path.join(vdir, "model")
+    old := path.join(vdir, "model-old")
+    fresh := path.join(vdir, "model-new")
+    if not fs.exists(old)
+        return
+    if not fs.exists(model)
+        from := if fs.exists(path.join(fresh, TRAINED_FILE)) then fresh else old
+        fs.rename(from, model) else return
+    words.remove_tree(old)
+
 ## (checkpoint, config) of the voice's trained model, if there is one: ail-llm's
 ## file (its config is the shipped model's: ""), else the checkpoint the old
 ## engine taught and its config (converted once, `seedvc_weights`).
 pub fn trained_model(vdir str) (str, str)?
+    settle_model(vdir)
     ail := path.join(vdir, "model/ft_model.ail.safetensors")
     if fs.exists(ail)
         return (ail, "")
@@ -442,6 +468,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     words.remove_tree(data)
     ev_progress("train", 0.02, "Getting your recordings ready")
     n_pieces, seconds, _ := training_set(vdir, data)?
+    settle_model(vdir)
     model := path.join(vdir, "model")
     fresh := path.join(vdir, "model-new")                  # the old model stays until the new one is done
     words.remove_tree(fresh)
@@ -481,8 +508,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     if run.status != 0 or not fs.exists(ft)
         words.remove_tree(fresh)
         return fail("Training failed: {common.log_tail(logp, n: 3).join(" ")}")
-    words.remove_tree(model)
-    fs.rename(fresh, model) else err
+    swap_model(vdir) else err
         return fail("{err}")
     info_p := path.join(vdir, "voice.json")
     mut info := read_py(info_p) else py.obj([])
@@ -508,6 +534,7 @@ pub fn list_voices(folder str) py.Val
         mut v := read_py(path.join(d, "voice.json")) else py.obj([])
         if not py.is_obj(v)
             v = py.obj([])
+        settle_model(d)
         py.set(mut v, "path", py.str_(no_slash(d)))
         py.set(mut v, "recordings", py.int_(clips_of(d).len()))
         out.push(v)
@@ -582,3 +609,25 @@ pub fn voice_cmd(args List[str]) int
         _ =>
             io.eprint("voice: unknown command {cmd}")
             2
+
+@test @needs(fs) fn a_voice_always_has_a_whole_model_while_a_new_one_goes_in() !
+    v := test.temp_dir()
+    put := |dir str, what str| fs.write_text(path.join(v, "{dir}/{TRAINED_FILE}"), what)
+    for d in ["model", "model-new"]
+        fs.make_dir(path.join(v, d))?
+    put("model", "old")?
+    put("model-new", "new")?
+    swap_model(v)?
+    assert_eq(fs.read_text(path.join(v, "model/{TRAINED_FILE}"))?, "new")
+    assert_eq((fs.list_dir(v)?).sorted(), ["model"])
+    # stopped after the old model was moved aside: the finished new one goes in
+    fs.rename(path.join(v, "model"), path.join(v, "model-old"))?
+    fs.make_dir(path.join(v, "model-new"))?
+    put("model-new", "newer")?
+    assert_eq((trained_model(v)?).0, path.join(v, "model/{TRAINED_FILE}"))
+    assert_eq(fs.read_text(path.join(v, "model/{TRAINED_FILE}"))?, "newer")
+    assert_eq((fs.list_dir(v)?).sorted(), ["model"])
+    # stopped there with the new one not written yet: the old one comes back
+    fs.rename(path.join(v, "model"), path.join(v, "model-old"))?
+    fs.make_dir(path.join(v, "model-new"))?
+    assert_eq(fs.read_text((trained_model(v)?).0)?, "newer")
