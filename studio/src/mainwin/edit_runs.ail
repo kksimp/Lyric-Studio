@@ -115,10 +115,20 @@ pub fn bars_of(ps List[float]) List[float]
 pub fn Main.peaks_for(mut self, file str) List[float]
     if ps := self.peaks.get(file)
         return ps
-    if self.worker and not self.peaks_asked.contains(file)
+    if not self.peaks_asked.contains(file)
         self.peaks_asked.add(file)
-        self.peak_files.send(file)
+        # the song the app opens on is read before the tasks run: its takes wait for `start_work`
+        if self.worker then self.peak_files.send(file) else self.peaks_waiting.push(file)
     []
+
+## The window's tasks are running: what was asked of them before goes out now. Without this
+## the takes of the song the app opened on kept a flat line for a waveform until the song
+## was left and opened again.
+pub fn Main.start_work(mut self)
+    self.worker = true
+    for f in self.peaks_waiting
+        self.peak_files.send(f)
+    self.peaks_waiting = []
 
 ## Peaks arrived: the open screens show them.
 pub fn Main.peaks_read(mut self, text str)

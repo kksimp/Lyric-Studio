@@ -1507,38 +1507,48 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
     foot_y := r.bottom() - p - foot_lines.len().to_float() * ui.line(kit.CAPTION2)
     top := r.y + p + 28.0
     if n == 0
+        # the tile and its line sit in the middle of the room over the footnote; in a short
+        # panel (a 900 x 600 window) the tile goes, so the line never lands on the footnote
         s := 52.0
-        cy := (top + foot_y) / 2.0 - 40.0
-        panels.diagonal_gradient(
-            mut c,
-            ix + (iw - s) / 2.0,
-            cy,
-            s,
-            s,
-            14.0,
-            ui.accent,
-            kit.blend(ui.p.pink, ui.p.window, 0.8),
-        )
-        _ := icons.draw_icon(
-            mut c,
-            "square.3.layers.3d",
-            ix + (iw - 22.0) / 2.0,
-            cy + 15.0,
-            22.0,
-            0xffffff,
-        )
-        mut my := cy + s + 12.0
-        for l in wrap_lines(mut c, ui, "Stretch a word, add a sound, or ask the chat", kit.CALLOUT, iw, 2)
-            ui.text(
+        msg := wrap_lines(mut c, ui, "Stretch a word, add a sound, or ask the chat", kit.CALLOUT, iw, 2)
+        text_h := msg.len().to_float() * ui.line(kit.CALLOUT)
+        room := foot_y - 8.0 - top
+        tile := room >= s + 12.0 + text_h
+        block := text_h + (if tile then s + 12.0 else 0.0)
+        cy := top + ((room - block) / 2.0).max(0.0)
+        mut my := cy
+        if tile
+            panels.diagonal_gradient(
                 mut c,
-                ix + (iw - ui.text_w(mut c, l, kit.CALLOUT, 400)) / 2.0,
-                my,
-                l,
-                kit.CALLOUT,
-                ui.p.secondary,
-                400,
+                ix + (iw - s) / 2.0,
+                cy,
+                s,
+                s,
+                14.0,
+                ui.accent,
+                kit.blend(ui.p.pink, ui.p.window, 0.8),
             )
-            my += ui.line(kit.CALLOUT)
+            _ := icons.draw_icon(
+                mut c,
+                "square.3.layers.3d",
+                ix + (iw - 22.0) / 2.0,
+                cy + 15.0,
+                22.0,
+                0xffffff,
+            )
+            my = cy + s + 12.0
+        if room >= text_h
+            for l in msg
+                ui.text(
+                    mut c,
+                    ix + (iw - ui.text_w(mut c, l, kit.CALLOUT, 400)) / 2.0,
+                    my,
+                    l,
+                    kit.CALLOUT,
+                    ui.p.secondary,
+                    400,
+                )
+                my += ui.line(kit.CALLOUT)
     else
         c.clip(r.x, top, r.w, foot_y - 8.0 - top)
         mut y := top

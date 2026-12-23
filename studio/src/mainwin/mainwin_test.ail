@@ -1118,3 +1118,15 @@ fn entry(m Main, id str) app.MenuEntry
     assert_eq(m.sh.lib.prefs.others["voice.name"], "Other")
     p := m.export_prefs()
     assert_eq((p.artist, p.bits, p.streaming), ("Test Artist", 24, false))
+
+@needs(fs) @test fn the_first_songs_takes_get_their_waveforms_once_the_tasks_run()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    take := m.bt.takes[0].path
+    # read before the window's tasks ran: kept, not dropped
+    assert_eq(m.peaks_waiting, [take])
+    m.start_work()
+    assert(m.peaks_waiting.is_empty())
+    assert_eq(m.peak_files.recv() else "", take)
+    m.update(app.external("peaks", "{take}\n0.1 0.5 1.0"))
+    assert_eq(m.bt.takes[0].peaks.len(), 200)
