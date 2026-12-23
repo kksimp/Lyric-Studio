@@ -355,3 +355,18 @@ fn quieter(track int, db float) score.Score
     args := engine_args(sc.take_effects())[0]
     # the first one was seed 1 + 1000
     assert_eq(args.slice(args.len() - 2, args.len()), ["--seed", "2001"])
+
+@needs(fs) @test fn a_moved_songs_new_beat_starts_from_the_take_where_it_is_now() !
+    new := path.join(test.temp_dir(), "Moved/Renders/Song")
+    fs.make_dir(new)?
+    for f in ["a.wav", "a (new beat 1).wav"]
+        fs.write_text(path.join(new, f), "x")?
+    take := path.join(new, "a (new beat 1).wav")
+    s := song.parse("#title: T\n\n[Verse]\na")
+    mut sc := open(s, "/s/T.lyric", new, [take, path.join(new, "a.wav")], none)
+    _ := sc.take_effects()
+    sc.take_loaded(take, layers.LayerStack(), beat_take(take), [], none, none)
+    _ := sc.take_effects()
+    # the score still names the source take in the folder the library had before
+    sc.score_loaded(take, path.join(new, "a (new beat 1).score.json"), written("/Old/Renders/Song/a.wav", 1))
+    assert_eq(sc.beat_source(), path.join(new, "a.wav"))

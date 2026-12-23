@@ -1,0 +1,37 @@
+# A take's word timing after its library folder was moved: the file still names the take and
+# its vocal track by the paths they had before.
+
+use dsp
+
+@needs(fs) @test fn a_word_is_still_moved_after_the_songs_folder_was() !
+    old := path.join(test.temp_dir(), "Lyric Studio/Renders/Song")
+    fs.make_dir(path.join(old, ".stems/Take"))?
+    sr := 16000
+    voice := [
+        if i > 8000 and i < 14000 then 0.4 * (i.to_float() * 0.2).sin() else 0.0
+        for i in 0..3 * sr
+    ]
+    beat := [0.1 * (i.to_float() * 0.03).sin() for i in 0..3 * sr]
+    fs.write_bytes(
+        path.join(old, ".stems/Take/vocals.wav"),
+        dsp.wav16_of([voice, voice], sr, 32767.0),
+    )?
+    mix := [voice[i] + beat[i] for i in 0..voice.len()]
+    fs.write_bytes(path.join(old, "Take.wav"), dsp.wav16_of([mix, mix], sr, 32767.0))?
+    take := Json.Str(path.join(old, "Take.wav")).to_text()
+    vocals := Json.Str(path.join(old, ".stems/Take/vocals.wav")).to_text()
+    fs.write_text(
+        path.join(old, "Take.words.json"),
+        "\{\"take\": {take}, \"stems\": \{\"vocals\": {vocals}}, \"words\": [\{\"line\": 0, \"index\": 0, \"word\": \"a\", \"start\": 0.5, \"end\": 0.9, \"matched\": true}], \"lines\": [\"a\"], \"match_rate\": 1, \"duration\": 3}",
+    )?
+    new := path.join(test.temp_dir(), "Music/Renders/Song")
+    fs.make_dir(path.dir(new))?
+    fs.rename(old, new)?
+    file := path.join(new, "Take.words.json")
+    before := fs.read_text(file)?
+    e := edit_in_memory(file, [WordEdit(i: 0, start: 1.5, end: 1.9)], "/no/engine") else err
+        assert(false, err.msg)
+        return
+    assert_eq(e.changed, 1)
+    # reading it changed nothing in the file
+    assert_eq(fs.read_text(file)?, before)

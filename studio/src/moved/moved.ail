@@ -1,0 +1,65 @@
+# A song's files name each other by full path: a take's word timing names its vocal track, a
+# written beat names its drum kit and the take it came from, a layer names its harmony voices.
+# Those paths go stale when the library folder is moved or renamed, or copied to another Mac.
+# `here` finds such a file where the song is now. Nothing is rewritten: the stored path stays
+# as it is in the file (the old Swift app shares these files), and is looked up on every read.
+#
+# A song's sound lives in one folder (its renders folder) and that folder's `.stems`, so a
+# stored path's place inside them says where the file is in the folder that is here now.
+
+## The renders folder that `beside` (a folder in it, or the folder itself) belongs to.
+pub fn renders_of(beside str) str
+    parts := beside.split("/")
+    for i in 0..parts.len()
+        if parts[i] == ".stems"
+            return parts[..i].join("/")
+    beside
+
+## `stored` (a path some file of a song holds) as it is now for the song whose files are in
+## `beside`: the same place inside that song's renders folder when the file is there, else
+## `stored` itself. A path that isn't absolute, or is empty, is given back as it is.
+pub fn here(stored str, beside str) str
+    if stored == "" or not path.is_abs(stored) or beside == ""
+        return stored
+    root := renders_of(beside)
+    parts := stored.split("/")
+    mut at := -1
+    for i in 0..parts.len()
+        if parts[i] == ".stems"
+            at = i
+    cand := if at >= 0 then path.join(
+        root,
+        parts[at..].join("/"),
+    ) else path.join(root, path.base(stored))
+    if cand != stored and fs.exists(cand) then cand else stored
+
+@needs(fs) @test fn a_moved_songs_files_are_found_where_it_is_now() !
+    old := path.join(test.temp_dir(), "Lyric Studio/Renders/Song")
+    fs.make_dir(path.join(old, ".stems/Take/kit"))?
+    fs.write_text(path.join(old, "Take.wav"), "t")?
+    fs.write_text(path.join(old, ".stems/Take/vocals.wav"), "v")?
+    new := path.join(test.temp_dir(), "Music 2/Renders/Song renamed")
+    fs.make_dir(path.dir(new))?
+    fs.rename(old, new)?
+    assert_eq(here(path.join(old, "Take.wav"), new), path.join(new, "Take.wav"))
+    assert_eq(
+        here(path.join(old, ".stems/Take/vocals.wav"), new),
+        path.join(new, ".stems/Take/vocals.wav"),
+    )
+    assert_eq(
+        here(path.join(old, ".stems/Take/kit"), path.join(new, ".stems/Other")),
+        path.join(new, ".stems/Take/kit"),
+    )
+    # not there either: the stored path, so the message names the file the song asked for
+    assert_eq(here(path.join(old, "Gone.wav"), new), path.join(old, "Gone.wav"))
+    assert_eq(here("vocals.wav", new), "vocals.wav")
+    assert_eq(here("", new), "")
+
+@needs(fs) @test fn a_copied_library_uses_its_own_files() !
+    a := path.join(test.temp_dir(), "A/Renders/Song")
+    b := path.join(test.temp_dir(), "B/Renders/Song")
+    for d in [a, b]
+        fs.make_dir(d)?
+        fs.write_text(path.join(d, "Take.wav"), d)?
+    assert_eq(here(path.join(a, "Take.wav"), b), path.join(b, "Take.wav"))
+    assert_eq(here(path.join(a, "Take.wav"), a), path.join(a, "Take.wav"))
