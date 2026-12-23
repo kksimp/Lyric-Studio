@@ -385,7 +385,7 @@ fn Beat.draw_taste(mut self, mut c kit.Canvas, x float, y float, w float) float
         if cx > x and cx + bw > x + w
             cx = x
             cy += rh + 6.0
-        _ := controls.button(mut c, ui, SMALL, "taste:{i}", cx, cy, label, controls.Look.Bordered)
+        _ := theme.button(mut c, ui, SMALL, "taste:{i}", cx, cy, label, controls.Look.Bordered)
         cx += bw + 6.0
     if b := self.taste_bpm
         t := "you tend to keep songs around {b} BPM"
@@ -465,10 +465,10 @@ fn Beat.draw_tempo(mut self, mut c kit.Canvas, x float, y float) float
         can_up: tempo < TEMPO_MAX,
     ).w + 6.0
     by := y + (rh - controls.bezel_h(SMALL)) / 2.0
-    cx += controls.button(mut c, ui, SMALL, "tap", cx, by, "Tap", controls.Look.Bordered).w + 6.0
+    cx += theme.button(mut c, ui, SMALL, "tap", cx, by, "Tap", controls.Look.Bordered).w + 6.0
     if tempo != 0
         label := if r := range then "Use {r}" else "Auto"
-        _ := controls.button(mut c, ui, SMALL, "tempo-auto", cx, by, label, controls.Look.Bordered)
+        _ := theme.button(mut c, ui, SMALL, "tempo-auto", cx, by, label, controls.Look.Bordered)
     mut cy := y + rh + 6.0
     sx := x + tw(ui, mut c, "60", kit.CAPTION2, 400) + 6.0
     value := slider_value(tempo, song.header_value(self.file, "bpm_range"))
@@ -647,7 +647,7 @@ fn Beat.draw_mode_card(mut self, mut cv kit.Canvas, mode RenderMode, x float, y 
         if j.mode == mode
             cy += self.draw_job(mut c, j, ix, cy, iw) + 10.0
     color := if final then ui.accent else p.gray
-    r := controls.button(
+    r := theme.button(
         mut c,
         ui,
         LARGE,
@@ -661,7 +661,7 @@ fn Beat.draw_mode_card(mut self, mut cv kit.Canvas, mode RenderMode, x float, y 
         w: iw,
     )
     cy += r.h + 10.0
-    q := controls.button(
+    q := theme.button(
         mut c,
         ui,
         SMALL,
@@ -693,7 +693,7 @@ fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) 
         text(mut c, ui, ix, ui.text_top(cy, sh, kit.CAPTION), pl, kit.CAPTION, p.secondary, 400)
     if j.running
         bw, _ := controls.button_size(ui, mut c, SMALL, "Cancel", controls.Look.Bordered)
-        _ := controls.button(mut c, ui, SMALL, "job-cancel", ix + iw - bw, cy, "Cancel", controls.Look.Bordered)
+        _ := theme.button(mut c, ui, SMALL, "job-cancel", ix + iw - bw, cy, "Cancel", controls.Look.Bordered)
         el := clock_of(self.now - j.started)
         text(
             mut c,
@@ -720,7 +720,7 @@ fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) 
         if j.error_kind != "cancelled"
             mut cx := ix
             if j.can_try_draft
-                cx += controls.button(
+                cx += theme.button(
                     mut c,
                     ui,
                     SMALL,
@@ -731,7 +731,7 @@ fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) 
                     controls.Look.Filled(ui.accent),
                 ).w + 8.0
             if not j.error_detail.is_empty()
-                cx += controls.button(
+                cx += theme.button(
                     mut c,
                     ui,
                     SMALL,
@@ -742,7 +742,7 @@ fn Beat.draw_job(mut self, mut cv kit.Canvas, j Job, x float, y float, w float) 
                     controls.Look.Link,
                 ).w + 8.0
             if j.log != none
-                _ := controls.button(
+                _ := theme.button(
                     mut c,
                     ui,
                     SMALL,
@@ -857,7 +857,7 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
     mut c := kit.Canvas.new()
     ix := x + pad
     cy := y + pad
-    play_icon(mut c, ix, cy, 30.0, if current then ui.accent else p.text, playing, ink: if current then 0xffffff else p.window)
+    play_icon(mut c, ix, cy, 30.0, if current then ui.accent else p.text, playing, ink: if current then theme.on_fill(ui.accent) else p.window)
     c.hit("take-play:{i}", ix, cy, 30.0, 30.0)
     # the right side, from the right edge in
     mut rx := x + w - pad - 22.0
@@ -865,7 +865,7 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
     menu_hit(mut c, "take-more:{i}", rx, cy + 5.0, 22.0, 20.0, TAKE_MENU)
     ew, eh := controls.button_size(ui, mut c, SMALL, "Edit mix", controls.Look.Filled(ui.accent))
     rx -= 8.0 + ew
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         ui,
         SMALL,
@@ -881,12 +881,17 @@ fn Beat.draw_take(mut self, mut cv kit.Canvas, i int, x float, y float, w float)
     rx -= 8.0 + 16.0
     thumb_icon(mut c, rx, cy + 7.0, p.text, true, t.rating > 0)
     c.hit("take-up:{i}", rx, cy + 7.0, 16.0, 16.0)
-    rx -= 12.0 + 130.0
     prog := if current
         and self.player.duration > 0.0 then self.player.heard / self.player.duration else 0.0
-    waveform(mut c, ui, rx, cy + 1.0, 130.0, 28.0, t.peaks, prog)
-    # the middle
+    # the waveform takes the room between the words and the thumbs: wide enough to see the
+    # song's shape, and never under 130 points
     tx := ix + 30.0 + 12.0
+    right := rx - 12.0
+    words_w := (right - tx - 16.0 - 130.0).max(60.0).min(250.0)
+    wx := if right - (tx + words_w + 16.0) >= 130.0 then tx + words_w + 16.0 else right - 130.0
+    waveform(mut c, ui, wx, cy + 1.0, right - wx, 28.0, t.peaks, prog)
+    rx = wx
+    # the middle
     tmax := rx - 8.0 - tx
     kind := kind_of(t.name)
     mut lx := tx + panels.badge(mut c, ui, tx, cy, kind_name(kind), theme.label_ink(ui.p, kind_color(ui, kind))).w + 6.0
@@ -931,7 +936,7 @@ fn Beat.draw_now_playing(mut self, mut cv kit.Canvas, x float, y float, w float)
     _ := icons.draw_icon(mut cv, "gobackward.10", cx, mid - 8.0, 16.0, p.text)
     cv.hit("np-back", cx - 2.0, mid - 10.0, 20.0, 20.0)
     cx += 16.0 + 10.0
-    play_icon(mut cv, cx, mid - 15.0, 30.0, ui.accent, pl.playing)
+    play_icon(mut cv, cx, mid - 15.0, 30.0, ui.accent, pl.playing, ink: theme.on_fill(ui.accent))
     cv.hit("np-play", cx, mid - 15.0, 30.0, 30.0)
     cx += 30.0 + 10.0
     _ := icons.draw_icon(mut cv, "goforward.10", cx, mid - 8.0, 16.0, p.text)
@@ -984,7 +989,7 @@ fn Beat.draw_now_playing(mut self, mut cv kit.Canvas, x float, y float, w float)
 fn Beat.draw_footer(mut self, mut cv kit.Canvas, x float, y float, w float)
     ui := self.ui
     by := y + (FOOTER_H - controls.bezel_h(REGULAR)) / 2.0
-    back := controls.button(
+    back := theme.button(
         mut cv,
         ui,
         REGULAR,
@@ -1003,7 +1008,7 @@ fn Beat.draw_footer(mut self, mut cv kit.Canvas, x float, y float, w float)
         controls.Look.Bordered,
         icon: "arrow.right",
     )
-    _ := controls.button(
+    _ := theme.button(
         mut cv,
         ui,
         REGULAR,
@@ -1073,7 +1078,7 @@ fn Beat.draw_queue_sheet(mut self, mut cv kit.Canvas)
         bx := x + 28.0 + tw(ui, mut cv, title, kit.TITLE2, 600) + 8.0
         _ := panels.badge(mut cv, ui, bx, y + 4.0, "{n} waiting", theme.label_ink(ui.p, ui.accent))
     dw, _ := controls.button_size(ui, mut cv, REGULAR, "Done", controls.Look.Bordered)
-    _ := controls.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", controls.Look.Bordered)
+    _ := theme.button(mut cv, ui, REGULAR, "queue-done", x + w - dw, y + 2.0, "Done", controls.Look.Bordered)
     y += hh + 12.0
     mut info := kit.Canvas.new()
     msg := "Queued renders run one after another, so you can line up Finals and sleep. The Mac stays awake while the queue runs (keep it plugged in with the lid open), and you get a notification when it's done."
@@ -1165,11 +1170,11 @@ fn Beat.draw_queue_row(mut self, mut cv kit.Canvas, i int, x float, y float, w f
         Failed | Cancelled =>
             aw, _ := controls.button_size(ui, mut c, SMALL, "Again", controls.Look.Bordered)
             rx -= aw
-            _ := controls.button(mut c, ui, SMALL, "q-again:{i}", rx, cy - 2.0, "Again", controls.Look.Bordered)
+            _ := theme.button(mut c, ui, SMALL, "q-again:{i}", rx, cy - 2.0, "Again", controls.Look.Bordered)
             if mode == Final
                 dw, _ := controls.button_size(ui, mut c, SMALL, "Try as Draft", controls.Look.Bordered)
                 rx -= dw + 6.0
-                _ := controls.button(
+                _ := theme.button(
                     mut c,
                     ui,
                     SMALL,
@@ -1231,7 +1236,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             400,
         )
         sw, _ := controls.button_size(ui, mut cv, REGULAR, "Stop the queue", controls.Look.Bordered)
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1242,7 +1247,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             controls.Look.Bordered,
         )
         kw, _ := controls.button_size(ui, mut cv, REGULAR, "Skip this one", controls.Look.Bordered)
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1265,7 +1270,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             400,
         )
         nw, nh := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1276,7 +1281,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             controls.Look.Filled(ui.accent),
         )
         dw, _ := controls.button_size(ui, mut cv, REGULAR, "Don't start", controls.Look.Bordered)
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1287,7 +1292,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
             controls.Look.Bordered,
         )
     else
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1301,7 +1306,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
         some_waiting := not q.waiting().is_empty()
         nw, nh := controls.button_size(ui, mut cv, REGULAR, "Start now", controls.Look.Filled(ui.accent))
         mut rx := x + w - nw
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1314,7 +1319,7 @@ fn Beat.draw_queue_controls(mut self, mut cv kit.Canvas, x float, y float, w flo
         )
         aw, _ := controls.button_size(ui, mut cv, REGULAR, "Start at this time", controls.Look.Bordered)
         rx -= 8.0 + aw
-        _ := controls.button(
+        _ := theme.button(
             mut cv,
             ui,
             REGULAR,
@@ -1378,7 +1383,7 @@ fn Beat.draw_trash_dialog(mut self, mut cv kit.Canvas, path str)
         )
         y += line_h(ui, kit.CAPTION)
     y += 16.0
-    _ := controls.button(
+    _ := theme.button(
         mut cv,
         ui,
         REGULAR,
@@ -1391,7 +1396,7 @@ fn Beat.draw_trash_dialog(mut self, mut cv kit.Canvas, path str)
         h: bh,
     )
     y += bh + 8.0
-    _ := controls.button(
+    _ := theme.button(
         mut cv,
         ui,
         REGULAR,

@@ -6,17 +6,121 @@
 # them against the Swift app's screenshots.
 use std.kit
 use std.kit.panels
+use std.kit.controls
+use std.kit.icons
 
 
 ## Lyric Studio's accent: a warm amber that reads well on light and dark
 ## (SwiftUI Color(red: 0.98, green: 0.62, blue: 0.22)).
 pub ACCENT := 0xfa9e38
 
-## A kit `Ui` in the app's tint (`.tint(Theme.accent)` on every window).
+## Lyric Studio's own colors over std.kit's macOS ones: a studio's near-black with a
+## little blue in it, so the amber and the section colors glow against it, and in light
+## mode a paper white instead of grey on grey. Cards, fields and buttons are drawn as
+## tints of the text color over the window, so they follow.
+pub fn palette(dark bool) kit.Palette
+    mut p := if dark then kit.Palette.dark() else kit.Palette.light()
+    if dark
+        p.window = 0x17171a
+        p.sidebar = 0x1e1e22
+        p.text = 0xf4f4f6
+        p.secondary = 0xa2a2ad
+        p.tertiary = 0x70707b
+        p.separator = 0x35353c
+        p.card = 0x222226
+        p.card_line = 0x2c2c32
+    else
+        p.window = 0xf7f7f8
+        p.sidebar = 0xededf0
+        p.text = 0x1b1b1f
+        p.secondary = 0x676771
+        p.tertiary = 0x9d9da8
+        p.separator = 0xdadae0
+        p.card = 0xffffff
+        p.card_line = 0xe4e4ea
+    p
+
+## `p` for a sheet that lies over the window (Export, Add a sound, the effect editor,
+## History): its ground a step up from the window's, so the sheet stands off the dimmed
+## screen behind it.
+pub fn raised(p kit.Palette) kit.Palette
+    mut q := p
+    q.window = if p.dark then 0x26262b else 0xffffff
+    q
+
+## A `Ui` for such a sheet.
+pub fn sheet_ui(dark bool) kit.Ui
+    mut ui := new_ui(dark)
+    ui.p = raised(ui.p)
+    ui
+
+## The inside of a text box: a step up from the window in the dark (the same as the
+## kit's lyric editor), paper in the light.
+pub fn field_bg(p kit.Palette) int
+    if p.dark then 0x1e1e1e else 0xffffff
+
+## A kit `Ui` in the app's colors and tint (`.tint(Theme.accent)` on every window).
 pub fn new_ui(dark bool) kit.Ui
     mut ui := kit.Ui.new(dark)
+    ui.p = palette(dark)
     ui.accent = ACCENT
     ui
+
+## How bright a color looks, 0 to 255.
+pub fn luma(color int) float
+    r := (color >> 16) & 0xff
+    g := (color >> 8) & 0xff
+    b := color & 0xff
+    0.299 * r.to_float() + 0.587 * g.to_float() + 0.114 * b.to_float()
+
+## The ink for words and icons on a filled `color`: near-black on the amber and other
+## bright fills (white on amber is 2:1, too faint to read), white on deep ones.
+pub fn on_fill(color int) int
+    if luma(color) > 135.0 then kit.blend(0x000000, color, 0.86) else 0xffffff
+
+## The app's filled button (FilledButtonStyle): `controls.button` with `Look.Filled`, with
+## ink that can be read on the fill. Same size, hit and arguments as the kit's.
+pub fn filled(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    size kit.ControlSize,
+    id str,
+    x float,
+    y float,
+    text str,
+    color int,
+    icon str = "",
+    enabled bool = true,
+    w float = 0.0,
+    h float = 0.0,
+    prominent bool = false,
+) kit.Rect
+    nw, nh := controls.button_size(ui, mut c, size, text, if prominent then controls.Look.Prominent else controls.Look.Filled(color: color), icon: icon)
+    bw := if w > 0.0 then w else nw
+    bh := if h > 0.0 then h else nh
+    down := ui.is_pressed(id, "button", 0.0)
+    small := size == kit.ControlSize.Small or size == kit.ControlSize.Mini
+    # a prominent button is a push button in the accent: the push button's size and words
+    fs := if prominent then (if small then 11.0 else 13.0) elif small then 12.0 else 13.0
+    weight := if small or prominent then 500 else 600
+    if enabled
+        c.round(x, y, bw, bh, if prominent then 6.0 else 7.0, if down then kit.blend(color, 0x000000, 0.82) else color)
+    else
+        c.round_a(x, y, bw, bh, if prominent then 6.0 else 7.0, color, 0.3)
+    fg := if enabled then on_fill(color) else kit.blend(ui.p.text, ui.p.window, 0.5)
+    ib := controls.icon_box(fs)
+    mut cw := if text != "" then ui.text_w(mut c, text, fs, weight) else 0.0
+    if icon != ""
+        cw += ib + (if text != "" then 5.0 else 0.0)
+    mut cx := x + (bw - cw) / 2.0
+    if icon != ""
+        _ := icons.draw_icon(mut c, icon, cx, y + (bh - ib) / 2.0, ib, fg)
+        cx += ib + 5.0
+    if text != ""
+        ui.text(mut c, cx, ui.text_top(y, bh, fs), text, fs, fg, weight)
+    if enabled
+        c.hits.push(kit.Hit(id: id, x: x, y: y, w: bw, h: bh, part: "button"))
+    kit.Rect(x: x, y: y, w: bw, h: bh)
 
 ## `color` as text or an icon on the window: as it is in dark mode, deeper in light mode, where
 ## the bright amber, orange and yellow can't be read.
@@ -137,3 +241,87 @@ pub fn cover(mut c kit.Canvas, x float, y float, size float, title str)
 @test fn placeholder_matches_swift()
     a, _ := placeholder_gradient("Song")
     assert_eq(a, 0xd9a562)
+
+## A segmented picker `w` wide whose segments share the room by their words, so a long
+## label ("Sound profiles") isn't squeezed edge to edge while a short one swims. The kit's
+## `controls.segmented` splits evenly. Same hits: `id`, part "seg", `v` the index.
+pub fn segmented_fit(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    id str,
+    x float,
+    y float,
+    w float,
+    items List[str],
+    selected int,
+) kit.Rect
+    fs := 11.0
+    h := controls.bezel_h(kit.ControlSize.Small)
+    r := 5.0
+    mut words := List[float]()
+    mut total := 0.0
+    for it in items
+        tw := ui.text_w(mut c, it, fs, 500)
+        words.push(tw)
+        total += tw
+    spare := ((w - total) / items.len().max(1).to_float()).max(4.0)
+    c.round_a(x, y, w, h, r, ui.p.text, if ui.p.dark then 0.08 else 0.06)
+    mut sx := x
+    for i in 0..items.len()
+        seg := words[i] + spare
+        on := i == selected
+        if on
+            c.round_a(sx + 1.0, y + 1.5, seg - 2.0, h - 2.0, r - 1.0, 0x000000, 0.18)
+            c.round(sx + 1.0, y + 1.0, seg - 2.0, h - 2.0, r - 1.0, if ui.p.dark then 0x5a5a63 else 0xffffff)
+        elif ui.is_pressed(id, "seg", i.to_float())
+            c.round_a(sx + 1.0, y + 1.0, seg - 2.0, h - 2.0, r - 1.0, ui.p.text, 0.08)
+        ui.text(
+            mut c,
+            sx + (seg - words[i]) / 2.0,
+            ui.text_top(y, h, fs),
+            items[i],
+            fs,
+            if on then ui.p.text else kit.blend(ui.p.text, ui.p.sidebar, 0.72),
+            if on then 500 else 400,
+        )
+        c.hits.push(kit.Hit(id: id, x: sx, y: y, w: seg, h: h, part: "seg", v: i.to_float()))
+        sx += seg
+    kit.Rect(x: x, y: y, w: w, h: h)
+
+## `controls.button` in the app's look: the filled and prominent looks through `filled`,
+## the others as the kit draws them. Every screen draws its buttons with this.
+pub fn button(
+    mut c kit.Canvas,
+    ui kit.Ui,
+    size kit.ControlSize,
+    id str,
+    x float,
+    y float,
+    text str,
+    look controls.Look,
+    icon str = "",
+    enabled bool = true,
+    w float = 0.0,
+    h float = 0.0,
+) kit.Rect
+    match look
+        Filled(color) => filled(mut c, ui, size, id, x, y, text, color, icon: icon, enabled: enabled, w: w, h: h)
+        Prominent => filled(mut c, ui, size, id, x, y, text, ui.accent, icon: icon, enabled: enabled, w: w, h: h, prominent: true)
+        _ => controls.button(mut c, ui, size, id, x, y, text, look, icon: icon, enabled: enabled, w: w, h: h)
+
+@test fn filled_buttons_can_be_read()
+    assert_eq(on_fill(ACCENT), kit.blend(0x000000, ACCENT, 0.86))
+    assert_eq(on_fill(0x30303a), 0xffffff)
+    mut c := kit.Canvas.new()
+    ui := new_ui(true)
+    r := button(mut c, ui, kit.ControlSize.Regular, "go", 10.0, 10.0, "Render", controls.Look.Filled(color: ACCENT), icon: "play.fill")
+    k := controls.button(mut c, ui, kit.ControlSize.Regular, "go2", 10.0, 50.0, "Render", controls.Look.Filled(color: ACCENT), icon: "play.fill")
+    assert_eq(r.w, k.w)
+    assert_eq(r.h, k.h)
+    assert(c.hits.any(|h| h.id == "go" and h.part == "button"))
+
+@test fn the_palette_keeps_its_appearance()
+    assert(palette(true).dark)
+    assert(not palette(false).dark)
+    assert(luma(palette(true).window) < 40.0)
+    assert(luma(palette(false).window) > 230.0)

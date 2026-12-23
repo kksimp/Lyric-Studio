@@ -78,7 +78,7 @@ pub fn view_of(ed Editor, take str, out_folder str, style str, layer_mode bool, 
         style: style,
         layer_mode: layer_mode,
         work: path.join(fs.temp_dir(), "LyricStudio-sound-{time.mono_ns()}"),
-        ui: theme.new_ui(dark),
+        ui: theme.sheet_ui(dark),
         cv: kit.Canvas.new(),
     )
     v.bpm_text = bpm_text(ed.bpm)
@@ -176,7 +176,7 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
     _ := self.settings(mut c, inner.x + 4.0, inner.y + 4.0, inner.w - 8.0)
     yy += gh + 24.0 + 12.0
     # previews
-    pr := controls.button(
+    pr := theme.button(
         mut c,
         ui,
         rs,
@@ -188,7 +188,7 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
         icon: "speaker.wave.2",
         enabled: self.busy == none,
     )
-    sr := controls.button(
+    sr := theme.button(
         mut c,
         ui,
         rs,
@@ -201,7 +201,7 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
         enabled: self.busy == none,
     )
     if self.playing
-        _ := controls.button(mut c, ui, rs, "stop", sr.right() + 8.0, yy, "Stop", controls.Look.Bordered)
+        _ := theme.button(mut c, ui, rs, "stop", sr.right() + 8.0, yy, "Stop", controls.Look.Bordered)
     if b := self.busy
         bw := ui.text_w(mut c, b, kit.CAPTION, 400)
         sd := controls.spinner_d(kit.ControlSize.Small)
@@ -268,12 +268,12 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
     if err := self.error
         yy += forms.status(mut c, ui, x, yy, err, true, w) + 12.0
     # the buttons at the bottom
-    cr := controls.button(mut c, ui, rs, "cancel", x, yy, "Cancel", controls.Look.Bordered)
+    cr := theme.button(mut c, ui, rs, "cancel", x, yy, "Cancel", controls.Look.Bordered)
     filled := controls.Look.Filled(color: ui.accent)
     if self.layer_mode
         t := if e.layer == none then "Add as layer" else "Update layer"
         bw, _ := controls.button_size(ui, mut c, rs, t, filled)
-        _ := controls.button(mut c, ui, rs, "layer", x + w - bw, yy, t, filled)
+        _ := theme.button(mut c, ui, rs, "layer", x + w - bw, yy, t, filled)
     else
         ok := not self.blocked()
         bt := "Blend with AI (about {e.blend_estimate()})"
@@ -281,8 +281,8 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
         sw, _ := controls.button_size(ui, mut c, rs, "Save without AI", controls.Look.Bordered)
         aw, _ := controls.button_size(ui, mut c, rs, "Add as layer", controls.Look.Bordered)
         bx := x + w - bw
-        _ := controls.button(mut c, ui, rs, "blend", bx, yy, bt, filled, enabled: ok)
-        _ := controls.button(
+        _ := theme.button(mut c, ui, rs, "blend", bx, yy, bt, filled, enabled: ok)
+        _ := theme.button(
             mut c,
             ui,
             rs,
@@ -293,7 +293,7 @@ fn View.draw(self, mut c kit.Canvas, x float, y float, w float) float
             controls.Look.Bordered,
             enabled: ok,
         )
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             ui,
             rs,
@@ -337,7 +337,7 @@ fn View.settings(self, mut c kit.Canvas, x float, y float, w float) float
         nudges.extend([("beat-", "−1 beat"), ("beat+", "+1 beat")])
     nudges.extend([("tenth-", "−0.1s"), ("tenth+", "+0.1s")])
     for n in nudges
-        r := controls.button(mut c, ui, sm, n.0, bx, yy, n.1, controls.Look.Bordered)
+        r := theme.button(mut c, ui, sm, n.0, bx, yy, n.1, controls.Look.Bordered)
         bx = r.right() + 6.0
         bh = r.h
     snap := "Snap to the beat"
