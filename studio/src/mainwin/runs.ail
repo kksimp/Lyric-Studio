@@ -162,7 +162,7 @@ pub fn Main.answering(mut self, text str)
     id := text.slice(0, cut).to_int() else return
     so_far := text.slice(cut + 1, text.len())
     if r := self.edit_runs.find(|x| x.quick == id)
-        if self.pane == Pane.Edit and r.song_path == self.song_path and self.ed.screen.chat.thinking
+        if self.pane == Pane.Edit and r.song_path == self.ed.screen.song_path and self.ed.screen.chat.thinking
             self.ed.screen.chat.so_far = so_far
         return
     run := self.lyric_runs.find(|r| r.id == id) else return
@@ -221,10 +221,12 @@ fn Main.measured_song(mut self, id int, status str, body str) bool
         why := if status == "busy" then "The engine is busy with a render. Try again when it's done." else body
         if self.pane == Pane.Profiles
             self.pr.measure_failed(run.file, why)
+            self.pr.refresh()
         return true
     r := parse_json(body) else Json.Null
     if here
         self.pr.measure_done(run.file, r)
+        self.pr.refresh()
         return true
     store := profiles.store_for(self.sh.lib.folder())
     if p := store.load(run.profile)
@@ -278,7 +280,11 @@ pub fn Main.reload_takes(mut self)
 fn Main.trash_take(mut self, file str)
     stem := path.stem(file)
     dir := path.dir(file)
+    # "Song.v2" is a take of its own, not a file of the take "Song"
+    others := [path.stem(t) for t in self.sh.lib.takes(self.song_path)].filter(|s| s.starts_with("{stem}."))
     for n in fs.list_dir(dir) else []
+        if others.any(|s| n == s or n.starts_with("{s}."))
+            continue
         if n == stem or n.starts_with("{stem}.")
             fs.trash(path.join(dir, n)) else
                 self.sh.lib.last_error = "Couldn't move {n} to the Trash."
@@ -492,6 +498,13 @@ pub fn Main.show_player(mut self)
             rate: st.rate,
             heard: st.heard_time(),
         )
+        # why a take is silent (no sound output, a damaged file), once
+        if why := st.problem
+            if self.player_problem != why
+                self.bt.take_note = why
+        elif was := self.player_problem
+            if self.bt.take_note == was
+                self.bt.take_note = ""
     if self.pane == Pane.Edit
         sc := self.ed.screen
         if st.url != none and st.url == sc.playing
@@ -618,9 +631,11 @@ pub fn Main.settings_closed(mut self, problem str)
     p := library.load_prefs(shell.prefs_file(self.sh.home))
     if p.engine_folder != self.sh.lib.prefs.engine_folder
         self.sh.lib.prefs.engine_folder = p.engine_folder
-        if p.engine_folder != ""
-            self.sh.engine = p.engine_folder
-            self.eng.cfg.folder = p.engine_folder
+        f := if p.engine_folder != "" then p.engine_folder else shell.engine_default(self.sh.home)
+        self.sh.engine = f
+        self.eng.cfg.folder = f
+        self.vc.eng.cfg.folder = f
+        self.bt.engine_folder = f
     if p.library_folder != self.sh.lib.prefs.library_folder
         self.sync_song()
         self.sh.flush_save()

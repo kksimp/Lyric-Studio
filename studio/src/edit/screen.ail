@@ -101,7 +101,7 @@ pub enum Effect
     EditSound(layer layers.SoundLayer?)
     EditEffect(fx layers.VocalFX?)
     ## Copy the take's plan next to a new take.
-    CopyPlan(to str)
+    CopyPlan(from str, to str)
     ## Write the score take's score (`model.score`) to `file` (`<Take>.score.json`). The
     ## score itself isn't carried: the shell writes what the model holds when it runs this.
     SaveScore(file str)
@@ -118,6 +118,10 @@ pub struct Screen
     pub folder str
     ## The takes in the picker, newest first (wav over mp3).
     pub renders List[str] = []
+    ## The names in the renders folder and in its .stems folder: a new take never gets one of them.
+    ## The window lists them when a take opens and when a run ends.
+    pub files List[str] = []
+    pub stems List[str] = []
     ## What the player has loaded, where it is and whether it plays (the shell reports).
     pub playing str? = none
     pub time float = 0.0
@@ -831,7 +835,8 @@ fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[fl
                 regions,
             )))
     if not bake
-        self.emit(Effect.CopyPlan(to: path.join(self.folder, "{name}.plan.json")))
+        if from := self.model.take
+            self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json")))
     said := saved_note(name, bake)
     if self.model.score != none
         # blended by the AI, or effects on the whole mix: the notes aren't what sounds there
@@ -1023,7 +1028,10 @@ pub fn Screen.do_it(mut self)
         match f
             Mix(focus) => self.auto_mix(focus)
             HearMix => self.hear_mix()
-            Bake(q) => self.save(true, q, [], [])
+            Bake(q) =>
+                files := self.files
+                stems := self.stems
+                self.save(true, q, files, stems)
             Harmonize(fx) => self.harmonize(fx)
 
 pub fn Screen.cancel_proposal(mut self)

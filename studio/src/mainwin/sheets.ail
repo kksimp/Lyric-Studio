@@ -43,7 +43,8 @@ fn sheet_id(k SheetKind) str
         Export => "export"
         Sound => "sound"
         Fx => "fx"
-        Queue => "queue"
+        # a beat screen that shows only its queue
+        Queue => "beat"
 
 ## The open sheet's size.
 fn Main.sheet_size(self) (float, float)
@@ -79,16 +80,30 @@ fn Main.sheet_feed(mut self, ev app.Event)
 ## Tells a newly opened sheet its size and that it is showing.
 fn Main.sheet_opened(mut self, kind SheetKind, w float, h float)
     self.sheet = kind
+    self.size_sheet(w, h)
+
+fn Main.size_sheet(mut self, w float, h float)
+    queue := self.sheet == SheetKind.Queue
     mut r := app.event(app.EventKind.Resize)
-    r.id = sheet_id(kind)
-    r.dx = w
-    r.dy = h.min(self.sh.h - 40.0)
+    r.id = sheet_id(self.sheet)
+    r.dx = if queue then self.sh.w else w
+    r.dy = if queue then self.sh.h else h.min(self.sh.h - 40.0)
     r.sans_line = self.sh.ui.sans_line
     self.sheet_feed(r)
+
+## The window changed size with a sheet open: the queue covers it, the others keep their size.
+fn Main.refit_sheet(mut self)
+    if self.sheet == SheetKind.Queue
+        self.size_sheet(self.sh.w, self.sh.h)
 
 fn Main.close_sheet(mut self)
     self.sheet = SheetKind.NoSheet
     self.steps = none
+    # answers still to come were this sheet's, not the next one's
+    self.sheet_calls = []
+    if self.sheet_running
+        self.left_jobs.push(self.sheet_job)
+        self.sheet_running = false
 
 fn Main.sheet_ops(self) List[app.Op]
     mut out := List[app.Op]()
@@ -138,6 +153,15 @@ fn Main.sheet_measured(mut self, runs List[app.Measure], widths List[float])
         Fx => self.fx.measured(runs, widths)
         Queue => self.qb.measured(runs, widths)
 
+## Draws the open sheet again after an answer or a job changed it: it draws itself only for the
+## events it gets, so its progress would stand still until the pointer moved.
+fn Main.redraw_sheet(mut self)
+    match self.sheet
+        Export => self.ex.cv = self.ex.render()
+        Sound => self.sd.cv = self.sd.render()
+        Fx => self.fx.cv = self.fx.render()
+        NoSheet | Queue => return
+
 # ---- Opening -----------------------------------------------------------------------
 
 fn Main.export_prefs_file(self) str
@@ -166,7 +190,7 @@ pub fn Main.open_export(mut self, take str)
     self.sheet_actions()
 
 fn plan_bpm(take str) float?
-    text := fs.read_text(plan_file(take)?) else return none
+    text := fs.read_text(plan_of(take) else "") else return none
     j := parse_json(text) else return none
     b := j.num("bpm") else return none
     if b > 0.0 then b else none
@@ -312,6 +336,8 @@ fn Main.sound_action(mut self, a sounds.Action)
             if self.pane == Pane.Beat
                 self.reload_takes()
                 self.player.play(p)
+                if p == self.sd.take
+                    self.bt.take_note = "Added to the layers of “{path.stem(p)}”. Press Edit mix on it to hear or change the sound."
         LayerDone(layer) =>
             self.close_sheet()
             if self.pane == Pane.Edit
@@ -335,7 +361,12 @@ fn Main.fx_action(mut self, a fxedit.Action)
             mut sc := self.ed.screen
             sc.model.stack.vocal_fx = sc.model.stack.vocal_fx.filter(|f| f.id != fx.id)
             sc.model.stack.vocal_fx.push(fx)
-            self.sheet_call("preview", ["compose", "-", "--out", "-"], sc.spec())
+            work := run_folder(self.next_id + 1)
+            got := engine.files_for(["compose", "-", "--out", "-"], sc.spec(), work) else err
+                self.fx.preview_failed("Couldn't write a temporary file: {err}")
+                return
+            self.keep_mix(work)
+            self.sheet_call("preview", got.0, "")
         Play(p, from) => self.player.play(p, from: from)
         StopPlayer => self.player.stop()
         Harmonize(fx, _) =>
@@ -400,6 +431,7 @@ pub fn Main.sheet_answered(mut self, id int, ok bool, body str) bool
                 self.fx.preview_failed(body)
         NoSheet | Queue => return true
     self.sheet_actions()
+    self.redraw_sheet()
     true
 
 fn done_file(j Json) str
@@ -410,6 +442,12 @@ fn done_file(j Json) str
 
 ## The sheet's job changed ("engine-job").
 pub fn Main.sheet_job_changed(mut self)
+    # jobs whose sheet was closed: a new take still shows up
+    done := self.left_jobs.count(|x| not x.get().is_running)
+    if done > 0
+        self.left_jobs = self.left_jobs.filter(|x| x.get().is_running)
+        if self.pane == Pane.Beat
+            self.reload_takes()
     if not self.sheet_running
         return
     j := self.sheet_job.get()
@@ -428,6 +466,7 @@ pub fn Main.sheet_job_changed(mut self)
         Fx => self.fx.job_update(j)
         NoSheet | Queue => return
     self.sheet_actions()
+    self.redraw_sheet()
 
 # ---- Keeping the Mac awake ------------------------------------------------------------
 
