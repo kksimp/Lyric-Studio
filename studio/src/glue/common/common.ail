@@ -573,6 +573,29 @@ pub fn sweep(dir str)
             continue
         remove_tree(p)
 
+## `sweep` for the whole "Lyric Studio" folder `data`, with the half-written files (safefile's
+## `.part-PID-TIME`, as big as a song) that a crash left anywhere in it.
+pub fn sweep_library(data str)
+    mut dirs := [data, path.join(data, "Songs")]
+    renders := path.join(data, "Renders")
+    for s in fs.list_dir(renders) else []
+        dirs.push(path.join(renders, s))
+        stems := path.join(renders, "{s}/.stems")
+        for t in fs.list_dir(stems) else []
+            tracks := path.join(stems, t)
+            dirs.push(tracks)
+            dirs.extend([path.join(tracks, x) for x in (fs.list_dir(tracks) else [])])
+    releases := path.join(data, "Releases")
+    dirs.push(releases)
+    dirs.extend([path.join(releases, x) for x in (fs.list_dir(releases) else [])])
+    for d in dirs
+        sweep(d)
+        for name in fs.list_dir(d) else []
+            m := name.strip_prefix(".part-") else continue
+            pid := m.split("-")[0].to_int() else continue
+            if not proc.alive(pid)
+                fs.remove(path.join(d, name)) else continue
+
 ## A folder and everything in it (best effort); a link in it is removed, not followed.
 pub fn remove_tree(p str)
     link := if _ := fs.read_link(p) then true else false
@@ -594,6 +617,26 @@ pub fn remove_tree(p str)
     fs.set_modified(path.join(dir, "render-{dead}-1"), 1000)?
     sweep(dir)
     assert(not fs.exists(path.join(dir, "render-{dead}-1")))
+
+@test @needs(fs) @needs(proc) fn half_written_files_are_swept_from_the_whole_library() !
+    data := test.temp_dir()
+    dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
+    stems := path.join(data, "Renders/Song/.stems/Take 1")
+    inner := path.join(stems, "tracks")
+    fs.make_dir(inner)?
+    out := path.join(data, "Releases/Song")
+    fs.make_dir(out)?
+    for d in [inner, stems, path.join(data, "Renders/Song"), out, data]
+        fs.write_text(path.join(d, ".part-{dead}-1"), "half a file")?
+    fs.write_text(path.join(stems, ".part-{proc.pid()}-1"), "being written")?
+    fs.write_text(path.join(stems, "vocals.wav"), "x")?
+    fs.make_dir(path.join(data, "Renders/Song/resing-{dead}-1"))?
+    sweep_library(data)
+    assert_eq((fs.list_dir(data)?).sorted(), ["Releases", "Renders"])
+    assert(fs.list_dir(out)?.is_empty())
+    assert(fs.list_dir(inner)?.is_empty())
+    assert_eq(fs.list_dir(path.join(data, "Renders/Song"))?, [".stems"])
+    assert_eq((fs.list_dir(stems)?).sorted(), [".part-{proc.pid()}-1", "tracks", "vocals.wav"])
 
 fn strip_newlines(s str) str
     mut cs := s.chars()

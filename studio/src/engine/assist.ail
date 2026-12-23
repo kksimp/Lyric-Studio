@@ -148,8 +148,9 @@ fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
         first_to.send(No)
         return none
     pid.store(c.pid)
-    # its standard error is ail-llm's timings: read, so it never fills up
-    e := spawn drop_lines(c.err)
+    # its standard error is ail-llm's timings, and why it stopped if it fails
+    e := spawn last_line(c.err)
+    mut failed := false
     mut left := none
     mut a := first
     mut to := first_to
@@ -159,6 +160,7 @@ fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
         c.stdin.send("{request(n, a)}\n")
         if not answer(c.out, n, to)
             to.send(No)
+            failed = true
             break
         mut stay := false
         select
@@ -180,12 +182,18 @@ fn Assist.keep(self, first Ask, first_to Channel[Part], idle_ms int) Call?
     _ := proc.terminate(c.pid)
     _ := proc.wait(move c) else 1
     pid.store(0)
-    e.wait() else return left
+    said := e.wait() else return left
+    if failed
+        io.eprint("assistant: stopped without an answer: {said}")
     left
 
-fn drop_lines(ch Channel[str])
-    for _l in ch
-        continue
+## Reads all of `ch`; the last line with text on it.
+fn last_line(ch Channel[str]) str
+    mut last := ""
+    for l in ch
+        if l.trim() != ""
+            last = l
+    last
 
 ## `ail-llm serve ...` for the engine folder, or none when this ail-llm or this
 ## machine can't keep the assistant loaded.

@@ -59,8 +59,10 @@ pub struct Frame
     pub busy str? = none
     ## The take has its word timing (a new beat is written from the words).
     pub has_words bool = false
-    ## The take has its tracks split (keeping a beat needs them).
+    ## The take has its tracks split (a new beat needs them; keeping a beat splits it first).
     pub has_tracks bool = false
+    ## Its tracks are being split now.
+    pub splitting bool = false
     ## The playhead.
     pub time float? = none
     pub duration float = 0.0
@@ -224,7 +226,7 @@ fn ScorePage.header(self, mut c kit.Canvas, f Frame, s score.Score?, ui kit.Ui)
             x = open.right() + 8.0
         keep := controls.button(mut c, ui, size, "sp:keep", x, by, "Keep this beat",
             if f.audio_only == none then controls.Look.Prominent else controls.Look.Bordered,
-            icon: "waveform", enabled: idle and f.has_tracks)
+            icon: "waveform", enabled: idle and not f.splitting)
         x = keep.right() + 8.0
     else
         if sc := s
@@ -304,7 +306,9 @@ fn status_line(f Frame, s score.Score?) str
     if s != none
         return ""
     if not f.has_tracks
-        return "Split the take into tracks first (open the Lines page), then keep or rewrite its beat."
+        if f.splitting
+            return "Reading the tracks… about a minute, once per take."
+        return if f.has_words then "Keep this beat reads the song's tracks first (about a minute)." else "Keep this beat reads the song's tracks first (about a minute). A new beat needs the words found."
     if not f.has_words
         return "Keep this beat works now; a new beat needs the words found first."
     ""
@@ -391,8 +395,7 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
             c.fill(lane_x, y + i.to_float() * LANE_H, self.lane_w(), 1.0, kit.blend(p.separator, p.card, 0.4))
         c.hit_in("sp:lane:{r.track}", lane_x, y, self.lane_w(), h, HEAD_W, top, self.lane_w(), bottom - top)
         if r.is_audio()
-            name := if r.file == "" then "audio" else r.file
-            ui.text(mut c, lane_x + 8.0, ui.text_top(y, h, kit.CAPTION), "Audio: {name}", kit.CAPTION, p.secondary, 400)
+            ui.text(mut c, lane_x + 8.0, ui.text_top(y, h, kit.CAPTION), audio_label(r.file), kit.CAPTION, p.secondary, 400)
             continue
         t := s.track(r.track) else continue
         col := kind_color(p, r.kind)
@@ -753,3 +756,16 @@ fn ScorePage.edited(mut self, ch Change) List[Request]
     self.sel = ch.sel
     self.mine = if t := ch.score.track(ch.track) then t.notes else none
     [Request.Change(ch)]
+
+## What an audio track's lane says: the take its sound was kept from, else the file's name.
+fn audio_label(file str) str
+    from := path.dir(file)
+    if path.base(path.dir(from)) == ".stems"
+        return "Kept from “{path.base(from)}”"
+    if file == "" then "Audio" else "Audio: {path.base(file)}"
+
+@test fn an_audio_lane_never_shows_a_whole_path()
+    assert_eq(audio_label("/Users/me/Music/Lyric Studio/Renders/Song/.stems/Final 1/drums.wav"), "Kept from “Final 1”")
+    assert_eq(audio_label("/Users/me/Desktop/loop.wav"), "Audio: loop.wav")
+    assert_eq(audio_label("vocals.wav"), "Audio: vocals.wav")
+    assert_eq(audio_label(""), "Audio")

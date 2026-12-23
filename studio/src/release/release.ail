@@ -24,6 +24,7 @@
 
 use std.audio
 use afile
+use audiomodels
 use glue.common
 use listen
 use safety
@@ -181,11 +182,18 @@ pub fn parse_timing(j Json) Timing
     vocals := (j.get("stems") else Json.Null).str("vocals")
     Timing(lines: lines, words: words, vocals: vocals)
 
+## Its vocal is the take's own when the take has its tracks (`.stems/<take>/vocals.wav`): the file of
+## a take made from another names that one's vocal, or none.
 pub fn read_timing(file str) Timing ! str
     text := fs.read_text(file) else err
         return "can't read {file}: {err}"
     j := parse_json(text) else return "{file} isn't JSON"
-    parse_timing(j)
+    mut t := parse_timing(j)
+    if name := path.base(file).strip_suffix(".words.json")
+        own := path.join(path.dir(file), ".stems/{name}/vocals.wav")
+        if fs.exists(own)
+            t.vocals = own
+    t
 
 ## Whether a word makes a track Explicit.
 pub fn is_profane(word str) bool
@@ -315,14 +323,17 @@ pub fn safe_name(s str) str
 
 # ---------------------------------------------------------------- instrumental
 
-## The beat: the mix minus the separated vocal.
+## The beat: the mix minus the separated vocal. A take that was never split is split now
+## (about a minute), into the folder where the Edit step looks for its tracks.
 pub fn instrumental(take str) listen.Wav ! str
     src := sources(take)
-    tfile := src.timing else return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
-    t := read_timing(tfile)?
-    v := t.vocals else return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
-    if not fs.exists(v)
-        return "This take has no separated vocal yet: open it in Edit mix once to listen for the words."
+    mut v := ""
+    if tfile := src.timing
+        v = (read_timing(tfile)?).vocals else ""
+    if v == "" or not fs.exists(v)
+        stems := audiomodels.separate(src.audio, path.join(path.dir(src.audio), ".stems")) else err
+            return "Couldn't take the vocal out of the song: {err.msg}"
+        v = stems["vocals"]
     mix := read_float(src.audio, SR)?
     voc := read_float(v, SR)?
     n := mix.frames()
@@ -439,13 +450,21 @@ pub fn art_prompt(style str, lyrics str) str
     st := if style == "" then "modern" else style
     "Album cover: {scene}, at night, cinematic lighting, strong colors, gritty texture. Fits {st} music. No people's faces in close-up"
 
-TITLE_FONT := "/System/Library/Fonts/Supplemental/Arial Black.ttf"
+## The font for a cover's artist and title: LYRIC_STUDIO_TITLE_FONT, else the clip's bold one
+## (Arial Black; DejaVu on Linux). A caller that paints first asks before it does.
+pub fn title_font() str ! Fail
+    if f := env.get("LYRIC_STUDIO_TITLE_FONT")
+        return f
+    for f in BOLD_FONTS
+        if fs.exists(f)
+            return f
+    Fail(msg: "There is no font here for the artist and title. Install DejaVu Sans, or turn off the lettering.")
 
 ## Exact artist/title lettering on a cover (Amuse only allows text that matches
 ## the metadata, spelled exactly, so the app writes it instead of the AI). Drawn in
 ## AIL (letter.ail); `e` is kept for the callers.
 pub fn add_title(e Engine, file str, artist str, title str) ! Fail
-    letter_file(file, env.get("LYRIC_STUDIO_TITLE_FONT") else TITLE_FONT, artist, title)?
+    letter_file(file, title_font()?, artist, title)?
 
 # ---------------------------------------------------------------- the checklist
 

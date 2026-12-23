@@ -5,6 +5,9 @@
 # report. Ported from the Swift app's OutputDelay.swift (claude/project-thread-iqdd3z
 # @ 8461078, 2026-12-19), whose measuring the host now does.
 
+use std.audio.device
+use std.proc
+
 ## Settings key for the manual fine-tune, in milliseconds (positive = words light up later).
 pub MANUAL_OFFSET_KEY := "soundDelayOffsetMs"
 ## Range of the manual fine-tune slider, in milliseconds.
@@ -22,6 +25,25 @@ pub fn heard_time_at(current float, manual_offset float, rate float, floor float
     start := floor.min(current)
     0.0.max(start.max(current - manual * speed))
 
+## The saved fine-tune (`text`, a setting's value) in milliseconds, inside the slider's range; 0 when unset or odd.
+pub fn offset_ms(text str) float
+    ms := text.trim().to_float() else return 0.0
+    if ms.is_finite() then ms.max(MANUAL_MIN_MS).min(MANUAL_MAX_MS) else 0.0
+
+## How late the sound output says it is, in milliseconds; none when it can't be opened. It plays
+## nothing: the audio host only knows the delay of an output that is open.
+pub fn measure(out Output) int?
+    mut dev := open(out) else return none
+    late := reported(mut dev)
+    device.close(move dev)
+    late
+
+fn reported(mut dev proc.Child) int?
+    rate := 48000
+    device.stream_open(mut dev, rate, 2) else return none
+    st := device.stream_status(mut dev) else return none
+    ((st.delay.max(0).to_float() / rate.to_float()).min(MAX_DELAY) * 1000.0).round().to_int()
+
 fn near(a float, b float) bool
     (a - b).abs() < 0.000000001
 
@@ -35,6 +57,13 @@ fn near(a float, b float) bool
     assert(near(heard_time_at(10.0, 2.0, 1.0, 0.0), 9.75))
     assert(near(heard_time_at(10.0, -2.0, 1.0, 0.0), 10.15))
     assert(near(heard_time_at(10.0, float.NAN, 1.0, 0.0), 10.0))
+
+@test fn a_saved_fine_tune_is_read_whatever_wrote_it()
+    assert_eq(offset_ms("45"), 45.0)
+    assert_eq(offset_ms("45.0"), 45.0)       # the Swift app's
+    assert_eq(offset_ms("-900"), -150.0)
+    assert_eq(offset_ms(""), 0.0)
+    assert_eq(offset_ms("nan"), 0.0)
 
 @test fn speed_scales_the_fine_tune_in_song_time()
     # 0.2 real seconds at half speed is 0.1 s of song; at double speed it is 0.4 s.

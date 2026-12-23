@@ -322,17 +322,18 @@ pub fn render(a Args) int
     pr.emit("export", 0.0, "Saving")
     name := "{capitalize(a.mode)} {common.stamp()}"
     wav := path.join(a.out, "{name}.wav")
-    fs.rename(wav_tmp, wav) else err
-        return common.fail("Couldn't save the song: {err}", log, "crash")
     py.set(mut plan, "style", py.str_(style))   # the words you typed (the planner may rewrite "caption"); the taste index reads it
     if a.profile != ""
         # a profile without songs, or a song file that's gone, never costs the take
-        if heard := soundprint.hear(wav, name, a.profile)
+        if heard := soundprint.hear(wav_tmp, name, a.profile)
             py.set(mut plan, "sound_match", py.loads(heard.to_text()) else py.Val.Null)
         else err
             io.eprint("not measured against the sound profile: {err.msg}")
+    # the plan first: a take is never in the list without its tempo, key and style
     write_json(path.join(a.out, "{name}.plan.json"), plan) else err
         return common.fail("Couldn't save the plan: {err}", log, "crash")
+    fs.rename(wav_tmp, wav) else err
+        return common.fail("Couldn't save the song: {err}", log, "crash")
     fs.remove(plan_path) else err
         io.eprint("{err}")
     mp3_path := path.join(a.out, "{name}.mp3")

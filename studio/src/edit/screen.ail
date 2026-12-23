@@ -38,6 +38,9 @@ pub enum JobKind
     Bake(name str)
     ## `engine.py beatgrid`: the take's beat and bar phase.
     BeatGrid
+    ## `tracks split`: the take's four tracks, its beat grid and what the Lines and Beat pages
+    ## draw from them. With `keep`, "Keep this beat" was pressed and follows.
+    Tracks(take str, keep bool)
     ## `engine.py bassnote` for a chat action waiting on it.
     BassNote(action Json)
     ## `engine.py chat`: the local model.
@@ -115,6 +118,10 @@ pub struct Screen
     pub folder str
     ## The takes in the picker, newest first (wav over mp3).
     pub renders List[str] = []
+    ## The names in the renders folder and in its .stems folder: a new take never gets one of them.
+    ## The window lists them when a take opens and when a run ends.
+    pub files List[str] = []
+    pub stems List[str] = []
     ## What the player has loaded, where it is and whether it plays (the shell reports).
     pub playing str? = none
     pub time float = 0.0
@@ -124,9 +131,14 @@ pub struct Screen
     ## Bake strength: "light", "medium" or "strong".
     pub strength str = "light"
     pub job Job? = none
-    ## The take's plan (bpm), when the beat step left one.
+    ## The take's plan file (tempo, key, caption): its own, or the one of the take it was made from.
     pub plan str? = none
     pub bpm float? = none
+    ## Takes whose tracks were asked for this session (once each), the one being split now,
+    ## and a count that goes up when the take's track files are to be read again.
+    pub split_asked List[str] = []
+    pub splitting str = ""
+    pub tracks_read int = 0
     ## "Hear just this line": pause here.
     pub line_stop float? = none
     pub effects List[Effect] = []
@@ -137,6 +149,8 @@ pub struct Screen
     ## Score tracks waiting to be re-rendered after an edit, and the one rendering now.
     pub beat_renders List[str] = []
     pub beat_rendering str? = none
+    ## The take "Keep this beat" or "Write a new beat" was pressed on.
+    beat_from str = ""
     ## The score before a running `score rewrite` (its result is one undo step).
     pub rewrite_before score.Score? = none
     ## How many rewrites the score had when the last one was asked for (`fresh_seed`).
@@ -163,6 +177,7 @@ pub fn JobKind.has_more(self) bool
         Beat(b) => match b
             Keep | Map(_, _, _) | Write(_) | Rewrite(_, _) | Carry(_, _) => true
             Render(_, _) => false
+        Tracks(_, keep) => keep
         FindWords | Relearn(_, _) | Mix(_) | BeatGrid | BassNote(_) | Chat(_) | LockWord(_, _) | PickLineTake(_, _) => false
 
 ## The window goes to another screen: the edits still waiting are played in one run.
@@ -240,6 +255,7 @@ pub fn Screen.take_loaded(
         return
     self.model.open(take, st, t)
     self.model.peaks = peaks
+    self.tracks_read += 1
     self.plan = plan
     self.bpm = if b := bpm then (if b > 0.0 then b else none) else none # 0 = "planner chose": never divide by it
     self.playing = take
@@ -247,14 +263,56 @@ pub fn Screen.take_loaded(
     if b := self.bpm
         self.run(JobKind.BeatGrid, ["beatgrid", take, "--bpm", "{b}"], "")
 
+## Splits `take` into its tracks, which the Lines page's rows and the Beat page need. In the
+## background once a session when the take opens (its words are found, so the splitter's work is
+## there already); with `keep` because "Keep this beat" was pressed, which then follows.
+pub fn Screen.split_tracks(mut self, take str, keep bool)
+    if self.model.take != take or self.splitting == take
+        return
+    if keep
+        if not self.idle()
+            return
+        self.model.note = "Splitting the song into its tracks first…"
+    elif self.split_asked.contains(take)
+        return
+    self.split_asked.push(take)
+    self.splitting = take
+    mut args := ["tracks", "split", take, "--stems-dir", self.stems_for(take)]
+    if p := self.plan
+        args.extend(["--plan", p])
+    self.run(JobKind.Tracks(take: take, keep: keep), args, "")
+
+fn Screen.tracks_done(mut self, take str, keep bool, err_ str, error_kind str)
+    if self.splitting == take
+        self.splitting = ""
+    if error_kind == "cancelled"
+        self.split_asked = self.split_asked.filter(|x| x != take)
+    if self.model.take != take
+        return
+    if err_ != "" or error_kind != ""
+        if error_kind != "cancelled"
+            self.model.note = "Couldn't split the song into its tracks: {err_}"
+        elif keep
+            self.model.note = "Cancelled. Nothing was saved."
+        return
+    self.tracks_read += 1
+    if keep
+        self.keep_beat()
+
+## Whether the job on the screen is this run: a quiet one beside it has no bar of its own.
+pub fn Screen.shows(self, kind JobKind) bool
+    if j := self.job then j.kind == kind else false
+
 fn Screen.run(mut self, kind JobKind, args List[str], stdin str)
     heavy := match kind
         Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) => true
         Beat(b) => b.heavy()
+        Tracks(_, keep) => keep
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | Chat | LockWord | PickLineTake => false
     quiet := match kind
         BeatGrid | BassNote(_) | Chat(_) | Mix(_) | LockWord(_, _) => true
         Beat(b) => b.quiet()
+        Tracks(_, keep) => not keep
         FindWords | Relearn | Resing | Reword | SingWord | NewBeat | Retime | Save | Bake | Harmonize | PickLineTake => false
     if not quiet
         self.job = Job(kind: kind, heavy: heavy)
@@ -645,13 +703,14 @@ fn take_of(file str) str
 ## A run ended: `result` is the engine's JSON, `file` what it made, `error` and
 ## `error_kind` why it failed ("cancelled" when stopped).
 pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, error_kind str)
-    if cur := self.job
-        mut j := cur
+    if self.shows(kind)
+        mut j := self.job else return
         j.running = false
         j.error = err_
         j.error_kind = error_kind
         self.job = j
     match kind
+        Tracks(take, keep) => self.tracks_done(take, keep, err_, error_kind)
         FindWords | Relearn(_, _) =>
             self.model.busy = none
             if err_ != ""
@@ -969,7 +1028,10 @@ pub fn Screen.do_it(mut self)
         match f
             Mix(focus) => self.auto_mix(focus)
             HearMix => self.hear_mix()
-            Bake(q) => self.save(true, q, [], [])
+            Bake(q) =>
+                files := self.files
+                stems := self.stems
+                self.save(true, q, files, stems)
             Harmonize(fx) => self.harmonize(fx)
 
 pub fn Screen.cancel_proposal(mut self)

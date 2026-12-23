@@ -24,6 +24,7 @@ use shell
 use beat
 use playback
 use safefile
+use tracks
 use glue.common
 
 ## An Edit step engine run while it runs: a streaming job, or a quick call (`quick` > 0).
@@ -161,6 +162,7 @@ fn Main.unpark_edit(mut self, renders List[str]) bool
     self.ed.ui.p = self.sh.ui.p
     self.ed.ui.widths = self.sh.ui.widths
     self.ed.screen.back(self.entry_song(), renders)
+    self.list_names()
     # Add as layer, on the beat step, writes the take's layers too
     if t := shown
         self.ed.screen.model.stack = layers.load(t)
@@ -173,6 +175,7 @@ fn Main.unpark_edit(mut self, renders List[str]) bool
 ## A run ended or answered: its result for the open Edit step, or for the one its song was left in.
 fn Main.with_edit_of(mut self, song_path str, kind edit.JobKind, result Json, file str, why str, error_kind str)
     if self.pane == Pane.Edit and self.ed.screen.song_path == song_path
+        self.list_names()
         self.ed.screen.job_done(kind, result, file, why, error_kind)
         self.edit_effects()
         if file != ""
@@ -287,8 +290,16 @@ fn plan_of(take str) str?
             return f
     none
 
+## Lists what is in the song's renders folder, so that a new take gets a name of its own.
+fn Main.list_names(mut self)
+    folder := self.ed.screen.folder
+    self.ed.screen.files = fs.list_dir(folder) else []
+    self.ed.screen.stems = fs.list_dir(path.join(folder, ".stems")) else []
+
 ## Reads a take's layers, word timing, peaks and plan for the Edit step.
 fn Main.load_take(mut self, take str)
+    self.sh.lib.refresh_info(self.edit_song()) # an edit may have made this take
+    self.list_names()
     st := layers.load(take)
     t := timing.load(take)
     plan := plan_of(take)
@@ -298,6 +309,9 @@ fn Main.load_take(mut self, take str)
     ps := self.peaks_for(take)
     self.ed.screen.take_loaded(take, st, t, ps, plan, bpm)
     self.load_score(take)
+    # the beat page and the line changes work on the take's tracks: split them once its words are known
+    if t != none and not fs.exists(score_file(take)) and not tracks.has_tracks(take, if x := t then x.tracks else none)
+        self.ed.screen.split_tracks(take, false)
 
 ## A score take's score (`<Take>.score.json`), when the take has one.
 fn Main.load_score(mut self, take str)
@@ -352,6 +366,7 @@ fn Main.edit_run(mut self, kind edit.JobKind, args List[str], stdin str)
         Bake(_) | Resing(_) | Reword(_) | SingWord(_, _, _) | NewBeat(_) | Harmonize(_, _) | Chat => true
         Beat(b) => b.heavy()
         FindWords | Relearn | Retime | Mix | Save | BeatGrid | BassNote | LockWord | PickLineTake => false
+        Tracks(_, keep) => keep
     mut j := engine.Job.new("edit-{self.next_id}", engine.Mode.Final)
     j.heavy = heavy
     job := Mutex(j)
@@ -393,7 +408,7 @@ pub fn Main.edit_changed(mut self)
             ended.push(r)
             continue
         left.push(r)
-        if self.pane == Pane.Edit and r.song_path == self.ed.screen.song_path
+        if self.pane == Pane.Edit and r.song_path == self.ed.screen.song_path and self.ed.screen.shows(r.kind)
             self.ed.screen.job_progress(j.overall, j.message)
     self.edit_runs = left
     # an end can start the next run (a re-sung line is timed again)
