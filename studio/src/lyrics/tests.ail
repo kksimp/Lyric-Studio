@@ -367,6 +367,13 @@ fn used(lyrics str, answer str) str
     s := chatted("""\{"reply": "x", "actions": [\{"type": "replace_line", "line": 1, "text": "one"}, \{"type": "replace_line", "line": 1, "text": "A"}, \{"type": "replace_line", "line": 1, "text": "A"}, \{"type": "replace_line", "line": 1, "text": " "}]}""")
     assert_eq([c.lines[0] for c in s.chat.cards], ["A"])
 
+@test fn a_change_that_changes_nothing_is_not_called_a_change()
+    s := chatted("""\{"reply": "I've revised line 3.", "actions": [\{"type": "replace_line", "line": 3, "text": "three"}]}""")
+    assert(s.chat.cards.is_empty())
+    last := s.chat.messages.last() else unreachable("no answer")
+    assert(not last.text.contains("revised"), last.text)
+    assert(last.text.contains("nothing changed"), last.text)
+
 @test fn busy_chat()
     mut s := with_lyrics(LYRICS)
     _ := s.update(ChatInput("hi"))

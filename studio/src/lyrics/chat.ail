@@ -179,6 +179,8 @@ fn Screen.chat_send(mut self, mut fx List[Effect])
         heavy: true,
     )))
 
+SAME_TEXT := "What I came up with is what the lyrics already say, so nothing changed. Ask again, or say what you'd like to be different."
+
 fn Screen.chat_done(mut self, g int, o Outcome)
     if g != self.chat.generation
         return
@@ -189,8 +191,9 @@ fn Screen.chat_done(mut self, g int, o Outcome)
     match o
         Ok(a, raw) =>
             reply := a.text("reply", "")
+            asked_for := a.arr("actions") else []
             self.chat.cards = cards_of(
-                a.arr("actions") else [],
+                asked_for,
                 song.lyric_lines(self.file),
                 self.chat.next_id,
             )
@@ -198,7 +201,10 @@ fn Screen.chat_done(mut self, g int, o Outcome)
             self.chat.history.push(Turn(user: asked.user, assistant: raw))
             while self.chat.history.len() > 6
                 _ := self.chat.history.remove_at(0)
-            if reply != ""
+            if self.chat.cards.is_empty() and not asked_for.is_empty()
+                # it proposed edits, and none of them changes anything: its "I revised line 3" would be untrue
+                self.say(SAME_TEXT)
+            elif reply != ""
                 self.say(reply)
             elif self.chat.cards.is_empty()
                 self.say("I'm not sure what to change.")

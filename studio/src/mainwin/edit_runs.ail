@@ -434,7 +434,11 @@ pub fn Main.edit_answered(mut self, id int, status str, body str) bool
     self.edit_runs = self.edit_runs.filter(|x| x.quick != id)
     if status == "ok"
         j := parse_json(body) else Json.Null
-        self.with_edit_of(r.song_path, r.kind, j, done_file(j), "", "")
+        # the chat's answer is the JSON itself (edit.Screen.chat_done reads it); a mix answers with a file
+        out := match r.kind
+            Chat(_) => body
+            _ => done_file(j)
+        self.with_edit_of(r.song_path, r.kind, j, out, "", "")
     else
         self.with_edit_of(r.song_path, r.kind, Json.Null, "", if status == "busy" then "busy" else body, "crash")
     true
