@@ -1,0 +1,73 @@
+# Stand-in audio hosts for the player tests. Each runs the real host in silent
+# mode (std.audio.12) and changes what it reports, by the name it is run under:
+#
+# route-host  after the 10th write it acts as if the headphones were unplugged:
+#             it drops what is queued (a flush, as std.audio.14 says) and reports
+#             routes 1 from then on.
+# late-host   wireless headphones 200 ms late: what it says was played is what the
+#             silent device had played 200 ms ago, and the status says so
+#             (std.audio.41).
+
+use std.env
+use std.io
+use std.path
+use std.proc
+use std.time
+
+LATE_MS := 200
+
+struct Status
+    played int
+    buffered int
+
+struct At
+    ns int
+    played int
+
+fn status_of(line str) Status?
+    parts := line.split(" ")
+    if parts.len() < 4 or parts[0] != "played"
+        return none
+    played := parts[1].to_int() else return none
+    buffered := parts[3].to_int() else return none
+    Status(played, buffered)
+
+fn main()
+    late := path.base(env.program()) == "late-host"
+    host := env.get("AIL_AUDIO_HOST") else
+        print("error AIL_AUDIO_HOST is not set")
+        return
+    mut c := proc.start(host, ["--null"]) else err
+        print("error {err}")
+        return
+    ready := c.out.recv() else return
+    print(ready)
+    mut rate := 0
+    mut writes := 0
+    mut routes := 0
+    mut past := List[At]()                             # oldest first
+    while true
+        line := io.read_line() else break
+        if line.starts_with("open_stream ")
+            rate = line.split(" ")[1].to_int() else 0
+        if not late and (line.starts_with("write ") or line.starts_with("writef "))
+            writes += 1
+            if writes == 10
+                c.stdin.send("flush\n")
+                _ := c.out.recv() else return
+                routes = 1
+        c.stdin.send("{line}\n")
+        mut answer := c.out.recv() else return
+        if s := status_of(answer)
+            if late
+                if line.starts_with("flush")
+                    past = List[At]()
+                now := time.mono_ns()
+                past.push(At(ns: now, played: s.played))
+                while past.len() > 1 and past[1].ns <= now - LATE_MS * 1_000_000
+                    past.remove_at(0)
+                heard := if past[0].ns <= now - LATE_MS * 1_000_000 then past[0].played else 0
+                answer = "played {heard} buffered {s.played + s.buffered - heard} routes 0 delay {LATE_MS * rate / 1000}"
+            elif routes > 0
+                answer = answer.replace(" routes 0", " routes {routes}")
+        print(answer)

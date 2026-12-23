@@ -98,3 +98,76 @@ fn hit_of(c kit.Canvas, id str) kit.Hit?
     v.chat.set_focused(true)
     key(mut sc, mut v, " ", false, false, [], [])
     assert(not kinds(sc.take_effects()).contains("resume"))
+
+## The part of a 900 x 600 window the Edit step gets.
+fn small_area() kit.Rect
+    kit.Rect(x: 281.0, y: 145.0, w: 604.0, h: 436.0)
+
+fn layouts() List[Layout]
+    [Layout.Lines, Layout.Timeline, Layout.Beat]
+
+@test fn in_a_small_window_no_control_covers_another_or_leaves_the_page()
+    r := small_area()
+    for l in layouts()
+        mut sc := demo_screen("timeline")
+        sc.model.layout = l
+        c := paint(sc, new_view(), theme.new_ui(true), r)
+        controls := c.hits.filter(|h| h.part == "button" or h.part == "popup" or h.part == "seg")
+        assert(controls.len() > 6)
+        for i, a in controls.enumerate()
+            assert_eq("{a.id} {a.x >= r.x - 1.0 and a.x + a.w <= r.right() + 1.0}", "{a.id} true")
+            for b in controls.slice(i + 1, controls.len())
+                apart := a.x + a.w <= b.x + 0.5 or b.x + b.w <= a.x + 0.5 or a.y + a.h <= b.y + 0.5 or b.y + b.h <= a.y + 0.5
+                assert_eq("{a.id} {b.id} {apart}", "{a.id} {b.id} true")
+
+@test fn a_short_timeline_page_scrolls_to_its_controls()
+    sc := demo_screen("timeline")
+    mut v := new_view()
+    ui := theme.new_ui(true)
+    r := small_area()
+    bake := |c kit.Canvas| c.hits.any(|h| h.id == "relearn" and h.y + h.h <= r.bottom())
+    assert(not bake(paint(sc, v, ui, r)))
+    scroll(sc, mut v, ui, r.x + 40.0, r.y + 60.0, 0.0, 2000.0, r)
+    assert(v.page_y > 0.0)
+    assert(bake(paint(sc, v, ui, r)))
+
+@test fn the_lines_page_keeps_its_word_panel_over_the_layers()
+    mut sc := demo_screen("timeline")
+    sc.model.layout = Layout.Lines
+    c := paint(sc, new_view(), theme.new_ui(true), area())
+    page := hit_of(c, "lines-page")?
+    panel := hit_of(c, "lines-panel")?
+    add := hit_of(c, "add-layer")?
+    assert(panel.x >= page.x + page.w)
+    assert(add.y >= panel.y + panel.h)
+
+@test fn colored_text_is_darker_in_light_mode_only()
+    light := theme.new_ui(false).p
+    dark := theme.new_ui(true).p
+    assert_eq(theme.label_ink(dark, dark.orange), dark.orange)
+    assert(theme.label_ink(light, light.orange) != light.orange)
+    assert_eq(theme.label_ink(light, light.secondary), light.secondary)
+
+@test fn the_button_under_the_pointer_is_lit()
+    sc := demo_screen("timeline")
+    mut ui := theme.new_ui(true)
+    c := paint(sc, new_view(), ui, area())
+    assert_eq(theme.lit(c, ui).ops.len(), c.ops.len())
+    h := hit_of(c, "relearn")?
+    ui.hover = "{h.id}/{h.part}/{h.v}"
+    assert(theme.lit(c, ui).ops.len() > c.ops.len())
+
+@test fn a_long_take_name_keeps_its_end_and_the_menu_has_it_whole()
+    mut sc := demo_screen("timeline")
+    long := "Draft 2026-12-21 11.00.00 + layers (AI blend) + line 2 re-sung + line 4 re-sung (kept beat)"
+    sc.renders = ["/r/{long}.wav"]
+    sc.model.take = "/r/{long}.wav"
+    c := paint(sc, new_view(), theme.new_ui(true), small_area())
+    assert_eq(hit_of(c, "take")?.items, [long])
+    ui := theme.new_ui(true)
+    mut scratch := kit.Canvas.new()
+    shown := middle_cut(mut scratch, ui, long, kit.BODY, 160.0)
+    assert(shown.ends_with("beat)") and shown.starts_with("Draft"))
+    assert(ui.text_w(mut scratch, shown, kit.BODY, 400) <= 175.0)
+    assert(middle_cut(mut scratch, ui, long, kit.BODY, 90.0).starts_with("…"))
+    assert_eq(middle_cut(mut scratch, ui, "Draft 1", kit.BODY, 160.0), "Draft 1")

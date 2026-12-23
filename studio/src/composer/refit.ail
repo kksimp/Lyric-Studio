@@ -437,34 +437,13 @@ pub fn refit(s score.Score, m0 LyricMap, r Recipe, now LyricMap, a int, b int) R
         mut ns := [copy_note(n, n.d) for n in t.notes if not inside(n.t)]
         ns.extend(fresh)
         ns.sort(by: |n| n.t)
-        tracks.push(score.Track(
-            id: t.id,
-            name: t.name,
-            kind: t.kind,
-            gain_db: t.gain_db,
-            mute: t.mute,
-            instrument: t.instrument,
-            notes: ns,
-            file: t.file,
-            rest: [x for x in t.rest],
-        ))
+        mut u := t
+        u.notes = ns
+        tracks.push(u)
         changed.push(t.id)
-    # built new, never changed through a copy of `s` (kksimp/ail#2886)
-    out := score.Score(
-        version: s.version,
-        source_take: s.source_take,
-        mode: s.mode,
-        sample_rate: s.sample_rate,
-        duration: s.duration,
-        grid: s.grid,
-        key: s.key,
-        sections: [x for x in s.sections],
-        recipe: s.recipe,
-        seed: s.seed,
-        lyric_aware: s.lyric_aware,
-        tracks: tracks,
-        rest: with_refits(s, fits),
-    )
+    mut out := s
+    out.tracks = tracks
+    out.rest = with_refits(s, fits)
     Refitted(score: out, changed: changed, kept: kept)
 
 ## Fails when the composer's notes don't explain the beat outside the bars: then its own

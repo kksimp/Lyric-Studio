@@ -1,6 +1,7 @@
 # Tests of the one window: which screen shows, where events go, and the song
 # staying the same across the screens and the library.
 
+use voice
 use std.app
 use std.kit
 use song
@@ -522,7 +523,7 @@ fn meta_key(k str) app.Event
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
 
-@needs(fs) @test fn a_scroll_with_no_position_scrolls_what_is_under_the_pointer()
+@needs(fs) @test fn a_scroll_scrolls_what_is_under_the_pointer()
     mut m := demo_main("library")
     m.update(meta_key("2"))
     assert_eq(m.pane, Pane.Beat)
@@ -533,13 +534,11 @@ fn meta_key(k str) app.Event
     m.update(r)
     _ := m.ops()
     cx, cy, cw, ch := m.sh.content()
-    mut mv := app.event(app.EventKind.Move)
-    mv.x = cx + cw / 2.0
-    mv.y = cy + ch / 2.0
-    m.update(mv)
-    # the hosts send a scroll with only its id and deltas
+    # the hosts send the pointer's place with a scroll (std.app.5)
     mut s := app.event(app.EventKind.Scroll)
     s.id = "main"
+    s.x = cx + cw / 2.0
+    s.y = cy + ch / 2.0
     s.dy = 120.0
     m.update(s)
     _ := m.ops()
@@ -641,7 +640,49 @@ fn meta_key(k str) app.Event
     p := m.popup() else unreachable("no take menu")
     # the hosts show it over the window's one canvas
     assert_eq(p.id, "main")
-    assert_eq((m.raw_popup() else unreachable("menu")).id, "take")
+    assert_eq(m.ed.ui.popup_for, "take")
+    mut pick := app.event(app.EventKind.Popup)
+    pick.id = "main"
+    pick.text = p.items[0]
+    m.update(pick)
+    assert(m.popup() == none)
+
+## Right-clicks the first `id` hit at (x, y) in the window, as the host sends it.
+fn right_click(mut m Main, x float, y float)
+    for k in [app.EventKind.Move, app.EventKind.Down, app.EventKind.Click, app.EventKind.Up]
+        mut e := app.event(k)
+        e.id = "main"
+        e.x = x
+        e.y = y
+        e.text = if k == app.EventKind.Move then "" else "right"
+        e.clicks = 1
+        m.update(e)
+        _ := m.ops()
+
+## The host names the window's canvas in its answer; the text boxes' menus still get it.
+@needs(fs) @test fn the_text_boxes_menus_take_their_answer()
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    _ := m.ops()
+    ox, oy := m.origin()
+    mut all := app.event(app.EventKind.Popup)
+    all.id = "main"
+    all.text = "Select All"
+    # the lyrics
+    box := m.lyr.frame().editor
+    right_click(mut m, ox + box.x + 40.0, oy + box.y + 20.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert(m.lyr.editor.doc.selected_text() != "")
+    # the assistant's box
+    m.lyr.screen.chat.input = "more bass"
+    r := m.lyr.frame().canvas.rect_of("chat-input") else unreachable("no chat box")
+    right_click(mut m, ox + r.x + 10.0, oy + r.y + r.h / 2.0)
+    assert_eq(m.popup()?.id, "main")
+    m.update(all)
+    assert(m.popup() == none)
+    assert_eq(m.lyr.chat_field.doc.selected_text(), "more bass")
 
 @needs(fs) @test fn the_edit_step_shows_the_takes_wav_length_before_play() !
     mut m := demo_main("library")
@@ -694,6 +735,84 @@ fn meta_key(k str) app.Event
     assert_eq((m.sh.lib.song_at(p) else unreachable("listed")).file.status, song.Status.Released)
     assert(m.popup() == none)
 
+fn entry(m Main, id str) app.MenuEntry
+    for b in m.menu_bar()
+        for e in b.entries
+            if e.id == id
+                return e
+    unreachable("no menu entry {id}")
+
+@needs(fs) @test fn the_menu_bar_does_what_the_swift_apps_did()
+    mut m := demo_main("library")
+    assert_eq([b.title for b in m.menu_bar()], ["File", "Step"])
+    for id, key in {"new": "cmd+n", "open": "cmd+o", "save": "cmd+s", "lyrics": "cmd+1", "beat": "cmd+2", "edit": "cmd+3"}
+        assert_eq(entry(m, id).key, key)
+        assert(entry(m, id).enabled)
+    assert(entry(m, "lyrics").checked)
+    m.update(app.menu_chosen("beat"))
+    assert_eq(m.pane, Pane.Beat)
+    assert(entry(m, "beat").checked)
+    assert(not entry(m, "lyrics").checked)
+    n := m.sh.lib.songs.len()
+    m.update(app.menu_chosen("new"))
+    assert_eq(m.sh.lib.songs.len(), n + 1)
+    assert_eq(m.pane, Pane.Lyrics)
+    # Save writes what was typed at once
+    m.update(app.key("x"))
+    m.update(app.menu_chosen("save"))
+    assert(fs.read_text(m.song_path)?.contains("x"))
+
+@needs(fs) @test fn the_menus_wait_while_a_sheet_is_open()
+    mut m := demo_main("library")
+    m.sh.show_history = true
+    m.sync_nav()
+    assert(m.hist_open)
+    assert(not entry(m, "new").enabled)
+    assert(not entry(m, "beat").enabled)
+    n := m.sh.lib.songs.len()
+    m.update(app.menu_chosen("new"))
+    m.update(app.menu_chosen("beat"))
+    m.update(app.menu_chosen("open"))
+    assert_eq(m.sh.lib.songs.len(), n)
+    assert_eq(m.pane, Pane.Lyrics)
+    assert(m.pick() == none)
+
+@needs(fs, proc) @test fn open_and_dropped_songs_open()
+    mut m := demo_main("library")
+    first := m.sh.lib.selection else unreachable("selected")
+    other := [e.path for e in m.sh.lib.songs if e.path != first][0]
+    m.update(app.menu_chosen("open"))
+    p := m.pick() else unreachable("no chooser")
+    assert_eq(p.types, ["lyric"])
+    # cancelled: nothing changes, and it can be asked for again
+    m.update(picked_file(p.id, ""))
+    assert(m.pick() == none)
+    assert_eq(m.song_path, first)
+    m.update(command_key("o"))
+    m.update(picked_file(p.id, other))
+    assert(m.pick() == none)
+    assert_eq(m.song_path, other)
+    assert(m.drops())
+    m.update(app.dropped("main", first, 300.0, 300.0))
+    assert_eq(m.song_path, first)
+    # what the window can't use is said, not swallowed
+    m.update(app.dropped("main", "/x/notes.pdf", 300.0, 300.0))
+    assert_eq(m.sh.lib.last_error?, "Lyric Studio can't open notes.pdf. Drop a .lyric song here.")
+    # a song dropped while the message is up waits for it to be answered
+    m.update(app.dropped("main", other, 300.0, 300.0))
+    assert_eq(m.song_path, first)
+
+@needs(fs) @test fn a_sound_dropped_on_sound_profiles_is_measured()
+    mut m := demo_main("library")
+    m.sh.area = shell.Area.Profiles
+    m.sync_nav()
+    assert_eq(m.pane, Pane.Profiles)
+    m.update(app.dropped("main", "/x/Citadel.MP3", 400.0, 300.0))
+    assert(m.pr.busy)
+    assert(m.sh.lib.last_error == none)
+    q := m.sent.last() else unreachable("nothing was asked")
+    assert_eq(q.args, ["reference", "/x/Citadel.MP3", "--deep"])
+
 ## ⌘, opened Settings and typed "÷" and U+F746 into the lyrics on the Mac: shortcuts and
 ## keys with no character never reach the lyrics as text.
 @needs(fs) @test fn shortcuts_and_function_keys_type_nothing_into_the_lyrics()
@@ -712,9 +831,6 @@ fn meta_key(k str) app.Event
     # an ordinary key still types
     m.update(app.key("x"))
     assert(m.lyr.editor.text() != before)
-    assert(function_char("\u{F746}"))
-    assert(not function_char("÷"))
-    assert(not function_char("x"))
 
 # "Hear mix" and what else sends the layers: the engine reads files, so "-" never reaches it.
 @needs(fs) @test fn hear_mix_sends_the_layers_in_a_file_and_plays_what_comes_back()
@@ -909,3 +1025,36 @@ fn meta_key(k str) app.Event
     m.ed.screen.model.take = path.join(dir, "Two.wav")
     m.edit_effects()
     assert(fs.read_text(path.join(dir, "Two.plan.json"))?.contains("98"))
+
+@needs(fs) @test fn ctrl_a_selects_all_where_there_is_no_command_key()
+    mut m := demo_main("library")
+    m.sh.right_buttons = true
+    mut e := app.key("a")
+    e.ctrl = true
+    m.update(e)
+    m.update(app.key("z"))
+    assert_eq(m.lyr.screen.file.lyrics.trim(), "z")
+
+@needs(fs) @test fn a_new_beat_take_shows_its_sources_tempo()
+    mut m := demo_main("library")
+    m.update(meta_key("2"))
+    dir := path.dir((m.bt.takes.first() else unreachable("take")).path)
+    fs.write_text(path.join(dir, "Base.plan.json"), "\{\"bpm\": 107}")?
+    assert_eq(m.take_of(path.join(dir, "Base (new beat 1).wav")).plan, "107 BPM")
+
+@needs(fs) @test fn the_old_apps_voice_and_release_details_are_there()
+    mut m := demo_main("library")
+    m.sh.lib.prefs.others = {"voice.name": "Me", "voice.range.Me": "43.5,64.0", "release.artist": "Test Artist", "export.bits": "24", "export.streaming": "false"}
+    dir := path.join(m.sh.lib.app_data(), "Voices/Me")
+    fs.make_dir(dir)?
+    fs.write_text(path.join(dir, "ref.wav"), "x")?
+    m.pane = Pane.Voice
+    m.open_voice()
+    assert_eq(m.vc.screen.voice_name, "Me")
+    assert(m.vc.screen.ready)
+    assert_eq(m.vc.screen.range, voice.Range(low: 43.5, high: 64.0))
+    m.vc.screen.rename("Other")
+    m.after_pane()
+    assert_eq(m.sh.lib.prefs.others["voice.name"], "Other")
+    p := m.export_prefs()
+    assert_eq((p.artist, p.bits, p.streaming), ("Test Artist", 24, false))

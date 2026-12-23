@@ -444,3 +444,18 @@ pub fn set_header(mut s Song, key str, value str?)
     assert_eq(header_value(s, "key"), none)
     set_header(mut s, "bpm", "0")
     assert_eq(header_value(s, "bpm"), none)
+
+## The name of the take `name` was made from: "a + layers" came from "a", and so did
+## "a (new beat 1)" and "a (kept beat)". none for a take rendered from scratch.
+pub fn source_take(name str) str?
+    mut cut := name.rfind(" + ") else -1
+    for mark in [" (new beat ", " (kept beat"]
+        cut = cut.max(name.rfind(mark) else -1)
+    if cut < 0 then none else name.slice(0, cut)
+
+@test fn a_take_knows_the_take_it_came_from()
+    assert_eq(source_take("a + layers + line 2 re-sung"), "a + layers")
+    assert_eq(source_take("a + layers (kept beat)"), "a + layers")
+    assert_eq(source_take("a (new beat 12) + layers"), "a (new beat 12)")
+    assert_eq(source_take("a (new beat 12)"), "a")
+    assert_eq(source_take("Draft 2026-12-21 11.00.00"), none)

@@ -167,8 +167,17 @@ pub fn new_screen(
 
 ## The screen for `voices_folder`, opened from `take` of `s` (both optional):
 ## reads the voice's folder and picks up where the last sitting left off.
-pub fn open(voices_folder str, s song.Song?, take str, renders_folder str, embedded bool) Screen
+pub fn open(
+    voices_folder str,
+    s song.Song?,
+    take str,
+    renders_folder str,
+    embedded bool,
+    name str = "",
+) Screen
     mut v := new_screen(voices_folder, s, take, renders_folder, embedded)
+    if name != ""
+        v.voice_name = name
     v.reload()
     # pick up where you left off
     v.prompt = v.clips.len().min(v.script.prompts().len() - 1)
@@ -235,6 +244,16 @@ fn Screen.load_info(mut self)
 
 fn Screen.coverage_path(self) str
     path.join(self.voice_dir(), "coverage.json")
+
+## Gives a voice the range the Swift app kept in its settings (`stored`, "low,high"), when it
+## has none of its own yet.
+pub fn carry_range(voices_folder str, name str, stored str)
+    dir := path.join(voices_folder, folder_name(name))
+    file := path.join(dir, "range.txt")
+    if fs.exists(file) or not fs.exists(dir)
+        return
+    _ := parse_range(stored) else return
+    fs.write_atomic(file, stored) else return
 
 fn Screen.range_path(self) str
     path.join(self.voice_dir(), "range.txt")

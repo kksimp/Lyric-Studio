@@ -147,7 +147,7 @@ pub fn Page.measure_failed(mut self, file str, why str)
 
 ## Draws the page again after a change that didn't come from an event of its own.
 pub fn Page.refresh(mut self)
-    self.cv = self.render()
+    self.cv = theme.lit(self.render(), self.ui)
 
 # ---- Drawing ---------------------------------------------------------------------
 
@@ -538,7 +538,7 @@ fn Page.measured_inner(
     xb := controls.icon_box(kit.BODY)
     _ := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         kit.ControlSize.Regular,
         "forget{i}",
         x + w - xb,
@@ -642,7 +642,8 @@ fn Page.chips(self, mut c kit.Canvas, x float, y float, w float, ws List[str], e
     forms.tag_row(mut c, self.ui, x, y, w, ws)
 
 # The song files the measuring step reads (the Swift picker allowed any audio).
-AUDIO_TYPES := ["mp3", "wav", "m4a", "aac", "aiff", "aif", "flac", "ogg"]
+## The sound files a song can be measured from.
+pub AUDIO_TYPES := ["mp3", "wav", "m4a", "aac", "aiff", "aif", "flac", "ogg"]
 
 # ---- Acting -----------------------------------------------------------------------
 
@@ -817,7 +818,7 @@ impl app.App for Page
             match a
                 Press(id) => self.press(id)
                 Toggle(_, _) | Value(_, _, _) | Step(_, _) | Pick(_, _) => self.focus = self.focus
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn view(self) app.Node
         app.canvas("profiles", 0.0, 0.0, self.cv.ops)
@@ -830,7 +831,7 @@ impl app.App for Page
 
     fn measured(mut self, runs List[app.Measure], widths List[float])
         self.ui.measured(runs, widths)
-        self.cv = self.render()
+        self.cv = theme.lit(self.render(), self.ui)
 
     fn hover(self) bool
         true

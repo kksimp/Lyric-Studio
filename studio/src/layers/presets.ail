@@ -2,6 +2,8 @@
 # "Spacey ad-lib"...). Built-ins plus your own, saved in "<Lyric Studio>/FX Presets.json".
 # Ported from the Swift app's Presets.swift at claude/project-thread-iqdd3z 8461078.
 
+use kept
+
 
 pub struct Preset
     pub id str
@@ -9,6 +11,11 @@ pub struct Preset
     ## The effects with their settings; their times are replaced when the preset is applied.
     pub layers List[VocalFX]
     pub built_in bool = false
+    ## Effects this app doesn't know, and anything else in the file: written back as they were.
+    pub unknown_fx List[Json] = []
+    pub rest List[JsonMember] = []
+
+PRESET_KEYS := ["id", "name", "layers", "moreLayers", "builtIn"]
 
 ## This preset's effects placed on start..end (or on word spots).
 pub fn Preset.apply(
@@ -95,17 +102,21 @@ pub fn Preset.to_json(self) Json
     mut o := Json.Obj([])
     o.set("id", Json.Str(self.id))
     o.set("name", Json.Str(self.name))
-    o.set("layers", Json.Arr([l.to_json() for l in self.layers]))
+    set_effects(mut o, "layers", "moreLayers", self.layers, self.unknown_fx)
     o.set("builtIn", Json.Bool(self.built_in))
-    o
+    kept.with_rest(o, self.rest)
 
 pub fn preset_from_json(j Json) Preset ! str
     name := j.str("name") else return "a preset with no name"
-    mut ls := List[VocalFX]()
-    for l in j.arr("layers") else []
-        if x := fx_from_json(l)
-            ls.push(x)
-    Preset(id: j.text("id", new_id()), name: name, layers: ls, built_in: j.flag("builtIn", false))
+    ls, unknown := effects_from(j, "layers", "moreLayers")
+    Preset(
+        id: j.text("id", new_id()),
+        name: name,
+        layers: ls,
+        built_in: j.flag("builtIn", false),
+        unknown_fx: unknown,
+        rest: kept.rest(j, PRESET_KEYS),
+    )
 
 ## Your own presets, in "<root>/FX Presets.json" (root is the "Lyric Studio" folder).
 pub struct PresetStore
@@ -229,3 +240,13 @@ pub fn find(all List[Preset], name str) Preset?
     fs.write_text(st.file(), "not json")?
     st.save(Preset(id: "x", name: "Mine", layers: []))?
     assert(fs.exists(path.join(st.root, "FX Presets (unreadable).json")))
+
+@needs(fs) @test fn presets_stay_readable_in_the_swift_app()
+    st := PresetStore(root: test.temp_dir())
+    fs.write_text(st.file(), r"""[{"id":"8EB7BB61-57ED-4ADB-97C5-92123CBA0C92","name":"Old","layers":[{"id":"X","kind":"laser","start":0,"end":1}],"builtIn":false,"tag":"mine"}]""")?
+    st.save(Preset(id: new_id(), name: "Note", layers: [new_fx(Pitch, 0.0, 1.0), new_fx(Echo, 0.0, 1.0)]))?
+    j := parse_json(fs.read_text(st.file())?)?.as_arr()?
+    assert_eq(j[0].str("tag"), "mine")
+    assert_eq(j[0].arr("moreLayers")?[0].str("kind"), "laser")
+    assert_eq([l.str("kind") for l in j[1].arr("layers")?], ["echo"])
+    assert_eq([l.kind for l in st.mine()[1].layers], [Pitch, Echo])
