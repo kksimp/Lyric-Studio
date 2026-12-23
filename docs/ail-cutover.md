@@ -37,9 +37,16 @@ From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and 
    and saves the library folder, engine folder, last song and songs opened from outside the
    library as its own prefs. Nothing is written back. Later changes in either app stay in that
    app. To import again, delete that prefs file.
+   The voice's name and range and the export and release choices (not the genre) come over once
+   too, also when the AIL app has run before.
    Everything else is shared already: songs, renders, backups, voices, Queue.json, Taste.json, FX
    presets and sound profiles live in `~/Music/Lyric Studio` (the library's parent), the same files
    for both apps.
+   Each app can read what the other saves: effects only the AIL app has are kept in a list of
+   their own (`moreFX`), because the Swift app drops every edit of a take with one it doesn't know.
+   Saving such a take's edits in the Swift app drops those effects. Fields the AIL app doesn't know
+   are written back as they were, and a file it can't read is copied to `NAME (unreadable).json`
+   before it is written over.
 4. **The AIL app starts no Python** (2026-12-22). From the engine folder it reads only models and
    data: `models/`, `seed-vc/checkpoints`, `tools/realesrgan/models` and `data/`. Every model runs on
    ail-llm. The Swift app still needs `engine.py`, `.venv-llm`, `.venv-vc` and `acestep.cpp/build`,
