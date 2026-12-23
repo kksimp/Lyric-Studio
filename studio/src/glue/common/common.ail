@@ -562,7 +562,7 @@ fn stop_child(pid int, stop Channel[str], cancelled Atomic[bool]) bool
 ## itself). A folder whose program still runs is left alone, and a failed
 ## render's for a day, because the app shows the log in it.
 pub fn sweep(dir str)
-    work := regex.compile(r"^\.?(resing|voice|blend|harm|bake|sep|prep|render|mix)-(\d+)-\d+$") else return
+    work := regex.compile(r"^\.?(resing|newbeat|voice|blend|harm|bake|sep|prep|render|mix)-(\d+)-\d+$") else return
     for name in fs.list_dir(dir) else []
         m := work.captures(name) else continue
         pid := (m.groups[2] else "").to_int() else continue
@@ -608,7 +608,7 @@ pub fn remove_tree(p str)
 @test @needs(fs) @needs(proc) fn leftover_work_folders_are_swept() !
     dir := test.temp_dir()
     dead := (run_child_until("sh", ["-c", "echo $$"], Channel[str](1), |_c| print("quit"))?).out.trim()
-    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "voice-memo-{dead}", "Take 1"]
+    for name in ["resing-{dead}-1", ".sep-{dead}-1", "voice-{dead}-1", "bake-{proc.pid()}-1", "render-{dead}-1", "newbeat-{dead}-1", "voice-memo-{dead}", "Take 1"]
         fs.make_dir(path.join(dir, name))?
         fs.write_text(path.join(dir, "{name}/x.wav"), "x")?
     fs.write_text(path.join(dir, "blend-{dead}-1"), "a file")?

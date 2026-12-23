@@ -30,6 +30,7 @@ use listen
 use safety
 use song
 use safefile
+use score.render as scorerender
 
 pub SR := 44100
 
@@ -328,7 +329,11 @@ pub fn safe_name(s str) str
 pub fn instrumental(take str) listen.Wav ! str
     src := sources(take)
     mut v := ""
-    if tfile := src.timing
+    if f := scorerender.score_beside(src.audio)
+        # a written beat's vocal file is the voice as recorded; its mix has it at the song's loudness
+        v = scorerender.vocal_in_mix(f) else err
+            return "Couldn't take the vocal out of the song: {err.msg}"
+    elif tfile := src.timing
         v = (read_timing(tfile)?).vocals else ""
     if v == "" or not fs.exists(v)
         stems := audiomodels.separate(src.audio, path.join(path.dir(src.audio), ".stems")) else err
@@ -611,14 +616,15 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
         explicit = hits.len() > 0
         found := {ascii_lower_letters(h.word) for h in hits}.sorted()
         checks.push(Check(name: "Explicit", ok: true, detail: if hits.len() > 0 then "Mark the track EXPLICIT in Amuse (heard: {found.join(", ")})" else "No swears heard: you can leave Explicit off"))
-        if with_instrumental
-            step(done, "Making the instrumental")
-            beat := instrumental(take) else err
-                return Fail(msg: err)
-            c := export(take, path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
-            files.push(("instrumental", path.base(c.file)))
-            checks.push(Check(name: "Instrumental", ok: true, detail: "For TikTok, sync licensing or a separate instrumental release"))
-            done += 1
+    # with or without word timing: a take whose vocal was never split is split now
+    if with_instrumental
+        step(done, "Making the instrumental")
+        beat := instrumental(take) else err
+            return Fail(msg: err)
+        c := export(take, path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
+        files.push(("instrumental", path.base(c.file)))
+        checks.push(Check(name: "Instrumental", ok: true, detail: "For TikTok, sync licensing or a separate instrumental release"))
+        done += 1
 
     step(done, "Checking the cover")
     if cv := cover
