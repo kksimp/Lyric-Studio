@@ -1034,10 +1034,14 @@ pub fn Screen.send_chat(mut self, text str)
     self.chat.so_far = ""
     self.chat.proposal = []
     self.chat.request = t
+    payload := self.chat_question(t)
+    self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
+
+## What the chat command reads for the message `t` about the song as it is now.
+pub fn Screen.chat_question(mut self, t str) Json
     self.chat.sync_score(self.model)
     ctx := self.chat.score_context(self.model, song_context(self.model, self.view()))
-    payload := chat_payload(self.chat, t, ctx, none)
-    self.run(JobKind.Chat(request: t), ["chat"], payload.to_text())
+    chat_payload(self.chat, t, ctx, none)
 
 ## The model answered (its stdout in `out`).
 fn Screen.chat_done(mut self, request str, out str, err_ str)

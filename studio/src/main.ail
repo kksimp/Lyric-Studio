@@ -213,9 +213,11 @@ fn window(demo str, step str, area str)
     g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
     # the screens' engine calls and renders
     a.start_work()
+    # the GPU keeps what it has read; a CPU would read a chat's instructions again
+    a.asks_ahead = common.llm_keeps_reading()
     mainwin.sweep_mixes()
     g.add(spawn common.sweep_library(a.sh.lib.app_data()))
-    g.add(spawn engine.serve_assist(a.eng.assist, engine.IDLE_MS))
+    g.add(spawn engine.serve_assist(a.eng.assist, engine.idle_ms()))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
     g.add(spawn mainwin.serve_jobs(a.eng, a.job_runs, inbox))

@@ -1,0 +1,74 @@
+# The kept assistant loaded before it is asked. Most of a first answer is loading
+# the model and reading the chat's instructions, so both start when someone turns
+# to a chat: the lyrics step opens on a song with words, the Edit step's chat box
+# is clicked, or a message is begun. A render or any other big job ends it at once
+# (engine.Assist.hold), and it goes by itself when nothing is asked.
+
+use std.time
+use engine
+use lyrics
+use glue.chat
+use glue.common
+
+## What was last seen of the open step's chat box.
+struct ChatSeen
+    pane Pane = Pane.Nothing
+    song str = ""
+    focused bool = false
+    empty bool = true
+    ## When to load for the lyrics step, unless it was left before; 0 for no.
+    due int = 0
+
+## How long the lyrics step is open first: songs are also clicked through.
+LYRICS_OPEN_MS := 1500
+
+## After each event: asks the assistant ahead when someone turned to a chat.
+fn Main.look_at_chat(mut self, now int)
+    if self.asks_ahead and self.turned_to_chat(now) and not self.eng.gate.busy()
+        _ := self.eng.assist.ahead(self.chat_so_far())
+
+## Whether someone turned to a chat since the last look.
+pub fn Main.turned_to_chat(mut self, now int) bool
+    was := self.chat_seen else ChatSeen()
+    mut s := ChatSeen(pane: self.pane, song: self.song_path)
+    mut turned := false
+    match self.pane
+        Lyrics =>
+            s.empty = self.lyr.chat_field.text() == ""
+            s.due = if was.pane == Pane.Lyrics and was.song == s.song then was.due else now + LYRICS_OPEN_MS
+            if s.due > 0 and now >= s.due
+                s.due = 0
+                turned = self.lyr.screen.file.lyrics.trim() != ""
+        Edit =>
+            s.focused = self.ed.view.chat.focused
+            s.empty = self.ed.view.chat.text() == ""
+            turned = s.focused and not (was.focused and was.pane == Pane.Edit and was.song == s.song)
+        _ => s.due = 0
+    # a message is begun: what it is about may have changed since
+    if was.empty and not s.empty and was.pane == s.pane
+        turned = true
+    self.chat_seen = s
+    turned
+
+## The open chat's question with no request in it yet: first about no song, so the
+## place where any song's question starts is kept, then about this one.
+pub fn Main.chat_so_far(mut self) List[engine.Ask]
+    whole := match self.pane
+        Lyrics => parse_json(lyrics.chat_payload("", self.lyr.screen.file, self.lyr.screen.chat.history)) else return []
+        Edit => self.ed.screen.chat_question("")
+        _ => return []
+    ctx := whole.get("context") else Json.Null
+    mut none_yet := Json.Obj([])
+    # a score take's chat has more instructions
+    if ctx.get("score") != none
+        none_yet.set("score", Json.Obj([]))
+    mut bare := whole
+    bare.set("context", none_yet)
+    bare.set("history", Json.Arr([]))
+    [self.ahead_of(bare), self.ahead_of(whole)]
+
+fn Main.ahead_of(self, req Json) engine.Ask
+    q := chat.question(req)
+    msgs := [Json.Obj([JsonMember(key: "role", value: Json.Str(m.role)), JsonMember(key: "content", value: Json.Str(m.content))]) for m in q.messages]
+    # one token: only the reading counts
+    engine.Ask(dir: self.eng.cfg.dir(), messages: Json.Arr(msgs), max_tokens: 1, sampler: "greedy0")

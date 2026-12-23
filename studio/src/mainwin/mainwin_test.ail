@@ -22,6 +22,7 @@ use playback
 use std.proc
 use std.audio
 use afile
+use glue.chat
 
 fn demo_main(name str) Main
     jobs := Channel[str](4)
@@ -559,6 +560,45 @@ fn meta_key(k str) app.Event
     m.update(app.external("quick", "{q.id}\nbusy\n"))
     assert(not shows(m, "Adding ba"))
     assert(not m.ed.screen.chat.thinking)
+
+@needs(fs) @test fn turning_to_a_chat_asks_the_assistant_ahead() !
+    mut m := demo_main("library")
+    assert_eq(m.pane, Pane.Lyrics)
+    # the lyrics step, once it has been open a moment
+    assert(not m.turned_to_chat(1000))
+    assert(not m.turned_to_chat(1200))
+    assert(m.turned_to_chat(9000))
+    assert(not m.turned_to_chat(9200))
+    # a message begun, but not each of its letters
+    m.lyr.chat_field.set_text("a")
+    assert(m.turned_to_chat(9400))
+    m.lyr.chat_field.set_text("ab")
+    assert(not m.turned_to_chat(9600))
+    asks := m.chat_so_far()
+    assert_eq(asks.len(), 2)
+    # both start alike, and the second is about this song
+    a := asks[0].messages.as_arr() else []
+    b := asks[1].messages.as_arr() else []
+    assert_eq(a[..a.len() - 1], b[..a.len() - 1])
+    title := m.lyr.screen.file.title
+    assert(not a.last()?.text("content", "").contains(title))
+    assert(b.last()?.text("content", "").contains(title))
+    # the Edit step: only when its chat box gets the focus
+    m.update(meta_key("3"))
+    assert(not m.turned_to_chat(20000))
+    assert(not m.turned_to_chat(30000))
+    m.ed.view.chat.set_focused(true)
+    assert(m.turned_to_chat(30200))
+    assert(not m.turned_to_chat(30400))
+    # what is read ahead is what the chat then asks, up to the request
+    whole := m.chat_so_far()[1].messages.as_arr() else []
+    m.ed.screen.send_chat("add a drop at 0:10")
+    m.edit_effects()
+    q := m.sent.last()?
+    assert_eq(q.args, ["chat"])
+    real := chat.question(parse_json(q.input)?).messages
+    assert_eq(real.len(), whole.len())
+    assert_eq("{whole.last()?.text("content", "")}add a drop at 0:10", real.last()?.content)
 
 @needs(fs) @test fn the_edit_chat_reads_the_models_answer()
     mut m := demo_main("library")
