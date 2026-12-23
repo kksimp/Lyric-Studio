@@ -40,6 +40,8 @@ pub fn step_index(s Step) int
 pub struct Mic
     pub name str
     pub bluetooth bool
+    ## No input could be opened: there is no microphone, or the system doesn't allow this app to use one.
+    pub missing bool = false
 
 ## What a recording is for.
 pub enum Purpose
@@ -358,6 +360,7 @@ pub fn Screen.press(mut self, id str)
                 self.go(1)
         "cancel" => self.effects.push(Effect.CancelJob)
         "check_mic" => self.effects.push(Effect.CheckMic)
+        "allow_mic" => self.effects.push(Effect.OpenUrl(MIC_PRIVACY_URL))
         "change_mic" => self.effects.push(Effect.OpenUrl("x-apple.systempreferences:com.apple.Sound-Settings.extension"))
         "mic_check" =>
             if self.checking
@@ -408,6 +411,9 @@ pub fn Screen.rename(mut self, name str)
         return
     self.voice_name = name
     self.reload()
+
+## System Settings, Privacy & Security, Microphone (macOS).
+pub MIC_PRIVACY_URL := "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 
 ## The shell read the mic again.
 pub fn Screen.mic_changed(mut self, m Mic)
