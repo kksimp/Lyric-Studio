@@ -32,6 +32,14 @@ fn kinds(es List[Effect]) List[str]
         out.push(kind_name(e))
     out
 
+## The arguments of the first engine run among `es`.
+fn args_of(es List[Effect]) List[str]
+    for e in es
+        match e
+            RunEngine(_, args, _) => return args
+            Play | Pause | Resume | Seek | Stop | CancelJob | SaveStack | SaveTiming | SaveSong | LoadTake | ReloadTiming | Confirm | EditSound | EditEffect | CopyPlan | SaveScore | ReloadScore | Back => continue
+    []
+
 fn kind_name(e Effect) str
     match e
         Play(_, _, p) => if p then "play" else "load"
@@ -329,11 +337,59 @@ fn kind_name(e Effect) str
 @test fn picking_another_take_for_a_line_reloads_the_take()
     mut sc := opened()
     _ := sc.take_effects()
-    sc.pick_line_take(1, "t2")
-    assert_eq(kinds(sc.take_effects()), ["save-song", "engine resing-pick"])
+    sc.pick_line_take(1, "t2", was: "t1")
+    assert_eq(kinds(sc.take_effects()), ["pause", "save-song", "engine resing-pick"])
     sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "", "")
     assert_eq(kinds(sc.take_effects()), ["stop", "load-take"])
-    assert_eq(sc.model.pending_note?, "Line 2 now uses another take. Only its vocal changed.")
+    assert_eq(sc.model.pending_note?, "Line 2 now uses take 2. Only its vocal changed. Undo goes back.")
+
+@test fn a_switched_line_is_listened_to_again()
+    mut sc := opened()
+    _ := sc.take_effects()
+    sc.pick_line_take(1, "original", was: "t1")
+    _ := sc.take_effects()
+    done := parse_json("\{\"wav\": \"/r/a.wav\", \"region\": [3.5, 5.25]}") else Json.Null
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "original"), done, "/r/a.wav", "", "")
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["engine words"])
+    assert_eq(sc.model.busy?, "words")
+
+@test fn undo_and_redo_switch_a_line_back_and_forth()
+    mut sc := opened()
+    _ := sc.take_effects()
+    assert(not sc.can_undo())
+    sc.pick_line_take(1, "t2", was: "t1")
+    # a switch that failed is nothing to undo
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "no such take", "crash")
+    assert(not sc.can_undo())
+    sc.pick_line_take(1, "t2", was: "t1")
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "", "")
+    assert(sc.can_undo())
+    assert(not sc.can_redo())
+    _ := sc.take_effects()
+    sc.undo()
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["pause", "save-song", "engine resing-pick"])
+    assert(args_of(es).contains("t1"))
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "t1"), Json.Null, "", "", "")
+    assert(not sc.can_undo())
+    assert(sc.can_redo())
+    _ := sc.take_effects()
+    sc.redo()
+    assert(args_of(sc.take_effects()).contains("t2"))
+    sc.job_done(JobKind.PickLineTake(line: 1, id: "t2"), Json.Null, "", "", "")
+    assert(sc.can_undo())
+    assert(not sc.can_redo())
+    # the steps belong to the take they were made on
+    sc.model.take = "/r/other.wav"
+    assert(not sc.can_undo())
+
+@test fn a_take_of_a_line_can_be_heard_before_it_is_chosen()
+    mut sc := opened()
+    _ := sc.take_effects()
+    sc.hear_line_take("/r/.stems/a/lines/L1-t2.wav")
+    assert_eq(kinds(sc.take_effects()), ["play"])
+    assert_eq(sc.playing?, "/r/.stems/a/lines/L1-t2.wav")
 
 @test fn hearing_a_range_stops_at_its_end()
     mut sc := opened()

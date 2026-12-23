@@ -11,6 +11,8 @@ use lines
 use lyrics
 use timing
 use tracks
+use std.fs
+use std.path
 use std.kit
 
 NOWHERE := kit.Rect(x: 0.0, y: 0.0, w: 0.0, h: 0.0)
@@ -74,6 +76,17 @@ pub fn LinesHost.read_tracks(mut self, sc edit.Screen)
                 self.page.open_line = none
 
 ## The beat grid: the take's tracks.json, else the plan's tempo and the beat grid job.
+## The file of one take of a line (the line with that take in it), when it is there.
+pub fn LinesHost.take_clip(self, sc edit.Screen, line int, id str) str?
+    take := sc.model.take else return none
+    lt := self.takes else return none
+    e := lt.lines.get(line) else return none
+    t := e.takes.find(|x| x.id == id) else return none
+    name := t.file else return none
+    tt := if x := sc.model.word_timing then x.tracks else none
+    file := path.join(path.join(tracks.folder(take, tt), "lines"), name)
+    if name != "" and fs.exists(file) then file else none
+
 pub fn LinesHost.grid(self, sc edit.Screen) tracks.BeatGrid?
     if i := self.info
         if g := i.grid()
@@ -308,7 +321,12 @@ pub fn LinesHost.apply(
                     if e := sc.model.edits
                         sc.seek_for(e.spans[i].start)
                 sc.effects.push(edit.Effect.EditEffect(fx: none))
-            PickTake(line, take) => sc.pick_line_take(line, take)
+            PickTake(line, take) =>
+                was := if lt := self.takes then (if e := lt.lines.get(line) then e.active else "original") else "original"
+                sc.pick_line_take(line, take, was: was)
+            HearTake(line, take) =>
+                if file := self.take_clip(sc, line, take)
+                    sc.hear_line_take(file)
             Back10 => sc.skip(-10.0)
             PlayPause => sc.toggle_play()
             Forward10 => sc.skip(10.0)
