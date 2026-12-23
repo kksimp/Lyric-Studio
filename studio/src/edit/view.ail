@@ -245,7 +245,7 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
     # takes made from one take start alike, so a name too long loses its middle
     at := sel else 0
     name := if at < full.len() then full[at] else ""
-    shown := middle_cut(mut c, ui, name, kit.BODY, pw - 36.0)
+    shown := middle_cut(mut c, ui, name, kit.BODY, pw - 28.0)
     names := [if i == at then shown else t for i, t in full.enumerate()]
     pop := controls.popup(
         mut c,
@@ -1905,7 +1905,8 @@ fn middle_cut(mut c kit.Canvas, ui kit.Ui, text str, fs float, w float) str
     if full <= w or w <= 0.0
         return text
     keep := (text.len().to_float() * 0.95 * (w - ui.text_w(mut c, "…", fs, 400)) / full).floor().to_int().max(2)
-    head := (keep * 2) / 5
+    # in a small space only the end is worth its room
+    head := if keep < 18 then 0 else (keep * 2) / 5
     "{text.slice(0, head).trim_end()}…{text.slice(text.len() - (keep - head), text.len()).trim_start()}"
 
 ## `text` broken at spaces into lines that fit `w`: at most `most`, the last cut with "…".
