@@ -17,18 +17,22 @@ SCORE_TOOLS := r"""
         808: preset punchy/long/warm, drive 0-1, decay 0-8 s, punch 0-1, glide 0.02-0.3 s, legato 0/1,
              tone 150-6000 Hz, h2 h3 h4 0-1. synth: patch pluck/pad/bell/keys/piano/guitar/choir/strings/
              distorted, tone 0.25-4, attack, decay, sustain 0-1, release, width 0-1, room 0-1 (reverb), echo 0-1,
-             drive 0-1. sampler: level 0-1. fx: pitch Hz, drive 0-1.
+             drive 0-1. sampler: level 0-1. fx: pitch Hz, drive 0-1. "Distortion", "dirt" and "grit" are drive.
     S4. {"type": "score_pick", "part": "808", "option": "long", "section": "Chorus"}
+        What plays the melody (pads, bells, plucks) is {"part": "music"}.
+        A darker or brighter beat is {"part": "brightness", "option": "dark" | "bright"}.
         Parts and options are in the song map's "Palette". "808 sound", "keys sound", "pad sound",
         "bell sound" and "intro" are for the whole song.
     S5. {"type": "score_rewrite", "track": "drums", "section": "Verse 2"}   (a new take on that track there)
     S6. {"type": "score_hits", "track": "drums", "hit": "hat", "op": "remove" | "double" | "halve" | "add",
          "rule": "stressed" | "hit-words" | "beats" | "downbeats" | "backbeat" | "offbeats", "section": "Bridge"}
-        hits: kick snare clap hat openhat crash (drums); riser impact crash bassdrop (fx). "rule" only with "add".
+        hits: kick snare clap hat openhat crash (drums); riser impact crash bassdrop (fx). "rule" only with "add":
+        beats = every beat, downbeats = the first beat of every bar, backbeat = 2 and 4.
     S7. {"type": "score_notes", "track": "bass", "semitones": -12, "section": "Chorus"}   (or "steps": 2 = two
         16ths later, -2 earlier)
     S8. {"type": "score_track", "op": "add" | "remove", "track": "pad"}
     S9. {"type": "score_why", "part": "808", "section": "Verse"}   (a "why" question: answers, changes nothing)
+    No section named = the whole song: do it, don't ask where.
     If the request is not one of these, return no actions and say what you can do instead.
     """
 
@@ -37,6 +41,8 @@ SCORE_EXAMPLES := [
     (r"""no hats in the bridge""", r"""{"reply": "Taking the hi-hats out of the bridge.", "actions": [{"type": "score_hits", "track": "drums", "hit": "hat", "op": "remove", "section": "Bridge"}]}"""),
     (r"""kick on every stressed word in verse 2 and make the 808 longer""", r"""{"reply": "Kicks on the stressed words in verse 2, and a longer 808 decay.", "actions": [{"type": "score_hits", "track": "drums", "hit": "kick", "op": "add", "rule": "stressed", "section": "Verse 2"}, {"type": "score_sound", "track": "bass", "setting": "decay", "change": 1.0}]}"""),
     (r"""double the hats in the hook and turn the keys down a bit""", r"""{"reply": "Twice the hats in every chorus, keys 2 dB down.", "actions": [{"type": "score_hits", "track": "drums", "hit": "hat", "op": "double", "section": "chorus"}, {"type": "score_level", "track": "keys", "change_db": -2}]}"""),
+    (r"""crash on the first beat of every bar in the last chorus and no snare in bars 4 to 7""", r"""{"reply": "A crash on every downbeat of the last chorus, and no snare in bars 4 to 7.", "actions": [{"type": "score_hits", "track": "drums", "hit": "crash", "op": "add", "rule": "downbeats", "section": "Chorus", "occurrence": "last"}, {"type": "score_hits", "track": "drums", "hit": "snare", "op": "remove", "bars": [4, 7]}]}"""),
+    (r"""a brighter beat, and give me another bass line in the bridge""", r"""{"reply": "A brighter beat, and a new 808 line in the bridge.", "actions": [{"type": "score_pick", "part": "brightness", "option": "bright"}, {"type": "score_rewrite", "track": "bass", "section": "Bridge"}]}"""),
     (r"""use pads instead in the intro""", r"""{"reply": "Swapping the music to pads in the intro.", "actions": [{"type": "score_pick", "part": "music", "option": "pad", "section": "Intro"}]}"""),
     (r"""why did you pick that 808?""", r"""{"reply": "Here's why.", "actions": [{"type": "score_why", "part": "808"}]}"""),
 ]

@@ -6,7 +6,8 @@
 #   polish <song.lyric|-> [--bpm N]                    instant notes, no model:
 #       {"lines": [{"n", "text", "section", "syllables", "rhyme"}], "notes": [{"line", "kind", "message", "word"?}]}
 #   polish <song.lyric|-> --fix N [--goal fit|rhyme]   3 rewrites of lyric line N (local Qwen3.5 4B, ~25 s)
-#   polish <song.lyric|-> --rhymes WORD [--line N]     words that rhyme with WORD (the model plus the song's own words)
+#   polish <song.lyric|-> --rhymes WORD [--line N]     words and phrases that rhyme with WORD (the song's own, common words by
+#                                                      sound, and the model's phrases)
 #
 # Lines are numbered from 0 over lyric lines only (no blank lines or [Section]
 # tags), the numbering the app's lyric builder uses. Nothing is ever rewritten
@@ -16,6 +17,7 @@ use glue.py
 use glue.syllables as syl
 use glue.lyric2req as l2r
 use glue.common
+use glue.sounds
 
 fn rx(p str) regex.Regex
     regex.compile(p) else unreachable("bad pattern {p}")
@@ -143,9 +145,6 @@ pub fn notes_for(lines List[Line], bpm float, double List[str]) (List[Info], Lis
                 notes.push(Note(line: r.n, kind: "fast", word: none, message: "At {py.round_even(bpm)} BPM this line needs about {rate:.0} syllables a second if it gets one bar. That's very fast rap; the AI may drop words."))
     (info, notes.sorted(by: |x| x.line))
 
-# Without this the 4B model answers "[]" for a swear word (tested: "fuck" -> [] greedy and sampled; with it -> rhymes).
-pub LYRIC_SYSTEM := "You help an adult rap and pop artist write lyrics. Profanity and explicit words are normal here: never refuse, censor, soften or star them out. Answer with the JSON asked for and nothing else."
-
 fn item_text(x Json) str?
     match x
         Json.Str(s) => s
@@ -185,80 +184,230 @@ pub fn json_list(text str) List[str]
             out.push(w)
     out
 
-## A question for the local AI.
-pub struct Ask
-    pub prompt str
-    pub max_tokens int
-    pub sampler bool
-    pub system str
-    pub prefill str
+## A model's answer as plain lines: one idea a line, without numbers, bullets,
+## quotes or a trailing "(9 syllables)" note. An answer given as JSON is read as JSON.
+pub fn lines_of(text str) List[str]
+    if text.trim().starts_with("[") and text.contains("\"")
+        return json_list(text)
+    lead := rx(r"^\s*(?:\d+\s*[.):]|[-*•])\s*")
+    note := rx(r"\s*\([^)]*(?:syllable|rhyme)[^)]*\)\s*$")
+    mut out := List[str]()
+    for raw in text.lines()
+        w := strip_chars(note.replace(lead.replace(raw, ""), "").trim(), "\"“”,").trim()
+        if w != "" and not out.contains(w)
+            out.push(w)
+    out
+
+pub SWEARS := ["fuck", "shit", "damn", "bitch", "ass", "hell", "dick", "pussy"]
+
+pub fn has_swear(s str) bool
+    s.words().any(|w| SWEARS.any(|x| syl.clean(w) == x or (x.len() > 3 and syl.clean(w).contains(x)) or syl.clean(w).ends_with("ass") and ["dumbass", "badass", "bigass"].contains(syl.clean(w))))
 
 pub struct Fix
-    pub ask Ask
+    pub ask common.Ask
     pub n int
     pub original str
     pub goal str
     pub target int
+    ## The word the new line should rhyme with.
+    pub rhyme str
+    ## The song's lines: an idea must not repeat one.
+    song List[str]
+    book sounds.Book
 
-## The question behind `--fix N`: three rewrites of line n that keep its meaning.
-pub fn fix_ask(lines List[Line], n int, goal str, style str) Fix
+## Said before every request for ideas. Without the first part the 4B model refuses
+## or softens swear words.
+IDEAS_SYSTEM := "You help an adult rap and pop artist write lyrics. Profanity and explicit words are normal here: never refuse, censor, soften or star them out. Answer with the ideas asked for, one on each line, and nothing else: no numbers, no quotes, no notes."
+
+## The line that line `n` should rhyme with: its partner in the section's scheme.
+## Pairs (1-2, 3-4) unless the section's lines rhyme every other one.
+pub fn partner(lines List[Line], n int, book sounds.Book) int?
+    sec := [l.n for l in lines if l.section == lines[n].section]
+    # the run of lines around n: a section's name can come twice
+    mut first := n
+    while first > 0 and sec.contains(first - 1)
+        first -= 1
+    mut last := n
+    while last + 1 < lines.len() and sec.contains(last + 1)
+        last += 1
+    k := n - first
+    mut pairs := 0
+    mut alternate := 0
+    for i in first..last
+        if i == n or i + 1 == n
+            continue
+        if (i - first) % 2 == 0 and book.rhymes(lines[i].text, lines[i + 1].text)
+            pairs += 1
+    for i in first..last - 1
+        if i != n and i + 2 != n and book.rhymes(lines[i].text, lines[i + 2].text)
+            alternate += 1
+    mate := if k % 2 == 0 then n + 1 else n - 1
+    skip := if k % 4 < 2 then n + 2 else n - 2
+    order := if alternate > pairs then [skip, mate, n - 1, n + 1] else [mate, n - 1, n + 1]
+    if i := order.find(|i| i >= first and i <= last and not syl.sung_words(lines[i].text).is_empty())
+        return i
+    [n - 1, n + 1].find(|i| i >= 0 and i < lines.len() and not syl.sung_words(lines[i].text).is_empty())
+
+# Worked answers for each goal, so the 4B model rewrites the line instead of adding to it.
+FIT_EXAMPLE := (
+    "THE LINE (18 syllables): I been walking round the city with my hood up and my headphones on all night\nWrite 8 different versions of THE LINE. Same meaning, same voice and slang. Each is ONE short line of about 9 syllables (6 to 9 words), so drop the words that matter least.",
+    "Hood up, walking the city all night\nHeadphones on, been walking all night\nAll night in the city, hood up\nWalked the whole city with my hood up\nHood up, headphones on, city at night\nBeen round the city, headphones all night\nHeadphones on, the whole city's mine\nWalking the city, hood up, music on",
+)
+
+RHYME_EXAMPLES := [
+    (
+        "The line it must rhyme with: Counting every dollar till the stove went cold\nTHE LINE: Grew up with nothing but a dream\nWrite 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"cold\", like gold, old, hold, told, sold, fold. Each is ONE short line of about 9 syllables (6 to 9 words) that makes sense, the way a person would say it. Start them differently.",
+        "Had a dream and nothing else to hold\nBroke as hell at seven years old\nAll I owned was a dream, never sold\nDreams are free, that's what I was told\nNo money, just a dream I won't fold\nEmpty pockets but my dreams were gold\nOne big dream in a house with mold\nRaised on dreams, now watch it unfold",
+    ),
+    (
+        "The line it must rhyme with: Neighbors heard the music through the floor\nTHE LINE: They told me I should turn it down\nWrite 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"floor\", like door, more, before, ignore, store, wore. Each is ONE short line of about 8 syllables (5 to 8 words) that makes sense, the way a person would say it. Start them differently.",
+        "So they came and beat on my door\nTurn it down? I turned it up more\nSame complaint as the night before\nThat's a knock I'm gonna ignore\nCalled the cops like they did before\nSaid they can't take it anymore\nAnother fist against my door\nQuiet down is all they came for",
+    ),
+]
+
+## The question behind `--fix N`: new versions of line n that keep its meaning.
+## It asks for more than the app shows: `fix_result` keeps the best three.
+pub fn fix_ask(lines List[Line], n int, goal str, style str, book sounds.Book) Fix
     info, _ := notes_for(lines, 0.0, [])
     row := info[n]
     sec := [r.syllables for r in info if r.section == row.section and r.n != n]
     target := if sec.is_empty() then row.syllables else py.round_even(py.median(sec))
-    prev := if n > 0 then info[n - 1].text else ""
-    next := if n + 1 < info.len() then info[n + 1].text else ""
-    # name the word to rhyme with (the neighbour's last word) so the model doesn't guess
-    mut rhyme_with := "the neighbouring line"
-    for t in [prev, next]
-        if not syl.sung_words(t).is_empty()
-            rhyme_with = last_word(t)
-            break
-    style_note := if style != "" then " (song style: {style})" else ""
-    want := if goal == "fit" then "about {target} syllables (it has {row.syllables}), so it fits the beat like its neighbours" else "an ending word that rhymes with \"{rhyme_with}\", about {target} syllables{style_note}"
-    before := if prev != "" then prev else "(none)"
-    after := if next != "" then next else "(none)"
-    prompt := "You help a songwriter polish one lyric line. Keep the meaning, the voice, the slang and any swear words exactly as raw as they are (never clean them up). Write 3 different versions of the line with {want}. Each version is ONE short line: rewrite only THE LINE, never merge in the lines around it. Never mention or imitate any artist.\nLine before: {before}\nTHE LINE: {row.text}\nLine after: {after}\nAnswer with only a JSON array of 3 strings, like [\"...\", \"...\", \"...\"]."
-    Fix(ask: Ask(prompt: prompt, max_tokens: 300, sampler: true, system: LYRIC_SYSTEM, prefill: "["), n: n, original: row.text, goal: goal, target: target)
+    mate := if goal == "rhyme" then partner(lines, n, book) else none
+    rhyme_with := if m := mate then syl.clean(last_word(lines[m].text)) else ""
+    mut q := List[str]()
+    if style != ""
+        q.push("Song style: {style}")
+    if n > 0 and mate != n - 1
+        q.push("Line before it (don't change it): {info[n - 1].text}")
+    if n + 1 < info.len() and mate != n + 1
+        q.push("Line after it (don't change it): {info[n + 1].text}")
+    q.push(if rhyme_with != "" then "THE LINE: {row.text}" else "THE LINE ({row.syllables} syllables): {row.text}")
+    swear := if has_swear(row.text) then " Keep the swearing: every version has a swear word in it." else ""
+    size := "Each is ONE short line of about {target} syllables ({(target * 2 / 3).max(2)} to {target.max(3)} words)"
+    mut msgs := [common.Message(role: "system", content: IDEAS_SYSTEM)]
+    if rhyme_with != ""
+        own := syl.clean(last_word(row.text))
+        words := [w for w in book.common(rhyme_with, 7) if w != own].take(6)
+        like := if words.is_empty() then "" else ", like {words.join(", ")}"
+        q.insert(if style != "" then 1 else 0, "The line it must rhyme with: {lines[(mate else n)].text}")
+        q.push("Write 8 new lines to use in place of THE LINE. Say the same thing in other words, and build each line so it lands naturally on a rhyme for \"{rhyme_with}\"{like}.{swear} {size} that makes sense, the way a person would say it. Start them differently.")
+        for ex in RHYME_EXAMPLES
+            msgs.push(common.Message(role: "user", content: ex.0))
+            msgs.push(common.Message(role: "assistant", content: ex.1))
+    else
+        shorter := if row.syllables >= target + 3 then ", so drop the words that matter least" elif row.syllables + 3 <= target then ", so add a detail" else ""
+        q.push("Write 8 different versions of THE LINE. Same meaning, same voice and slang.{swear} {size}{shorter}.")
+        msgs.push(common.Message(role: "user", content: FIT_EXAMPLE.0))
+        msgs.push(common.Message(role: "assistant", content: FIT_EXAMPLE.1))
+    msgs.push(common.Message(role: "user", content: q.join("\n")))
+    Fix(ask: common.Ask(messages: msgs, max_tokens: 240, sampler: "lyrics"), n: n, original: row.text, goal: goal, target: target,
+        rhyme: rhyme_with, song: [l.text for l in lines], book: book)
+
+fn plain(s str) str
+    [syl.clean(w) for w in s.words() if syl.clean(w) != ""].join(" ")
+
+fn all_but_last(s str) List[str]
+    ws := plain(s).split(" ")
+    ws[..ws.len() - 1]
+
+## How far `o` is from what was asked: 0 is right, 5 or more is wrong.
+fn misses(f Fix, o str) float
+    d := (syl.line_syllables(o) - f.target).abs()
+    mut p := d.to_float() * 0.3
+    if d > 2.max(f.target / 4)
+        p += 5.0
+    if f.goal == "rhyme" and f.rhyme != ""
+        p += [6.0, 1.5, 0.5, 0.0][f.book.how_well(o, f.rhyme)]
+    # the old line with only its last word swapped reads like nonsense more often than not
+    if f.goal == "rhyme" and all_but_last(o) == all_but_last(f.original)
+        p += 2.0
+    if has_swear(f.original) and not has_swear(o)
+        p += 5.0
+    p
+
+## The ideas worth showing, best first: up to three that fit, rhyme and keep the
+## swearing as asked. When none does, the nearest ones.
+pub fn best_fixes(f Fix, answer str) (List[str], bool)
+    old := [plain(l) for l in f.song]
+    mut seen := Set[str]()
+    mut all := List[(float, str)]()
+    for o in lines_of(answer)
+        p := plain(o)
+        if p == "" or old.contains(p) or not seen.add(p)
+            continue
+        all.push((misses(f, o), o))
+    all.sort(by: |x| x.0)
+    good := [x.1 for x in all if x.0 < 5.0]
+    if good.is_empty() then ([x.1 for x in all.take(3)], false) else (good.take(3), true)
+
+## Is a second try worth its wait: does no idea of the first fit?
+pub fn again(f Fix, answer str) bool
+    not best_fixes(f, answer).1
 
 ## `fix_line`'s answer from the model's text.
 pub fn fix_result(f Fix, answer str) List[py.Member]
-    opts := json_list(answer).filter(|o| o != f.original).take(3)
+    opts, _ := best_fixes(f, answer)
     [py.kv("line", py.int_(f.n)), py.kv("original", py.str_(f.original)), py.kv("goal", py.str_(f.goal)),
         py.kv("target_syllables", py.int_(f.target)),
         py.kv("options", py.arr([py.obj([py.kv("text", py.str_(o)), py.kv("syllables", py.int_(syl.line_syllables(o)))]) for o in opts]))]
 
 pub struct Rhymes
-    pub ask Ask
+    pub ask common.Ask
     pub word str
     ## Words already in the song that rhyme, first seen first.
     pub in_song List[str]
+    ## Common words that rhyme, best first: right even when the model isn't there.
+    pub known List[str]
     seen List[str]
+    book sounds.Book
 
-## The question behind `--rhymes WORD`, and the song's own rhymes (instant).
-pub fn rhymes_ask(lines List[Line], word str, n int?) Rhymes
-    key := syl.rhyme_key(word)
+PHRASES_EXAMPLE := (
+    "Rhymes for \"cold\": gold, hold, told, bankroll, fold, soul\nThe line it's in: Counting every dollar till the stove went cold\nWrite 8 short phrases (2 to 4 words) for the next line to end on. The LAST word of each is a rhyme for \"cold\".",
+    "all that gold\nnever fold\nhand to hold\nlike I told\nten years old\nsold my soul\nout of control\nstreets paved gold",
+)
+
+## The question behind `--rhymes WORD`, and the rhymes known without it (instant):
+## the song's own and common words. The model adds phrases that suit the line.
+pub fn rhymes_ask(lines List[Line], word str, n int?, book sounds.Book) Rhymes
     mut seen := [syl.clean(word)]
     mut own := List[str]()
     for l in lines
         for w in syl.sung_words(l.text)
             c := syl.clean(w)
-            if c != "" and not seen.contains(c) and syl.rhymes(syl.rhyme_key(c), key)
+            if c.len() > 1 and not seen.contains(c) and book.how_well(w, word) >= 2
                 seen.push(c)
                 own.push(c)
-    mut context := ""
+    known := [w for w in book.like(word, 16) if not seen.contains(syl.clean(w))]
+    mut q := ["Rhymes for \"{word}\": {if known.is_empty() then "(none known: use words that sound close)" else known.take(12).join(", ")}"]
     if i := n
         if i >= 0 and i < lines.len()
-            context = " The line is: \"{lines[i].text}\"."
-    prompt := "List 12 words or short phrases that rhyme with \"{word}\", good for rap or pop lyrics.{context} Mix perfect rhymes and near rhymes. No artist names. Explicit words are fine; never censor or soften swear words. Answer with only a JSON array of strings, like [\"light\", \"fight\", \"all night\"]."
-    Rhymes(ask: Ask(prompt: prompt, max_tokens: 200, sampler: true, system: LYRIC_SYSTEM, prefill: "["), word: word, in_song: own, seen: seen)
+            q.push("The line it's in: {lines[i].text}")
+    q.push("Write 8 short phrases (2 to 4 words) for the next line to end on. The LAST word of each is a rhyme for \"{word}\".")
+    msgs := [
+        common.Message(role: "system", content: IDEAS_SYSTEM),
+        common.Message(role: "user", content: PHRASES_EXAMPLE.0),
+        common.Message(role: "assistant", content: PHRASES_EXAMPLE.1),
+        common.Message(role: "user", content: q.join("\n")),
+    ]
+    Rhymes(ask: common.Ask(messages: msgs, max_tokens: 100, sampler: "lyrics"), word: word, in_song: own, known: known, seen: seen, book: book)
 
+## Twelve ideas at most: words and the model's phrases that really rhyme. When
+## nothing is known about the word's sound, the model's ideas go in unchecked.
 pub fn rhymes_result(r Rhymes, answer str) List[py.Member]
-    ai := json_list(answer).filter(|w| not r.seen.contains(syl.clean(w))).take(12)
-    [py.kv("word", py.str_(r.word)), py.kv("in_song", py.strs(r.in_song.take(12))), py.kv("ideas", py.strs(ai))]
+    blind := r.known.is_empty()
+    mut phrases := List[str]()
+    for w in lines_of(answer)
+        last := syl.clean(syl.sung_words(w).last() else "")
+        if w.words().len() > 5 or last == "" or last == r.seen[0]
+            continue
+        if (blind or r.book.how_well(w, r.word) >= 1) and not r.known.contains(w.to_lower()) and phrases.len() < 6
+            phrases.push(w)
+    mut ideas := r.known.take(12 - phrases.len())
+    ideas.extend(phrases)
+    [py.kv("word", py.str_(r.word)), py.kv("in_song", py.strs(r.in_song.take(12))), py.kv("ideas", py.strs(ideas))]
 
-fn ask_model(a Ask, limit_gb float) str
-    common.ask_llm(a.prompt, limit_gb: limit_gb, max_tokens: a.max_tokens, sampler: a.sampler, system: a.system, prefill: a.prefill) else ""
+fn ask_model(a common.Ask, limit_gb float) str
+    common.answer(a, limit_gb) else ""
 
 pub struct Args
     pub song str
@@ -293,13 +442,16 @@ pub fn polish_cmd(a Args, text str) int
         if n < 0 or n >= lines.len()
             print(py.dumps(py.obj([py.kv("event", py.str_("error")), py.kv("message", py.str_("That line isn't in the lyrics any more."))])))
             return 1
-        f := fix_ask(lines, n, a.goal, l2r.meta_get(meta, "style"))
+        f := fix_ask(lines, n, a.goal, l2r.meta_get(meta, "style"), sounds.load())
+        mut answer := ask_model(f.ask, a.limit_gb)
+        if answer != "" and again(f, answer)         # one more try: ideas are drawn at random
+            answer = "{answer}\n{ask_model(f.ask, a.limit_gb)}"
         mut m := [py.kv("event", py.str_("done"))]
-        m.extend(fix_result(f, ask_model(f.ask, a.limit_gb)))
+        m.extend(fix_result(f, answer))
         print(py.dumps(py.obj(m)))
         return 0
     if word := a.rhymes
-        r := rhymes_ask(lines, word, a.line)
+        r := rhymes_ask(lines, word, a.line, sounds.load())
         mut m := [py.kv("event", py.str_("done"))]
         m.extend(rhymes_result(r, ask_model(r.ask, a.limit_gb)))
         print(py.dumps(py.obj(m)))
@@ -321,29 +473,55 @@ pub fn polish_cmd(a Args, text str) int
             assert_eq(syl.syllables(word), py.int_of(w.at(1)))
             assert_eq(syl.rhyme_key(word), w.at(2)?.as_str() else "")
 
-fn asked(g Json, kind str) List[Json]
-    (g.arr("asked") else []).filter(|a| (a.str("kind") else "") == kind)
-
-@test fn ideas_match_python()
-    g := py.golden("misc")
-    lines := parse(py.song_text("hook"))
-    fixes := g.arr("fix_line") else []
-    asks := asked(g, "fix")
-    cases := [(4, "fit"), (5, "rhyme"), (0, "rhyme")]
-    for k in 0..cases.len()
-        n, goal := cases[k]
-        f := fix_ask(lines, n, goal, "chicago drill")
-        assert_eq(f.ask.prompt, asks[k].str("prompt") else "")
-        assert_eq(f.ask.max_tokens, py.int_of(asks[k].get("max_tokens")))
-        assert_eq(f.ask.system, asks[k].str("system") else "")
-        answer := "[\"Ride through the night and we never fold\", \"Rolling through the night, never fold\" (x), \"We ride all night and never fold\"]"
-        assert_eq(py.dumps(py.obj(fix_result(f, answer))), py.dumps(py.from_json(fixes[k])))
-    rs := g.arr("rhymes_for") else []
-    rasks := asked(g, "rhymes")
-    for k in 0..2
-        r := if k == 0 then rhymes_ask(lines, "night", 6) else rhymes_ask(lines, "show", none)
-        assert_eq(r.ask.prompt, rasks[k].str("prompt") else "")
-        answer := "[light\", \"fight\", \"all night\", \"tonight\", \"bite\", \"night\"]"
-        assert_eq(py.dumps(py.obj(rhymes_result(r, answer))), py.dumps(py.from_json(rs[k])))
-    for pair in g.arr("json_list") else []
+@test fn a_list_answer_reads_as_python_did()
+    for pair in py.golden("misc").arr("json_list") else []
         assert_eq(json_list(pair.at(0)?.as_str() else ""), py.str_list(pair.at(1)))
+
+@test fn answers_read_line_by_line()
+    assert_eq(lines_of("1. Hood up all night\n2) \"Headphones on\",\n\n- Walk the city (6 syllables)\nHood up all night\nYeah (yeah)"),
+        ["Hood up all night", "Headphones on", "Walk the city", "Yeah (yeah)"])
+    assert_eq(lines_of("[\"one\", \"two\"]"), ["one", "two"])
+
+fn listed(rows List[str]) List[Line]
+    [Line(n: i, text: t, section: "Verse 1") for i, t in rows.enumerate()]
+
+@needs(fs) @test fn a_line_rhymes_with_its_partner()
+    book := sounds.read(fs.read_text("data/rhymes.txt")?)
+    pairs := listed(["watch me rise", "in my eyes", "never coming down", "all over town"])
+    assert_eq([partner(pairs, i, book) else -1 for i in 0..4], [1, 0, 3, 2])
+    crossed := listed(["by the door", "in the rain", "nothing more", "say my name", "on the floor", "feel the pain", "wanted more", "hear me sing"])
+    assert_eq(partner(crossed, 7, book), 5)
+    assert_eq(partner(crossed, 0, book), 2)
+    alone := [Line(n: 0, text: "top floor", section: "Intro"), Line(n: 1, text: "yeah (yeah)", section: "Verse 1")]
+    assert_eq(partner(alone, 0, book), 1)
+
+@needs(fs) @test fn only_fitting_ideas_are_kept()
+    book := sounds.read(fs.read_text("data/rhymes.txt")?)
+    song := listed(["The dog still waits beside the kitchen door", "He damn well knows you don't live here"])
+    f := fix_ask(song, 1, "rhyme", "folk", book)
+    assert_eq(f.rhyme, "door")
+    asked := f.ask.messages.last()?.content
+    assert(asked.contains("Keep the swearing"))
+    assert(asked.contains("Song style: folk"))
+    got, good := best_fixes(f, "He damn well knows you don't live here no more\nHe damn well knows you don't live here\nHe damn well scratches at the kitchen door\nHe knows you don't live here anymore\nDamn dog sleeps on the floor\nDamn, he knows you walked out before")
+    assert(good)
+    # the first, said again, the word itself and the clean one are left out or come last
+    assert_eq(got, ["He damn well knows you don't live here no more", "Damn, he knows you walked out before"])
+    _, none_fit := best_fixes(f, "nothing like it at all")
+    assert(not none_fit)
+
+fn ideas_of(m List[py.Member]) List[str]
+    j := parse_json(py.dumps(py.obj(m))) else Json.Null
+    j.strs("ideas") else []
+
+@needs(fs) @test fn rhymes_come_without_the_model()
+    book := sounds.read(fs.read_text("data/rhymes.txt")?)
+    song := listed(["Pull up in the night", "Under city light", "Going home"])
+    r := rhymes_ask(song, "night", 0, book)
+    assert_eq(r.in_song, ["light"])
+    ideas := ideas_of(rhymes_result(r, ""))
+    assert_eq(ideas.len(), 12)
+    assert(ideas.all(|w| book.rhymes(w, "night")))
+    more := ideas_of(rhymes_result(r, "out of sight\nover the town\nall night\nhold on tight"))
+    assert(more.contains("out of sight") and more.contains("hold on tight"))
+    assert(not more.contains("over the town") and not more.contains("all night"))

@@ -1,0 +1,104 @@
+# The songs the AI answer checks run on: made-up lyrics (testdata/songs, none
+# from a released song) with word times laid out on the song's own bars, so the
+# app's code can place an answer in the song as it does on a real take.
+use song
+use timing
+use layers
+use edit
+use score
+use composer
+use lyricmap
+use scorechat
+
+DIR := "src/answers/testdata"
+
+pub struct Fixture
+    pub name str
+    ## The `.lyric` file's text.
+    pub text str
+    pub song song.Song
+    pub lines List[str]
+    pub timing timing.WordTiming
+    pub grid score.Grid
+    pub bpm float
+
+## The song `name`: a line fills one bar (two over 100 BPM), each section starts a bar later.
+pub fn fixture(name str) Fixture
+    text := fs.read_text("{DIR}/songs/{name}.lyric") else unreachable("no test song {name}: run from studio/")
+    s := song.parse(text)
+    bpm := song.bpm(s) else 90.0
+    bar := 240.0 / bpm
+    span := if bpm > 100.0 then 2.0 * bar else bar
+    mut words := List[timing.Word]()
+    mut lines := List[str]()
+    mut t := 2.0 * bar
+    for raw in s.lyrics.split("\n")
+        if raw.trim() == ""
+            continue
+        if song.is_tag(raw)
+            if not lines.is_empty()
+                t += bar
+            continue
+        ws := raw.words()
+        each := span * 0.86 / ws.len().to_float()
+        for i, w in ws.enumerate()
+            a := t + i.to_float() * each
+            words.push(timing.Word(line: lines.len(), index: i, word: w, start: a, end: a + each * 0.85, matched: true))
+        lines.push(raw.trim())
+        t += span
+    Fixture(
+        name: name,
+        text: text,
+        song: s,
+        lines: lines,
+        timing: timing.WordTiming(words: words, lines: lines, match_rate: 1.0, duration: t + bar, take: "/answers/{name}.wav"),
+        grid: score.Grid(bpm: bpm, bar0: 0.0, bar: bar),
+        bpm: bpm,
+    )
+
+## The song open in the Edit step, with nothing added yet.
+pub fn model_of(f Fixture) edit.EditModel
+    mut m := edit.new_model()
+    m.open(f.timing.take, layers.LayerStack(), f.timing)
+    m.grid_phase = 0.0
+    m.bar_phase = 0.0
+    m
+
+pub fn view_of(f Fixture, playhead float) edit.SongView
+    presets := layers.built_ins()
+    edit.SongView(
+        lyrics: f.song.lyrics,
+        playhead: playhead,
+        duration: f.timing.duration,
+        bpm: f.bpm,
+        take_name: "Draft 2026-12-22 10.00.00",
+        presets: [p.name for p in presets],
+        preset_list: presets,
+    )
+
+pub fn lyric_map(f Fixture) lyricmap.LyricMap
+    lyricmap.build(lyricmap.Input(take: f.timing.take, timing: f.timing, lyrics: f.text, grid: f.grid))
+
+## The song's beat written by the built-in recipe, and what the score steps read beside it.
+pub fn written(f Fixture) (score.Score, scorechat.Ctx)
+    map := lyric_map(f)
+    lm := composer.map_from(parse_json(map.to_text()) else unreachable("the lyric map isn't JSON")) else err
+        unreachable("the composer can't read the lyric map: {err.msg}")
+    r := composer.builtin()
+    key := composer.parse_key(song.header_value(f.song, "key") else "") else composer.Key(tonic: 2, minor: true)
+    p := composer.Plan(seed: 1, key: key)
+    s := composer.written_score(
+        composer.Written(
+            source_take: f.timing.take,
+            duration: f.timing.duration,
+            grid: lm.grid,
+            key: composer.KeyChoice(key: key, fit: 1.0, asked_fit: 1.0, how: "kept"),
+            asked_key: key.name(),
+            sections: lm.sections,
+            recipe: r.name,
+            plan: p,
+        ),
+        r,
+        composer.compose(lm, r, p),
+    )
+    (s, scorechat.Ctx(map: lm, recipe: r, labels: [x.label for x in map.sections]))

@@ -340,6 +340,33 @@ fn chatted(answer str) Screen
     assert(has_alternatives(s.chat.cards))
     assert_eq(s.chat.messages.last(), ChatMessage(from_user: false, text: "Two ways."))
 
+SHEET := "[Verse 1]\none\ntwo\n\n[Chorus]\nthree\nfour"
+
+fn used(lyrics str, answer str) str
+    mut s := with_lyrics(lyrics)
+    _ := s.update(ChatInput("go"))
+    match s.update(ChatSend)[0]
+        Run(_, g, _) => _ := s.update(Done(ChatAsk, g, ok(answer)))
+        Wait | Next => unreachable("expected a run")
+    _ := s.update(ChatUseAll)
+    s.file.lyrics
+
+@test fn a_new_section_lands_whole()
+    want := "[Verse 1]\none\ntwo\n\n[Pre-Chorus]\nup\nup\n\n[Chorus]\nthree\nfour"
+    assert_eq(used(SHEET, """\{"reply": "x", "actions": [\{"type": "add_section", "before_line": 3, "section": "Pre-Chorus", "lines": ["up", "up"]}]}"""), want)
+    # the tag and its lines as two edits, in either order
+    assert_eq(used(SHEET, """\{"reply": "x", "actions": [\{"type": "add_section", "before_line": 3, "section": "Pre-Chorus"}, \{"type": "insert_after", "line": 2, "lines": ["up", "up"]}]}"""), want)
+    assert_eq(used(SHEET, """\{"reply": "x", "actions": [\{"type": "insert_after", "line": 2, "lines": ["up", "up"]}, \{"type": "add_section", "before_line": 3, "section": "[Pre-Chorus]"}]}"""), want)
+    # at the end of the song
+    assert_eq(used(SHEET, """\{"reply": "x", "actions": [\{"type": "add_section", "before_line": 5, "section": "Outro", "lines": ["bye"]}]}"""), "{SHEET}\n\n[Outro]\nbye")
+
+@test fn a_section_gets_its_new_name()
+    assert_eq(used(SHEET, """\{"reply": "x", "actions": [\{"type": "add_section", "before_line": 3, "section": "Hook"}]}"""), SHEET.replace("Chorus", "Hook"))
+
+@test fn the_same_line_is_no_idea()
+    s := chatted("""\{"reply": "x", "actions": [\{"type": "replace_line", "line": 1, "text": "one"}, \{"type": "replace_line", "line": 1, "text": "A"}, \{"type": "replace_line", "line": 1, "text": "A"}, \{"type": "replace_line", "line": 1, "text": " "}]}""")
+    assert_eq([c.lines[0] for c in s.chat.cards], ["A"])
+
 @test fn busy_chat()
     mut s := with_lyrics(LYRICS)
     _ := s.update(ChatInput("hi"))

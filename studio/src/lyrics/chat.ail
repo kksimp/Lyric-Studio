@@ -17,7 +17,8 @@ pub struct Card
     pub line int
     ## The line's text when suggested, to find it again after other edits.
     pub original str?
-    ## The new text: one line to replace with, the lines to insert, or the section name.
+    ## The new text: one line to replace with, the lines to insert (a new section's
+    ## start with its "[tag]"), or the section name.
     pub lines List[str]
 
 pub struct Turn
@@ -66,7 +67,9 @@ pub fn has_alternatives(cards List[Card]) bool
     lines.counts().len() < lines.len()
 
 ## The cards for an answer's `actions`, checked against the lyric lines now;
-## actions that can't apply are dropped.
+## actions that can't apply or change nothing are dropped. A section the AI wrote
+## (add_section with its lines, or beside an insert_after at the same spot) is one
+## card, so its tag and lines land together.
 pub fn cards_of(actions List[Json], lyric_lines List[str], first_id int) List[Card]
     mut out := List[Card]()
     mut id := first_id
@@ -78,7 +81,10 @@ pub fn cards_of(actions List[Json], lyric_lines List[str], first_id int) List[Ca
         match kind
             "replace_line" =>
                 t := a.str("text") else continue
-                if orig == none
+                o := orig else continue
+                if t.trim() == "" or t.trim() == o.trim()
+                    continue
+                if out.any(|c| c.kind == kind and c.line == line and c.lines.first() == t)
                     continue
                 lines = [t]
             "insert_after" =>
@@ -94,12 +100,41 @@ pub fn cards_of(actions List[Json], lyric_lines List[str], first_id int) List[Ca
                 if orig == none
                     continue
             "add_section" =>
-                sec := a.str("section") else continue
+                sec := (a.str("section") else continue).replace("[", "").replace("]", "").trim()
+                if new := a.strs("lines")
+                    if not new.is_empty()
+                        # after the line before it, so the next section keeps its own tag
+                        at := (line - 1).max(0).min(lyric_lines.len())
+                        out.push(Card(id: id, kind: "insert_after", line: at, original: if at >= 1 then lyric_lines[at - 1] else none, lines: ["[{sec}]"].concat(new)))
+                        id += 1
+                        continue
                 lines = [sec]
             _ => continue
         out.push(Card(id: id, kind: kind, line: line, original: orig, lines: lines))
         id += 1
+    joined(out)
+
+## A tag and the new lines meant to go under it, given as two edits, as one card.
+fn joined(cards List[Card]) List[Card]
+    mut gone := Set[int]()
+    mut out := List[Card]()
+    for c in cards
+        if gone.contains(c.id)
+            continue
+        if c.kind == "add_section" or (c.kind == "insert_after" and not starts_section(c))
+            other := if c.kind == "add_section" then "insert_after" else "add_section"
+            if o := cards.find(|x| x.kind == other and not gone.contains(x.id) and not starts_section(x)
+                and (if other == "insert_after" then x.line == c.line - 1 else c.line == x.line - 1))
+                tag := if c.kind == "add_section" then c else o
+                text := if c.kind == "add_section" then o else c
+                _ := gone.add(o.id)
+                out.push(Card(id: c.id, kind: "insert_after", line: text.line, original: text.original, lines: ["[{tag.lines[0]}]"].concat(text.lines)))
+                continue
+        out.push(c)
     out
+
+fn starts_section(c Card) bool
+    c.kind == "insert_after" and song.is_tag(c.lines.first() else "")
 
 ## The request `engine.py chat` reads on standard input.
 pub fn chat_payload(message str, s song.Song, history List[Turn]) str
@@ -201,8 +236,14 @@ fn Screen.chat_use(mut self, c Card)
                     return
                 else
                     at = rows.len()
-            for k in 0..c.lines.len()
-                rows.insert(at + k, c.lines[k])
+            mut new := c.lines
+            if starts_section(c)                 # a section of its own, with a blank line on both sides
+                if at > 0 and rows[at - 1].trim() != ""
+                    new = [""].concat(new)
+                if at < rows.len() and rows[at].trim() != ""
+                    new.push("")
+            for k in 0..new.len()
+                rows.insert(at + k, new[k])
         "delete_line" =>
             r := row else
                 self.chat_skip(c)
@@ -212,7 +253,11 @@ fn Screen.chat_use(mut self, c Card)
             if c.original != none and row == none
                 self.chat_skip(c)
                 return
-            rows.insert(row else rows.len(), "[{c.lines[0]}]")
+            at := row else rows.len()
+            if at > 0 and song.is_tag(rows[at - 1])
+                rows[at - 1] = "[{c.lines[0]}]"      # that section has a tag already: this is its new name
+            else
+                rows.insert(at, "[{c.lines[0]}]")
     self.chat.cards = [x for x in self.chat.cards if x.id != c.id]
     self.file.lyrics = rows.join("\n")
 

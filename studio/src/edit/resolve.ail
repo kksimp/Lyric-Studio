@@ -341,10 +341,17 @@ pub fn word_spots(m EditModel, v SongView, r Json?) Spots?
         return phrase_spots(m, v, phrase, j.str("word"), j.int("occurrence"))
     word := j.str("word") else return none
     q := norm(word)
-    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q]
+    line := j.int("line")        # {"line": 10, "word": "you"}: only that line's
+    # {"section": "Chorus", "occurrence": 1, "word": "boom"}: that chorus's; the number counts the choruses
+    sec := if name := j.str("section") then find_section(m, v.lyrics, name, j.int("occurrence") else 1) else none
+    lo := if s := sec then s.first else (line else 1)
+    hi := if s := sec then s.last else (line else (t.words.len() + 1000))
+    hits := [i for i in 0..t.words.len() if norm(t.words[i].word) == q and t.words[i].line + 1 >= lo and t.words[i].line + 1 <= hi]
     if hits.is_empty()
         return none
-    pick := if n := j.int("occurrence")
+    pick := if sec != none
+        hits
+    elif n := j.int("occurrence")
         if n >= 1 and n <= hits.len() then [hits[n - 1]] else List[int]()
     else
         hits
@@ -616,6 +623,8 @@ pub fn resolve(m EditModel, v SongView, a Json) Step?
     bpm := v.bpm else 90.0
     match a.text("type", "")
         "add_sound" => resolve_add_sound(m, v, a, bpm)
+        "add_song_effect" if a.text("effect", "") == "volume" and ["vocal", "vocals", "voice"].contains(a.text("part", "").to_lower()) =>
+            resolve_effect(m, v, with_member(a, "effect", Json.Str("vocal_gain")), bpm)
         "add_vocal_effect" | "add_song_effect" => resolve_effect(m, v, a, bpm)
         "apply_preset" => resolve_preset(m, v, a)
         "stretch_word" =>
@@ -951,6 +960,36 @@ fn resolve_adjust(m EditModel, a Json) Step?
             )
         WordRef(_) => none
 
+## The model's actions, one per place: "occurrence": "all" (or "every") of a section becomes one
+## action for each time it comes, "last" the last one. Words and phrases keep their own "all".
+pub fn spread(m EditModel, v SongView, actions List[Json]) List[Json]
+    mut out := List[Json]()
+    for a in actions
+        mut placed := false
+        for key in ["range", "where"]
+            r := a.get(key) else continue
+            name := r.str("section") else continue
+            occ := (r.str("occurrence") else "").to_lower().trim()
+            if occ == ""
+                continue
+            all := sections(m, v.lyrics)
+            exact := all.filter(|s| norm(s.name) == norm(name))
+            hits := if exact.is_empty() then all.filter(|s| norm(s.name).starts_with(norm(name))) else exact
+            picks := if ["all", "every", "each"].contains(occ) then [1 + i for i in 0..hits.len()] elif occ == "last" then [hits.len()] else [occ.to_int() else continue]
+            for n in picks
+                out.push(with_member(a, key, with_member(r, "occurrence", Json.Num(n.to_float()))))
+            placed = not picks.is_empty()
+            break
+        if not placed
+            out.push(a)
+    out
+
+## A new object with one member replaced (never set through a copy: kksimp/ail#2886).
+fn with_member(a Json, key str, value Json) Json
+    mut ms := [JsonMember(key: m.key, value: m.value) for m in (a.as_obj() else []) if m.key != key]
+    ms.push(JsonMember(key: key, value: value))
+    Json.Obj(ms)
+
 ## A plain explanation for an action that couldn't be turned into a step.
 pub fn why_not(m EditModel, v SongView, a Json) str
     kind := a.text("type", "")
@@ -962,6 +1001,11 @@ pub fn why_not(m EditModel, v SongView, a Json) str
         return "I couldn't find that word to stretch."
     if m.word_timing == none
         return "I need the words found first (press “Find the words”) to place that."
+    for key in ["range", "where"]
+        name := a.get(key)?.str("section") else continue
+        names := [s.name for s in sections(m, v.lyrics)].counts().keys()
+        if not names.is_empty() and not names.any(|n| norm(n).starts_with(norm(name)))
+            return "This song has no “{name}”. Its sections are: {names.join(", ")}."
     "I couldn't place one step ({kind})."
 
 ## For "add_sound" with "match_bass_at": the time to ask `engine.py bassnote` about
