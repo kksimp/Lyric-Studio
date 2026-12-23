@@ -21,8 +21,7 @@
 # was pitched or sped up. The thresholds below sit between those.
 #
 # Splitting the vocal (Demucs on ail-llm) and tracking its pitch (WORLD) are
-# `ail_ears` (ears.ail); `python_ears` still runs the engine's own Python for
-# side-by-side checks.
+# `ail_ears` (ears.ail).
 
 use listen
 use std.audio.fft
@@ -348,49 +347,6 @@ pub struct Pitch
 pub struct Ears
     pub vocals fn(str, str) str ! Fail
     pub pitch fn(str) Pitch ! Fail
-
-## Ears that run the engine's Python (Demucs and WORLD) as programs.
-pub fn python_ears(engine str, python str) Ears
-    Ears(vocals: |song, work| py_vocals(engine, python, song, work), pitch: |file| py_pitch(engine, python, file))
-
-fn last_line(out str) str
-    lines := [l for l in out.split("\n") if l.trim() != ""]
-    lines.last() else ""
-
-fn run_py(engine str, python str, code str, args List[str]) str ! Fail
-    mut all := ["-c", code]
-    all.extend(args)
-    r := proc.run(python, all, none, none) else err
-        return Fail(msg: "couldn't run the engine: {err}")
-    if r.status != 0
-        return Fail(msg: last_line(r.err))
-    last_line(r.out)
-
-fn py_vocals(engine str, python str, song str, work str) str ! Fail
-    code := """
-        import os, sys
-        sys.path.insert(0, sys.argv[1])
-        import align
-        from common import _ff
-        clip = os.path.join(sys.argv[3], "song.wav")
-        _ff("-i", sys.argv[2], "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", clip)
-        print(align.separate(clip, os.path.join(sys.argv[3], "stems"))["vocals"])
-        """
-    run_py(engine, python, code, [engine, song, work])?
-
-fn py_pitch(engine str, python str, file str) Pitch ! Fail
-    code := """
-        import json, sys
-        sys.path.insert(0, sys.argv[1])
-        import closeness
-        from common import _wav_read
-        v, sr = _wav_read(sys.argv[2])
-        f0, hop = closeness._f0(v, sr)
-        print(json.dumps(\{"f0": [float(x) for x in f0], "hop": float(hop)}))
-        """
-    j := parse_json(run_py(engine, python, code, [engine, file])?) else return Fail(msg: "the pitch tracker said nothing useful")
-    f0 := [v.as_num() else 0.0 for v in (j.arr("f0") else List[Json]())]
-    Pitch(f0: f0, hop_s: j.num("hop") else 0.02)
 
 ## The numbers of a song file. `vocals`: its vocal stem if already split.
 pub fn features(file str, vocals str?, ears Ears) Features ! str

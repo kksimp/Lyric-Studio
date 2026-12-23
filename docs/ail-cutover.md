@@ -49,10 +49,8 @@ From `studio/`: `./run.sh app --install`. It builds the pinned AIL, the app and 
    before it is written over.
 4. **The AIL app starts no Python** (2026-12-22). From the engine folder it reads only models and
    data: `models/`, `seed-vc/checkpoints`, `tools/realesrgan/models` and `data/`. Every model runs on
-   ail-llm. The Swift app still needs `engine.py`, `.venv-llm`, `.venv-vc` and `acestep.cpp/build`,
-   and so do the old-versus-new timings, so keep them until both are done.
-   On a new computer, `./run.sh models` in `studio/` downloads the models; `engine/setup.sh` is
-   only needed for the Swift app.
+   ail-llm. The old Python engine and the Swift app are on the `swift-legacy` branch.
+   On a new computer, `./run.sh models` in `studio/` downloads the models.
 5. **Queue-done notification:** done; needs a Mac check (permission prompt, banner).
 6. **Playback crackle.** Playback crackles, worse on AirPods. `.lyric` stays with the Swift app
    until that is fixed and the Finder-open packaging passes a Mac re-check.

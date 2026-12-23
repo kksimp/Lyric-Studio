@@ -2,42 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main, claude/ail-port, swift-legacy]
+    branches: [main]
   pull_request:
 
 jobs:
-  swift-tests:
-    name: App tests (swift test)
-    runs-on: macos-15
-    # main is the AIL app (studio/); the Swift app lives on swift-legacy and the app branches.
-    if: github.base_ref != 'main' && github.base_ref != 'claude/ail-port' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/claude/ail-port'
-    steps:
-      - uses: actions/checkout@v4
-      - name: swift test
-        working-directory: app
-        run: swift test
-
-  engine-checks:
-    name: Engine fast checks (pytest)
-    runs-on: ubuntu-latest
-    if: github.base_ref != 'main' && github.base_ref != 'claude/ail-port' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/claude/ail-port'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install Python packages
-        run: python -m pip install numpy scipy pillow pyworld "setuptools<81" pytest
-      - name: pytest
-        working-directory: engine
-        run: python -m pytest -q
-
   studio:
     name: AIL port tests (studio)
     runs-on: ubuntu-latest
-    if: github.base_ref == 'main' || github.base_ref == 'claude/ail-port' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ail-port'
     steps:
       - uses: actions/checkout@v4
       - name: Cache the pinned AIL build
