@@ -212,6 +212,13 @@ fn progression_fit(
     fits := fitting(opts, tags)
     list[(fits[pick_index(seed, "read-progression", fits.len())].name.to_int() else 0)]
 
+## Every progression that fits a section's tags, best first.
+fn progression_fits(r Recipe, minor bool, tags List[str]) List[Progression]
+    list := if minor
+        and not r.minor.is_empty() then r.minor elif r.major.is_empty() then r.minor else r.major
+    opts := [Opt(name: "{i}", when: p.when) for i, p in list.enumerate()]
+    [list[(o.name.to_int() else 0)] for o in fitting(opts, weights(tags))]
+
 fn weights(tags List[str]) Map[str, float]
     mut w := Map[str, float]()
     for t in tags

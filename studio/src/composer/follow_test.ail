@@ -1,0 +1,306 @@
+# Tests for the writing "by the song" (follow.ail), on the made-up songs of saved_test.ail.
+
+use score
+
+fn by_song(seed int) Plan
+    Plan(seed: seed, key: Key(tonic: 9, minor: true), force: {WRITING: BY_SONG})
+
+fn classic(seed int) Plan
+    Plan(seed: seed, key: Key(tonic: 9, minor: true))
+
+fn measured(m LyricMap, p Plan) Measures
+    measure(compose(m, builtin(), p).tracks, m, p.key, [])
+
+fn group(ms Measures, name str) GroupMeasure
+    ms.groups.find(|x| x.group == name) else GroupMeasure(group: name)
+
+## The bar a note starts in, on the made-up songs' grid.
+fn bar_no(m LyricMap, t float) int
+    ((t - m.grid.bar0) / m.grid.bar + 0.001).floor().to_int()
+
+@test fn only_a_beat_that_asks_is_written_by_the_song()
+    m := hard_song()
+    r := builtin()
+    assert(not classic(1).by_song())
+    assert(by_song(1).by_song())
+    assert(compose(m, r, by_song(1)).tracks != compose(m, r, classic(1)).tracks)
+    # a lyric-blind beat has no song to follow: it is written the classic way
+    blind := Plan(seed: 1, aware: false, key: Key(tonic: 9, minor: true), force: {WRITING: BY_SONG})
+    assert(not blind.by_song())
+    assert(
+        compose(m, r, blind).tracks == compose(m, r, Plan(
+            seed: 1,
+            aware: false,
+            key: Key(tonic: 9, minor: true),
+        )).tracks,
+    )
+
+@test fn the_same_song_and_seed_give_the_same_beat()
+    for m in [hard_song(), sad_song(), plain_song()]
+        assert(compose(m, builtin(), by_song(3)) == compose(m, builtin(), by_song(3)))
+
+@test fn every_note_by_the_song_is_playable()
+    r := builtin()
+    for m in [hard_song(), sad_song(), plain_song()]
+        end := m.grid.bar_start(m.bars.len())
+        for seed in [1, 2, 3, 4, 5]
+            b := compose(m, r, by_song(seed))
+            for id, ns in b.tracks
+                mut seen := Set[str]()
+                for x in ns
+                    assert(x.t >= m.grid.bar0 - 1e-6 and x.t < end)
+                    assert(x.v >= 0.0 and x.v <= 1.0)
+                    assert(x.d >= 0.0)
+                    if x.name == ""
+                        assert(x.d > 0.0)
+                        assert(x.p >= 19.0 and x.p <= 100.0)
+                    # no note twice on the same spot
+                    k := "{(x.t * 10000.0).round().to_int()} {x.name} {x.p}"
+                    assert_eq(if seen.contains(k) then "{id} twice: {k}" else "", "")
+                    seen.add(k)
+
+@test fn bars_repeat_less_by_the_song()
+    for m in [hard_song(), plain_song()]
+        old := measured(m, classic(1))
+        new := measured(m, by_song(1))
+        assert(group(new, "music").shape_repeat < group(old, "music").shape_repeat)
+        assert(group(new, "drums").shape_repeat <= group(old, "drums").shape_repeat)
+        assert(group(new, "music").loop_run <= group(old, "music").loop_run)
+
+@test fn a_later_verse_is_not_the_first_again()
+    m := hard_song()
+    old := measured(m, classic(1))
+    new := measured(m, by_song(1))
+    assert((new.same_role_differ else 0.0) > (old.same_role_differ else 0.0) + 0.05)
+    b := compose(m, builtin(), by_song(1))
+    assert(b.reading.picks.any(|x| x.section == "verse 2" and x.part == "arrangement"))
+    # the hook's chords are not the verse's
+    progs := |name str| [
+        x.value
+        for x in b.reading.picks if x.section == name and x.part == "progression"
+    ]
+    assert(progs("chorus") != progs("verse 1"))
+
+@test fn the_same_crossing_is_made_another_way_each_time()
+    b := compose(hard_song(), builtin(), by_song(1))
+    # verse 1 and verse 2 both lead into a hook
+    ways := [
+        x.value
+        for x in b.reading.picks if x.part == "way out" and x.section.starts_with("verse")
+    ]
+    assert_eq(ways.len(), 2)
+    assert(ways[0] != ways[1])
+
+## Four verse bars, eight words a bar; the last bar's line ends on its last beat.
+fn line_end_song() LyricMap
+    g := Grid(bpm: 120.0, bar0: 0.0, bar: 2.0)
+    mut words := List[MapWord]()
+    for b in 0..8
+        for k in 0..8
+            # bars 0-2 and 4-6 stop before the last beat; bars 3 and 7 run to the bar's end
+            s := if b % 4 == 3 then 2 * k else k
+            words.push(MapWord(
+                t: 2.0 * b.to_float() + 0.125 * s.to_float(),
+                end: 2.0 * b.to_float() + 0.125 * s.to_float() + 0.1,
+                word: "w{b}",
+                stress: k % 2 == 0,
+                rhyme: k == 7,
+                hit: false,
+            ))
+    LyricMap(
+        grid: g,
+        words: words,
+        gaps: [],
+        bars: [
+            MapBar(
+                bar: b,
+                t: 2.0 * b.to_float(),
+                section: "verse",
+                density: 8,
+                stress_steps: [0, 4, 8],
+                starts_section: false,
+            )
+            for b in 0..8
+        ],
+        sections: [MapSection(name: "verse", bar: 0, bars: 8, mood: "dark")],
+    )
+
+@test fn the_beat_stops_under_a_line_that_ends_on_the_last_beat()
+    m := line_end_song()
+    b := compose(m, builtin(), by_song(1))
+    drop := b.reading.picks.find(|x| x.part == "drops") else Pick(
+        section: "",
+        part: "",
+        value: "",
+        why: "",
+    )
+    assert_eq(drop.value, "bar 4")
+    # nothing starts in bar 4's last beat; the next bar comes back on a kick
+    for id, ns in b.tracks
+        assert([x for x in ns if x.t >= 7.5 - 1e-6 and x.t < 8.0 - 1e-6].is_empty())
+    assert(b.tracks["drums"].any(|x| x.name == "kick" and (x.t - 8.0).abs() < 1e-6))
+    # the classic writing plays through it
+    old := compose(m, builtin(), classic(1))
+    assert(not [x for x in old.tracks["drums"] if x.t >= 7.5 and x.t < 8.0].is_empty())
+
+@test fn a_note_a_half_step_from_the_voice_moves_to_a_chord_note()
+    am := [57, 60, 64]
+    sung := [MapWord(t: 1.0, end: 1.5, word: "oh", stress: true, hit: false, note: 65.0)]
+    # E under a sung F rubs: it goes to the nearest chord note that doesn't
+    assert_eq(clear_of_voice(64, 1.0, 0.3, sung, am), 60)
+    # C under a sung F is fine, and so is E once the word is over
+    assert_eq(clear_of_voice(60, 1.0, 0.3, sung, am), 60)
+    assert_eq(clear_of_voice(64, 2.0, 0.3, sung, am), 64)
+
+@test fn a_major_chord_turns_minor_under_a_voice_on_its_minor_third()
+    k := Key(tonic: 9, minor: true)
+    v := Chord(offset: 7, quality: "maj")
+    # E major's G# is not in A minor: a voice holding G turns it to E minor
+    on_g := Voice(mean: 67.0, on: {7: 0.4})
+    assert_eq(with_the_voice(k, v, on_g).quality, "min")
+    assert_eq(with_the_voice(k, v, Voice(mean: 64.0, on: {4: 0.4})).quality, "maj")
+    # so does a voice on the keynote, a half step over the G#
+    assert_eq(with_the_voice(k, v, Voice(mean: 69.0, on: {9: 0.4})).quality, "min")
+    # F major is the key's own chord: it stays
+    assert_eq(with_the_voice(k, Chord(offset: 8, quality: "maj"), on_g).quality, "maj")
+
+@test fn chords_move_to_the_nearest_inversion()
+    am := [57, 60, 64]
+    f := [53, 57, 60]
+    # after A minor (top E), F major keeps its top next to it
+    assert((voiced(f, 64, 0, 57)[2] - 64).abs() <= 2)
+    # with the voice high, one inversion up
+    assert(voiced(am, -1, 1, 57)[2] > voiced(am, -1, 0, 57)[2])
+
+@test fn two_songs_with_one_seed_are_not_the_same_beat()
+    a := plain_song()
+    mut b := plain_song()
+    b.words = [
+        MapWord(t: w.t, end: w.end, word: "other", stress: w.stress, rhyme: w.rhyme, hit: w.hit)
+        for w in a.words
+    ]
+    one := compose(a, builtin(), by_song(1))
+    two := compose(b, builtin(), by_song(1))
+    assert(one.tracks["keys"] != two.tracks["keys"] or one.tracks["drums"] != two.tracks["drums"])
+
+@test fn seeds_by_the_song_move_every_part()
+    m := plain_song()
+    one := compose(m, builtin(), by_song(1))
+    two := compose(m, builtin(), by_song(2))
+    apart := bars_apart(m.grid, one.tracks, two.tracks)
+    assert(apart["drums"] >= 0.3)
+    assert(apart["music"] >= 0.3)
+
+@test fn writing_one_track_again_changes_nothing_else_by_the_song()
+    m := hard_song()
+    r := builtin()
+    was := compose(m, r, by_song(1))
+    mut p := by_song(1)
+    p.overrides = [Override(track: "keys", from_bar: 4, to_bar: 7, seed: 1001)]
+    now := compose(m, r, p)
+    for id in ["drums", "bass", "pad", "lead", "guitar", "fx"]
+        assert(now.tracks[id] == was.tracks[id])
+    outside := |b Beat| [x for x in b.tracks["keys"] if bar_no(m, x.t) < 4 or bar_no(m, x.t) > 7]
+    inside := |b Beat| [x for x in b.tracks["keys"] if bar_no(m, x.t) >= 4 and bar_no(m, x.t) <= 7]
+    assert(outside(now) == outside(was))
+    assert(inside(now) != inside(was))
+    # the drums again: the keys, the pad and the bell stay (the 808 follows the kick)
+    mut q := by_song(1)
+    q.overrides = [Override(track: "drums", from_bar: 0, to_bar: 27, seed: 2001)]
+    drummed := compose(m, r, q)
+    assert(drummed.tracks["drums"] != was.tracks["drums"])
+    for id in ["keys", "pad", "lead", "guitar", "fx"]
+        assert(drummed.tracks[id] == was.tracks[id])
+
+@test fn a_saved_score_remembers_it_was_written_by_the_song()
+    m := hard_song()
+    r := builtin()
+    p := by_song(2)
+    w := Written(
+        source_take: "/x/T.wav",
+        duration: 80.0,
+        grid: m.grid,
+        key: KeyChoice(key: p.key, fit: 1.0, asked_fit: 1.0, how: "kept"),
+        asked_key: "A minor",
+        sections: m.sections,
+        recipe: r.name,
+        plan: p,
+    )
+    s := written_score(w, r, compose(m, r, p))
+    assert(score.validate(s).is_empty())
+    again := Plan(seed: 2, key: p.key, force: forced_of(s))
+    assert(again.by_song())
+    assert(compose(m, r, again).tracks == compose(m, r, p).tracks)
+    # a score saved before has no such pick, and is written the classic way for good
+    mut w_old := w
+    w_old.plan = classic(2)
+    old := written_score(w_old, r, compose(m, r, classic(2)))
+    assert(not Plan(seed: 2, key: p.key, force: forced_of(old)).by_song())
+
+@test fn the_measures_tell_a_loop_from_a_song()
+    g := Grid(bpm: 120.0, bar0: 0.0, bar: 2.0)
+    m := LyricMap(
+        grid: g,
+        words: [],
+        gaps: [],
+        bars: [
+            MapBar(
+                bar: b,
+                t: 2.0 * b.to_float(),
+                section: "verse",
+                density: 0,
+                stress_steps: [],
+                starts_section: false,
+            )
+            for b in 0..8
+        ],
+        sections: [
+            MapSection(name: "verse", bar: 0, bars: 4),
+            MapSection(name: "chorus", bar: 4, bars: 4),
+        ],
+    )
+    # one bar played eight times, moved with the chord
+    mut loop := List[Note]()
+    mut song := List[Note]()
+    for b in 0..8
+        for k in 0..4
+            loop.push(Note(
+                t: 2.0 * b.to_float() + 0.5 * k.to_float(),
+                d: 0.4,
+                p: 60.0 + (b % 2).to_float() * 5.0 + k.to_float(),
+                v: 0.5,
+            ))
+            song.push(Note(
+                t: 2.0 * b.to_float() + 0.5 * k.to_float(),
+                d: 0.4,
+                p: 60.0 + ((b * 7 + k * (b + 1)) % 9).to_float(),
+                v: 0.5,
+            ))
+    key := Key(tonic: 0, minor: false)
+    looped := measure({"keys": loop}, m, key, [])
+    moving := measure({"keys": song}, m, key, [])
+    assert_eq(group(looped, "music").shape_repeat, 0.875)
+    assert_eq(group(looped, "music").loop_run, 7)
+    assert_eq(looped.sections_differ, 0.0)
+    assert(group(moving, "music").shape_repeat < 0.3)
+    assert((moving.sections_differ else 0.0) > 0.3)
+    # C major: C# is out of the key, and a half step from a sung C
+    off := measure(
+        {"keys": [Note(t: 0.0, d: 1.0, p: 61.0, v: 0.5), Note(t: 1.0, d: 1.0, p: 64.0, v: 0.5)]},
+        m,
+        key,
+        [Sung(start: 0.0, end: 2.0, note: 60.0) for _ in 0..20],
+    )
+    assert_eq(off.in_key, 0.5)
+    assert_eq(off.rub, 0.5)
+    assert(bars_apart(g, {"keys": loop}, {"keys": song})["music"] >= 0.8)
+
+@test fn the_808_stays_in_the_key_by_the_song()
+    key := Key(tonic: 9, minor: true)
+    for m in [sad_song(), hard_song()]
+        for seed in [1, 2, 3, 4, 5]
+            b := compose(m, builtin(), by_song(seed))
+            for id, ns in b.tracks
+                if group_of(id) == "808"
+                    for x in ns
+                        assert(key.scale().contains(pc_of(x.p)))
