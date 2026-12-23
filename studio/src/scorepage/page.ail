@@ -391,8 +391,7 @@ fn ScorePage.draw_rows(self, mut c kit.Canvas, s score.Score, f Frame, ui kit.Ui
             c.fill(lane_x, y + i.to_float() * LANE_H, self.lane_w(), 1.0, kit.blend(p.separator, p.card, 0.4))
         c.hit_in("sp:lane:{r.track}", lane_x, y, self.lane_w(), h, HEAD_W, top, self.lane_w(), bottom - top)
         if r.is_audio()
-            name := if r.file == "" then "audio" else r.file
-            ui.text(mut c, lane_x + 8.0, ui.text_top(y, h, kit.CAPTION), "Audio: {name}", kit.CAPTION, p.secondary, 400)
+            ui.text(mut c, lane_x + 8.0, ui.text_top(y, h, kit.CAPTION), audio_label(r.file), kit.CAPTION, p.secondary, 400)
             continue
         t := s.track(r.track) else continue
         col := kind_color(p, r.kind)
@@ -753,3 +752,16 @@ fn ScorePage.edited(mut self, ch Change) List[Request]
     self.sel = ch.sel
     self.mine = if t := ch.score.track(ch.track) then t.notes else none
     [Request.Change(ch)]
+
+## What an audio track's lane says: the take its sound was kept from, else the file's name.
+fn audio_label(file str) str
+    from := path.dir(file)
+    if path.base(path.dir(from)) == ".stems"
+        return "Kept from “{path.base(from)}”"
+    if file == "" then "Audio" else "Audio: {path.base(file)}"
+
+@test fn an_audio_lane_never_shows_a_whole_path()
+    assert_eq(audio_label("/Users/me/Music/Lyric Studio/Renders/Song/.stems/Final 1/drums.wav"), "Kept from “Final 1”")
+    assert_eq(audio_label("/Users/me/Desktop/loop.wav"), "Audio: loop.wav")
+    assert_eq(audio_label("vocals.wav"), "Audio: vocals.wav")
+    assert_eq(audio_label(""), "Audio")

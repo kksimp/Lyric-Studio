@@ -64,7 +64,9 @@ pub VOCAL_ID := "vocals"
 pub fn group_of(t score.Track) str
     if t.id == VOCAL_ID
         return "vocals"
-    match t.kind
+    # drums or an 808 kept as sound are still the drums and the bass
+    what := if t.is_audio() then t.id else t.kind
+    match what
         "drums" => "drums"
         "bass" => "bass"
         _ => "music"
@@ -244,8 +246,13 @@ pub fn render(file str, o Options) Result ! Fail
     # a track that was removed is still in its group's file
     mut left := Set[str]()
     for id, w in played_tracks(noted)
-        if s.track(id) == none
+        now := s.track(id) else
             left.add(w.group)
+            continue
+        # it was in another group's file: both are summed again
+        if group_of(now) != w.group
+            left.add(w.group)
+            left.add(group_of(now))
     # the groups a rendered track is in, and any group file not there yet; the vocal always goes
     # into the mix from its track
     mut sums := Map[str, dsp.Audio]()
@@ -380,10 +387,21 @@ pub fn row_kind(name str) str
         "snare" | "clap" => "snare"
         _ => "hat"
 
-## rows.json's drum hits, straight from the drums tracks' notes (muted tracks drawn empty).
-pub fn drum_rows(s score.Score) List[Json]
+## A track kept as sound that is drawn from what is heard in it: none when it is muted.
+fn heard(s score.Score, p Paths, t score.Track, group str) words.Track?
+    if not t.is_audio() or t.mute or group_of(t) != group
+        return none
+    x := read_audio(p.track_file(t.id), s.sample_rate, (s.duration * s.sample_rate.to_float()).round().to_int()) else return none
+    words.Track(ch: x.ch)
+
+## rows.json's drum hits: the drums tracks' notes, and the hits heard in drums kept as sound
+## (muted tracks drawn empty).
+pub fn drum_rows(s score.Score, p Paths) List[Json]
     mut hits := List[(float, Json)]()
     for t in s.tracks
+        if x := heard(s, p, t, "drums")
+            for h in words.drum_hits_of(x, s.sample_rate)
+                hits.push((h.t, h.to_json()))
         if t.kind != "drums" or t.mute
             continue
         g := dsp.db_to_gain(t.gain_db)
@@ -393,10 +411,14 @@ pub fn drum_rows(s score.Score) List[Json]
     hits.sort(by: |h| h.0)
     [h.1 for h in hits]
 
-## rows.json's bass notes, straight from the bass tracks' notes, MIDI rounded.
-pub fn bass_rows(s score.Score) List[Json]
+## rows.json's bass notes: the bass tracks' notes, MIDI rounded, and the ones heard in a bass
+## kept as sound.
+pub fn bass_rows(s score.Score, p Paths) List[Json]
     mut notes := List[(float, Json)]()
     for t in s.tracks
+        if x := heard(s, p, t, "bass")
+            for n in words.bass_notes_of(x, s.sample_rate)
+                notes.push((n.start, n.to_json(true)))
         if t.kind != "bass" or t.mute
             continue
         for n in t.notes
@@ -429,8 +451,8 @@ fn write_rows(s score.Score, p Paths, sums Map[str, dsp.Audio]) ! Fail
         mem("version", Json.Num(1.0)),
         mem("hop", Json.Num(words.HOP)),
         mem("env", Json.Obj(env)),
-        mem("drums", Json.Arr(drum_rows(s))),
-        mem("bass", Json.Arr(bass_rows(s))),
+        mem("drums", Json.Arr(drum_rows(s, p))),
+        mem("bass", Json.Arr(bass_rows(s, p))),
         mem("melody", melody),
     ])
     write_json(out, rows)?

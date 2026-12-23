@@ -163,3 +163,36 @@ fn make_take(dir str) str ! fs.IoError
     assert_eq(score.load_score(r.score)?.tracks[1].kind, "audio")
     forced := keep(take, stems, true, ToneWay.LogMean, Players.Instruments)?
     assert_eq(forced.closeness.get("bass")?.str("as")?, "notes")
+
+@needs(fs) @test fn a_bass_that_fades_out_is_kept_fading()
+    dir := test.temp_dir()
+    take := make_take(dir)?
+    src := path.join(dir, ".stems/Take")
+    mut bass := tone_wave(55.0, 16000, 8000, 0.5)
+    for i in 8000..16000
+        bass.ch[0][i] *= 0.1
+        bass.ch[1][i] *= 0.1
+    fs.write_bytes(path.join(src, "bass.wav"), mixing.wav16(bass, 8000))?
+    rows := fs.read_text(path.join(src, "rows.json"))?
+    fs.write_text(path.join(src, "rows.json"), rows.replace(
+        "\{\"start\": 0.1, \"end\": 1.9, \"midi\": 33}",
+        "\{\"start\": 0.1, \"end\": 0.9, \"midi\": 33}, \{\"start\": 1.1, \"end\": 1.9, \"midi\": 33}",
+    ))?
+    r := keep(take, path.join(dir, ".stems"), true, ToneWay.LogMean, Players.Instruments)?
+    notes := score.load_score(r.score)?.track("bass")?.notes
+    assert_eq([n.v for n in notes], [1.0, 0.1])
+
+@needs(fs) @test fn drums_kept_as_sound_keep_their_row()
+    dir := test.temp_dir()
+    take := make_take(dir)?
+    src := path.join(dir, ".stems/Take")
+    # hits read in the wrong places: the kit played there sounds nothing like the drums
+    fs.write_text(path.join(src, "rows.json"), r"""{"version": 1, "hop": 0.02, "env": {}, "drums": [{"t": 1.9, "kind": "hat", "level": 1}], "bass": [], "melody": []}""")?
+    r := keep(take, path.join(dir, ".stems"), false, ToneWay.LogMean, Players.Instruments)?
+    assert_eq(r.closeness.get("drums")?.str("as")?, "audio")
+    new := path.join(dir, ".stems/Take (kept beat)")
+    rows := parse_json(fs.read_text(path.join(new, "rows.json"))?)?
+    assert(rows.arr("drums")?.len() >= 3, "{rows.arr("drums")?.len()} drum hits")
+    # and are the Drums track, not part of the music
+    drums, _ := read_audio(path.join(new, "drums.wav"))?
+    assert(drums.ch[0].any(|v| v.abs() > 0.3))

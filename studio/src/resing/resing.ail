@@ -398,13 +398,14 @@ fn run(args List[str]) int ! Fail
     progress(0.93, "Putting the new voice on the original beat")
     gain := words.swap_into(mut mix.ch, track(old_v), track(best_new), s0, s1, fade, SR, true, from: z0)
     out_wav := path.join(out_dir, "{name}.wav")
+    # the plan first: a take is never in the list without its tempo and key
+    if plan_p != "" and fs.exists(plan_p)
+        safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
+            return fail("{err}")
     write_take(out_wav, mix)?           # every sample outside the line is the very same number
     mix = dsp.silence(2, 0)
     mp3 := path.join(out_dir, "{name}.mp3")
     afile.write(mp3, afile.read(out_wav)?, 16, kbps: 192)?
-    if plan_p != "" and fs.exists(plan_p)
-        safefile.copy(plan_p, path.join(out_dir, "{name}.plan.json")) else err
-            return fail("{err}")
     progress_done()
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)), py.kv("line", py.int_(line)),
         py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("score", py.num(best.score)),
