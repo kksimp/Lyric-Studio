@@ -338,6 +338,12 @@ pub fn rewrite_cmd(args List[str]) int
     ])
     0
 
+## The `--only` renders that play the `changed` tracks. One render also plays the tracks in
+## `late` (`score.render.unplayed`), so only the others need their own.
+fn renders_for(changed List[str], late List[str]) List[str]
+    first := changed.first() else return []
+    [id for id in changed if id == first or not late.contains(id)]
+
 pub fn refit_cmd(args List[str]) int
     t0 := time.mono_ns()
     pos := positional(args, ["--bars", "--timing"])
@@ -366,8 +372,11 @@ pub fn refit_cmd(args List[str]) int
     score.save_score(did.score, sp) else err
         return error_line("{err}")
     mut rendered := true
-    for id in did.changed
-        rendered = not args.contains("--no-render") and play(sp, id) and rendered
+    if args.contains("--no-render")
+        rendered = did.changed.is_empty()
+    else
+        for id in renders_for(did.changed, scorerender.unplayed(sp, did.score))
+            rendered = play(sp, id) and rendered
     emit([
         ev("event", Json.Str("done")),
         ev("score", Json.Str(sp)),

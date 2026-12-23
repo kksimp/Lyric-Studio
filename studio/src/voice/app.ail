@@ -15,6 +15,8 @@ pub struct VoiceApp
     pub screen Screen
     pub ui kit.Ui
     pub frame Frame
+    ## The page's width: `WIDTH`, or the window's when that is less.
+    pub w float = 680.0
     ## The sound on its way: the take, the meter, the pitch blocks.
     pub live Live
     ## The mic tap and the player, when the window runs them (`has_audio`).
@@ -96,7 +98,8 @@ pub fn serve_runs(e engine.Engine, runs Channel[Run], job Mutex[engine.Job], w e
         now.run_job(job, r.args, w)
 
 fn VoiceApp.render(mut self)
-    self.frame = draw(self.screen, self.ui)
+    self.frame = draw(self.screen, self.ui, page_w: self.w)
+    self.frame.c = theme.lit(self.frame.c, self.ui)
     if not self.name_box.focused and self.name_box.text() != self.screen.voice_name
         self.name_box.set_text(self.screen.voice_name)
     if self.name_box.focused
@@ -304,7 +307,7 @@ impl app.App for VoiceApp
         self.render()
 
     fn view(self) app.Node
-        app.canvas("voice", WIDTH, self.frame.height, self.frame.c.ops)
+        app.canvas("voice", self.w, self.frame.height, self.frame.c.ops)
 
     fn title(self) str
         "Voice copier"
@@ -385,7 +388,7 @@ fn popup_answer(id str, text str) app.Event
     mut a := new_app(demo("song"))
     h := a.frame.c.hits.find(|h| h.id == "shift")?
     a.update(click(h.x + 2.0, h.y + 2.0))
-    assert_eq(a.ui.popup?.id, "shift")
+    assert_eq(a.ui.popup_for, "shift")
     a.update(popup_answer("shift", "Octave down"))
     assert_eq(a.screen.shift, -12)
 

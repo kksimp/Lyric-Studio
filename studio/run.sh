@@ -28,7 +28,7 @@ ail_bin() {
     echo "$PWD/.ail-src/ail"
 }
 
-# The std.audio host the player plays through (built once beside the AIL tree);
+# The std.audio host the player plays through (built beside the AIL tree);
 # exported as AIL_AUDIO_HOST. A machine where it can't be built still runs: the
 # player tests that need it say "skipped".
 audio_host() {
@@ -39,7 +39,8 @@ audio_host() {
         Linux) host="$root/tools/audio-host/linux/build/ail-audio-host"; script="$root/tools/audio-host/linux/run.sh" ;;
         *) return 0 ;;
     esac
-    if [ ! -x "$host" ]; then
+    # Built again when its source changed with the AIL pin.
+    if [ ! -x "$host" ] || [ -n "$(find "$(dirname "$script")" -name build -prune -o -type f -newer "$host" -print | head -n 1)" ]; then
         "$script" >&2 || { echo "run.sh: the audio host didn't build; playback is off" >&2; return 0; }
     fi
     [ -x "$host" ] && export AIL_AUDIO_HOST="$host"

@@ -36,12 +36,22 @@ pub struct ViewState
     pub scrubbing bool = false
     ## The layer row under the pointer (edit and remove show on hover).
     pub hover_row str = ""
+    ## How far the Timeline page is scrolled, in a window too short for all of it.
+    pub page_y float = 0.0
 
+## The layers column's width in a wide window and in the narrowest one.
 pub RIGHT_W := 300.0
+RIGHT_MIN := 220.0
 pub GAP := 16.0
 pub SPACING := 12.0
 pub TIMELINE_H := 194.0
 pub CHAT_H := 34.0
+ROW_H := 22.0
+## Below this width the mix buttons take three rows, and below it the word row's buttons lose their words.
+NARROW := 520.0
+## The Lines, Timeline, Beat switch in a narrow window.
+LAYOUT_W := 204.0
+SHEET_MIN := 140.0
 
 ## A fresh view with an empty chat field.
 pub fn new_view() ViewState
@@ -60,138 +70,176 @@ fn chat_box_h(v ViewState, ui kit.Ui, w float) float
 fn ink(p kit.Palette) int
     if p.dark then 0xffffff else 0x000000
 
+## The right column's width on a page `w` wide: it gives way as the window gets narrow.
+pub fn right_w(w float) float
+    (w * 0.32).max(RIGHT_MIN).min(RIGHT_W)
+
+## The left column's width on a page `w` wide.
+fn left_w(w float) float
+    w - right_w(w) - GAP
+
+## Where a control `h` tall goes in a 22-point row at `y`, so buttons, badges and text share one middle.
+fn mid(y float, h float) float
+    y + (ROW_H - h) / 2.0
+
+## The small bordered controls' place in a 22-point row at `y`.
+fn small_y(y float) float
+    mid(y, controls.bezel_h(kit.ControlSize.Small))
+
 ## The text background (NSColor.textBackgroundColor) at `alpha` over the window.
 fn field_bg(p kit.Palette, alpha float) int
     kit.blend(if p.dark then 0x1e1e1e else 0xffffff, p.window, alpha)
 
 ## The word timeline's rectangle, so drags and scrolls know where it is.
 pub fn timeline_rect(r kit.Rect) kit.Rect
-    left := r.w - RIGHT_W - GAP
     y := r.y + 24.0 + SPACING + 40.0 + SPACING
-    kit.Rect(x: r.x, y: y, w: left, h: TIMELINE_H)
+    kit.Rect(x: r.x, y: y, w: left_w(r.w), h: TIMELINE_H)
+
+## The Timeline page between the header and the chat: where it is, and how tall all of it is.
+fn timeline_page(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) (kit.Rect, float)
+    w := left_w(r.w)
+    top := r.y + 24.0 + SPACING
+    room := (chat_top(sc, v, ui, r) - SPACING - top).max(0.0)
+    all := 40.0 + SPACING + TIMELINE_H + SPACING + controls_h(sc, w) + SPACING + SHEET_MIN
+    (kit.Rect(x: r.x, y: top, w: w, h: room), all.max(room))
+
+## Where the chat starts: over "Back to beat", at the bottom.
+fn chat_top(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) float
+    r.bottom() - ROW_H - SPACING - chat_height(sc, v, ui, left_w(r.w), r.h)
+
+fn page_scroll(v ViewState, page kit.Rect, all float) float
+    v.page_y.min(all - page.h).max(0.0)
+
+## The mix controls in their own card at the bottom of `page`; returns the room above it.
+fn mix_card(mut c kit.Canvas, sc Screen, ui kit.Ui, page kit.Rect) kit.Rect
+    inner := page.w - 2.0 * kit.CARD_PADDING
+    h := mix_height(sc, inner) + 2.0 * kit.CARD_PADDING
+    y := page.bottom() - h
+    panels.card(mut c, ui, kit.Rect(x: page.x, y: y, w: page.w, h: h), false)
+    _ := mix_controls(mut c, sc, ui, page.x + kit.CARD_PADDING, y + kit.CARD_PADDING, inner)
+    kit.Rect(x: page.x, y: page.y, w: page.w, h: (page.h - h - SPACING).max(0.0))
 
 ## Draws the Edit step into `r` (the detail area under the song's header).
 pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
     mut c := kit.Canvas.new()
-    left := kit.Rect(x: r.x, y: r.y, w: r.w - RIGHT_W - GAP, h: r.h)
-    right := kit.Rect(x: left.right() + GAP, y: r.y, w: RIGHT_W, h: r.h)
+    left := kit.Rect(x: r.x, y: r.y, w: left_w(r.w), h: r.h)
+    mut right := kit.Rect(x: left.right() + GAP, y: r.y, w: right_w(r.w), h: r.h)
     mut y := r.y
     y = header(mut c, sc, ui, left, y) + SPACING
-    bottom := r.bottom() - 22.0
-    chat_top := bottom - SPACING - chat_height(sc, v, ui, left.w)
+    bottom := r.bottom() - ROW_H
+    chat_y := chat_top(sc, v, ui, r)
+    room := kit.Rect(x: left.x, y: y, w: left.w, h: (chat_y - SPACING - y).max(0.0))
     if sc.model.layout == Layout.Beat and sc.model.take != none
         # the Beat page (scorepage, drawn by the window) fills the space above the mix controls
-        mix_h := mix_card_h(sc)
-        page := kit.Rect(
-            x: left.x,
-            y: y,
-            w: left.w,
-            h: (chat_top - SPACING - mix_h - SPACING - y).max(0.0),
-        )
+        page := mix_card(mut c, sc, ui, room)
         c.hit("score-page", page.x, page.y, page.w, page.h)
-        card_y := page.bottom() + SPACING
-        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_h), false)
-        _ := mix_controls(
-            mut c,
-            sc,
-            ui,
-            left.x + kit.CARD_PADDING,
-            card_y + kit.CARD_PADDING,
-            left.w - 2.0 * kit.CARD_PADDING,
-        )
     elif sc.model.word_timing != none and sc.model.edits != none
         if sc.model.layout == Layout.Timeline
-            y = karaoke(mut c, sc, ui, left.x, y, left.w) + SPACING
-            tl := kit.Rect(x: left.x, y: y, w: left.w, h: TIMELINE_H)
-            timeline(mut c, sc, v, ui, tl)
-            y = tl.bottom() + SPACING
-            y = controls_card(mut c, sc, ui, left.x, y, left.w) + SPACING
-            lyric_sheet(mut c, sc, v, ui, kit.Rect(
-                x: left.x,
-                y: y,
-                w: left.w,
-                h: (chat_top - SPACING - y).max(140.0),
-            ))
+            timeline_column(mut c, sc, v, ui, r)
         else
-            # lane 9's line page fills the space above the mix controls
-            mix_h := mix_card_h(sc)
-            page := kit.Rect(
-                x: left.x,
-                y: y,
-                w: left.w,
-                h: (chat_top - SPACING - mix_h - SPACING - y).max(0.0),
-            )
+            # lane 9's line page fills the space above the mix controls, and its panel for the
+            # word and the line's takes the top of the right column, as in the Swift app
+            mut page := mix_card(mut c, sc, ui, room)
+            if pick_row(mut c, sc, ui, page)
+                page.y += ROW_H + 8.0
+                page.h = (page.h - ROW_H - 8.0).max(0.0)
             c.hit("lines-page", page.x, page.y, page.w, page.h)
-            card_y := page.bottom() + SPACING
-            panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_h), false)
-            _ := mix_controls(
-                mut c,
-                sc,
-                ui,
-                left.x + kit.CARD_PADDING,
-                card_y + kit.CARD_PADDING,
-                left.w - 2.0 * kit.CARD_PADDING,
-            )
+            layers_h := (r.h * 0.4).min(300.0)
+            c.hit("lines-panel", right.x, right.y, right.w, (r.h - layers_h - SPACING).max(0.0))
+            right = kit.Rect(x: right.x, y: r.bottom() - layers_h, w: right.w, h: layers_h)
     else
         y = empty_state(mut c, sc, ui, left.x, y, left.w) + SPACING
-        card_y := y
-        panels.card(mut c, ui, kit.Rect(x: left.x, y: card_y, w: left.w, h: mix_card_h(sc)), false)
-        _ := mix_controls(
-            mut c,
-            sc,
-            ui,
-            left.x + kit.CARD_PADDING,
-            card_y + kit.CARD_PADDING,
-            left.w - 2.0 * kit.CARD_PADDING,
-        )
-    chat_bar(mut c, sc, v, ui, left.x, chat_top, left.w)
+        inner := left.w - 2.0 * kit.CARD_PADDING
+        h := mix_height(sc, inner) + 2.0 * kit.CARD_PADDING
+        _ := mix_card(mut c, sc, ui, kit.Rect(x: left.x, y: y, w: left.w, h: h))
+    chat_bar(mut c, sc, v, ui, left.x, chat_y, left.w, bubbles_h(r.h))
     # Back to beat, and the note
-    _ := controls.button(
+    back := controls.button(
         mut c,
         ui,
         kit.ControlSize.Regular,
         "back",
         left.x,
-        bottom,
+        mid(bottom, controls.bezel_h(kit.ControlSize.Regular)),
         "Back to beat",
         controls.Look.Bordered,
         icon: "arrow.left",
     )
     if note := sc.model.note
         fs := kit.CAPTION
-        tw := ui.text_w(mut c, note, fs, 400).min(left.w - 140.0)
-        c.clip(left.right() - tw, bottom, tw, 22.0)
-        ui.text(
-            mut c,
-            left.right() - tw,
-            ui.text_top(bottom, 22.0, fs),
-            note,
-            fs,
-            ui.p.secondary,
-            400,
-        )
-        c.unclip()
+        lines := wrap_lines(mut c, ui, note, fs, left.w - back.w - 16.0, 2)
+        lh := ui.line(fs)
+        mut ty := bottom + (ROW_H - lh * lines.len().to_float()) / 2.0
+        for l in lines
+            ui.text(mut c, left.right() - ui.text_w(mut c, l, fs, 400), ty, l, fs, ui.p.secondary, 400)
+            ty += lh
     layers_panel(mut c, sc, v, ui, right)
     c
+
+## The karaoke line, the word timeline, the controls and the lyric sheet. A window too short for
+## all four scrolls them.
+fn timeline_column(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
+    page, all := timeline_page(sc, v, ui, r)
+    off := page_scroll(v, page, all)
+    mut d := kit.Canvas.new()
+    mut y := page.y - off
+    y = karaoke(mut d, sc, ui, page.x, y, page.w) + SPACING
+    timeline(mut d, sc, v, ui, kit.Rect(x: page.x, y: y, w: page.w, h: TIMELINE_H))
+    y += TIMELINE_H + SPACING
+    y = controls_card(mut d, sc, ui, page.x, y, page.w) + SPACING
+    lyric_sheet(mut d, sc, v, ui, kit.Rect(x: page.x, y: y, w: page.w, h: page.y - off + all - y))
+    c.clip(page.x - 1.0, page.y - 1.0, page.w + 2.0, page.h + 2.0)
+    c.ops.extend(d.ops)
+    c.unclip()
+    c.miss.extend(d.miss)
+    for h in d.hits
+        # what is scrolled away can't be clicked through the header or the chat
+        top := h.y.max(page.y)
+        end := (h.y + h.h).min(page.bottom())
+        if end > top
+            mut m := h
+            m.y = top
+            m.h = end - top
+            c.hits.push(m)
+    if all > page.h
+        bar := (page.h * page.h / all).max(24.0)
+        by := page.y + (page.h - bar) * off / (all - page.h)
+        c.round_a(page.right() + 5.0, by, 6.0, bar, 3.0, ink(ui.p), 0.25)
+
+## Over the line page: "My lyric" or "What was sung" for the selected word, and the steps through
+## what the AI sang differently. False (and nothing drawn) when there is neither.
+fn pick_row(mut c kit.Canvas, sc Screen, ui kit.Ui, page kit.Rect) bool
+    t := sc.model.word_timing else return false
+    nav := diff_nav_w(mut c, sc, ui)
+    if nav == 0.0
+        return false
+    if i := sc.model.selected
+        if i >= 0 and i < t.words.len() and t.words[i].differs()
+            _ := lyric_pick(mut c, ui, t.words[i], page.x, page.y, page.w - nav - 12.0)
+    diff_nav(mut c, sc, ui, page.right() - nav, page.y)
+    true
 
 # ---- Header and empty state -------------------------------------------------------------
 
 fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
     h := 24.0
     _ := icons.draw_icon(mut c, "waveform", r.x, y + 4.0, 16.0, ui.p.text)
-    ui.text(
-        mut c,
-        r.x + 22.0,
-        ui.text_top(y, h, kit.HEADLINE),
-        "Take",
-        kit.HEADLINE,
-        ui.p.text,
-        700,
-    )
+    # a narrow window keeps the picker and the page switch, and drops the word
+    narrow := r.w < NARROW
+    if not narrow
+        ui.text(
+            mut c,
+            r.x + 22.0,
+            ui.text_top(y, h, kit.HEADLINE),
+            "Take",
+            kit.HEADLINE,
+            ui.p.text,
+            700,
+        )
     names := [path.stem(t) for t in sc.renders]
     sel := if t := sc.model.take then sc.renders.index_of(t) else none
-    px := r.x + 22.0 + ui.text_w(mut c, "Take", kit.HEADLINE, 700) + 8.0
-    pw := (r.w * 0.4).min(520.0)
+    px := r.x + 22.0 + (if narrow then 0.0 else ui.text_w(mut c, "Take", kit.HEADLINE, 700) + 8.0)
+    pw := if narrow then (r.right() - px - 8.0 - LAYOUT_W).max(60.0) else (r.w * 0.4).min(520.0)
     pop := controls.popup(
         mut c,
         ui,
@@ -213,8 +261,9 @@ fn header(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, y float) float
         y + 2.0,
         ["Lines", "Timeline", "Beat"],
         layout_index(sc.model.layout),
+        w: if narrow then LAYOUT_W else 0.0,
     )
-    if sc.model.word_timing != none and sc.model.layout == Layout.Timeline
+    if sc.model.word_timing != none and sc.model.layout == Layout.Timeline and r.right() - seg.right() > 100.0
         # the slider gives way to the switch in a narrow window
         zw := (r.right() - seg.right() - 12.0 - 14.0 - 14.0 - 8.0).min(140.0).max(40.0)
         zx := r.right() - 14.0 - zw - 14.0 - 8.0
@@ -340,8 +389,10 @@ fn empty_tile(mut c kit.Canvas, sc Screen, ui kit.Ui, r kit.Rect, icon str, text
     a, b := theme.placeholder_gradient(sc.song.title)
     panels.diagonal_gradient(mut c, tx, ty, s, s, 14.0, a, b)
     _ := icons.draw_icon(mut c, icon, tx + 15.0, ty + 15.0, 22.0, 0xffffff)
-    tw := ui.text_w(mut c, text, kit.BODY, 400)
-    ui.text(mut c, r.x + (r.w - tw) / 2.0, ty + s + 10.0, text, kit.BODY, ui.p.secondary, 400)
+    mut y := ty + s + 10.0
+    for l in wrap_lines(mut c, ui, text, kit.BODY, r.w - 40.0, 3)
+        ui.text(mut c, r.x + (r.w - ui.text_w(mut c, l, kit.BODY, 400)) / 2.0, y, l, kit.BODY, ui.p.secondary, 400)
+        y += ui.line(kit.BODY)
 
 # ---- Karaoke line ---------------------------------------------------------------------
 
@@ -420,8 +471,8 @@ fn timeline(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
         x := ox + tick.0
         if x < r.x - 40.0 or x > r.right()
             continue
-        c.fill(x, oy + 10.0, 1.0, 6.0, ui.p.secondary)
-        ui.text(mut c, x + 2.0, oy - 1.0, tick.1, kit.CAPTION2, ui.p.secondary, 400)
+        c.fill(x, oy + 9.0, 1.0, 7.0, ui.p.secondary)
+        ui.text(mut c, x + 4.0, oy + 2.0, tick.1, kit.CAPTION2, ui.p.secondary, 400)
     # section bands
     gs := groups(sc.song.lyrics, t.lines, [wd.line for wd in t.words])
     for b in bands(gs, e.spans)
@@ -596,12 +647,12 @@ fn word_block(
 
 # ---- Controls -----------------------------------------------------------------------------
 
-fn controls_h(sc Screen) float
-    2.0 * kit.CARD_PADDING + 28.0 + 10.0 + 22.0 + 10.0 + 1.0 + 10.0 + mix_height(sc)
+fn controls_h(sc Screen, w float) float
+    2.0 * kit.CARD_PADDING + 28.0 + 10.0 + 22.0 + 10.0 + 1.0 + 10.0 + mix_height(sc, w - 2.0 * kit.CARD_PADDING)
 
 fn controls_card(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
     p := kit.CARD_PADDING
-    h := controls_h(sc)
+    h := controls_h(sc, w)
     panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), false)
     ix := x + p
     iw := w - 2.0 * p
@@ -620,7 +671,7 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     mut xx := x
     b1 := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         s,
         "back10",
         xx,
@@ -637,7 +688,7 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     xx += 28.0 + 10.0
     b3 := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         s,
         "fwd10",
         xx,
@@ -686,7 +737,7 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     )
     _ := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         kit.ControlSize.Small,
         "speed",
         x + w - sw,
@@ -698,6 +749,10 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
 fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     s := kit.ControlSize.Small
     b := controls.Look.Bordered
+    by := small_y(y)
+    right_end := x + w - diff_nav_w(mut c, sc, ui)
+    # with a word selected, or little room, the arrows say it alone
+    words := w >= NARROW and sc.model.selected == none
     mut xx := x
     xx = controls.button(
         mut c,
@@ -705,8 +760,8 @@ fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
         s,
         "prev-word",
         xx,
-        y,
-        "Previous word",
+        by,
+        if words then "Previous word" else "",
         b,
         icon: "chevron.left",
     ).right() + 8.0
@@ -716,95 +771,100 @@ fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
         s,
         "next-word",
         xx,
-        y,
-        "Next word",
+        by,
+        if words then "Next word" else "",
         b,
         icon: "chevron.right",
     ).right() + 8.0
+    diff_nav(mut c, sc, ui, right_end, y)
     t := sc.model.word_timing else return
     e := sc.model.edits else return
-    right_end := x + w - diff_nav_w(mut c, sc, ui)
-    if i := sc.model.selected
-        if i >= 0 and i < t.words.len()
-            wd := t.words[i]
-            q := "“{wd.display_text()}”"
-            ui.text(
-                mut c,
-                xx,
-                ui.text_top(y, 22.0, kit.CALLOUT),
-                q,
-                kit.CALLOUT,
-                ui.p.text,
-                600,
-            )
-            xx += ui.text_w(mut c, q, kit.CALLOUT, 600) + 8.0
-            sp := e.spans[i]
-            times := "{stamp(sp.start)}–{stamp(sp.end)}  ({sp.end - sp.start:.2} s)"
-            ui.text(
-                mut c,
-                xx,
-                ui.text_top(y, 22.0, kit.CAPTION),
-                times,
-                kit.CAPTION,
-                ui.p.secondary,
-                400,
-            )
-            xx += ui.text_w(mut c, times, kit.CAPTION, 400) + 8.0
-            xx = controls.button(mut c, ui, s, "shorter", xx, y, "", b, icon: "minus").right() + 8.0
-            xx = controls.button(mut c, ui, s, "longer", xx, y, "", b, icon: "plus").right() + 8.0
-            if wd.differs()
-                mine := if wd.is_extra() then "(not in my lyrics)" else "“{wd.word}”"
-                heard := if h := wd.heard then h else wd.word
-                sung := if wd.is_skipped() then "(not sung)" elif wd.is_extra() then "“{wd.word}”" else "“{heard}”"
-                xx = controls.segmented(
-                    mut c,
-                    ui,
-                    s,
-                    "use",
-                    xx,
-                    y,
-                    ["My lyric: {mine}", "What was sung: {sung}"],
-                    if wd.uses_sung() then 1 else 0,
-                ).right() + 8.0
-            flagged := line_is_flagged(t, wd.line)
-            if flagged
-                _ := controls.button(
-                    mut c,
-                    ui,
-                    s,
-                    "resing",
-                    xx,
-                    y,
-                    "Sing this line again",
-                    controls.Look.Filled(color: ui.p.orange),
-                    icon: "arrow.clockwise",
-                    enabled: sc.idle(),
-                )
-            else
-                _ := controls.button(
-                    mut c,
-                    ui,
-                    s,
-                    "resing",
-                    xx,
-                    y,
-                    "",
-                    b,
-                    icon: "arrow.clockwise",
-                    enabled: sc.idle(),
-                )
-    else
-        hint := "Click a word or a lyric line. Drag a word's edge to stretch it."
+    i := sc.model.selected else
+        hint := if words then "Click a word or a lyric line. Drag a word's edge to stretch it." else "Click a word to change it."
+        shown := one_line(mut c, ui, hint, kit.CAPTION, 400, right_end - 8.0 - xx)
+        ui.text(mut c, xx, ui.text_top(y, ROW_H, kit.CAPTION), shown, kit.CAPTION, ui.p.secondary, 400)
+        return
+    if i < 0 or i >= t.words.len()
+        return
+    wd := t.words[i]
+    flagged := line_is_flagged(t, wd.line)
+    # what stands after the word: − +, the lyric pick, Sing this line again
+    small_w, _ := controls.button_size(ui, mut c, s, "", b, icon: "plus")
+    again := if flagged and w >= NARROW then "Sing this line again" else ""
+    look := if flagged then controls.Look.Filled(color: ui.p.orange) else b
+    again_w, again_h := controls.button_size(ui, mut c, s, again, look, icon: "arrow.clockwise")
+    room := right_end - 12.0 - xx - 2.0 * (small_w + 8.0) - again_w - 8.0
+    pick_w := if wd.differs() then (room * 0.6).min(lyric_pick_w(mut c, ui, wd)) else 0.0
+    q := one_line(
+        mut c,
+        ui,
+        "“{wd.display_text()}”",
+        kit.CALLOUT,
+        600,
+        room - (if pick_w > 0.0 then pick_w + 8.0 else 0.0) - 8.0,
+    )
+    ui.text(mut c, xx, ui.text_top(y, ROW_H, kit.CALLOUT), q, kit.CALLOUT, ui.p.text, 600)
+    qw := ui.text_w(mut c, q, kit.CALLOUT, 600) + 8.0
+    xx += qw
+    sp := e.spans[i]
+    times := "{stamp(sp.start)}–{stamp(sp.end)}  ({sp.end - sp.start:.2} s)"
+    times_w := ui.text_w(mut c, times, kit.CAPTION, 400) + 8.0
+    if qw + times_w + pick_w + 8.0 <= room
         ui.text(
             mut c,
             xx,
-            ui.text_top(y, 22.0, kit.CAPTION),
-            hint,
+            ui.text_top(y, ROW_H, kit.CAPTION),
+            times,
             kit.CAPTION,
             ui.p.secondary,
             400,
         )
-    diff_nav(mut c, sc, ui, right_end, y)
+        xx += times_w
+    xx = controls.button(mut c, ui, s, "shorter", xx, by, "", b, icon: "minus").right() + 8.0
+    xx = controls.button(mut c, ui, s, "longer", xx, by, "", b, icon: "plus").right() + 8.0
+    if pick_w > 0.0
+        xx = lyric_pick(mut c, ui, wd, xx, y, pick_w).right() + 8.0
+    _ := controls.button(
+        mut c,
+        ui,
+        s,
+        "resing",
+        xx,
+        mid(y, again_h),
+        again,
+        look,
+        icon: "arrow.clockwise",
+        enabled: sc.idle(),
+    )
+
+## The two choices for a word the AI sang differently: the lyric, or what was sung.
+fn pick_labels(wd timing.Word) List[str]
+    mine := if wd.is_extra() then "(not in my lyrics)" else "“{wd.word}”"
+    heard := if h := wd.heard then h else wd.word
+    sung := if wd.is_skipped() then "(not sung)" elif wd.is_extra() then "“{wd.word}”" else "“{heard}”"
+    ["My lyric: {mine}", "What was sung: {sung}"]
+
+fn lyric_pick_w(mut c kit.Canvas, ui kit.Ui, wd timing.Word) float
+    mut widest := 0.0
+    for l in pick_labels(wd)
+        widest = widest.max(ui.text_w(mut c, l, controls.font_of(kit.ControlSize.Small), 400))
+    2.0 * (widest + 20.0).ceil()
+
+## The choice between them at (x, y), no wider than `w`.
+fn lyric_pick(mut c kit.Canvas, ui kit.Ui, wd timing.Word, x float, y float, w float) kit.Rect
+    pw := lyric_pick_w(mut c, ui, wd).min(w)
+    fs := controls.font_of(kit.ControlSize.Small)
+    controls.segmented(
+        mut c,
+        ui,
+        kit.ControlSize.Small,
+        "use",
+        x,
+        small_y(y),
+        [one_line(mut c, ui, l, fs, 400, pw / 2.0 - 12.0) for l in pick_labels(wd)],
+        if wd.uses_sung() then 1 else 0,
+        w: pw,
+    )
 
 fn diff_nav_w(mut c kit.Canvas, sc Screen, ui kit.Ui) float
     t := sc.model.word_timing else return 0.0
@@ -812,7 +872,8 @@ fn diff_nav_w(mut c kit.Canvas, sc Screen, ui kit.Ui) float
     if n == 0
         return 0.0
     bw, _ := panels.badge_size(ui, mut c, diff_badge(n), "arrow.triangle.2.circlepath")
-    bw + 2.0 * 22.0 + 8.0
+    small_w, _ := controls.button_size(ui, mut c, kit.ControlSize.Small, "", controls.Look.Bordered, icon: "chevron.left")
+    bw + 2.0 * small_w + 8.0
 
 fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
     t := sc.model.word_timing else return
@@ -827,31 +888,28 @@ fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
         s,
         "diff-prev",
         xx,
-        y,
+        small_y(y),
         "",
         controls.Look.Bordered,
         icon: "chevron.left",
     ).right() + 4.0
+    _, bh := panels.badge_size(ui, mut c, diff_badge(n), "arrow.triangle.2.circlepath")
     badge := panels.badge(
         mut c,
         ui,
         xx,
-        y + 2.0,
+        mid(y, bh),
         diff_badge(n),
-        ui.p.orange,
+        theme.label_ink(ui.p, ui.p.orange),
         icon: "arrow.triangle.2.circlepath",
     )
     c.hit("diff-next", badge.x, badge.y, badge.w, badge.h)
     xx = badge.right() + 4.0
-    _ := controls.button(mut c, ui, s, "diff-next", xx, y, "", controls.Look.Bordered, icon: "chevron.right")
+    _ := controls.button(mut c, ui, s, "diff-next", xx, small_y(y), "", controls.Look.Bordered, icon: "chevron.right")
 
-## The card of its own the mix controls sit in on the Lines and Beat pages: taller
-## while a job shows its bar and what it's doing.
-fn mix_card_h(sc Screen) float
-    mix_height(sc) + 34.0
-
-fn mix_height(sc Screen) float
-    if show_job(sc) then 22.0 + 8.0 + 22.0 + 8.0 + 4.0 + 4.0 + 14.0 else 22.0 + 8.0 + 22.0
+fn mix_height(sc Screen, w float) float
+    rows := if w < NARROW then 3.0 * ROW_H + 2.0 * 8.0 else 2.0 * ROW_H + 8.0
+    if show_job(sc) then rows + 8.0 + 4.0 + 4.0 + 14.0 else rows
 
 fn show_job(sc Screen) bool
     j := sc.job else return false
@@ -861,7 +919,8 @@ fn show_job(sc Screen) bool
         or (b == "words" and sc.model.word_timing != none)
         or (j.error != "" and b == "" and j.heavy)
 
-## Undo, Redo, Relearn words, the mix line; Hear mix, Save, Strength, Bake Fast, Bake Best.
+## Undo, Redo, Relearn words, the mix line; Hear mix, Save, Strength, Bake Fast, Bake Best (the
+## last three on a row of their own in a narrow window).
 fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float) float
     s := kit.ControlSize.Small
     b := controls.Look.Bordered
@@ -874,7 +933,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "undo",
         xx,
-        y,
+        small_y(y),
         "Undo",
         b,
         icon: "arrow.uturn.backward",
@@ -886,7 +945,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "redo",
         xx,
-        y,
+        small_y(y),
         "Redo",
         b,
         icon: "arrow.uturn.forward",
@@ -900,7 +959,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "relearn",
         xx,
-        y,
+        small_y(y),
         "Relearn words",
         b,
         icon: ricon,
@@ -908,7 +967,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     ).right() + 8.0
     if bz := sc.model.busy
         if bz != "words" and bz != "bake" and bz != "resing"
-            _ := controls.spinner(mut c, ui, s, xx, y + 3.0, 0)
+            _ := controls.spinner(mut c, ui, s, xx, mid(y, controls.spinner_d(s)), 0)
             xx += controls.spinner_d(s) + 6.0
             ui.text(
                 mut c,
@@ -928,24 +987,22 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
                 s,
                 "cancel",
                 xx,
-                y,
+                small_y(y),
                 label,
                 b,
                 icon: "xmark.circle",
             ).right() + 8.0
-    line := mix_line(sc.model.stack)
-    c.clip(xx, y, (x + w - xx).max(0.0), 22.0)
+    line := one_line(mut c, ui, mix_line(sc.model.stack), kit.CAPTION, 400, x + w - xx)
     ui.text(
         mut c,
         xx,
-        ui.text_top(y, 22.0, kit.CAPTION),
+        ui.text_top(y, ROW_H, kit.CAPTION),
         line,
         kit.CAPTION,
         ui.p.secondary,
         400,
     )
-    c.unclip()
-    yy := y + 22.0 + 8.0
+    mut yy := y + ROW_H + 8.0
     xx = x
     xx = controls.button(
         mut c,
@@ -953,7 +1010,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "hear-mix",
         xx,
-        yy,
+        small_y(yy),
         "Hear mix",
         b,
         icon: "headphones",
@@ -965,21 +1022,17 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "save",
         xx,
-        yy,
+        small_y(yy),
         "Save without AI",
         b,
         icon: "square.and.arrow.down",
         enabled: mix and idle,
     )
+    if w < NARROW
+        yy += ROW_H + 8.0
     # right side, from the right edge
-    best_w, _ := controls.button_size(
-        ui,
-        mut c,
-        s,
-        "Bake Best",
-        controls.Look.Filled(color: ui.accent),
-        icon: "sparkles",
-    )
+    filled := controls.Look.Filled(color: ui.accent)
+    best_w, best_h := controls.button_size(ui, mut c, s, "Bake Best", filled, icon: "sparkles")
     fast_w, _ := controls.button_size(ui, mut c, s, "Bake Fast", b, icon: "bolt")
     bx := x + w - best_w
     _ := controls.button(
@@ -988,9 +1041,9 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "bake-best",
         bx,
-        yy,
+        mid(yy, best_h),
         "Bake Best",
-        controls.Look.Filled(color: ui.accent),
+        filled,
         icon: "sparkles",
         enabled: mix and idle,
     )
@@ -1001,7 +1054,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         s,
         "bake-fast",
         fx,
-        yy,
+        small_y(yy),
         "Bake Fast",
         b,
         icon: "bolt",
@@ -1010,15 +1063,15 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     px := fx - 8.0 - 100.0
     strengths := ["Light", "Medium", "Strong"]
     si := ["light", "medium", "strong"].index_of(sc.strength) else 0
-    _ := controls.popup(mut c, ui, s, "strength", px, yy, strengths, si, w: 100.0)
-    _ := icons.draw_icon(mut c, "dial.medium", px - 22.0, yy + 4.0, 14.0, ui.p.secondary)
-    mut bottom := yy + 22.0
+    _ := controls.popup(mut c, ui, s, "strength", px, small_y(yy), strengths, si, w: 100.0)
+    _ := icons.draw_icon(mut c, "dial.medium", px - 22.0, mid(yy, 14.0), 14.0, ui.p.secondary)
+    mut bottom := yy + ROW_H
     if show_job(sc)
         j := sc.job else return bottom
         bottom += 8.0
         _ := controls.progress_bar(mut c, ui, kit.ControlSize.Small, x, bottom, w, j.overall)
         bottom += 8.0
-        text := if j.error != "" then j.error else j.message
+        text := one_line(mut c, ui, if j.error != "" then j.error else j.message, kit.CAPTION, 400, w)
         ui.text(
             mut c,
             x,
@@ -1219,21 +1272,25 @@ fn sheet_row(
 
 # ---- Chat bar ----------------------------------------------------------------------------------
 
-fn chat_height(sc Screen, v ViewState, ui kit.Ui, w float) float
+## The chat's messages take up to 150 points, less in a short window.
+fn bubbles_h(h float) float
+    (h * 0.25).min(150.0)
+
+fn chat_height(sc Screen, v ViewState, ui kit.Ui, w float, h_all float) float
     mut h := chat_box_h(v, ui, w)
     if not sc.chat.messages.is_empty()
-        h += 150.0 + 8.0
+        h += bubbles_h(h_all) + 8.0
     if not sc.chat.proposal.is_empty()
         h += 10.0 + 22.0 + sc.chat.proposal.len().to_float() * 32.0 + 28.0 + 10.0 + 8.0
     if sc.chat.last_change_line() != none
         h += 22.0 + 8.0
     h
 
-fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 float, w float)
+fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 float, w float, said_h float)
     mut y := y0
     if not sc.chat.messages.is_empty()
-        bubbles(mut c, sc, ui, x, y, w, 150.0)
-        y += 150.0 + 8.0
+        bubbles(mut c, sc, ui, x, y, w, said_h)
+        y += said_h + 8.0
     if not sc.chat.proposal.is_empty()
         h := 10.0 + 22.0 + sc.chat.proposal.len().to_float() * 32.0 + 28.0 + 10.0
         panels.card(mut c, ui, kit.Rect(x: x, y: y, w: w, h: h), true)
@@ -1247,7 +1304,7 @@ fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 flo
                 mut c,
                 x + 40.0,
                 ui.text_top(yy, 28.0, kit.CALLOUT),
-                s.text,
+                one_line(mut c, ui, s.text, kit.CALLOUT, 400, w - 60.0),
                 kit.CALLOUT,
                 ui.p.text,
                 400,
@@ -1283,24 +1340,24 @@ fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 flo
         )
         y += h + 8.0
     if line := sc.chat.last_change_line()
+        uw, _ := controls.button_size(ui, mut c, kit.ControlSize.Small, "Undo it", controls.Look.Bordered)
         _ := icons.draw_icon(mut c, "sparkles", x, y + 5.0, 12.0, ui.accent)
         ui.text(
             mut c,
             x + 18.0,
             ui.text_top(y, 22.0, kit.CAPTION),
-            line,
+            one_line(mut c, ui, line, kit.CAPTION, 400, w - 18.0 - uw - 8.0),
             kit.CAPTION,
             ui.p.secondary,
             400,
         )
-        uw, _ := controls.button_size(ui, mut c, kit.ControlSize.Small, "Undo it", controls.Look.Bordered)
         _ := controls.button(
             mut c,
             ui,
             kit.ControlSize.Small,
             "undo-chat",
             x + w - uw,
-            y,
+            small_y(y),
             "Undo it",
             controls.Look.Bordered,
         )
@@ -1349,7 +1406,9 @@ fn bubbles(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float, h 
     mut i := shown.len() - 1
     while i >= 0 and yy > y
         m := shown[i]
-        lines := m.text.split("\n")
+        mut lines := List[str]()
+        for part in m.text.split("\n")
+            lines.extend(if part == "" then [""] else wrap_lines(mut c, ui, part, kit.CALLOUT, w - 84.0, 1000))
         lh := ui.line(kit.CALLOUT)
         bh := lines.len().to_float() * lh + 14.0
         mut bw := 0.0
@@ -1410,7 +1469,7 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
     )
     add := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         kit.ControlSize.Small,
         "add-layer",
         ix + iw - aw,
@@ -1432,7 +1491,8 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
         ],
     )
     foot := "Layers are rough and switchable: nothing is baked in until you press Save or Bake."
-    foot_y := r.bottom() - p - 2.0 * ui.line(kit.CAPTION2)
+    foot_lines := wrap_lines(mut c, ui, foot, kit.CAPTION2, iw, 4)
+    foot_y := r.bottom() - p - foot_lines.len().to_float() * ui.line(kit.CAPTION2)
     top := r.y + p + 28.0
     if n == 0
         s := 52.0
@@ -1455,9 +1515,18 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
             22.0,
             0xffffff,
         )
-        msg := "Stretch a word, add a sound, or ask the chat"
-        mw := ui.text_w(mut c, msg, kit.CALLOUT, 400)
-        ui.text(mut c, ix + (iw - mw) / 2.0, cy + s + 12.0, msg, kit.CALLOUT, ui.p.secondary, 400)
+        mut my := cy + s + 12.0
+        for l in wrap_lines(mut c, ui, "Stretch a word, add a sound, or ask the chat", kit.CALLOUT, iw, 2)
+            ui.text(
+                mut c,
+                ix + (iw - ui.text_w(mut c, l, kit.CALLOUT, 400)) / 2.0,
+                my,
+                l,
+                kit.CALLOUT,
+                ui.p.secondary,
+                400,
+            )
+            my += ui.line(kit.CALLOUT)
     else
         c.clip(r.x, top, r.w, foot_y - 8.0 - top)
         mut y := top
@@ -1474,7 +1543,8 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
             for row in sec.1
                 y = layer_card(mut c, ui, row, v.hover_row == row_id(row.kind), ix, y, iw) + 6.0
         c.unclip()
-    _ := wrap(mut c, ui, ix, foot_y, iw, foot, kit.CAPTION2, ui.p.secondary)
+    for k, l in foot_lines.enumerate()
+        ui.text(mut c, ix, foot_y + k.to_float() * ui.line(kit.CAPTION2), l, kit.CAPTION2, ui.p.secondary, 400)
 
 fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y float, w float) float
     h := 46.0
@@ -1497,12 +1567,11 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
     tools := if hover then 2.0 * 24.0 else 0.0
     tw := w - (tx - x) - eye_w - tools - 8.0
     fade := if row.enabled then 1.0 else 0.45
-    c.clip(tx, y, tw, h)
     ui.text(
         mut c,
         tx,
         y + 7.0,
-        row.title,
+        one_line(mut c, ui, row.title, kit.CALLOUT, 500, tw),
         kit.CALLOUT,
         kit.blend(ui.p.text, ui.p.window, fade),
         500,
@@ -1511,12 +1580,11 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
         mut c,
         tx,
         y + 7.0 + ui.line(kit.CALLOUT) + 1.0,
-        row.subtitle,
+        one_line(mut c, ui, row.subtitle, kit.CAPTION2, 400, tw),
         kit.CAPTION2,
         kit.blend(ui.p.secondary, ui.p.window, fade),
         400,
     )
-    c.unclip()
     c.hit("open:{id}", tx, y, tw, h)
     mut bx := x + w - eye_w - tools
     if hover
@@ -1525,7 +1593,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
         else
             _ := controls.button(
                 mut c,
-                ui,
+                theme.ink_ui(ui),
                 kit.ControlSize.Small,
                 "tune:{id}",
                 bx,
@@ -1537,7 +1605,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
             bx += 24.0
         _ := controls.button(
             mut c,
-            ui,
+            theme.ink_ui(ui),
             kit.ControlSize.Small,
             "remove:{id}",
             bx,
@@ -1550,7 +1618,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
     eye := if row.enabled then "eye" else "eye.slash"
     _ := controls.button(
         mut c,
-        ui,
+        theme.ink_ui(ui),
         kit.ControlSize.Small,
         "eye:{id}",
         x + w - eye_w,
@@ -1766,15 +1834,27 @@ pub fn send(mut sc Screen, mut v ViewState)
     v.chat.set_text("")
 
 ## The wheel or two fingers over the Timeline page: both ways move the word timeline when the
-## pointer is over it, up and down the lyric sheet elsewhere. Positive amounts move toward
-## the end, as the hosts send them (std.app.8).
+## pointer is over it, up and down the lyric sheet elsewhere. In a window too short for the page,
+## up and down moves the page, and the lyric sheet once the page is at its end. Positive amounts
+## move toward the end, as the hosts send them (std.app.8).
 pub fn scroll(sc Screen, mut v ViewState, ui kit.Ui, x float, y float, dx float, dy float, r kit.Rect)
+    page, all := timeline_page(sc, v, ui, r)
+    most := (all - page.h).max(0.0)
+    off := page_scroll(v, page, all)
+    mut down := dy
+    if most > 0.0 and dy != 0.0
+        on_sheet := y > page.y - off + all - SHEET_MIN
+        if off + dy > 0.0 and off < most or dy < 0.0 and off > 0.0 and not (on_sheet and v.sheet_y > 0.0)
+            v.page_y = (off + dy).max(0.0).min(most)
+            down = 0.0
+        elif not on_sheet
+            down = 0.0
     tl := timeline_rect(r)
-    if x >= tl.x and x <= tl.right() and y >= tl.y and y <= tl.bottom()
-        v.tl_x = (v.tl_x + dx + dy).min(duration_width(sc) - tl.w).max(0.0)
+    if x >= tl.x and x <= tl.right() and y >= tl.y - off and y <= tl.bottom() - off
+        v.tl_x = (v.tl_x + dx + down).min(duration_width(sc) - tl.w).max(0.0)
         v.follow = false
     else
-        v.sheet_y = (v.sheet_y + dy).min(sheet_max(sc, v, ui, r)).max(0.0)
+        v.sheet_y = (v.sheet_y + down).min(sheet_max(sc, v, ui, r)).max(0.0)
 
 ## How far the lyric sheet scrolls: its lines' height past the card's, as `paint` lays them out.
 fn sheet_max(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) float
@@ -1786,10 +1866,9 @@ fn sheet_max(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) float
             _, bh := panels.badge_size(ui, mut c, g.label, "")
             h += 8.0 + bh + 2.0
         h += g.lines.len().to_float() * 27.0
-    left := r.w - RIGHT_W - GAP
-    top := timeline_rect(r).bottom() + SPACING + controls_h(sc) + SPACING
-    chat_top := r.bottom() - 22.0 - SPACING - chat_height(sc, v, ui, left)
-    h - ((chat_top - SPACING - top).max(140.0) - 2.0 * kit.CARD_PADDING - 24.0)
+    page, all := timeline_page(sc, v, ui, r)
+    above := 40.0 + SPACING + TIMELINE_H + SPACING + controls_h(sc, page.w) + SPACING
+    h - (all - above - 2.0 * kit.CARD_PADDING - 24.0)
 
 ## Keep the playhead in the middle of the timeline while it plays.
 pub fn follow_playhead(sc Screen, mut v ViewState, r kit.Rect)
@@ -1797,19 +1876,31 @@ pub fn follow_playhead(sc Screen, mut v ViewState, r kit.Rect)
         return
     v.tl_x = follow_x(sc.time, sc.model.pps, timeline_rect(r).w, duration_width(sc))
 
-## Draws `text` word-wrapped to `w` and returns the y under it.
-fn wrap(mut c kit.Canvas, ui kit.Ui, x float, y float, w float, text str, fs float, color int) float
+## `text` cut with "…" to fit `w` on one line.
+fn one_line(mut c kit.Canvas, ui kit.Ui, text str, fs float, weight int, w float) str
+    full := ui.text_w(mut c, text, fs, weight)
+    if full <= w
+        return text
+    if w <= 0.0
+        return ""
+    dots := ui.text_w(mut c, "…", fs, weight)
+    n := (text.len().to_float() * 0.95 * (w - dots) / full).floor().to_int().max(0)
+    "{text.slice(0, n).trim_end()}…"
+
+## `text` broken at spaces into lines that fit `w`: at most `most`, the last cut with "…".
+fn wrap_lines(mut c kit.Canvas, ui kit.Ui, text str, fs float, w float, most int) List[str]
+    mut out := List[str]()
     mut line := ""
-    mut yy := y
     for word in text.split(" ")
         next := if line == "" then word else "{line} {word}"
         if line != "" and ui.text_w(mut c, next, fs, 400) > w
-            ui.text(mut c, x, yy, line, fs, color, 400)
-            yy += ui.line(fs)
+            out.push(line)
             line = word
         else
             line = next
-    if line != ""
-        ui.text(mut c, x, yy, line, fs, color, 400)
-        yy += ui.line(fs)
-    yy
+    out.push(line)
+    if out.len() > most
+        rest := out[most - 1..].join(" ")
+        out = out[..most - 1]
+        out.push(one_line(mut c, ui, rest, fs, 400, w))
+    out
