@@ -145,13 +145,18 @@ pub fn keep(
     # the other lines' clips, and this line's when they still fit
     frames := original.frames()
     mut mine := LineEntry(start: start, end: end, at: at, frames: frames)
+    # tries kept in the take they were made for (none was better, so no new take was written)
+    in_place := src == dst
     if old := entries.get(line)
         if old.at == at and old.frames == frames and not old.takes.is_empty()
             mine = old
+        elif in_place and old.active != "original"
+            # another take of another stretch is in the song: its way back to the original stays
+            return
     entries[line] = mine
     for _, e in entries
         for t in e.takes
-            if t.file != "" and fs.exists(path.join(src, t.file))
+            if not in_place and t.file != "" and fs.exists(path.join(src, t.file))
                 safefile.copy(path.join(src, t.file), path.join(dst, t.file)) else err
                     return Fail(msg: "{err}")
     if not mine.takes.any(|t| t.id == "original")
@@ -276,6 +281,38 @@ fn pick(args List[str]) int ! Fail
     assert_eq(fs.read_bytes(new)?, with_t2)
     assert_eq(pick_cmd([new, "--line", "3", "--take-id", "t9"]), 1)
     assert_eq(pick_cmd([new, "--line", "5", "--take-id", "t1"]), 1)
+
+@needs(fs) @test fn tries_that_were_not_better_are_kept_in_the_same_take() !
+    dir := test.temp_dir()
+    sr := 8000
+    a := path.join(dir, "A.wav")
+    base := dsp.Audio(ch: [[((i % 50).to_float() - 25.0) / 100.0 for i in 0..2000] for _ in 0..2])
+    write_clip(a, base, sr)?
+    before := fs.read_bytes(a)?
+    clip := dsp.Audio(ch: [[0.1 for _ in 0..300] for _ in 0..2])
+    two := [
+        NewTake(clip: clip, seed: 1, score: 0.4, words_right: 1, words: 2, heard: "x"),
+        NewTake(clip: clip, seed: 2, score: 0.3, words_right: 1, words: 2, heard: "y"),
+    ]
+    # none is picked: the line stays as it is, and the tries can be heard and switched to
+    keep(a, a, 0, 0.0, 0.1, 100, base.cut(100, 400), two, -1, sr)?
+    got := load_entries(lines_dir(a, none))
+    assert_eq([t.id for t in got[0].takes], ["original", "t1", "t2"])
+    assert_eq(got[0].active, "original")
+    assert_eq(fs.read_bytes(a)?, before)
+    # again: the earlier tries stay, and their files are whole
+    keep(a, a, 0, 0.0, 0.1, 100, base.cut(100, 400), two, -1, sr)?
+    again := load_entries(lines_dir(a, none))
+    assert_eq([t.id for t in again[0].takes], ["original", "t1", "t2", "t3", "t4"])
+    assert(fs.read_bytes(path.join(lines_dir(a, none), "L0-t1.wav"))?.len() > 44)
+    # a try can be switched to, and back, to the sample
+    assert_eq(pick_cmd([a, "--line", "0", "--take-id", "t3"]), 0)
+    assert(fs.read_bytes(a)? != before)
+    # with another take in the song, tries for another stretch of the line change nothing
+    keep(a, a, 0, 0.0, 0.2, 100, base.cut(100, 700), two, -1, sr)?
+    assert_eq(load_entries(lines_dir(a, none))[0].takes.len(), 5)
+    assert_eq(pick_cmd([a, "--line", "0", "--take-id", "original"]), 0)
+    assert_eq(fs.read_bytes(a)?, before)
 
 @needs(fs) @test fn a_line_sung_again_twice_keeps_its_earlier_takes() !
     dir := test.temp_dir()

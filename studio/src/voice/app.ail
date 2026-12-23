@@ -7,6 +7,7 @@
 use std.app
 use std.kit
 use std.kit.field
+use std.time
 use theme
 use playback
 use engine
@@ -24,6 +25,8 @@ pub struct VoiceApp
     pub tap MicTap
     pub player playback.Player
     pub has_audio bool = false
+    ## When the mic was last asked for its name and hasn't answered yet (0: nothing is waited for).
+    pub mic_asked int = 0
     ## Seconds the range finder has listened.
     pub listened float = 0.0
     ## The engine, its one voice job at a time, and the task that runs it
@@ -174,6 +177,8 @@ fn VoiceApp.run_effect(mut self, e Effect)
         CheckMic =>
             if self.has_audio
                 self.tap.probe()
+                if self.mic_asked == 0
+                    self.mic_asked = time.now_ms()
         Play(p) =>
             if self.has_audio
                 self.player.play(p)
@@ -250,6 +255,7 @@ pub fn VoiceApp.leave(mut self)
 fn VoiceApp.heard(mut self)
     got := self.tap.take()
     if got.probed
+        self.mic_asked = 0
         found := got.name != "" or got.open
         name := if not found then "No microphone found" elif got.name
             == "" then "Microphone" else got.name
@@ -274,6 +280,18 @@ fn VoiceApp.heard(mut self)
     if self.live.due()
         self.finish_recording("")
 
+## How long the mic may take to give its name before the page says so.
+pub MIC_WAIT_MS := 4000
+
+## The mic was asked for its name and hasn't answered: macOS may be waiting for the person
+## to allow it, or holding it back without asking. The page says so and offers the Privacy
+## settings instead of waiting for ever. A late answer still replaces this.
+pub fn VoiceApp.mic_waited(mut self, now int)
+    if self.mic_asked == 0 or now - self.mic_asked < MIC_WAIT_MS
+        return
+    self.mic_asked = 0
+    self.screen.mic_changed(Mic(name: "The microphone isn't answering", bluetooth: false, missing: true))
+
 ## The player's take ended on its own: the play buttons go back.
 fn VoiceApp.played(mut self)
     if self.screen.playing != "" and not self.player.now().is_playing
@@ -296,6 +314,7 @@ impl app.App for VoiceApp
                 self.played()
             elif ev.id == "engine-job"
                 self.job_changed()
+            self.mic_waited(time.now_ms())
             self.run_effects()
             self.render()
             return
@@ -435,6 +454,26 @@ fn gathered(t MicTap, x List[float])
     assert_eq(a.screen.clips.len(), 1)
     assert(fs.exists(a.screen.clips[0]))
     assert(a.screen.last_take != none)
+
+@test fn a_mic_that_never_answers_is_said_so_and_offers_the_privacy_settings()
+    mut a := new_app(demo("setup"))
+    a.has_audio = true
+    a.screen.effects.push(Effect.CheckMic)
+    a.run_effects()
+    asked := a.mic_asked
+    assert(asked > 0)
+    a.mic_waited(asked + 1000)
+    assert(not a.screen.mic.missing)                # still within its time
+    a.mic_waited(asked + MIC_WAIT_MS)
+    assert(a.screen.mic.missing)
+    assert_eq(a.screen.mic.name, "The microphone isn't answering")
+    # the answer, when it does come, is what the page shows
+    with a.tap.got as mut g
+        g.probed = true
+        g.name = "MacBook Pro Microphone"
+    a.update(app.external("mic", ""))
+    assert(not a.screen.mic.missing)
+    assert_eq(a.screen.mic.name, "MacBook Pro Microphone")
 
 @needs(fs) @test fn the_mic_check_stops_itself_after_six_seconds()
     mut s := demo("setup")
