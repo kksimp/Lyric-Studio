@@ -99,6 +99,22 @@ pub fn demo(name str, dark bool) View?
     acts := v.actions()
     assert(acts.len() == 1)
 
+## The app's own old description is swapped for the new one; typed words are not.
+@needs(fs) @test fn an_old_suggested_cover_is_swapped_and_typed_words_stay()
+    mut answer := Json.Obj([])
+    answer.set("prompt", Json.Str("A wide, quiet scene"))
+    answer.set("was", Json.Str("Album cover: a city. Fits trap, 95 BPM music"))
+    for c in [
+        ("", "A wide, quiet scene"),
+        ("Album cover: a city. Fits trap, 95 BPM music", "A wide, quiet scene"),
+        ("Album cover: a city with my dog. Fits trap, 95 BPM music", "Album cover: a city with my dog. Fits trap, 95 BPM music"),
+        ("my dog, 95 BPM", "my dog, 95 BPM"),
+    ]
+        mut v := demo("new", false) else unreachable("no demo")
+        v.sheet.prompt = c.0
+        v.answered("prompt", answer)
+        assert_eq(v.sheet.prompt, c.1)
+
 @needs(fs) @test fn typing_goes_to_the_focused_field()
     mut v := demo("ready", false) else unreachable("no demo")
     v.press("hook")

@@ -163,11 +163,13 @@ fn check_json(c Check) Json
         j.set("names", strs_json(c.names))
     j
 
-## A .lyric file's style and body (title left out on purpose, see art_prompt).
-fn song_prompt(file str) str ! Fail
+## A cover description for a .lyric file (title left out on purpose, see art_prompt),
+## and the one the app suggested for it before December 2026 (see old_art_prompt).
+fn song_prompt(file str) (str, str) ! Fail
     text := fs.read_text(file) else err
         return Fail(msg: "can't read {file}: {err}")
-    art_prompt(song_style(text), lyric_body(text).join("\n"))
+    body := lyric_body(text).join("\n")
+    (art_prompt(song_style(text), body), old_art_prompt(song_style(text), body))
 
 fn need(a Args, name str) str ! Fail
     a.get(name) else return Fail(msg: "{name} is needed")
@@ -210,19 +212,21 @@ fn run_release(cmd str, a Args) ! Fail
             say(exported_json(
                 export_clip(need(a, "--out")?, a.int("--bits", 16), -14.0, -1.0, inst)?,
             ))
-        "prompt" => say(done([("prompt", Json.Str(song_prompt(a.arg(0)?)?))]))
+        "prompt" =>
+            p := song_prompt(a.arg(0)?)?
+            say(done([("prompt", Json.Str(p.0)), ("was", Json.Str(p.1))]))
         "art" =>
             out := a.get("--out") else return Fail(msg: "--out is needed")
             mut prompt := a.str("--prompt", "")
             if prompt == ""
                 if s := a.get("--song")
-                    prompt = song_prompt(s)?
+                    prompt = song_prompt(s)?.0
             if a.has("--letter")
                 _ := title_font()?                    # painting takes minutes: find out now
             res := art(
                 e,
                 names(e, none),
-                if prompt == "" then "abstract album cover" else prompt,
+                prompt,
                 out,
                 a.int("--size", 3000),
                 a.int("--width", 1024),

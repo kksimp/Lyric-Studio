@@ -1,0 +1,74 @@
+# The cover description the app suggests for a song.
+#
+# The image model paints what it reads: "95 BPM" in the description came out as
+# "95 BBM" in the corner of the cover, and "no close-up faces" as a close-up face.
+# So only what can be seen goes in, and it says what to paint, never what not to.
+use std.regex
+
+## Lyric words that don't become part of the picture. Stores reject nudity, violence
+## and drugs on covers; words about writing come out as (misspelled) text, and parts
+## of a face as a close-up of one.
+NOT_PAINTED := "name names word words sign signs letter letters line lines page pages book books number numbers title song songs lyrics verse hook logo label face faces eyes lips mouth tongue teeth smile hair head skin"
+NOT_PAINTED_BEFORE := "beat rules news first same other store stripper glock gun guns blick pistol dope weed pills blood body naked strap chopper draco knife corpse"
+
+fn pat(p str) regex.Regex
+    regex.compile(p) else unreachable("pattern")
+
+## The lyrics' most common nouns that can be painted, up to five.
+fn things_in(lyrics str, skip fn(str) bool) List[str]
+    body := pat(r"\[.*?\]|\(.*?\)").replace(lyrics, " ").to_lower()
+    noun := pat(r"\b(?:the|a|my|her|his|your|this|that)\s+([a-z]{4,})\b")
+    mut count := Map[str, int]()
+    for w in regex.group_all(noun, body, 1)
+        if not skip(w) and not is_profane(w)
+            count[w] += 1
+    count.keys().sorted(by: |k| -count[k]).take(5)
+
+## The part of a song's style that says how a picture could feel: the tempo, key,
+## time signature, every other number (808, 90s) and the voice are left out.
+## "dark trap, 95 BPM, E minor, heavy 808 bass, male rap vocal" is "dark trap, heavy bass".
+pub fn look_of(style str) str
+    mut t := style
+    for p in [
+        # "in the key of F# minor", "A# minor", "Bb major", "minor key", "key of C", "F#m"
+        r"(?i)\b(?:in\s+)?(?:the\s+)?(?:key\s*(?:of|:)?\s*)?\b[a-g](?:\s?[#♯♭]|b|[\s-]sharp|[\s-]flat)?[\s-]*(?:minor|major|min|maj)\b(?:\s+key)?",
+        r"(?i)\b(?:minor|major)\s+(?:key|scale|chords?)\b",
+        r"(?i)\b(?:in\s+)?(?:the\s+)?key\s*(?:of|:)\s*[a-g](?:[#♯♭]|b\b|\b)",
+        r"\b[A-G](?:[#♯♭]|b)?m\b",
+        # every word with a digit in it: 95, 90-100, 95BPM, 4/4, 808s, 90s
+        r"[^\s,;|]*\d[^\s,;|]*",
+        r"(?i)\b(?:bpm|beats\s+per\s+minute|tempo|time\s+signature|(?:half|double)[\s-]time)\b",
+        "[\"“”#♯♭:]",
+    ]
+        t = pat(p).replace(t, " ")
+    voice := pat(r"(?i)\b(?:vocals?|vocalists?|voices?|voiced|singers?|singing|sung|rappers?|auto-?tuned?|ad-?libs?|lyrics?|lyrical|choruse?s?|verses?|hooks?|instrumental)\b")
+    loose := pat(r"(?i)^(?:(?:at|in|with|and|of|around|about|the|a|an|to|for|by|or|near)\b|[\s\-–/&+()])+|(?:\b(?:at|in|with|and|of|around|about|the|a|an|to|for|by|or|near)|[\s\-–/&+()])+$")
+    mut kept := List[str]()
+    for part in pat(r"(?i)[,;|\n]|\.(?:\s|$)|\s(?:with|and)\s").split(t)
+        if voice.is_match(part)
+            continue
+        w := pat(r"\s+").replace(loose.replace(part, ""), " ")
+        if w != "" and not kept.contains(w)
+            kept.push(w)
+    kept.take(6).join(", ")
+
+## A cover description from the song itself (the user can edit it in the app). The
+## title is left out on purpose: named in the prompt, the model paints it as
+## (misspelled) text. So are the words "album cover".
+pub fn art_prompt(style str, lyrics str) str
+    skip := "{NOT_PAINTED_BEFORE} {NOT_PAINTED}".split(" ")
+    things := things_in(lyrics, |w| skip.contains(w))
+    scene := if things.is_empty() then "Bold abstract shapes of light and smoke" else "A wide, quiet scene seen from far away, with {things.join(", ")}"
+    look := look_of(style)
+    feel := if look == "" then "" else ". The mood of {look}"
+    "{scene}, at night, cinematic lighting, strong colors, gritty texture{feel}"
+
+## The description the app suggested for a song before December 2026, word for word:
+## a saved one that is still exactly this was never touched by the user, so the
+## export page swaps it for the new one.
+pub fn old_art_prompt(style str, lyrics str) str
+    skip := NOT_PAINTED_BEFORE.split(" ")
+    things := things_in(lyrics, |w| skip.contains(w))
+    scene := if things.is_empty() then "a bold abstract scene" else "a moody scene with {things.join(", ")}"
+    st := if style == "" then "modern" else style
+    "Album cover: {scene}, at night, cinematic lighting, strong colors, gritty texture. Fits {st} music. No people's faces in close-up"
