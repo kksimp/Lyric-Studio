@@ -311,12 +311,17 @@ fn ready_screen() Screen ! fs.IoError
 @test fn a_mic_that_cant_be_opened_offers_the_privacy_settings()
     mut s := fresh()
     assert(not draw(s, theme.new_ui(true)).ids().contains("allow_mic"))
+    # no microphone at all: nothing to allow
     s.mic_changed(Mic(name: "No microphone found", bluetooth: false, missing: true))
-    for w in [680.0, 600.0]
-        f := draw(s, theme.new_ui(true), page_w: w)
-        assert(f.ids().contains("allow_mic"))
-        for h in f.c.hits
-            assert(h.x + h.w <= w)
+    assert(not draw(s, theme.new_ui(true)).ids().contains("allow_mic"))
+    # refused by the system, or never answered
+    for m in [Mic(name: "Not allowed", bluetooth: false, missing: true, refused: true), Mic(name: "The microphone isn't answering", bluetooth: false, missing: true, silent: true)]
+        s.mic_changed(m)
+        for w in [680.0, 600.0]
+            f := draw(s, theme.new_ui(true), page_w: w)
+            assert(f.ids().contains("allow_mic"))
+            for h in f.c.hits
+                assert(h.x + h.w <= w)
     s.press("allow_mic")
     assert(s.take_effects().any(|e| e == Effect.OpenUrl(MIC_PRIVACY_URL)))
 
