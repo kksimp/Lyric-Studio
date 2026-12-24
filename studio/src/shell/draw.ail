@@ -66,13 +66,16 @@ pub struct Thumb
 
 COVER_SIDE := 96
 
+fn cover_id(file str, mtime int) str
+    "cover:{file}:{mtime}"
+
 pub fn cover_thumb(file str, mtime int) Thumb?
     data := fs.read_bytes(file) else return none
     full := jpeg.decode_scaled(data, scale_for(data)) else return none
     side := full.width.min(full.height)
     sq := imageops.crop(full, (full.width - side) / 2, (full.height - side) / 2, side, side) else return none
     small := imageops.resize(sq, COVER_SIDE, COVER_SIDE, imageops.Filter.Lanczos3) else return none
-    Thumb(id: "cover:{file}:{mtime}", side: COVER_SIDE, data: small.pixels.base64())
+    Thumb(id: cover_id(file, mtime), side: COVER_SIDE, data: small.pixels.base64())
 
 # Decode big covers at 1/8 or 1/4: still well above 96 pixels.
 fn scale_for(data bytes) int
