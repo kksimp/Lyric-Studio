@@ -1,0 +1,47 @@
+# What the cover painter is told: only things to see, and nothing that invites lettering.
+use std.regex
+
+fn has(p str, s str) bool
+    r := regex.compile(p) else unreachable("pattern")
+    r.is_match(s)
+
+@test fn tempo_key_and_numbers_stay_out_of_the_look()
+    for c in [
+        ("dark trap, 95 BPM, E minor, heavy 808 bass, male rap vocal", "dark trap, heavy bass"),
+        ("95bpm, 4/4, F#m, moody", "moody"),
+        ("melodic rap, 90-100 BPM, key of C, A# minor key, Bb major, minor key", "melodic rap"),
+        ("90s boom bap, 808s, C♯ minor", "boom bap"),
+        ("Gritty southern trap at 142.5 BPM in the key of E minor with sung male vocals and distorted guitar.", "Gritty southern trap, distorted guitar"),
+        ("tempo: 95, key: E minor, time signature: 3/4, cold", "cold"),
+        ("dreamy \"R&B\", auto-tuned, ad-libs", "dreamy R&B"),
+        ("major label pop, A minor feel", "major label pop, feel"),
+        ("dark trap, deep 808s, male rap vocal", "dark trap"),
+        ("120 BPM", ""),
+        ("", ""),
+    ]
+        assert_eq(look_of(c.0), c.1)
+
+@test fn a_suggested_description_has_no_musical_numbers()
+    p := art_prompt(
+        "dark trap, 95 BPM, E minor, 4/4, heavy 808 bass, male rap vocal",
+        "my city lights, the city, a mirror, my name, your face, her eyes, the 95 south [the hook]",
+    )
+    assert_eq(
+        p,
+        "A striking, surreal scene in an empty, silent place: city, mirror, large and close together in the middle, at night, cinematic lighting, strong colors, gritty texture. The mood of dark trap, heavy bass",
+    )
+    for q in [p, art_prompt("", "hello"), art_prompt("95 BPM, E minor", "the glock")]
+        full := painted_prompt(q, 1024, 1024)
+        assert(not has(r"\d", full))
+        assert(not has(
+            r"(?i)\b(bpm|minor|major|key|tempo|text|letters?|words?|logos?|watermarks?|signs?|title|album|cover|faces?|no|not|without)\b",
+            full,
+        ))
+
+@test fn typed_words_are_painted_as_they_are()
+    typed := "A close-up portrait of my dog, 95 BPM on a neon sign, E minor"
+    assert(painted_prompt(typed, 1024, 1024).starts_with("{typed}. "))
+    assert(
+        painted_prompt("{typed}...", 576, 1024).starts_with("{typed}. A tall vertical picture. "),
+    )
+    assert(painted_prompt("", 1024, 1024).starts_with("Bold abstract shapes and light. "))

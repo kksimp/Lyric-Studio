@@ -364,7 +364,10 @@ pub fn instrumental_clip(take str) audio.Clip ! str
 
 # ---------------------------------------------------------------- album art
 
-ART_RULES := "Textless artwork: absolutely no text, letters, words, numbers, logos, signs or watermarks anywhere in the image. No border, no frame. Sharp, detailed, professional square album cover art"
+## What follows every description, the user's own too. It says what to paint, not
+## what to leave out: this model has no negative prompt, and "no text, no logos"
+## or "album cover" made it paint lettering. Nothing here may name text.
+ART_LOOK := "One continuous picture that fills the whole frame from edge to edge. Every surface is plain and unmarked, and the corners show only the scene. Sharp, detailed, professional image quality"
 
 ## A painted cover.
 pub struct Art
@@ -385,9 +388,7 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
         return Fail(msg: "The image model needs ail-llm. Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.")
     s := seed else (random.int(0, 65536))
     cleaned := safety.clean_caption(prompt, names)
-    p := if cleaned == "" then "abstract album cover" else cleaned
-    lead := trim_end_dots(p.trim())
-    full := if width == height then "{lead}. {ART_RULES}" else "{lead}. no text, no letters, no logo, no watermark, vertical"
+    full := painted_prompt(cleaned, width, height)
     progress(0.05, "Painting the picture")
     r := paint(exe, flux_args(model, full, width, height, s, raw, common.on_mac()), limit_gb)
     if r.status != 0 or not fs.exists(raw)
@@ -412,6 +413,12 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
     save_sized(big, out, w_out, h_out)?
     listen.remove_tree(tmp)
     Art(file: out, seed: s, info: image_info(out))
+
+## The words the image model gets: the description as it is, then how it should look.
+pub fn painted_prompt(description str, width int, height int) str
+    d := trim_end_dots(description.trim())
+    lead := if d == "" then "Bold abstract shapes and light" else d
+    if width == height then "{lead}. {ART_LOOK}" else "{lead}. A tall vertical picture. {ART_LOOK}"
 
 ## `ail-llm flux` for one picture: FLUX.2 klein 4B from mflux's 4-bit folder, the
 ## 4 steps of the model, MLX's own noise for the seed (the same picture as mflux
@@ -453,24 +460,6 @@ fn trim_end_dots(s str) str
     while t.ends_with(".")
         t = t.slice(0, t.len() - 1)
     t
-
-## A cover prompt from the song itself (the user can edit it in the app). The
-## title is left out on purpose: named in the prompt, the model paints it as
-## (misspelled) text.
-pub fn art_prompt(style str, lyrics str) str
-    strip := regex.compile(r"\[.*?\]|\(.*?\)") else unreachable("pattern")
-    body := strip.replace(lyrics, " ").to_lower()
-    noun := regex.compile(r"\b(?:the|a|my|her|his|your|this|that)\s+([a-z]{4,})\b") else unreachable("pattern")
-    # stores reject nudity, violence and drugs on covers: keep them out of the picture
-    skip := {"beat", "rules", "news", "first", "same", "other", "store", "stripper", "glock", "gun", "guns", "blick", "pistol", "dope", "weed", "pills", "blood", "body", "naked", "strap", "chopper", "draco", "knife", "corpse"}
-    mut count := Map[str, int]()
-    for w in regex.group_all(noun, body, 1)
-        if not skip.contains(w) and not is_profane(w)
-            count[w] += 1
-    things := count.keys().sorted(by: |k| -count[k]).take(5)
-    scene := if things.is_empty() then "a bold abstract scene" else "a moody scene with {things.join(", ")}"
-    st := if style == "" then "modern" else style
-    "Album cover: {scene}, at night, cinematic lighting, strong colors, gritty texture. Fits {st} music. No people's faces in close-up"
 
 ## The font for a cover's artist and title: LYRIC_STUDIO_TITLE_FONT, else the clip's bold one
 ## (Arial Black; DejaVu on Linux). A caller that paints first asks before it does.
