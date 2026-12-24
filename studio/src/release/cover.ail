@@ -8,7 +8,7 @@ use std.regex
 ## Lyric words that don't become part of the picture. Stores reject nudity, violence
 ## and drugs on covers; words about writing come out as (misspelled) text, and parts
 ## of a face as a close-up of one.
-NOT_PAINTED := "name names word words sign signs letter letters line lines page pages book books number numbers title song songs lyrics verse hook logo label face faces eyes lips mouth tongue teeth smile hair head skin"
+NOT_PAINTED := "name names word words sign signs letter letters line lines page pages book books number numbers title song songs lyrics verse hook logo label face faces eyes lips mouth tongue teeth smile hair head skin chest"
 NOT_PAINTED_BEFORE := "beat rules news first same other store stripper glock gun guns blick pistol dope weed pills blood body naked strap chopper draco knife corpse"
 
 fn pat(p str) regex.Regex
@@ -28,7 +28,8 @@ fn things_in(lyrics str, skip fn(str) bool) List[str]
 ## time signature, every other number (808, 90s) and the voice are left out.
 ## "dark trap, 95 BPM, E minor, heavy 808 bass, male rap vocal" is "dark trap, heavy bass".
 pub fn look_of(style str) str
-    mut t := style
+    # "deep 808s" goes whole: "deep" alone says nothing
+    mut t := pat(r"(?i)(?:\w+\s+)?\b808s?\s*(?:[,;|.\n]|$)").replace(style, ", ")
     for p in [
         # "in the key of F# minor", "A# minor", "Bb major", "minor key", "key of C", "F#m"
         r"(?i)\b(?:in\s+)?(?:the\s+)?(?:key\s*(?:of|:)?\s*)?\b[a-g](?:\s?[#♯♭]|b|[\s-]sharp|[\s-]flat)?[\s-]*(?:minor|major|min|maj)\b(?:\s+key)?",
