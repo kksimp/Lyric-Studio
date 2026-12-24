@@ -488,6 +488,7 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
         _ := prepare(vdir)?
     data := path.join(vdir, "train-data")
     words.remove_tree(data)
+    began := time.mono_ns()
     ev_progress("train", 0.02, "Getting your recordings ready")
     n_pieces, seconds, _ := training_set(vdir, data)?
     settle_model(vdir)
@@ -495,31 +496,17 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     fresh := path.join(vdir, "model-new")                  # the old model stays until the new one is done
     words.remove_tree(fresh)
     job := path.join(vdir, "train-job.json")
-    fs.write_text(job, py.dumps(py.obj([py.kv("data", py.str_(data)), py.kv("out", py.str_(fresh)), py.kv("steps", py.int_(steps))]))) else err
-        return fail("{err}")
-    cmd, args, vars := trainer(job)?
-    step_re := regex.compile(r"step (\d+), loss") else return fail("regex")
-    ev_progress("train", 0.05, "Loading the voice model (first time downloads ~150 MB)")
     logp := path.join(vdir, "train.log")
-    fs.write_text(logp, "") else err
-        return fail("{err}")
-    lines := Channel[str](4096)
-    t := spawn common.run_guarded(cmd, args, vars, none, (limit_gb * 1073741824.0).to_int(), logp, lines)
-    mut t0 := -1
-    mut s0 := 0
-    for line in lines
-        m := step_re.captures(line) else continue
-        s := (m.groups[1] else "").to_int() else continue
-        now := time.mono_ns() / 1000000
-        if t0 < 0
-            t0 = now
-            s0 = s
-        mut left := ""
-        if s > s0
-            mins := (now - t0).to_float() / 1000.0 / (s - s0).to_float() * (steps - s).to_float() / 60.0
-            left = ", about {(1.0).max(mins.round()).to_int()} min left"
-        ev_progress("train", r3(0.1 + 0.85 * s.to_float() / steps.to_float()), "Learning your voice (step {s} of {steps}{left})")
-    run := t.wait() else common.Run(status: 1, killed_for_memory: false, peak: 0)
+    ev_progress("train", 0.05, "Loading the voice model (first time downloads ~150 MB)")
+    ready_s := secs_since(began)
+    cmd, args, vars := trainer(job)?
+    setup_s := r1(secs_since(began) - ready_s)
+    tr := train_twice(TrainJob(cmd: cmd, args: args, vars: vars, file: job, data: data, out: fresh, steps: steps,
+        limit: (limit_gb * 1073741824.0).to_int(), log: logp), common.gpu_allowed())?
+    on_gpu := tr.gpu
+    run := tr.run
+    took := [py.kv("recordings", py.num(ready_s)), py.kv("model_file", py.num(setup_s)),
+        py.kv("clips", py.num(r1(tr.clips_ms.to_float() / 1000.0))), py.kv("steps", py.num(r1(tr.steps_ms.to_float() / 1000.0)))]
     words.remove_tree(data)
     fs.remove(job) else err
         io.eprint("{err}")
@@ -542,7 +529,138 @@ pub fn train(vdir0 str, steps int, limit_gb float) List[py.Member] ! Fail
     mf := path.join(model, TRAINED_FILE)
     size := if m := fs.metadata(mf) then m.size else 0
     [py.kv("file", py.str_(mf)), py.kv("trained", trained), py.kv("model_mb", py.int_((size.to_float() / 1048576.0).round().to_int())),
-        py.kv("peak_gb", py.num(gb(run.peak)))]
+        py.kv("peak_gb", py.num(gb(run.peak))), py.kv("gpu", py.bool_(on_gpu)),
+        py.kv("took_seconds", py.obj(took.concat([py.kv("all", py.num(secs_since(began)))])))]
+
+fn secs_since(t0 int) float
+    r1((time.mono_ns() - t0).to_float() / 1e9)
+
+## What a run of the trainer needs: the program and the job file it reads, the
+## clips' folder, where the model goes, the memory limit in bytes and the log.
+struct TrainJob
+    cmd str
+    args List[str]
+    vars Map[str, str]
+    file str
+    data str
+    out str
+    steps int
+    limit int
+    log str
+
+## A run of the trainer: whether it used the GPU, and where its time went
+## (`clips_ms` until it had read every clip, `steps_ms` from there to its end).
+struct TrainRun
+    run common.Run
+    gpu bool
+    clips_ms int
+    steps_ms int
+
+## Trains on the GPU when `gpu`, and once more on the CPU when that run fails
+## for anything but memory.
+fn train_twice(j TrainJob, gpu bool) TrainRun ! Fail
+    mut tr := train_run(j, gpu)?
+    if gpu and not tr.run.killed_for_memory and (tr.run.status != 0 or not fs.exists(path.join(j.out, TRAINED_FILE)))
+        io.eprint("voice train: {common.log_tail(j.log, n: 3).join(" ")}; trying again on the CPU")
+        words.remove_tree(j.out)
+        tr = train_run(j, false)?
+    tr
+
+## The trainer's job file. `gpu` asks for the GPU in the job itself and not with
+## `--gpu`: an ail-llm from before GPU training (kksimp/Ail-LLM PR 754) skips a
+## member it doesn't know and trains on the CPU, where it would stop at a flag it
+## doesn't know. One that has it does on the CPU whatever the GPU fails at.
+fn train_job(data str, out str, steps int, gpu bool) str
+    mut ms := [py.kv("data", py.str_(data)), py.kv("out", py.str_(out)), py.kv("steps", py.int_(steps))]
+    if gpu
+        ms.push(py.kv("gpu", py.bool_(true)))
+    py.dumps(py.obj(ms))
+
+## Whether the trainer whose lines are in the log `logp` said it used the GPU
+## (its last line: {"event": "trained", ..., "gpu": true}).
+fn trained_on_gpu(logp str) bool
+    for line in common.log_tail(logp, n: 3)
+        if line.contains("\"trained\"")
+            return line.contains("\"gpu\": true")
+    false
+
+## One run of the trainer: its lines go to the log and every step it reports to the app.
+fn train_run(j TrainJob, gpu bool) TrainRun ! Fail
+    fs.write_text(j.file, train_job(j.data, j.out, j.steps, gpu)) else err
+        return fail("{err}")
+    step_re := regex.compile(r"step (\d+), loss") else return fail("regex")
+    fs.write_text(j.log, "") else err
+        return fail("{err}")
+    began := time.mono_ns()
+    mut read := began
+    lines := Channel[str](4096)
+    t := spawn common.run_guarded(j.cmd, j.args, j.vars, none, j.limit, j.log, lines)
+    mut t0 := -1
+    mut s0 := 0
+    for line in lines
+        if line.contains("\"event\": \"clips\"")
+            read = time.mono_ns()
+        m := step_re.captures(line) else continue
+        s := (m.groups[1] else "").to_int() else continue
+        now := time.mono_ns() / 1000000
+        if t0 < 0
+            t0 = now
+            s0 = s
+        mut left := ""
+        if s > s0
+            mins := (now - t0).to_float() / 1000.0 / (s - s0).to_float() * (j.steps - s).to_float() / 60.0
+            left = ", about {(1.0).max(mins.round()).to_int()} min left"
+        ev_progress("train", r3(0.1 + 0.85 * s.to_float() / j.steps.to_float()), "Learning your voice (step {s} of {j.steps}{left})")
+    run := t.wait() else common.Run(status: 1, killed_for_memory: false, peak: 0)
+    TrainRun(run: run, gpu: gpu and trained_on_gpu(j.log), clips_ms: (read - began) / 1000000, steps_ms: (time.mono_ns() - read) / 1000000)
+
+# A stand-in trainer: `sh FILE JOB`. It trains on the CPU only; `gpu` is what it does with a job that asks for the GPU.
+fn fake_trainer(d str, gpu str) TrainJob ! fs.IoError
+    sh := path.join(d, "trainer.sh")
+    job := path.join(d, "job.json")
+    out := path.join(d, "model-new")
+    lines := [
+        "if grep -q '\"gpu\": true' \"$1\"; then {gpu}; fi",
+        "mkdir -p '{out}' && echo weights > '{out}/{TRAINED_FILE}'",
+        "echo 'epoch 0, step 0, loss: 0.5'",
+        "echo '\{\"event\": \"trained\", \"gpu\": false}'",
+    ]
+    text := lines.join("\n")
+    fs.write_text(sh, "{text}\n")?
+    TrainJob(cmd: "/bin/sh", args: [sh, job], vars: Map[str, str](), file: job, data: path.join(d, "data"), out: out, steps: 1,
+        limit: 1 << 40, log: path.join(d, "train.log"))
+
+@test @needs(fs, proc) fn a_gpu_training_that_fails_is_done_again_on_the_cpu() !
+    d := test.temp_dir()
+    j := fake_trainer(d, "echo 'no such device' >&2; exit 3")?
+    tr := train_twice(j, true)?
+    assert_eq(tr.run.status, 0)
+    assert(not tr.gpu)
+    assert(fs.exists(path.join(j.out, TRAINED_FILE)))
+    assert(not (fs.read_text(j.file)?).contains("gpu"))
+
+@test @needs(fs, proc) fn an_ail_llm_from_before_gpu_training_trains_on_the_cpu_in_one_run() !
+    d := test.temp_dir()
+    j := fake_trainer(d, "echo asked >> '{d}/asked'")?        # it skips the job's "gpu" and trains
+    tr := train_twice(j, true)?
+    assert_eq(tr.run.status, 0)
+    assert(not tr.gpu)
+    assert_eq((fs.read_text(path.join(d, "asked"))?).lines().len(), 1)
+    assert((fs.read_text(j.file)?).contains("\"gpu\": true"))
+
+@test fn training_asks_for_the_gpu_in_the_job_file()
+    assert_eq(train_job("/d", "/o", 30, false), "\{\"data\": \"/d\", \"out\": \"/o\", \"steps\": 30}")
+    assert(train_job("/d", "/o", 30, true).contains("\"gpu\": true"))
+
+@test @needs(fs) fn the_trainers_last_line_says_whether_it_used_the_gpu() !
+    d := test.temp_dir()
+    p := path.join(d, "train.log")
+    fs.write_text(p, "epoch 0, step 20, loss: 0.4\n\{\"event\": \"trained\", \"model\": \"m\", \"alt\": true, \"gpu\": true, \"ms\": 5}\n")?
+    assert(trained_on_gpu(p))
+    fs.write_text(p, "epoch 0, step 20, loss: 0.4\n\{\"event\": \"trained\", \"model\": \"m\", \"alt\": true, \"ms\": 5}\n")?
+    assert(not trained_on_gpu(p))
+    fs.write_text(p, "epoch 0, step 20, loss: 0.4\n")?
+    assert(not trained_on_gpu(p))
 
 # ---------------------------------------------------------------- list
 
