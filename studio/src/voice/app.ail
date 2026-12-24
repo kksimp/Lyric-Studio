@@ -260,9 +260,10 @@ fn VoiceApp.heard(mut self)
     if got.probed
         self.mic_asked = 0
         found := got.name != "" or got.open
-        name := if not found then "No microphone found" elif got.name
+        refused := not found and got.refused
+        name := if refused then "Not allowed" elif not found then "No microphone found" elif got.name
             == "" then "Microphone" else got.name
-        self.screen.mic_changed(Mic(name: name, bluetooth: found and got.bluetooth, missing: not found))
+        self.screen.mic_changed(Mic(name: name, bluetooth: found and got.bluetooth, missing: not found, refused: refused))
     if got.error != ""
         if self.live.recording
             self.live.stop_listening()
@@ -293,7 +294,7 @@ pub fn VoiceApp.mic_waited(mut self, now int)
     if self.mic_asked == 0 or now - self.mic_asked < MIC_WAIT_MS
         return
     self.mic_asked = 0
-    self.screen.mic_changed(Mic(name: "The microphone isn't answering", bluetooth: false, missing: true))
+    self.screen.mic_changed(Mic(name: "The microphone isn't answering", bluetooth: false, missing: true, silent: true))
 
 ## The player's take ended on its own: the play buttons go back.
 fn VoiceApp.played(mut self)
@@ -471,6 +472,7 @@ fn gathered(t MicTap, x List[float])
     a.mic_waited(asked + MIC_WAIT_MS)
     assert(a.screen.mic.missing)
     assert_eq(a.screen.mic.name, "The microphone isn't answering")
+    assert(a.screen.mic.silent and not a.screen.mic.refused)
     # the answer, when it does come, is what the page shows
     with a.tap.got as mut g
         g.probed = true
@@ -478,6 +480,25 @@ fn gathered(t MicTap, x List[float])
     a.update(app.external("mic", ""))
     assert(not a.screen.mic.missing)
     assert_eq(a.screen.mic.name, "MacBook Pro Microphone")
+
+@test fn a_refused_mic_and_no_mic_are_told_apart()
+    mut a := new_app(demo("setup"))
+    a.has_audio = true
+    # the system refused: a microphone may well be there
+    with a.tap.got as mut g
+        g.probed = true
+        g.refused = true
+        g.error = NOT_ALLOWED
+    a.update(app.external("mic", ""))
+    assert(a.screen.mic.missing and a.screen.mic.refused)
+    assert_eq(a.screen.mic.name, "Not allowed")
+    # no input at all
+    with a.tap.got as mut g
+        g.probed = true
+        g.error = "Couldn't start the microphone: no input device"
+    a.update(app.external("mic", ""))
+    assert(a.screen.mic.missing and not a.screen.mic.refused)
+    assert_eq(a.screen.mic.name, "No microphone found")
 
 @needs(fs) @test fn the_mic_check_stops_itself_after_six_seconds()
     mut s := demo("setup")
