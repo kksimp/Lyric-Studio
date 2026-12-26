@@ -9,6 +9,7 @@ use std.kit
 use std.kit.panels
 use std.kit.icons
 use std.kit.field as kfield
+use theme
 
 ## SwiftUI's line height for a text size (16 at 13 points).
 pub fn line_h(ui kit.Ui, size float) float
@@ -147,7 +148,7 @@ pub fn field(
     p := ui.p
     multi := h > 30.0
     r := if multi then 8.0 else 5.0
-    c.round(x, y, w, h, r, if p.dark then 0x1e1e1e else 0xffffff)
+    c.round(x, y, w, h, r, theme.field_bg(p))
     if focused
         c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, ui.accent, 0.55, 3.0)
     else
@@ -178,7 +179,7 @@ pub fn box(mut c kit.Canvas, ui kit.Ui, f kfield.Field, x float, y float, w floa
     p := ui.p
     multi := h > 30.0
     r := if multi then 8.0 else 5.0
-    c.round(x, y, w, h, r, if p.dark then 0x1e1e1e else 0xffffff)
+    c.round(x, y, w, h, r, theme.field_bg(p))
     if f.focused
         c.outline_a(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, ui.accent, 0.55, 3.0)
     else
@@ -195,8 +196,24 @@ pub fn box(mut c kit.Canvas, ui kit.Ui, f kfield.Field, x float, y float, w floa
             h: line_h(ui, fs),
         ))
 
-## `WaveformView`: peaks as rounded bars, the part played (`progress` 0 to 1)
-## in the accent, a flat line when there are none.
+## The bars a waveform `w` wide shows: one every `WAVE_STEP` points, each the loudest of the
+## peaks under it. (200 peaks squeezed into a narrower row ran together into one grey slab.)
+pub fn wave_bars(peaks List[float], w float) List[float]
+    n := (w / WAVE_STEP).floor().to_int().max(1).min(peaks.len())
+    mut out := List[float]()
+    for b in 0..n
+        from := b * peaks.len() / n
+        to := ((b + 1) * peaks.len() / n).max(from + 1).min(peaks.len())
+        mut m := 0.0
+        for k in from..to
+            m = m.max(peaks[k])
+        out.push(m)
+    out
+
+pub WAVE_STEP := 3.0
+
+## `WaveformView`: peaks as rounded bars with air between them, the part played
+## (`progress` 0 to 1) in the accent, the rest quiet; a dotted rest line when there are none.
 pub fn waveform(
     mut c kit.Canvas,
     ui kit.Ui,
@@ -207,15 +224,19 @@ pub fn waveform(
     peaks List[float],
     progress float,
 )
-    rest := kit.blend(ui.p.secondary, ui.p.window, 0.45)
+    rest := kit.blend(ui.p.text, ui.p.window, if ui.p.dark then 0.3 else 0.26)
     if peaks.is_empty()
-        c.fill(x, y + h / 2.0, w, 1.0, rest)
+        mut dx := 0.0
+        while dx + 2.0 <= w
+            c.round(x + dx, y + h / 2.0 - 1.0, 2.0, 2.0, 1.0, kit.blend(ui.p.text, ui.p.window, 0.16))
+            dx += WAVE_STEP * 2.0
         return
-    step := w / peaks.len().to_float()
-    bw := (step * 0.7).max(1.0)
-    for i in 0..peaks.len()
-        bh := (peaks[i] * h).max(1.5)
-        played := i.to_float() / peaks.len().to_float() < progress
+    bars := wave_bars(peaks, w)
+    step := w / bars.len().to_float()
+    bw := (step - 1.0).max(1.0).min(3.0)
+    for i in 0..bars.len()
+        bh := (bars[i] * h).max(2.0)
+        played := (i.to_float() + 0.5) / bars.len().to_float() <= progress
         c.round(
             x + i.to_float() * step,
             y + (h - bh) / 2.0,
@@ -255,17 +276,8 @@ pub fn thumb_icon(mut c kit.Canvas, x float, y float, color int, up bool, filled
     ]
     c.poly(tip, color)
 
-## hare.fill (Draft) and tortoise.fill (Final): simple silhouettes until the
-## kit's icon set has them.
+## The mark of a render mode: a bolt for the quick Draft, sparkles for the Final, on a
+## rounded tile in the mode's color.
 pub fn mode_icon(mut c kit.Canvas, final bool, x float, y float, color int)
-    if final
-        c.round(x + 3.0, y + 6.0, 20.0, 12.0, 6.0, color)
-        c.round(x + 21.0, y + 9.0, 7.0, 6.0, 3.0, color)
-        c.round(x + 6.0, y + 16.0, 4.0, 4.0, 1.5, color)
-        c.round(x + 16.0, y + 16.0, 4.0, 4.0, 1.5, color)
-    else
-        c.round(x + 4.0, y + 9.0, 16.0, 9.0, 4.5, color)
-        c.round(x + 17.0, y + 6.0, 8.0, 7.0, 3.5, color)
-        c.round(x + 18.0, y, 3.0, 8.0, 1.5, color)
-        c.round(x + 21.5, y + 0.5, 3.0, 8.0, 1.5, color)
-        c.round(x + 6.0, y + 16.0, 5.0, 3.0, 1.5, color)
+    c.round_a(x, y - 2.0, 30.0, 30.0, 8.0, color, 0.16)
+    _ := icons.draw_icon(mut c, if final then "sparkles" else "bolt", x + 7.0, y + 5.0, 16.0, color)

@@ -88,7 +88,7 @@ fn small_y(y float) float
 
 ## The text background (NSColor.textBackgroundColor) at `alpha` over the window.
 fn field_bg(p kit.Palette, alpha float) int
-    kit.blend(if p.dark then 0x1e1e1e else 0xffffff, p.window, alpha)
+    kit.blend(theme.field_bg(p), p.window, alpha)
 
 ## The word timeline's rectangle, so drags and scrolls know where it is.
 pub fn timeline_rect(r kit.Rect) kit.Rect
@@ -154,7 +154,7 @@ pub fn paint(sc Screen, v ViewState, ui kit.Ui, r kit.Rect) kit.Canvas
         _ := mix_card(mut c, sc, ui, kit.Rect(x: left.x, y: y, w: left.w, h: h))
     chat_bar(mut c, sc, v, ui, left.x, chat_y, left.w, bubbles_h(r.h))
     # Back to beat, and the note
-    back := controls.button(
+    back := theme.button(
         mut c,
         ui,
         kit.ControlSize.Regular,
@@ -364,7 +364,7 @@ fn empty_state(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float
             ui.text(mut c, ex + 18.0, ey, e, fs, ui.p.red, 400)
             c.unclip()
         bw := 220.0
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             ui,
             kit.ControlSize.Regular,
@@ -511,7 +511,12 @@ fn timeline(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
             continue
         mid := oy + 40.0 + 35.0
         hh := (bar.2 * 35.0).max(0.5)
-        c.round_a(x, mid - hh, bar.1, 2.0 * hh, 0.0, ui.accent, 0.7)
+        # what has played is in the accent, what is to come stays quiet under the words
+        heard := sc.playing != none and bar.0 <= sc.time * pps
+        if heard
+            c.round_a(x, mid - hh, bar.1, 2.0 * hh, 0.0, ui.accent, 0.85)
+        else
+            c.round_a(x, mid - hh, bar.1, 2.0 * hh, 0.0, ink(ui.p), if ui.p.dark then 0.3 else 0.26)
     # scrub area over the ruler and waveform
     c.hits.push(kit.Hit(id: "scrub", x: r.x, y: oy, w: r.w, h: 112.0, part: "scrub"))
     # line marks
@@ -681,7 +686,7 @@ fn controls_card(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
 fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     s := kit.ControlSize.Regular
     mut xx := x
-    b1 := controls.button(
+    b1 := theme.button(
         mut c,
         theme.ink_ui(ui),
         s,
@@ -698,7 +703,7 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
     _ := icons.draw_icon(mut c, icon, xx, y, 28.0, ui.accent)
     c.hit("play", xx, y, 28.0, 28.0)
     xx += 28.0 + 10.0
-    b3 := controls.button(
+    b3 := theme.button(
         mut c,
         theme.ink_ui(ui),
         s,
@@ -747,7 +752,7 @@ fn transport(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w float)
         ui.p.secondary,
         400,
     )
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         theme.ink_ui(ui),
         kit.ControlSize.Small,
@@ -766,7 +771,7 @@ fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
     # with a word selected, or little room, the arrows say it alone
     words := w >= NARROW and sc.model.selected == none
     mut xx := x
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -777,7 +782,7 @@ fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
         b,
         icon: "chevron.left",
     ).right() + 8.0
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -832,11 +837,11 @@ fn selection_row(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w flo
             400,
         )
         xx += times_w
-    xx = controls.button(mut c, ui, s, "shorter", xx, by, "", b, icon: "minus").right() + 8.0
-    xx = controls.button(mut c, ui, s, "longer", xx, by, "", b, icon: "plus").right() + 8.0
+    xx = theme.button(mut c, ui, s, "shorter", xx, by, "", b, icon: "minus").right() + 8.0
+    xx = theme.button(mut c, ui, s, "longer", xx, by, "", b, icon: "plus").right() + 8.0
     if pick_w > 0.0
         xx = lyric_pick(mut c, ui, wd, xx, y, pick_w).right() + 8.0
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         ui,
         s,
@@ -894,7 +899,7 @@ fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
         return
     s := kit.ControlSize.Small
     mut xx := x
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -917,7 +922,7 @@ fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
     )
     c.hit("diff-next", badge.x, badge.y, badge.w, badge.h)
     xx = badge.right() + 4.0
-    _ := controls.button(mut c, ui, s, "diff-next", xx, small_y(y), "", controls.Look.Bordered, icon: "chevron.right")
+    _ := theme.button(mut c, ui, s, "diff-next", xx, small_y(y), "", controls.Look.Bordered, icon: "chevron.right")
 
 fn mix_height(sc Screen, w float) float
     rows := if w < NARROW then 3.0 * ROW_H + 2.0 * 8.0 else 2.0 * ROW_H + 8.0
@@ -939,7 +944,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     idle := sc.idle()
     mix := sc.can_mix()
     mut xx := x
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -951,7 +956,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         icon: "arrow.uturn.backward",
         enabled: sc.can_undo(),
     ).right() + 8.0
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -965,7 +970,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     ).right() + 8.0
     resung := if t := sc.model.word_timing then not (t.resung else []).is_empty() else false
     ricon := if resung then "exclamationmark.triangle" else "text.word.spacing"
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -993,7 +998,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
             xx += ui.text_w(mut c, bz, kit.CAPTION, 400) + 8.0
         elif (bz == "bake" or bz == "resing") and not idle
             label := if bz == "bake" then "Cancel bake" else "Cancel"
-            xx = controls.button(
+            xx = theme.button(
                 mut c,
                 ui,
                 s,
@@ -1016,7 +1021,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     )
     mut yy := y + ROW_H + 8.0
     xx = x
-    xx = controls.button(
+    xx = theme.button(
         mut c,
         ui,
         s,
@@ -1028,7 +1033,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         icon: "headphones",
         enabled: mix and sc.model.busy == none,
     ).right() + 8.0
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         ui,
         s,
@@ -1047,7 +1052,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
     best_w, best_h := controls.button_size(ui, mut c, s, "Bake Best", filled, icon: "sparkles")
     fast_w, _ := controls.button_size(ui, mut c, s, "Bake Fast", b, icon: "bolt")
     bx := x + w - best_w
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         ui,
         s,
@@ -1060,7 +1065,7 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         enabled: mix and idle,
     )
     fx := bx - 8.0 - fast_w
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         ui,
         s,
@@ -1330,7 +1335,7 @@ fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 flo
             controls.Look.Filled(color: ui.accent),
         )
         cw, _ := controls.button_size(ui, mut c, kit.ControlSize.Regular, "Cancel", controls.Look.Bordered)
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             ui,
             kit.ControlSize.Regular,
@@ -1340,7 +1345,7 @@ fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 flo
             "Do it",
             controls.Look.Filled(color: ui.accent),
         )
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             ui,
             kit.ControlSize.Regular,
@@ -1363,7 +1368,7 @@ fn chat_bar(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, x float, y0 flo
             ui.p.secondary,
             400,
         )
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             ui,
             kit.ControlSize.Small,
@@ -1479,7 +1484,7 @@ fn layers_panel(mut c kit.Canvas, sc Screen, v ViewState, ui kit.Ui, r kit.Rect)
         controls.Look.Borderless,
         icon: "plus",
     )
-    add := controls.button(
+    add := theme.button(
         mut c,
         theme.ink_ui(ui),
         kit.ControlSize.Small,
@@ -1613,7 +1618,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
         if id.starts_with("w")
             bx += 24.0
         else
-            _ := controls.button(
+            _ := theme.button(
                 mut c,
                 theme.ink_ui(ui),
                 kit.ControlSize.Small,
@@ -1625,7 +1630,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
                 icon: "slider.horizontal.3",
             )
             bx += 24.0
-        _ := controls.button(
+        _ := theme.button(
             mut c,
             theme.ink_ui(ui),
             kit.ControlSize.Small,
@@ -1638,7 +1643,7 @@ fn layer_card(mut c kit.Canvas, ui kit.Ui, row LayerRow, hover bool, x float, y 
         )
         bx += 24.0
     eye := if row.enabled then "eye" else "eye.slash"
-    _ := controls.button(
+    _ := theme.button(
         mut c,
         theme.ink_ui(ui),
         kit.ControlSize.Small,

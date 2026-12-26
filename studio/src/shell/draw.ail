@@ -162,8 +162,8 @@ pub fn draw_sidebar(mut c kit.Canvas, ui kit.Ui, mut lib library.Library, s Side
         c.hits.push(kit.Hit(id: "search:clear", x: w - 34.0, y: SEARCH_Y, w: 22.0, h: SEARCH_H, part: "button"))
 
     # Area picker (segmented, labels hidden)
-    controls.segmented(mut c, ui, kit.ControlSize.Small, "area", 10.0, PICKER_Y, [area_name(a) for a in AREAS],
-        AREAS.index_of(s.area) else 0, w: w - 20.0)
+    _ := theme.segmented_fit(mut c, ui, "area", 10.0, PICKER_Y, w - 20.0, [area_name(a) for a in AREAS],
+        AREAS.index_of(s.area) else 0)
 
     # Sections and rows, clipped below the search field
     top := SEARCH_Y + SEARCH_H + 4.0
@@ -203,7 +203,9 @@ pub fn list_height(lib library.Library, query str) float
 fn draw_row(mut c kit.Canvas, ui kit.Ui, lib library.Library, e library.Entry, inf library.Info, y float, w float, selected bool, cover Thumb?, mut sent Set[str])
     p := ui.p
     if selected
-        c.round_a(10.0, y, w - 20.0, ROW_H, 6.0, p.text, if p.dark then 0.1 else 0.12)
+        # the open song: a wash of the accent and its bar, so it is found at a glance
+        c.round_a(10.0, y, w - 20.0, ROW_H, 8.0, ui.accent, if p.dark then 0.16 else 0.2)
+        c.round(10.0, y + 10.0, 3.0, ROW_H - 20.0, 1.5, ui.accent)
     draw_tile(mut c, 16.0, y + 4.0, THUMB, e.file.title, cover, mut sent)
     tx := 62.0
     room := w - tx - 14.0
@@ -223,7 +225,7 @@ pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entr
     # the title is a text box: a click renames the song (its file keeps its name)
     tr := title_text(x, w)
     if title.focused
-        c.round(tr.x - 6.0, tr.y - 2.0, tr.w + 12.0, tr.h + 4.0, 6.0, if p.dark then 0x1E1E1E else 0xFFFFFF)
+        c.round(tr.x - 6.0, tr.y - 2.0, tr.w + 12.0, tr.h + 4.0, 6.0, theme.field_bg(p))
         c.outline_a(tr.x - 7.0, tr.y - 3.0, tr.w + 14.0, tr.h + 6.0, 7.0, ui.accent, 0.6, 3.0)
         title.draw(mut c, ui, tr)
     else
@@ -269,7 +271,7 @@ pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entr
     while said.len() > 1 and ui.text_w(mut c, said.join(" · "), kit.CALLOUT, 400) > room
         said.remove_at(0)
     ui.text(mut c, left, 96.0, fit(ui, mut c, said.join(" · "), kit.CALLOUT, 400, room), kit.CALLOUT, p.secondary, 400)
-    controls.button(mut c, theme.ink_ui(ui), kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
+    theme.button(mut c, theme.ink_ui(ui), kit.ControlSize.Regular, "history", right - total - 16.0 - hw, cy + 3.0, "History",
         controls.Look.Borderless, icon: "clock.arrow.circlepath", h: 21.0)
 
 # ---- Empty detail ----------------------------------------------------------
@@ -279,7 +281,9 @@ pub fn draw_header(mut c kit.Canvas, ui kit.Ui, x float, w float, e library.Entr
 pub fn draw_hero(mut c kit.Canvas, ui kit.Ui, x float, w float, h float, hero Hero)
     r := kit.Rect(x: x, y: TOP_H, w: w - x, h: h - TOP_H)
     a, b := theme.placeholder_gradient(hero.title)
-    panels.empty_hero(mut c, ui, r, hero.title, hero.hint, a, b, button_title: hero.button, button_id: "new")
+    # the kit's hero button has white words; the app's are drawn over it in ink that reads on amber
+    if br := panels.empty_hero(mut c, ui, r, hero.title, hero.hint, a, b, button_title: hero.button, button_id: "new")
+        _ := theme.filled(mut c, ui, kit.ControlSize.Large, "new", br.x, br.y, hero.button, ui.accent, w: br.w, h: br.h)
 
 # ---- Disk and models sheet -------------------------------------------------
 
@@ -344,9 +348,9 @@ pub fn draw_disk(mut c kit.Canvas, ui kit.Ui, w float, h float, s DiskState)
 
     by := y + DISK_H - pad - 22.0
     size := kit.ControlSize.Regular
-    controls.button(mut c, ui, size, "disk:rescan", x + pad, by, "Rescan", controls.Look.Bordered, enabled: not s.scanning)
+    theme.button(mut c, ui, size, "disk:rescan", x + pad, by, "Rescan", controls.Look.Bordered, enabled: not s.scanning)
     dw, _ := controls.button_size(ui, mut c, size, "Done", controls.Look.Prominent)
-    controls.button(mut c, ui, size, "disk:done", x + DISK_W - pad - dw, by, "Done", controls.Look.Prominent)
+    theme.button(mut c, ui, size, "disk:done", x + DISK_W - pad - dw, by, "Done", controls.Look.Prominent)
 
     if it := s.pending
         title, msg := disk_confirm(it)
@@ -384,9 +388,9 @@ fn draw_disk_row(mut c kit.Canvas, ui kit.Ui, lx float, lw float, y float, it di
     bx := lx + lw - 40.0
     sm := kit.ControlSize.Small
     if it.removal != none
-        controls.button(mut c, ui, sm, "disk:remove:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "trash", w: 28.0)
+        theme.button(mut c, ui, sm, "disk:remove:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "trash", w: 28.0)
     else
-        controls.button(mut c, ui, sm, "disk:show:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "magnifyingglass", w: 28.0)
+        theme.button(mut c, ui, sm, "disk:show:{it.path}", bx, y + 1.0, "", controls.Look.Bordered, icon: "magnifyingglass", w: 28.0)
 
 ## A centred alert with a message and one or two buttons.
 pub fn draw_alert(mut c kit.Canvas, ui kit.Ui, w float, h float, title str, msg str, ok str, ok_id str, cancel_id str, destructive bool)
@@ -408,12 +412,12 @@ pub fn draw_alert(mut c kit.Canvas, ui kit.Ui, w float, h float, title str, msg 
     by := y + ah - 42.0
     size := kit.ControlSize.Large
     if cancel_id == ""
-        controls.button(mut c, ui, size, ok_id, x + 16.0, by, ok, controls.Look.Prominent, w: aw - 32.0)
+        theme.button(mut c, ui, size, ok_id, x + 16.0, by, ok, controls.Look.Prominent, w: aw - 32.0)
         return
     half := (aw - 40.0) / 2.0
-    controls.button(mut c, ui, size, cancel_id, x + 16.0, by, "Cancel", controls.Look.Bordered, w: half)
+    theme.button(mut c, ui, size, cancel_id, x + 16.0, by, "Cancel", controls.Look.Bordered, w: half)
     look := if destructive then controls.Look.Filled(color: p.red) else controls.Look.Prominent
-    controls.button(mut c, ui, size, ok_id, x + 24.0 + half, by, ok, look, w: half)
+    theme.button(mut c, ui, size, ok_id, x + 24.0 + half, by, ok, look, w: half)
 
 ## SwiftUI's alert "Something went wrong", with OK.
 pub fn draw_error(mut c kit.Canvas, ui kit.Ui, w float, h float, msg str)
