@@ -19,6 +19,8 @@ use afile
 use safefile
 use glue.py
 use glue.common
+use score.render as scorerender
+use score
 
 ## One take of a line: `file` is its clip, in the lines folder.
 pub struct LineTake
@@ -38,6 +40,9 @@ pub struct LineEntry
     pub end float = 0.0
     pub at int = 0
     pub frames int = 0
+    ## On a take with a written beat: the mix's level against its tracks, found when the line
+    ## was first switched (0 before that). See `scorerender.swap_line`.
+    pub level float = 0.0
     pub takes List[LineTake] = []
 
 ## The folder of a take's line takes: `<stems>/<Take>/lines`, `stems` being `.stems` beside the take.
@@ -72,6 +77,7 @@ pub fn load_entries(dir str) Map[int, LineEntry]
             end: e.num("end") else 0.0,
             at: e.int("at") else 0,
             frames: e.int("frames") else 0,
+            level: e.num("level") else 0.0,
             takes: [take_of(t) for t in (e.arr("takes") else [])],
         )
     out
@@ -98,14 +104,17 @@ pub fn entries_text(entries Map[int, LineEntry]) str
     mut lines := List[py.Member]()
     for k in keys
         e := entries[k]
-        lines.push(py.kv("{k}", py.obj([
+        mut m := [
             py.kv("active", py.str_(e.active)),
             py.kv("start", py.num(e.start)),
             py.kv("end", py.num(e.end)),
             py.kv("at", py.int_(e.at)),
             py.kv("frames", py.int_(e.frames)),
-            py.kv("takes", py.arr([take_json(t) for t in e.takes])),
-        ])))
+        ]
+        if e.level > 0.0
+            m.push(py.kv("level", py.num(e.level)))
+        m.push(py.kv("takes", py.arr([take_json(t) for t in e.takes])))
+        lines.push(py.kv("{k}", py.obj(m)))
     py.dumps_indent(py.obj([py.kv("version", py.int_(1)), py.kv("lines", py.obj(lines))]), 1)
 
 fn save_entries(dir str, entries Map[int, LineEntry]) ! Fail
@@ -232,6 +241,35 @@ fn pick(args List[str]) int ! Fail
     n := clip.frames()
     if clip_sr != sr or n != e.frames or e.at < 0 or e.at + n > mix0.frames() or clip.channels() != mix0.channels()
         return failed("input", "That take of line {line + 1} no longer fits this song.")
+    if sf := scorerender.score_beside(wav)
+        # a written beat: the take is played from its notes and its vocal, so the line is
+        # switched in the vocal and the take played again (a paste would be gone at the next
+        # change to the beat)
+        now := e.takes.find(|t| t.id == e.active) else
+            return failed("input", "Line {line + 1} can't be switched: the take it uses now wasn't kept.")
+        was, was_sr := read_wav(path.join(dir, now.file))?
+        if was_sr != sr or was.frames() != n
+            return failed("input", "That take of line {line + 1} no longer fits this song.")
+        e.level = scorerender.swap_line(sf, was, clip, e.at, sr, e.level) else err
+            return Fail(msg: err.msg)
+        scorerender.replay_vocal(sf, scorerender.Options()) else err
+            # not played (a full disk, say): the vocal goes back, so it still agrees with the
+            # list of takes, which says the line is as it was
+            _ := scorerender.swap_line(sf, clip, was, e.at, sr, e.level) else 0.0
+            return failed("crash", "Line {line + 1} couldn't be switched: {err.msg}")
+        e.active = id
+        entries[line] = e
+        save_entries(dir, entries) else err
+            _ := scorerender.swap_line(sf, clip, was, e.at, sr, e.level) else 0.0
+            scorerender.replay_vocal(sf, scorerender.Options()) else _
+                return err
+            return err
+        twin := path.with_ext(take, "mp3")
+        if fs.exists(twin)
+            afile.write(twin, afile.read(wav)?, 16, kbps: 192)?
+        common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("line", py.int_(line)),
+            py.kv("active", py.str_(id)), py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("changed", py.bool_(true))])
+        return 0
     mut mix := mix0
     for c in 0..mix.ch.len()
         for i in 0..n
@@ -239,12 +277,14 @@ fn pick(args List[str]) int ! Fail
     safefile.write_bytes(wav, mixing.wav16(mix, sr)) else err
         return Fail(msg: "{err}")
     mix = dsp.silence(2, 0)
-    mp3 := path.with_ext(take, "mp3")
-    if fs.exists(mp3)
-        afile.write(mp3, afile.read(wav)?, 16, kbps: 192)?
+    # the list right after the song, before the slow MP3: a stop or a full disk there must not
+    # leave the list naming a take the song doesn't have
     e.active = id
     entries[line] = e
     save_entries(dir, entries)?
+    mp3 := path.with_ext(take, "mp3")
+    if fs.exists(mp3)
+        afile.write(mp3, afile.read(wav)?, 16, kbps: 192)?
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(wav)), py.kv("line", py.int_(line)),
         py.kv("active", py.str_(id)), py.kv("region", region), py.kv("regions", py.arr([region])), py.kv("changed", py.bool_(true))])
     0
@@ -338,3 +378,80 @@ fn pick(args List[str]) int ! Fail
     # another stretch (the timing moved): the old takes no longer fit, so the line starts again
     keep(d, a, 0, 0.0, 0.1, 120, base.cut(120, 400), one, 0, sr)?
     assert_eq([t.id for t in load_entries(lines_dir(a, none))[0].takes], ["original", "t1"])
+
+@needs(fs) @test fn on_a_written_beat_a_switch_goes_into_the_vocal_and_outlasts_a_change_to_the_beat() !
+    dir := test.temp_dir()
+    sr := 8000
+    tone := |f float, amp float, a int, b int| dsp.Audio(ch: [[
+        if i >= a and i < b then amp * (2.0 * float.PI * f * i.to_float() / 8000.0).sin() else 0.0
+        for i in 0..16000
+    ] for _ in 0..2])
+    # a take played from a score: music and a vocal
+    take := path.join(dir, "B.wav")
+    stems := path.join(dir, ".stems/B")
+    fs.make_dir(stems)?
+    music := path.join(dir, "music.wav")
+    write_clip(music, tone(110.0, 0.2, 0, 12000), sr)?
+    write_clip(path.join(stems, "vocals.wav"), tone(330.0, 0.3, 0, 16000), sr)?
+    mut s := score.Score(source_take: "", mode: "kept", sample_rate: sr, duration: 2.0,
+        grid: score.Grid(bpm: 120.0, bar0: 0.0, bar: 2.0), recipe: "", seed: 1, lyric_aware: false)
+    s.tracks.push(score.audio_track("music", "Music", music))
+    s.tracks.push(score.audio_track("vocals", "Vocal", "vocals.wav"))
+    sf := path.join(dir, "B.score.json")
+    score.save_score(s, sf)?
+    _ := scorerender.render(sf, scorerender.Options()) else err
+        return Fail(msg: err.msg)
+    mix, _ := read_wav(take)?
+    # line 2 was sung again: its stretch as it was, and one try with another voice on it
+    other := tone(200.0, 0.1, 4800, 8000)
+    keep(take, take, 2, 0.5, 1.1, 4000, mix.cut(4000, 8800), [
+        NewTake(clip: mix.plus(other).cut(4000, 8800), seed: 1, score: 0.9, words_right: 2, words: 2, heard: "a b"),
+    ], -1, sr)?
+    vocal0 := fs.read_bytes(path.join(stems, "vocals.wav"))?
+    assert_eq(pick_cmd([take, "--line", "2", "--take-id", "t1"]), 0)
+    e := load_entries(lines_dir(take, none))[2]
+    assert_eq(e.active, "t1")
+    assert(e.level > 0.0)
+    assert(fs.read_bytes(path.join(stems, "vocals.wav"))? != vocal0, "the vocal has the other take")
+    with_t1 := fs.read_bytes(take)?
+    assert(with_t1 != mixing.wav16(mix, sr))
+    # the beat is played again, as after any change on the Beat page: the line is still take 1
+    _ := scorerender.render(sf, scorerender.Options()) else err
+        return Fail(msg: err.msg)
+    assert_eq(fs.read_bytes(take)?, with_t1)
+    # and back
+    assert_eq(pick_cmd([take, "--line", "2", "--take-id", "original"]), 0)
+    back, _ := read_wav(take)?
+    mut most := 0.0
+    for i in 0..16000
+        most = most.max((back.ch[0][i] - mix.ch[0][i]).abs())
+    assert(most < 0.001, "{most}")
+    # a switch that can't be played (here the beat's sound is gone) leaves the line as it was:
+    # the vocal, the list and the take still agree
+    vocal1, _ := read_wav(path.join(stems, "vocals.wav"))?
+    fs.remove(music)?
+    fs.remove(scorerender.paths_of(sf).track_file("music"))?
+    assert_eq(pick_cmd([take, "--line", "2", "--take-id", "t1"]), 1)
+    assert_eq(load_entries(lines_dir(take, none))[2].active, "original")
+    vocal2, _ := read_wav(path.join(stems, "vocals.wav"))?
+    most = 0.0
+    for i in 0..16000
+        most = most.max((vocal2.ch[0][i] - vocal1.ch[0][i]).abs())
+    assert(most < 0.001, "{most}")
+
+@needs(fs) @test fn a_switch_whose_mp3_cant_be_written_still_lists_the_take_the_song_has() !
+    dir := test.temp_dir()
+    sr := 8000
+    take := path.join(dir, "A.wav")
+    base := dsp.Audio(ch: [[((i % 50).to_float() - 25.0) / 100.0 for i in 0..4000] for _ in 0..2])
+    write_clip(take, base, sr)?
+    t1 := dsp.Audio(ch: [[0.25 for _ in 0..600] for _ in 0..2])
+    keep(take, take, 3, 0.125, 0.2, 1000, base.cut(1000, 1600), [
+        NewTake(clip: t1, seed: 1, score: 0.5, words_right: 2, words: 4, heard: "a b"),
+    ], -1, sr)?
+    # an MP3 twin that can't be written over
+    fs.make_dir(path.join(dir, "A.mp3"))?
+    assert(pick_cmd([take, "--line", "3", "--take-id", "t1"]) != 0)
+    song, _ := read_wav(take)?
+    assert_eq(song.ch[0][1200], 0.25)
+    assert_eq(load_entries(lines_dir(take, none))[3].active, "t1")

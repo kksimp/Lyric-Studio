@@ -246,12 +246,12 @@ pub fn subtitle(s song.Song, takes int, modified_ms int?, now_ms int) str
         parts.push("last saved {relative(m, now_ms)}")
     parts.join(" · ")
 
-## How long ago, in RelativeDateTimeFormatter's full style: "in 0 seconds",
+## How long ago, in RelativeDateTimeFormatter's full style, but "just now" for no time at all:
 ## "5 minutes ago", "1 hour ago", "2 days ago", "3 weeks ago".
 pub fn relative(ms int, now_ms int) str
     secs := (now_ms - ms) / 1000
     if secs <= 0
-        return "in 0 seconds"
+        return "just now"
     units := [(31536000, "year"), (2592000, "month"), (604800, "week"), (86400, "day"), (3600, "hour"), (60, "minute")]
     for u in units
         size, name := u
@@ -287,7 +287,7 @@ pub DISK_EMPTY := "No models or song files were found. If the engine lives somew
 
 ## Folders the app may delete from: the engine, its own data folder, and the shared download cache.
 pub fn disk_roots(engine str, app_data str, home str) List[str]
-    [engine, app_data, "{home}/.cache/huggingface"]
+    [engine, app_data, "{home}/.cache/huggingface", path.dir(disk.starts_dir(home))]
 
 # ---- Tests -----------------------------------------------------------------
 
@@ -350,7 +350,7 @@ fn lib_with(texts List[str]) library.Library
     assert_eq(relative(now - 1000, now), "1 second ago")
     assert_eq(relative(now - 3600000, now), "1 hour ago")
     assert_eq(relative(now - 3 * 86400000, now), "3 days ago")
-    assert_eq(relative(now, now), "in 0 seconds")
+    assert_eq(relative(now, now), "just now")
 
 @test fn disk_texts()
     item := disk.Item(group: disk.Group.Models, title: "Sound decoder", detail: "", path: "/e/v", bytes: 2000000,

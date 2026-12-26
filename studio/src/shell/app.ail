@@ -9,6 +9,8 @@
 
 use std.app
 use std.fs
+use std.image
+use std.image.jpeg
 use std.path
 use std.proc
 use std.time
@@ -65,7 +67,7 @@ pub struct Shell
     pub engine str = ""
     pub home str = ""
     ## A pending debounced save: the song and when to write it.
-    save_due int = 0
+    pub save_due int = 0
     ## When the first change that is not saved yet was made; 0 when all is saved.
     save_since int = 0
     save_path str = ""
@@ -79,6 +81,13 @@ pub struct Shell
     covers Map[str, Thumb] = {}
     covers_rev int = -1
     covers_n int = -1
+    ## Covers still to be read, first in the list first; one at a time goes to `cover_loop`
+    ## ("SONG\nFILE\nMTIME"), so closing the window waits for one picture at most.
+    pub cover_jobs Channel[str]
+    covers_due List[str] = []
+    cover_out bool = false
+    ## Pictures that could not be read, by their `cover_id`: not tried again.
+    covers_bad Set[str] = Set[str]()
     ## Bitmaps the host already holds. Only frames drawn in `update` are sure
     ## to reach the host, so only those count (`live`).
     sent Set[str] = Set[str]()
@@ -91,7 +100,7 @@ pub struct Shell
     pub overlay_at int = 0
 
 pub fn Shell.new(lib library.Library, engine str, home str, jobs Channel[str], worker bool) Shell
-    mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, worker: worker, cv: kit.Canvas.new(),
+    mut s := Shell(lib: lib, ui: theme.new_ui(true), engine: engine, home: home, jobs: jobs, cover_jobs: Channel[str](1), worker: worker, cv: kit.Canvas.new(),
         search: search_box(), title_box: field.new_field("title", "", 1))
     s.title_box.size = kit.TITLE
     s.title_box.weight = 600
@@ -107,6 +116,10 @@ fn search_box() field.Field
 ## Whether the search field or the song's title has the keyboard.
 pub fn Shell.typing(self) bool
     self.search.focused or self.title_box.focused
+
+## Whether something here waits for the next tick: a save, or a caret that blinks.
+pub fn Shell.waiting(self) bool
+    self.save_due > 0 or self.typing()
 
 ## Whether a press that started in one of them is still down.
 pub fn Shell.dragging(self) bool
@@ -495,6 +508,8 @@ fn Shell.on_external(mut self, source str, text str)
         nl := text.find("\n") else return
         id := text.slice(0, nl).to_int() else return
         self.scanned(id, decode_items(text.slice(nl + 1, text.len())))
+    elif source == "cover"
+        self.cover_read(text)
 
 # ---- Drawing ---------------------------------------------------------------
 
@@ -531,20 +546,47 @@ pub fn Shell.render(mut self)
         self.sent = sent
     self.cv = theme.lit(c, self.ui)
 
+## Looks at which songs' covers are new. With `cover_loop` running they are read beside the
+## window and drawn as they come: a big one takes over 100 ms, and the window opens with
+## every song's.
 fn Shell.load_covers(mut self)
     self.covers_rev = self.lib.info_revision
     self.covers_n = self.lib.songs.len()
+    self.covers_due = []
     for e in self.lib.songs
         inf := self.lib.info(e.path)
         if f := inf.cover
             mt := library.mtime(f)
-            have := self.covers.get(e.path)
-            have_id := if t := have then t.id else ""
-            if not have_id.ends_with(":{mt}")
-                if t := cover_thumb(f, mt)
-                    self.covers[e.path] = t
+            id := cover_id(f, mt)
+            have_id := if t := self.covers.get(e.path) then t.id else ""
+            if have_id == id or self.covers_bad.contains(id)
+                continue
+            if self.worker
+                self.covers_due.push("{e.path}\n{f}\n{mt}")
+            elif t := cover_thumb(f, mt)
+                self.covers[e.path] = t
         else
             self.covers.remove(e.path)
+    self.next_cover()
+
+fn Shell.next_cover(mut self)
+    if self.cover_out or self.covers_due.is_empty()
+        return
+    self.cover_out = true
+    self.cover_jobs.send(self.covers_due.remove_at(0))
+
+## A cover came back from `cover_loop`: "SONG\nFILE\nMTIME\nPIXELS", no pixels when it
+## could not be read. One that isn't the song's any more is dropped.
+fn Shell.cover_read(mut self, text str)
+    self.cover_out = false
+    f := text.split("\n")
+    if f.len() == 4
+        id := cover_id(f[1], f[2].to_int() else 0)
+        if f[3] == ""
+            self.covers_bad.add(id)
+        elif self.lib.index_of(f[0]) != none and self.lib.info(f[0]).cover == f[1]
+            self.covers[f[0]] = Thumb(id: id, side: COVER_SIDE, data: f[3])
+    self.next_cover()
 
 impl app.App for Shell
     fn update(mut self, ev app.Event)
@@ -653,11 +695,29 @@ pub fn disk_loop(jobs Channel[str], inbox app.Inbox)
         items := disk.scan(f[1], f[2], f[3])
         inbox.post(app.external("disk", "{f[0]}\n{encode_items(items)}"))
 
-## Posts a "tick" every `ms` until `stop` is set (the debounced save).
-pub fn ticker(inbox app.Inbox, stop Mutex[int], ms int)
+## Reads the songs' cover pictures off the window's task (`Shell.cover_jobs`) and posts a
+## "cover" event for each.
+pub fn cover_loop(jobs Channel[str], inbox app.Inbox)
+    for job in jobs
+        inbox.post(app.external("cover", read_cover(job)))
+
+fn read_cover(job str) str
+    f := job.split("\n")
+    t := if f.len() == 3 then cover_thumb(f[1], f[2].to_int() else 0) else none
+    "{job}\n{if p := t then p.data else ""}"
+
+## Posts a "tick" every `ms` until `stop` is set (the debounced save), and only every
+## `CALM_TICKS`th while `calm` is set: a window nobody touches draws once a second.
+pub fn ticker(inbox app.Inbox, stop Mutex[int], calm Mutex[int], ms int)
+    mut n := 0
     while stop.get() == 0
         time.sleep_ms(ms)
-        inbox.post(app.external("tick", ""))
+        n += 1
+        if calm.get() == 0 or n >= CALM_TICKS
+            n = 0
+            inbox.post(app.external("tick", ""))
+
+CALM_TICKS := 5
 
 fn group_index(g disk.Group) int
     match g
@@ -728,6 +788,30 @@ fn temp_shell() Shell
     # a new song has no lyrics, so only the lyrics step can be picked
     assert(has_hit(s, "step:1"))
     assert(not has_hit(s, "step:2"))
+
+@needs(fs) @test fn covers_are_read_after_the_window_is_up_one_at_a_time() !
+    dir := fs.make_temp_dir("lyric-covers")?
+    mut lib := library.open_library(library.Prefs(library_folder: path.join(dir, "Songs")))
+    a := lib.new_song()
+    b := lib.new_song()
+    pic := image.Image(width: 120, height: 100, pixels: bytes.from_list([200 for _ in 0..120 * 100 * 4]))
+    for p in [a, b]
+        fs.make_dir(lib.renders_folder(p))?
+    fs.write_bytes(path.join(lib.renders_folder(a), "Cover.jpg"), jpeg.encode(pic)?)?
+    fs.write_text(path.join(lib.renders_folder(b), "Cover.jpg"), "not a picture")?
+    # drawn with no cover read, and one asked for
+    lib = library.open_library(library.Prefs(library_folder: path.join(dir, "Songs")))
+    mut s := Shell.new(lib, path.join(dir, "engine"), path.join(dir, "home"), Channel[str](1), true)
+    assert_eq((s.covers.len(), s.covers_due.len()), (0, 1))
+    for _ in 0..2
+        job := s.cover_jobs.recv() else unreachable("a cover")
+        s.update(app.external("cover", read_cover(job)))
+    assert_eq((s.covers.len(), s.covers_due.len(), s.cover_out), (1, 0, false))
+    assert(s.covers.contains(a))
+    # the picture that can't be read is not asked for again
+    s.lib.refresh_info(b)
+    s.render()
+    assert(not s.cover_out)
 
 @needs(fs) @test fn searching_filters_the_list()
     mut s := temp_shell()

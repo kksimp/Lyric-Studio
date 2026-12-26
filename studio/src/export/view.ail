@@ -77,7 +77,8 @@ pub fn View.appear(mut self)
     if self.sheet.should_ask_for_folder() and not self.asked
         self.asked = true
         self.choose_folder()
-    if self.sheet.prompt == ""
+    # a description the app suggested in the old wording is asked for again (see answered)
+    if self.sheet.prompt == "" or self.sheet.prompt.starts_with("Album cover: ")
         self.emit(Action.Ask(kind: "prompt", args: self.sheet.prompt_args()))
     self.cv = theme.lit(self.render(), self.ui)
 
@@ -962,9 +963,11 @@ pub fn View.finished(mut self, kind str, r Json)
         "tiktok" => self.job_title = tiktok_done_title(r)
         _ => return
 
-## A short engine call answered.
+## A short engine call answered. A suggested cover description only replaces an empty one or
+## the app's own old suggestion for this song ("was"), never words the user typed.
 pub fn View.answered(mut self, kind str, r Json)
-    if kind == "prompt" and self.sheet.prompt == ""
+    was := r.str("was") else ""
+    if kind == "prompt" and (self.sheet.prompt == "" or self.sheet.prompt == was)
         if p := r.str("prompt")
             self.sheet.prompt = p
 

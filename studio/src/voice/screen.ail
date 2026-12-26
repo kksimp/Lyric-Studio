@@ -42,6 +42,10 @@ pub struct Mic
     pub bluetooth bool
     ## No input could be opened: there is no microphone, or the system doesn't allow this app to use one.
     pub missing bool = false
+    ## The system said it doesn't allow this app to record.
+    pub refused bool = false
+    ## The microphone never answered: the system may be asking the person, or holding it back.
+    pub silent bool = false
 
 ## What a recording is for.
 pub enum Purpose
@@ -215,9 +219,10 @@ pub fn Screen.active_take(self) str
     if self.take != "" then self.take else self.picked_take
 
 fn Screen.active_folder(self) str
-    if self.renders_folder != ""
+    # a take picked here can be any song's: its new take goes beside it
+    if self.take != "" and self.renders_folder != ""
         return self.renders_folder
-    if self.picked_take != "" then path.dir(self.picked_take) else ""
+    if self.active_take() == "" then "" else path.dir(self.active_take())
 
 pub fn Screen.trained(self) Json?
     self.info.get("trained")
@@ -409,8 +414,12 @@ pub fn Screen.choose(mut self, id str, value str)
 pub fn Screen.rename(mut self, name str)
     if self.recording or self.busy()
         return
+    # the range found in step 1 is this person's: a new voice named in step 2 keeps it
+    found := if self.clips.is_empty() then self.range else none
     self.voice_name = name
     self.reload()
+    if self.range == none and self.clips.is_empty()
+        self.range = found
 
 ## System Settings, Privacy & Security, Microphone (macOS).
 pub MIC_PRIVACY_URL := "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
@@ -489,6 +498,9 @@ fn Screen.start_take(mut self)
     self.recording = true
     self.last_take = none
     self.elapsed = 0.0
+    if r := self.range
+        if not fs.exists(self.range_path())
+            self.effects.push(Effect.WriteText(path: self.range_path(), text: r.stored()))
     self.effects.push(Effect.StartRecording(
         purpose: Purpose.Take,
         path: self.next_clip_path(),

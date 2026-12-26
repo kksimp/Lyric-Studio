@@ -151,7 +151,14 @@ fn from_bundle()
     if not inherited.contains("/opt/homebrew/bin")
         env.set("PATH", "/opt/homebrew/bin:/usr/local/bin:{inherited}")
 
+# The collector's rhythm while the window is open: at least this many MB between collections
+# and never more than twice what is in use. Left to itself it lets a program with many tasks
+# take 32 MB for each, and the app stood at 200 MB with 20 in use (16 here costs a fifth more
+# processor time while a song plays).
+WINDOW_GC_MB := 32
+
 fn window(demo str, step str, area str)
+    gc.tune(WINDOW_GC_MB, 100)
     home := env.get("HOME") else "."
     jobs := Channel[str](4)
     inbox := app.new_inbox()
@@ -207,7 +214,8 @@ fn window(demo str, step str, area str)
     a.vc.has_engine = true
     g := TaskGroup()
     g.add(spawn shell.disk_loop(jobs, inbox))
-    g.add(spawn shell.ticker(inbox, stop, 200))
+    g.add(spawn shell.cover_loop(a.sh.cover_jobs, inbox))
+    g.add(spawn shell.ticker(inbox, stop, a.calm, 200))
     g.add(spawn voice.serve_tap(a.vc.tap, voice.Source.Input, inbox))
     g.add(spawn playback.serve(a.vc.player, playback.Output.Device, inbox))
     g.add(spawn voice.serve_runs(a.vc.eng, a.vc.runs, a.vc.job, engine.Watcher(inbox: inbox)))
@@ -217,6 +225,7 @@ fn window(demo str, step str, area str)
     a.asks_ahead = common.llm_keeps_reading()
     mainwin.sweep_mixes()
     g.add(spawn common.sweep_library(a.sh.lib.app_data()))
+    g.add(spawn common.sweep_temp(fs.temp_dir()))
     g.add(spawn engine.serve_assist(a.eng.assist, engine.idle_ms()))
     g.add(spawn mainwin.serve_quick(a.eng, a.light_calls, inbox))
     g.add(spawn mainwin.serve_quick(a.eng, a.heavy_calls, inbox))
@@ -228,6 +237,7 @@ fn window(demo str, step str, area str)
         io.eprint("studio: the window closed ({err.kind}: {err.message})")
     stop.set(1)
     jobs.close()
+    a.sh.cover_jobs.close()
     a.vc.tap.quit()
     a.vc.player.quit()
     a.vc.runs.close()

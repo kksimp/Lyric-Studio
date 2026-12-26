@@ -128,17 +128,27 @@ fn clamp(n int, lo int, hi int) int
 ## `bare` false leaves "line x2" (no brackets) alone, so typing "x2..." isn't
 ## expanded mid-word. Counts are capped at 8.
 pub fn expand_repeats(lyrics str, bare bool) str
-    head := rx(HEAD)
-    alone := rx(ALONE)
-    end_bracket := rx(END_BRACKET)
-    end_bare := rx(END_BARE)
+    # Built only when a line needs them: the patterns are slow to build and to run, and every
+    # song of the library comes through here when the app opens.
+    mut pats := List[regex.Regex]()
     mut out := List[str]()
     mut sec_start := 0
     mut pending_head := ""
     mut pending_n := 0
     for ln in lyrics.split("\n")
-        hm := head.captures(ln)
-        if hm != none and not alone.is_match(ln)
+        if not may_have_mark(ln)
+            name := plain_head(ln) else
+                out.push(ln)
+                continue
+            close_section(mut out, sec_start, pending_head, pending_n)
+            pending_n = 0
+            sec_start = out.len()
+            out.push("[{name}]")
+            continue
+        if pats.is_empty()
+            pats = [rx(HEAD), rx(ALONE), rx(END_BRACKET), rx(END_BARE)]
+        hm := pats[0].captures(ln)
+        if hm != none and not pats[1].is_match(ln)
             m := hm else unreachable("checked")
             name := (m.groups[1] else "").trim()
             if name != ""
@@ -151,7 +161,7 @@ pub fn expand_repeats(lyrics str, bare bool) str
                     pending_head = "[{name}]"
                     pending_n = clamp(n, 1, 8)
                 continue
-        if am := alone.captures(ln)
+        if am := pats[1].captures(ln)
             if n := group_int(am, 1)
                 mut block := out[sec_start..]
                 first_is_tag := if block.len() > 0 then block[0].starts_with("[") else false
@@ -170,9 +180,9 @@ pub fn expand_repeats(lyrics str, bare bool) str
         if blank(ln)
             out.push(ln)
             continue
-        mut em := end_bracket.captures(ln)
+        mut em := pats[2].captures(ln)
         if em == none and bare
-            em = end_bare.captures(ln)
+            em = pats[3].captures(ln)
         if m := em
             if n := group_int(m, 1)
                 t := ln.slice(0, m.start).trim()
@@ -183,6 +193,36 @@ pub fn expand_repeats(lyrics str, bare bool) str
         out.push(ln)
     close_section(mut out, sec_start, pending_head, pending_n)
     out.join("\n")
+
+# Whether the repeat patterns have to look at `ln`: a repeat has an x and a number. A section
+# name beyond ASCII goes to them too, for the kinds of space they know.
+fn may_have_mark(ln str) bool
+    mut x := false
+    mut digit := false
+    mut bracket := false
+    mut wide := false
+    for c in ln.chars()
+        n := c.code()
+        if n == 120 or n == 88 or n == 215
+            x = true
+        elif n >= 48 and n <= 57
+            digit = true
+        elif n == 91
+            bracket = true
+        if n >= 128
+            wide = true
+            # the digits of other scripts start at U+0660; U+2000 to U+2FFF is punctuation and signs
+            if n >= 1632 and (n < 8192 or n >= 12288)
+                digit = true
+    (x and digit) or (bracket and wide)
+
+# The name in a `[Section]` line that has no repeat in it.
+fn plain_head(ln str) str?
+    t := ln.trim()
+    if t.len() < 2 or not t.starts_with("[") or t.find("]") != t.len() - 1
+        return none
+    name := t.slice(1, t.len() - 1).trim()
+    if name == "" then none else name
 
 fn close_section(mut out List[str], sec_start int, head str, n int)
     if n == 0
@@ -402,6 +442,28 @@ pub fn clock(seconds float) str
     assert_eq(expand_repeats("[Hook]\nyeah\n[x2]", true), "[Hook]\nyeah\n\n[Hook]\nyeah")
     assert_eq(expand_repeats("line x2", false), "line x2")
     assert_eq(expand_repeats("line x2", true), "line\nline")
+
+@test fn lines_the_patterns_skip_read_the_same_as_through_them()
+    head := rx(HEAD)
+    others := [rx(ALONE), rx(END_BRACKET), rx(END_BARE)]
+    edges := ["", " ", "\t", "[", "]", "[]", "[ ]", "x", "X2", "x2", "× 3", "[x2]", "(x 3)", "2", "9 x", "’", "é", "\u{a0}", "\u{3000}", "\u{663}", "\r", "\u{b}", "\u{c}", "\u{1c}"]
+    mids := ["", "Verse 1", "Hook", "next", "it’s six", "two [Hook] x", "a]b", "Couplet é", "[Bridge"]
+    mut fast := 0
+    for a in edges
+        for m in mids
+            for b in edges
+                for c in ["", " ", "]", " x2", "]x2"]
+                    ln := "{a}{m}{b}{c}"
+                    if may_have_mark(ln)
+                        continue
+                    fast += 1
+                    for r in others
+                        assert(not r.is_match(ln), ln)
+                    mut want := ""
+                    if h := head.captures(ln)
+                        want = (h.groups[1] else "").trim()
+                    assert_eq(plain_head(ln) else "", want)
+    assert(fast > 1000)
 
 @test fn stats_and_clock()
     f := parse("#title: T\n#style: drill\n#bpm: 90\n\n[Verse]\none two three\nfour five\n")

@@ -249,14 +249,23 @@ fn setup_step(mut c Frame, v Screen, x float, y0 float) float
         small: true,
     )
     y += 22.0 + 12.0
-    if v.mic.missing
-        # the system reports a blocked microphone the same way as none at all
+    if v.mic.missing and not v.mic.refused and not v.mic.silent
+        # the system let us ask and there is no input: nothing to allow
+        y += c.para(
+            x,
+            y,
+            c.inner,
+            "Connect a microphone or pick one with Change mic…, then press Check again.",
+            kit.CALLOUT,
+            p.orange,
+        ) + 12.0
+    if v.mic.refused or v.mic.silent
         wa := c.button_w("Allow the microphone…", Look.Bordered, Icon.None, small: true)
         h := c.para(
             x,
             y,
             c.inner - wa - 12.0,
-            "If a microphone is connected, Lyric Studio may not be allowed to use it. Turn Lyric Studio on under Privacy & Security → Microphone, then press Check again.",
+            if v.mic.refused then "Lyric Studio isn't allowed to use the microphone. Turn Lyric Studio on under Privacy & Security → Microphone, then press Check again." else "If a microphone is connected, Lyric Studio may not be allowed to use it. Turn Lyric Studio on under Privacy & Security → Microphone, then press Check again.",
             kit.CALLOUT,
             p.orange,
         )

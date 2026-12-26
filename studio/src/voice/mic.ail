@@ -156,6 +156,8 @@ pub struct Gathered
     pub bluetooth bool = false
     pub probed bool = false
     pub error str = ""
+    ## The system doesn't let the app record (`DeviceKind.NotAllowed`): a microphone may well be there.
+    pub refused bool = false
 
 ## The window's handle on the tap. Copies share the tap.
 pub struct MicTap
@@ -186,6 +188,7 @@ pub fn MicTap.take(self) Gathered
         g.samples = []
         g.error = ""
         g.probed = false
+        g.refused = false
     out
 
 ## The tap task: run it once beside the window. It starts the audio host when
@@ -265,7 +268,12 @@ fn set_probed(t MicTap)
 
 fn tap_open(mut c proc.Child, t MicTap) bool
     info := device.input_open(mut c, TAKE_RATE, 1) else err
-        tap_error(t, "Couldn't start the microphone: {err}")
+        if err.kind == device.DeviceKind.NotAllowed
+            tap_error(t, NOT_ALLOWED)
+            with t.got as mut g
+                g.refused = true
+        else
+            tap_error(t, "Couldn't start the microphone: {err}")
         return false
     with t.got as mut g
         g.rate = info.rate
@@ -293,6 +301,9 @@ fn tap_close(mut c proc.Child, t MicTap)
         tap_error(t, "{err}")
     with t.got as mut g
         g.open = false
+
+## What a take or a listen that the system refused ends with.
+pub NOT_ALLOWED := "Lyric Studio isn't allowed to use the microphone. Turn it on under Privacy & Security → Microphone."
 
 fn tap_error(t MicTap, why str)
     with t.got as mut g

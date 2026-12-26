@@ -2,6 +2,7 @@
 # an ail-llm whose `serve` answers with its process id.
 
 use glue.common
+use disk
 
 fn stand_ins(features str) Config ! fs.IoError
     dir := test.temp_dir()
@@ -213,3 +214,15 @@ fn wait_read(e Engine, n int)
     assert(is_light(["chat"]) and is_light(["score", "render", "x"]) and is_light(["tracks", "rows"]))
     for c in [["render"], ["words"], ["tracks", "split"], ["score", "keep"], ["lyricmap"], ["voice", "train"], ["safety", "close"], ["compose"], ["wordedit"], ["new-thing"], []]
         assert(not is_light(c))
+
+@test @needs(fs) fn what_was_read_is_saved_when_ail_llm_can()
+    home := test.temp_dir()
+    assert_eq(starts_args(["serve-think-prefill"], home), [])
+    assert_eq(starts_args(["serve-prefix-dir"], ""), [])
+    dir := disk.starts_dir(home)
+    fs.make_dir(dir)?
+    assert_eq(starts_args(["serve-prefix-dir"], home), ["--prefix-dir", dir])
+    # a file where the folder should be: go on without
+    blocked := path.join(home, "blocked")
+    fs.write_text(blocked, "x")?
+    assert_eq(starts_args(["serve-prefix-dir"], blocked), [])

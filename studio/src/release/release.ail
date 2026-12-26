@@ -23,6 +23,7 @@
 # The cover lettering is drawn in AIL (letter.ail, std.font).
 
 use std.audio
+use std.gc
 use afile
 use audiomodels
 use glue.common
@@ -136,7 +137,10 @@ pub struct Exported
 ## `tp`; afile.loudnorm, ffmpeg's two-pass linear loudnorm before). `audio`
 ## (float, 44.1 kHz) replaces the take's own audio (the instrumental).
 pub fn export(take str, out str, bits int, lufs float, tp float, audio listen.Wav?) Exported ! Fail
-    src := if a := audio then clip_of(a) else afile.read(sources(take).audio)?
+    export_clip(out, bits, lufs, tp, if a := audio then clip_of(a) else afile.read(sources(take).audio)?)
+
+## `export` of audio already read.
+pub fn export_clip(out str, bits int, lufs float, tp float, src audio.Clip) Exported ! Fail
     before := afile.lufs(src)
     done := afile.convert(afile.loudnorm(src, lufs, tp), SR, 2)
     write_clip(out, done, bits)?
@@ -330,6 +334,10 @@ pub fn safe_name(s str) str
 ## The beat: the mix minus the separated vocal. A take that was never split is split now
 ## (about a minute), into the folder where the Edit step looks for its tracks.
 pub fn instrumental(take str) listen.Wav ! str
+    wav_of(instrumental_clip(take)?)
+
+## The same as a stereo clip at 44.1 kHz, as `export_clip` takes it.
+pub fn instrumental_clip(take str) audio.Clip ! str
     src := sources(take)
     mut v := ""
     if f := scorerender.score_beside(src.audio)
@@ -342,15 +350,24 @@ pub fn instrumental(take str) listen.Wav ! str
         stems := audiomodels.separate(src.audio, path.join(path.dir(src.audio), ".stems")) else err
             return "Couldn't take the vocal out of the song: {err.msg}"
         v = stems["vocals"]
-    mix := read_float(src.audio, SR)?
-    voc := read_float(v, SR)?
-    n := mix.frames()
-    at := |xs List[float], i int| if i < xs.len() then xs[i] else 0.0
-    listen.Wav(rate: SR, left: [mix.left[i] - at(voc.left, i) for i in 0..n], right: [mix.right[i] - at(voc.right, i) for i in 0..n])
+    # The vocal is taken out of the mix where the mix lies, sample by sample: a second copy of
+    # the song for the result, and one per channel on the way, made this job need the most memory.
+    mut mix := afile.read_at(src.audio, SR, 2) else err
+        return err.msg
+    _ := gc.hint()
+    voc := afile.read_at(v, SR, 2) else err
+        return err.msg
+    n := mix.samples.len().min(voc.samples.len())
+    par for i in 0..n
+        mix.samples[i] = mix.samples[i] - voc.samples[i]
+    mix
 
 # ---------------------------------------------------------------- album art
 
-ART_RULES := "Textless artwork: absolutely no text, letters, words, numbers, logos, signs or watermarks anywhere in the image. No border, no frame. Sharp, detailed, professional square album cover art"
+## What follows every description, the user's own too. It says what to paint, not
+## what to leave out: this model has no negative prompt, and "no text, no logos"
+## or "album cover" made it paint lettering. Nothing here may name text.
+ART_LOOK := "One continuous picture that fills the whole frame from edge to edge. Every surface is plain and unmarked, and the corners show only the scene. Sharp, detailed, professional image quality"
 
 ## A painted cover.
 pub struct Art
@@ -371,9 +388,7 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
         return Fail(msg: "The image model needs ail-llm. Build kksimp/Ail-LLM (./run.sh build) or set AIL_LLM to it.")
     s := seed else (random.int(0, 65536))
     cleaned := safety.clean_caption(prompt, names)
-    p := if cleaned == "" then "abstract album cover" else cleaned
-    lead := trim_end_dots(p.trim())
-    full := if width == height then "{lead}. {ART_RULES}" else "{lead}. no text, no letters, no logo, no watermark, vertical"
+    full := painted_prompt(cleaned, width, height)
     progress(0.05, "Painting the picture")
     r := paint(exe, flux_args(model, full, width, height, s, raw, common.on_mac()), limit_gb)
     if r.status != 0 or not fs.exists(raw)
@@ -398,6 +413,12 @@ pub fn art(e Engine, names Map[str, safety.Name], prompt str, out str, size int,
     save_sized(big, out, w_out, h_out)?
     listen.remove_tree(tmp)
     Art(file: out, seed: s, info: image_info(out))
+
+## The words the image model gets: the description as it is, then how it should look.
+pub fn painted_prompt(description str, width int, height int) str
+    d := trim_end_dots(description.trim())
+    lead := if d == "" then "Bold abstract shapes and light" else d
+    if width == height then "{lead}. {ART_LOOK}" else "{lead}. A tall vertical picture. {ART_LOOK}"
 
 ## `ail-llm flux` for one picture: FLUX.2 klein 4B from mflux's 4-bit folder, the
 ## 4 steps of the model, MLX's own noise for the seed (the same picture as mflux
@@ -439,24 +460,6 @@ fn trim_end_dots(s str) str
     while t.ends_with(".")
         t = t.slice(0, t.len() - 1)
     t
-
-## A cover prompt from the song itself (the user can edit it in the app). The
-## title is left out on purpose: named in the prompt, the model paints it as
-## (misspelled) text.
-pub fn art_prompt(style str, lyrics str) str
-    strip := regex.compile(r"\[.*?\]|\(.*?\)") else unreachable("pattern")
-    body := strip.replace(lyrics, " ").to_lower()
-    noun := regex.compile(r"\b(?:the|a|my|her|his|your|this|that)\s+([a-z]{4,})\b") else unreachable("pattern")
-    # stores reject nudity, violence and drugs on covers: keep them out of the picture
-    skip := {"beat", "rules", "news", "first", "same", "other", "store", "stripper", "glock", "gun", "guns", "blick", "pistol", "dope", "weed", "pills", "blood", "body", "naked", "strap", "chopper", "draco", "knife", "corpse"}
-    mut count := Map[str, int]()
-    for w in regex.group_all(noun, body, 1)
-        if not skip.contains(w) and not is_profane(w)
-            count[w] += 1
-    things := count.keys().sorted(by: |k| -count[k]).take(5)
-    scene := if things.is_empty() then "a bold abstract scene" else "a moody scene with {things.join(", ")}"
-    st := if style == "" then "modern" else style
-    "Album cover: {scene}, at night, cinematic lighting, strong colors, gritty texture. Fits {st} music. No people's faces in close-up"
 
 ## The font for a cover's artist and title: LYRIC_STUDIO_TITLE_FONT, else the clip's bold one
 ## (Arial Black; DejaVu on Linux). A caller that paints first asks before it does.
@@ -622,9 +625,9 @@ pub fn release(e Engine, take str, m Meta, out_dir str, cover str?, bits int, wi
     # with or without word timing: a take whose vocal was never split is split now
     if with_instrumental
         step(done, "Making the instrumental")
-        beat := instrumental(take) else err
+        beat := instrumental_clip(take) else err
             return Fail(msg: err)
-        c := export(take, path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
+        c := export_clip(path.join(out_dir, "{safe_name(title)} (Instrumental).wav"), bits, -14.0, -1.0, beat)?
         files.push(("instrumental", path.base(c.file)))
         checks.push(Check(name: "Instrumental", ok: true, detail: "For TikTok, sync licensing or a separate instrumental release"))
         done += 1

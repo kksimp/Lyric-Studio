@@ -376,6 +376,13 @@ pub fn resolve(s score.Score, ctx Ctx, a Json) Edit ! Fail
                 if v == ""
                     return fail("Which kit? A kit folder, or synth:default.")
                 return Edit.Setting(track: t.id, key: key, value: Json.Str(v))
+            # "the bass an octave lower in the bridge" can come as a pitch setting: it's the notes that move
+            if ["pitch", "octave", "semitones"].contains(key) and knob(ins.type, key) == none
+                if by := a.num("change")
+                    return resolve(s, ctx, Json.Obj([
+                        JsonMember(key: "type", value: Json.Str("score_notes")), JsonMember(key: "track", value: Json.Str(t.id)),
+                        JsonMember(key: "semitones", value: Json.Num(if key == "octave" then by * 12.0 else by)),
+                        JsonMember(key: "section", value: a.get("section") else Json.Null), JsonMember(key: "occurrence", value: a.get("occurrence") else Json.Null)]))
             k := knob(ins.type, key) else
                 return fail("The {ins.type} on “{t.name}” has no “{key}” setting. It has: {settings_text(ins.type)}.")
             now := ins.num(key, k.lo)

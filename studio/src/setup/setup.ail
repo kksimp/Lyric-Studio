@@ -6,11 +6,11 @@
 #
 # The splitter's and the word aligner's weights are not listed: the app fetches
 # those itself the first time it needs them.
+use std.compress
 use std.fs
 use std.hash
 use std.net
 use std.path
-use std.proc
 use std.time
 use glue.common
 use words
@@ -201,8 +201,7 @@ fn repo_wants(w Web, r Repo) List[Want] ! SetupError
     text := data.to_str() else return SetupError(msg: "{url}: not text")
     wants_of(r.name, r.into, r.files, text)?
 
-## Real-ESRGAN's model, out of its release zip. The system's unzip does it:
-## compress.unzip fails on this archive (kksimp/ail#3054).
+## Real-ESRGAN's model, out of its release zip (std.compress reads it since kksimp/ail#3054).
 fn esrgan(w Web, eng str) bool
     names := ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
     if names.all(|n| have(eng, "{ESRGAN_DIR}/{n}"))
@@ -210,19 +209,51 @@ fn esrgan(w Web, eng str) bool
     zip := "tools/realesrgan.zip"
     if not fetch(w, eng, Want(url: ESRGAN_ZIP, dest: zip))
         return false
-    into := path.join(eng, ESRGAN_DIR)
-    fs.make_dir(into) else err
-        say("failed  {zip}: {err}")
-        return false
-    args := ["-o", "-j", "-q", path.join(eng, zip)].concat(["models/{n}" for n in names])
-    r := proc.run("unzip", args.concat(["-d", into]), none, none) else err
-        say("failed  {zip}: couldn't run unzip ({err})")
-        return false
-    if r.status != 0
-        say("failed  {zip}: {r.err.trim()}")
+    why := models_from_zip(path.join(eng, zip), path.join(eng, ESRGAN_DIR), names) else ""
+    if why != ""
+        say("failed  {zip}: {why}")
         return false
     fs.remove(path.join(eng, zip)) else return true
     true
+
+## Puts the files `names` of the zip's `models/` folder into `into`; the rest of the zip is
+## not kept. Says why when it can't.
+fn models_from_zip(zip str, into str, names List[str]) str?
+    fs.make_dir(into) else err
+        return "{err}"
+    # unpacked beside the folder, so each file gets there by a rename
+    work := "{into}.unpacking"
+    common.remove_tree(work)
+    compress.unzip(zip, work) else err
+        common.remove_tree(work)
+        return "{err.message}"
+    for n in names
+        fs.rename(path.join(work, "models/{n}"), path.join(into, n)) else err
+            common.remove_tree(work)
+            return "{n} isn't in it ({err})"
+    common.remove_tree(work)
+    none
+
+@needs(fs) @test fn the_models_come_out_of_a_zip_and_nothing_else_stays()
+    dir := test.temp_dir()
+    src := path.join(dir, "src")
+    fs.make_dir(path.join(src, "models"))?
+    fs.write_text(path.join(src, "models/a.param"), "params")?
+    fs.write_text(path.join(src, "models/a.bin"), "weights")?
+    fs.write_text(path.join(src, "models/other.bin"), "not wanted")?
+    fs.write_text(path.join(src, "program"), "not wanted either")?
+    zip := path.join(dir, "r.zip")
+    compress.zip_dir(src, zip)?
+    into := path.join(dir, "tools/realesrgan/models")
+    assert_eq(models_from_zip(zip, into, ["a.param", "a.bin"]), none)
+    assert_eq(fs.read_text(path.join(into, "a.param"))?, "params")
+    assert_eq(fs.read_text(path.join(into, "a.bin"))?, "weights")
+    assert_eq((fs.list_dir(into)?).sorted(), ["a.bin", "a.param"])
+    assert(not fs.exists("{into}.unpacking"), "the unpacked zip is gone")
+    # a zip without the files says so and leaves nothing behind
+    got := models_from_zip(zip, path.join(dir, "again"), ["missing.bin"]) else ""
+    assert(got.contains("missing.bin"), got)
+    assert(not fs.exists("{path.join(dir, "again")}.unpacking"), "nothing left after a failure")
 
 ## Gets every model into `eng`. Returns how many could not be had.
 pub fn run(w Web, eng str) int

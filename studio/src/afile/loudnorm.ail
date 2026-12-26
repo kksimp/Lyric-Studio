@@ -28,9 +28,10 @@ pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
     if before <= -70.0
         return c
     mut gain := lufs - before
+    x := c.samples
     m := song_map(c)
     open := Shape(g: db(gain), grid: [], gain: [])
-    if to_db(exact_peak(m, open, m.block, open.g)) <= tp
+    if to_db(exact_peak(m, x, open, m.block, open.g)) <= tp
         return audio.gain(c, open.g)
     # the limiter takes some of each extra dB back, so the gain steps grow
     # by how much of the last step came through
@@ -40,7 +41,7 @@ pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
     mut last := open
     for _ in 0..16
         last = limiter_shape(m, db(gain), db(ceiling))
-        meas := measure(m, last)
+        meas := measure(m, x, last)
         peak := to_db(meas.0)
         now := meas.1
         if peak > tp
@@ -54,14 +55,15 @@ pub fn loudnorm(c audio.Clip, lufs float, tp float) audio.Clip
         last_gain = gain
         last_now = now
         gain += (lufs - now) / slope
-    write_out(m, last)
+    write_out(m, x, last)
 
 ## std.audio.loudness.true_peak_db's number, worked out several times faster.
 pub fn true_peak_db(c audio.Clip) float
     if audio.frames(c) == 0
         return loudness.true_peak_db(c)
+    x := c.samples
     m := song_map(c)
-    to_db(exact_peak(m, Shape(g: 1.0, grid: [], gain: []), m.block, 1.0))
+    to_db(exact_peak(m, x, Shape(g: 1.0, grid: [], gain: []), m.block, 1.0))
 
 fn db(x float) float
     (10.0).pow(x / 20.0)
@@ -75,8 +77,8 @@ fn to_db(p float) float
 struct SongMap
     rate int
     n int
-    ## The samples, interleaved, `k` to a frame.
-    x List[float]
+    ## How many samples make a frame of the song, which is passed beside the map (interleaved):
+    ## kept in the map it would be a second copy of the whole song.
     k int
     ## The largest absolute sample of each frame, and of each block.
     frame List[float]
@@ -102,10 +104,9 @@ fn song_map(c audio.Clip) SongMap
             top = if v > top then v else top
         frame[i] = top
     loud := [largest(frame, b * BLOCK, ((b + 1) * BLOCK).min(n)) for b in 0..blocks]
-    m := SongMap(
+    mut m := SongMap(
         rate: c.rate,
         n: n,
-        x: x,
         k: k,
         frame: frame,
         loud: loud,
@@ -115,19 +116,9 @@ fn song_map(c audio.Clip) SongMap
         per: (TAPS + factor - 1) / factor,
     )
     open := Shape(g: 1.0, grid: [], gain: [])
-    parts := [[block_peak(m, open, b) for b in p.0..p.1] par for p in cuts(blocks, 64)]
-    SongMap(
-        rate: c.rate,
-        n: n,
-        x: x,
-        k: k,
-        frame: frame,
-        loud: loud,
-        block: joined(parts, blocks),
-        h: m.h,
-        factor: factor,
-        per: m.per,
-    )
+    parts := [[block_peak(m, x, open, b) for b in p.0..p.1] par for p in cuts(blocks, 64)]
+    m.block = joined(parts, blocks)
+    m
 
 # 0..n cut into about `pieces` even spans
 fn cuts(n int, pieces int) List[(int, int)]
@@ -179,18 +170,18 @@ fn env_at(s Shape, a int, b int) List[float]
     out
 
 ## Frames a..b of channel `q` (silence before the song) as the pass makes them.
-fn shaped(m SongMap, s Shape, q int, a int, b int) List[float]
+fn shaped(m SongMap, x List[float], s Shape, q int, a int, b int) List[float]
     lo := a.max(0)
     mut out := [0.0 for _ in a..lo]
     if s.grid.is_empty()
-        out.extend([m.x[i * m.k + q] * s.g for i in lo..b])
+        out.extend([x[i * m.k + q] * s.g for i in lo..b])
         return out
     env := env_at(s, lo, b)
-    out.extend([m.x[(lo + i) * m.k + q] * s.g * env[i] for i in 0..b - lo])
+    out.extend([x[(lo + i) * m.k + q] * s.g * env[i] for i in 0..b - lo])
     out
 
 ## The whole song as the pass makes it.
-fn write_out(m SongMap, s Shape) audio.Clip
+fn write_out(m SongMap, x List[float], s Shape) audio.Clip
     k := m.k
     mut out := [0.0 for _ in 0..m.n * k]
     blocks := m.block.len()
@@ -199,19 +190,19 @@ fn write_out(m SongMap, s Shape) audio.Clip
         env := env_at(s, lo, (lo + BLOCK).min(m.n))
         for i in 0..env.len()
             for q in (lo + i) * k..(lo + i) * k + k
-                out[q] = m.x[q] * s.g * env[i]
+                out[q] = x[q] * s.g * env[i]
     audio.Clip(rate: m.rate, channels: k, samples: out)
 
 # ---------------------------------------------------------------- measuring
 
 ## The true peak and the loudness (LUFS) of a pass.
-fn measure(m SongMap, s Shape)(float, float)
+fn measure(m SongMap, x List[float], s Shape)(float, float)
     blocks := m.block.len()
     parts := [
-        [(if untouched(s, b) then m.block[b] * s.g else block_peak(m, s, b)) for b in p.0..p.1] par
+        [(if untouched(s, b) then m.block[b] * s.g else block_peak(m, x, s, b)) for b in p.0..p.1] par
         for p in cuts(blocks, 64)
     ]
-    (exact_peak(m, s, joined(parts, blocks), 1.0), shaped_lufs(m, s))
+    (exact_peak(m, x, s, joined(parts, blocks), 1.0), shaped_lufs(m, x, s))
 
 ## Whether the limiter leaves block `b`, and what its filter reaches back to, alone.
 fn untouched(s Shape, b int) bool
@@ -225,7 +216,7 @@ fn untouched(s Shape, b int) bool
     true
 
 ## The true peak of one block over all channels, to within rounding.
-fn block_peak(m SongMap, s Shape, b int) float
+fn block_peak(m SongMap, x List[float], s Shape, b int) float
     lo := b * BLOCK
     hi := (lo + BLOCK).min(m.n)
     len := hi - lo
@@ -233,7 +224,7 @@ fn block_peak(m SongMap, s Shape, b int) float
     mut best := 0.0
     for q in 0..m.k
         # the block with the `pad` frames before it
-        w := shaped(m, s, q, lo - pad, hi)
+        w := shaped(m, x, s, q, lo - pad, hi)
         # phase 0 is the samples themselves
         best = best.max(peak_of(w, pad, len + pad))
         for p in 1..m.factor
@@ -277,23 +268,23 @@ fn peak_of(x List[float], a int, b int) float
 
 ## The true peak from the blocks' peaks to within rounding (`near` times `g`):
 ## the blocks that could be the largest are summed as std.audio.loudness does.
-fn exact_peak(m SongMap, s Shape, near List[float], g float) float
+fn exact_peak(m SongMap, x List[float], s Shape, near List[float], g float) float
     mut top := 0.0
     for v in near
         top = top.max(v)
     mut best := 0.0
     for b in 0..near.len()
         if near[b] >= top * (1.0 - 1.0e-9)
-            best = best.max(exact_block_peak(m, s, b))
+            best = best.max(exact_block_peak(m, x, s, b))
     best
 
-fn exact_block_peak(m SongMap, s Shape, b int) float
+fn exact_block_peak(m SongMap, x List[float], s Shape, b int) float
     lo := b * BLOCK
     hi := (lo + BLOCK).min(m.n)
     from := (lo - m.per).max(0)
     mut best := 0.0
     for q in 0..m.k
-        w := shaped(m, s, q, from, hi)
+        w := shaped(m, x, s, q, from, hi)
         for i in lo..hi
             best = best.max(w[i - from].abs())
             if m.factor > 1
@@ -324,17 +315,17 @@ fn interp_filter(factor int) List[float]
 ## weight of 1 (one to three, where an app's takes end). Each piece starts its
 ## filters a quarter second early: by then the high-pass (38 Hz) has forgotten
 ## what came before to far below rounding.
-fn shaped_lufs(m SongMap, s Shape) float
+fn shaped_lufs(m SongMap, x List[float], s Shape) float
     if m.k > 3
-        return loudness.lufs(write_out(m, s))
+        return loudness.lufs(write_out(m, x, s))
     step := m.rate / 10
     segs := m.n / step
     if step == 0 or segs < 4
         return -70.0
-    parts := [segment_powers(m, s, step, p.0, p.1) par for p in cuts(segs, 64)]
+    parts := [segment_powers(m, x, s, step, p.0, p.1) par for p in cuts(segs, 64)]
     mut z := [0.0 for _ in 0..segs - 3]
     for k in 0..m.k
-        p := joined([x[k] for x in parts], segs)
+        p := joined([part[k] for part in parts], segs)
         for j in 0..z.len()
             z[j] += 0.25 * (p[j] + p[j + 1] + p[j + 2] + p[j + 3])
     # absolute gate, then the relative gate 10 LU under the mean of what passed
@@ -349,7 +340,7 @@ fn shaped_lufs(m SongMap, s Shape) float
     -0.691 + 10.0 * (second.fold(0.0, |a, v| a + v) / second.len().to_float()).log10()
 
 ## The K-weighted mean squares of segments from..to, a list per channel.
-fn segment_powers(m SongMap, s Shape, step int, from int, to int) List[List[float]]
+fn segment_powers(m SongMap, x List[float], s Shape, step int, from int, to int) List[List[float]]
     fs := m.rate.to_float()
     # stage 1: the high shelf (head effects); stage 2: the RLB high-pass
     k1 := (3.141592653589793 * 1681.974450955533 / fs).tan()
@@ -371,7 +362,7 @@ fn segment_powers(m SongMap, s Shape, step int, from int, to int) List[List[floa
     warm := from * step - (from * step - m.rate / 4).max(0)
     start := from * step - warm
     for q in 0..m.k
-        w := shaped(m, s, q, start, to * step)
+        w := shaped(m, x, s, q, start, to * step)
         mut out := [0.0 for _ in from..to]
         mut s1 := 0.0
         mut s2 := 0.0

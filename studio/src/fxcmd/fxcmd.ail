@@ -12,7 +12,9 @@ use std.proc
 use std.time
 use std.io
 use std.env
+use std.audio
 use dsp
+use limiter
 use blend
 use harmony
 use mixing
@@ -262,9 +264,42 @@ pub fn blend_window(layered0 str, start float, end float, strength str, plan_pat
     # splice at exact samples, so everything outside the window stays bit-identical
     progress(0.95, "Stitching it back in")
     song := afile.read(src)?
-    gen := afile.convert(afile.read(blended)?, sr, 2)
+    gen := as_loud_as(afile.convert(afile.read(blended)?, sr, 2), song, w.w0, w.w1)
     afile.write16(out_wav, afile.splice(song, gen, w.w0, w.w1, blend.crossfade(sr)))?
     Blended(window: (r2(w0), r2(w1)), peak: run.peak)
+
+## `gen` as loud as frames `a..b` of `song`, which it takes the place of: the model makes its own
+## level, and the song would step up or down where the blend ends.
+fn as_loud_as(gen audio.Clip, song audio.Clip, a int, b int) audio.Clip
+    was := dsp.rms(song.samples.slice(a * song.channels, (b * song.channels).min(song.samples.len())))
+    now := dsp.rms(gen.samples)
+    if was < 0.0001 or now < 0.0001
+        return gen
+    g := (was / now).max(0.5).min(2.0)
+    ch := gen.channels
+    mut x := dsp.silence(ch, audio.frames(gen))
+    for i in 0..audio.frames(gen)
+        for k in 0..ch
+            x.ch[k][i] = gen.samples[i * ch + k] * g
+    # turned up, a peak may not fit any more
+    y := limiter.limit(x, gen.rate, ceiling: 0.98)
+    mut out := gen
+    for i in 0..audio.frames(gen)
+        for k in 0..ch
+            out.samples[i * ch + k] = y.ch[k][i]
+    out
+
+fn tone(amp float) audio.Clip
+    audio.Clip(rate: 48000, channels: 2, samples: [amp * (if (i / 100) % 2 == 0 then 1.0 else -1.0) for i in 0..48000])
+
+@test fn a_blend_is_as_loud_as_the_part_it_replaces()
+    song := tone(0.5)
+    louder := as_loud_as(tone(0.4), song, 0, 24000)
+    assert((dsp.rms(louder.samples) - 0.5).abs() < 0.001)
+    quieter := as_loud_as(tone(0.8), song, 0, 24000)
+    assert((dsp.rms(quieter.samples) - 0.5).abs() < 0.001)
+    # a silent part gives nothing to go by
+    assert_eq(dsp.rms(as_loud_as(tone(0.4), tone(0.0), 0, 24000).samples), dsp.rms(tone(0.4).samples))
 
 fn on_blend_line(line str, progress fn(float, str))
     if p := blend.progress_for(line)

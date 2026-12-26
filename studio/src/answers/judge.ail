@@ -7,8 +7,10 @@
 # come to, "section"/"bars" by the bars. Lyric wants also take "n" (how many such
 # actions, [low, high]), "count" (inserted lines), "syl", "rhymes", "has", "swears", "clean".
 # Any action beyond the wanted ones fails the case.
+use std.regex
 use glue.py
 use glue.chat
+use glue.common
 use glue.polish
 use glue.sounds
 use glue.suggest
@@ -27,6 +29,32 @@ pub struct Verdict
     pub why str
     ## What the user would see.
     pub shown str
+
+## What the reply says that isn't so: a change with no action behind it, or a line or bar that neither
+## the request nor an action names.
+fn untrue(c Case, reply str, acts List[Json], given str) List[str]
+    mut out := List[str]()
+    said := reply.to_lower()
+    if acts.is_empty() and (c.j.arr("want") else []).is_empty() and given == "" and CLAIMS.any(|w| said.starts_with(w)) and not REFUSALS.any(|w| said.contains(w))
+        out.push("the reply says it changes something, and nothing does")
+    known := "{c.j.text("say", "")} {[a.to_text() for a in acts].join(" ")}"
+    re := regex.compile(r"\b(?:lines?|bars?)\s+(\d+)") else return out
+    nums := regex.compile(r"\d+") else return out
+    if not acts.is_empty()
+        # the first one: "line 5 still rhymes with line 6" is about line 5
+        if n := regex.group_all(re, said, 1).first()
+            if not regex.find_all(nums, known).any(|k| k.text == n)
+                out.push("the reply names {n}, and no action does")
+    if words := c.j.strs("reply_has_any")
+        if not words.any(|x| reply.contains(x))
+            out.push("the reply says none of {words.join(", ")}")
+    out
+
+# "Line 90 does not exist; I can add it to line 26 instead" claims nothing.
+REFUSALS := ["n't", "cannot", " not exist", "there is no", "there's no"]
+
+CLAIMS := ["i'll ", "adding ", "added ", "turning ", "taking ", "removing ", "removed ", "muting ", "making ", "slowing ", "speeding ",
+    "reverb ", "echo ", "done", "here's ", "a new ", "rewriting ", "changing ", "changed ", "i've ", "line "]
 
 fn verdict(c Case, wrong List[str], shown str) Verdict
     Verdict(id: c.id, kind: c.kind, ok: wrong.is_empty(), why: wrong.join("; "), shown: shown)
@@ -111,7 +139,7 @@ fn layer_named(want Json, got Json) bool
 fn edits_verdict(c Case, answer str) Verdict
     f := fixture(c.song)
     m, v, talk := stage(c, f)
-    parsed := parse_json(py.dumps(chat.parse(answer))) else Json.Null
+    parsed := parse_json(py.dumps(chat.answered(Json.Obj([JsonMember(key: "message", value: Json.Str(c.j.text("say", "")))]), answer))) else Json.Null
     reply := parsed.text("reply", "")
     mut acts := edit.spread(m, v, parsed.arr("actions") else [])
     mut refused := List[Json]()
@@ -154,6 +182,7 @@ fn edits_verdict(c Case, answer str) Verdict
         first = false
     if not (c.j.flag("may", false) and wants[0].is_empty())
         wrong.extend(best)
+    wrong.extend(untrue(c, reply, acts, refused.map(|a| a.to_text()).join("")))
     for h in c.j.arr("reply_has") else []
         if not reply.contains(h.as_str() else "")
             wrong.push("the reply doesn't say {h.as_str() else ""}")
@@ -219,6 +248,7 @@ fn lyrics_verdict(c Case, answer str) Verdict
         wrong.push("the answer isn't JSON")
     if cards.len() != acts.len()
         wrong.push("{acts.len() - cards.len()} suggestion(s) dropped")
+    wrong.extend(untrue(c, reply, acts, ""))
     mut used := Set[int]()
     for w in c.j.arr("want") else []
         hits := [x for x in cards if card_meets(w, x)]
@@ -292,6 +322,12 @@ fn section_truth(name str, f Fixture) List[str]
 fn fix_of(c Case, words sounds.Book) polish.Fix
     f := fixture(c.song)
     polish.fix_ask(polish.parse(f.text), c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, words)
+
+fn chat_again(c Case, answer str) common.Ask?
+    if c.kind == "lyrics" then chat.again(lyric_request(c, fixture(c.song)), answer) else none
+
+fn chat_better(c Case, first str, second str) str
+    chat.better(lyric_request(c, fixture(c.song)), first, second)
 
 fn second_try(c Case, answer str) bool
     c.kind == "fix" and polish.again(fix_of(c, book()), answer)
