@@ -1,8 +1,9 @@
 # Lyric Studio in AIL
 
 Lyric Studio, written in [AIL](https://github.com/kksimp/ail): the app on `main` since
-2026-12-20, ported from the Swift app (`../app`) and the Python engine (`../engine`), which
-are kept on the `swift-legacy` branch. Plan, the bar (looks and performs identical or
+2026-12-20, ported from the Swift app (`app/`) and the Python engine (`engine/`), which
+are on the `swift-legacy` branch; paths like `engine/tools.py` below are there. The scripts that
+compared the two (`tools/`) are in git history. Plan, the bar (looks and performs identical or
 better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
 
     ./run.sh test        every test
@@ -22,9 +23,8 @@ better) and the 20 lanes: [../docs/ail-port-plan.md](../docs/ail-port-plan.md).
     ./run.sh sheet-demo history list|empty|confirm|selected [dark]   the History sheet
     ./run.sh sheet-demo settings found|missing|long [dark]           the Settings window on demo folders
     ./run.sh settings [dark]   the Settings window on the saved settings
-    ./run.sh fx ...      vocal and song effects on WAV files (lane 17); python3 tools/fx_parity.py
-                         compares them with the Python engine, tools/fx_speed.py times both
-    ./run.sh goldens     rewrite the glue modules' goldens from the Python engine (lane 15); prompts are no longer pinned to it
+    ./run.sh fx ...      vocal and song effects on WAV files (lane 17)
+    ./run.sh models      download the models into the engine folder
 
 AIL is pinned in `.ail-version`. The first run builds it into `.ail-src` (a few minutes).
 The models run through [ail-llm](https://github.com/kksimp/Ail-LLM), found through `$AIL_LLM`,
@@ -88,7 +88,7 @@ The models run through [ail-llm](https://github.com/kksimp/Ail-LLM), found throu
 | `src/mixing/` | takes as the engine reads and writes them (16-bit stereo), mixing a layer in under the limiter | `_wav_read`, `_wav_write`, `_mix_add` in `engine/common.py` |
 | `src/blend/`, `src/harmony/` | AI blends and backing vocals: windows, ace-synth requests, the splice filter graph, word groups and kept slices (the commands are `src/fxcmd/`) | `engine/blend.py`, `engine/harmony.py` |
 | `src/fxcmd/` | `studio engine layer`, `blend`, `harmonize`: a sound layered on a take, an AI blend over a window, AI backing vocals (captions cleaned by `safety`) | `layer`, `blend`, `harmonize` in `engine/engine.py` |
-| `src/fxcli/` | `studio fx ...`: the effects on WAV files; `python3 tools/fx_parity.py` checks them against the Python engine | (new) |
+| `src/fxcli/` | `studio fx ...`: the effects on WAV files | (new) |
 | `src/mainwin/` | the one app window: the shell's frame with the open song's step (lyrics, beat, edit), the voice copier or the sound profiles drawn into its content area; events routed by position, the song kept in step with the library; the screens' engine calls, renders, render queue, player, waveform peaks and the Edit step's files and alert (`runs.ail`, `edit_runs.ail`); ⌘, opens Settings as its own window | `ContentView.swift` (`detail:`, `SongView`) |
 | `src/shell/` | the window frame on the widget kit: sidebar (search, area picker, sections, rows, right-click menu), toolbar, song header and step indicator, empty screens, "Disk and models" sheet, demo states | `ContentView.swift`, `DiskView.swift` |
 | `src/audiomodels/` | the engine's audio models run by ail-llm (kksimp/Ail-LLM) as a program, no Python: the htdemucs track splitter (every Demucs caller; on the GPU on a Mac, on the CPU if that fails, `LYRIC_STUDIO_SPLIT=cpu\|gpu` overrides), the CLAP sound tagger, the dereverb model (`neural_dereverb`). Finds `ail-llm` ($AIL_LLM, PATH, Ail-LLM/build) and each model's file (header of `audiomodels.ail`) | `engine/align.py` `separate`, `clap_tags.py`, `vocalpolish.py` `neural_dereverb` |
@@ -106,18 +106,18 @@ at the top of each file.
 
 ## Lane 18 notes (release and safety scripts)
 
-- Each module's tests check it against the Python engine on the same inputs
-  (`tools/parity/gen_*.py APP_CHECKOUT` writes the `testdata/` files).
+- Each module's tests check it against the old Python engine's answers on the same inputs,
+  kept in `testdata/`.
 - Pictures are AIL (`release/picture.ail` on std.image: size, format, Lanczos scaling, JPEG 92), not sips.
 - The models run on ail-llm (kksimp/Ail-LLM, found by `glue/common.ail_llm`): the lyric
   assistant (Qwen3.5 4B, `common.generate`), the planner and music model (`ail-llm ace-lm`,
   `ace-synth`; on a Mac the music model runs on the GPU when `ail-llm features` lists `ace-synth-gpu`, else on the CPU; Real-ESRGAN, Whisper and the word aligner do the same with `esrgan-gpu`, `whisper-gpu` and `fa-serve-gpu`, and try again on the CPU if the GPU run fails; `LYRIC_STUDIO_GPU=0` keeps all four, the track splitter and voice training on the CPU), the image model and Real-ESRGAN (`release.art`), Whisper (`words/whisper.ail`)
   the wav2vec2 word aligner (`words/fa_model.ail`) and the audio models (`audiomodels`:
   htdemucs, CLAP, dereverb). The "too close" check's vocal split and pitch
-  are AIL (`safety.ail_ears`); `safety.python_ears` stays for side-by-side checks.
+  are AIL (`safety.ail_ears`);
 - Cover lettering is AIL (`release/letter.ail` on std.font outlines, no Pillow): the same
   sizes and placement as the engine's Pillow code to the pixel; glyph edges differ slightly
-  because FreeType hints and std.font doesn't (`letter_test`, `tools/parity/gen_letter.py`).
+  because FreeType hints and std.font doesn't (`letter_test`).
   `read_font`, `text_length`, `fit`, `text_layers` and `draw_text` can be shared with the TikTok frames.
 - Made sounds use their own noise (SplitMix64), not numpy's: the tonal parts match exactly,
   the noise bursts sound the same but aren't sample-identical.
