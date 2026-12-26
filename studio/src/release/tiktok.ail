@@ -207,7 +207,8 @@ pub fn pick(blocks List[Block], count int, min_len float, max_len float, total f
 ## Word timing is ~90% on the money; nudge each word's start onto the vocal's
 ## own attack when a clear one is close (±50 ms, ±120 ms for words that were
 ## only guessed), so the highlight lands with the syllable. `vocal` is mono at
-## 22050 Hz.
+## 22050 Hz. A word the exact word timing is already sure of (`pinned`) stays, and
+## no word is nudged onto the one before or after it: it would only flash by.
 pub fn refine_starts(words List[Word], vocal List[float]) List[Word]
     hop := (0.005 * 22050.0).to_int()
     n := vocal.len() / hop
@@ -221,89 +222,198 @@ pub fn refine_starts(words List[Word], vocal List[float]) List[Word]
     for i in 3..n
         flux.push((ldb[i] - ldb[i - 3]).max(0.0))
     mut out := List[Word]()
-    for w in words
-        c := (w.start / 0.005).to_int()
+    for wi, w in words.enumerate()
+        if w.pinned
+            out.push(w)
+            continue
+        mut nw := w
+        nw.start = voice_start(ldb, w)
+        c := (nw.start / 0.005).to_int()
         r := if w.matched then 10 else 24
         a := (c - r).max(0)
         b := n.min(c + r + 1)
-        mut nw := w
         if b - a > 2
             mut k := a
             for i in a..b
                 if flux[i] > flux[k]
                     k = i
             if flux[k] > 9.0
-                nw.start = listen.round_to((k.to_float() * 0.005).min(w.end - 0.03), 3)
+                at := listen.round_to((k.to_float() * 0.005).min(w.end - 0.03), 3)
+                after := wi == 0 or at >= out[wi - 1].start + MIN_LIT or at >= nw.start
+                before := wi + 1 >= words.len() or at <= words[wi + 1].start - MIN_LIT or at <= nw.start
+                if after and before
+                    nw.start = at
         out.push(nw)
     out
+
+## Where the voice comes in, for a word whose time starts in silence (rough timing
+## puts the first word after a pause up to half a second early); else its own start.
+## `ldb` is the vocal's level in dB, a value every 5 ms.
+fn voice_start(ldb List[float], w Word) float
+    a := (w.start / 0.005).to_int().max(0)
+    b := (w.end / 0.005).to_int().min(ldb.len())
+    if b - a < 30
+        return w.start
+    span := ldb[a..b]
+    peak := span.max() else -120.0
+    if peak < -50.0
+        return w.start
+    for i in a..b
+        if ldb[i] > peak - 20.0
+            # a shorter wait is left to the nudge onto the word's attack
+            return if i - a < 30 then w.start else listen.round_to((i.to_float() * 0.005).min(w.end - 0.03), 3)
+    w.start
 
 # ---------------------------------------------------------------- what the captions show
 
 ## Light a word up a hair early: on the exact onset it reads as late.
 LEAD := 0.07
 
+## A word is never nudged to within this of the one beside it (two frames).
+MIN_LIT := 0.066
+
+## A line comes on this long before its first word, when the line before is over by then.
+EARLY := 0.5
+
+## With nothing after it, a line stays this long after its last word.
+HOLD := 0.7
+
+## A gap up to this long doesn't empty the screen: the line stays until the next comes on.
+BRIDGE := 2.0
+
+## Lines that would be up for less than this share a screen with a neighbour...
+MIN_SCREEN := 1.3
+
+## ...when the two come to at most this many letters (four rows or so).
+SCREEN_LETTERS := 64
+
+## A line's words this far apart are two goes at it, each with its own screen.
+SPLIT := 3.0
+
+## What the captions show at once: a line, or a few short ones, and when it is up.
+pub struct Screen
+    pub words List[Word]
+    pub start float
+    pub end float
+    pub show float = 0.0
+    pub hide float = 0.0
+
 ## The words the captions follow, grouped by line, with ad-libs apart.
 pub struct Captions
     pub main_lines Map[int, List[Word]]
+    pub screens List[Screen]
     pub adlibs List[Word]
     ## lines starting after the clip's end never show (no next-part lyric at the fade)
-    pub until float = 1e9
+    pub until float
 
-pub fn captions(words List[Word]) Captions
+pub fn captions(words List[Word], until float) Captions
     sorted := words.sorted(by: |w| w.start)
     mut lines := Map[int, List[Word]]()
     for w in sorted
         if not w.adlib
             lines.push(w.line, w)
-    Captions(main_lines: lines, adlibs: sorted.filter(|w| w.adlib))
+    Captions(
+        main_lines: lines,
+        screens: timed_screens(joined_screens(runs_of(lines, until))),
+        adlibs: sorted.filter(|w| w.adlib),
+        until: until,
+    )
 
-## The line on screen at `t`: shown a little before, held a little after; the
-## latest-starting one wins.
-pub fn line_at(c Captions, t float) int?
-    mut best := -1
-    mut best_start := 0.0
-    for li, ws in c.main_lines
-        a := ws[0].start
-        b := ws[ws.len() - 1].end
-        if a > c.until
-            continue
-        if a - 0.5 <= t and t <= b + 0.4
-            if best < 0 or a > best_start
-                best = li
-                best_start = a
-    if best < 0 then none else best
+## Each go at a line, in sung order. Added words that double another line while
+## it is sung are left out: they would push it off the screen.
+fn runs_of(lines Map[int, List[Word]], until float) List[Screen]
+    mut runs := List[Screen]()
+    for _, ws in lines
+        mut first := true
+        for w in ws
+            n := runs.len()
+            if not first and w.start - runs[n - 1].end <= SPLIT
+                runs[n - 1].words.push(w)
+                runs[n - 1].end = runs[n - 1].end.max(w.end)
+            else
+                runs.push(Screen(words: [w], start: w.start, end: w.end))
+            first = false
+    runs
+        .filter(|r| r.start <= until and not (r.words.all(|w| w.extra) and runs.any(|o| o.words[0].line != r.words[0].line and o.start < r.start and r.end <= o.end)))
+        .sorted(by: |r| r.start)
 
-## What the captions show at `t`: the line, the word being sung (-1 for none
-## yet) and the ad-lib group, if any (its line and words).
+fn screen_letters(s Screen) int
+    mut n := 0
+    for w in s.words
+        n += w.word.len() + 1
+    n
+
+fn both(a Screen, b Screen) Screen
+    mut out := a
+    out.words.extend(b.words)
+    out.end = a.end.max(b.end)
+    out
+
+## Lines that would flip past too fast to read, put on one screen with the next
+## line, or else with the one before.
+fn joined_screens(runs List[Screen]) List[Screen]
+    mut out := List[Screen]()
+    for i, r in runs.enumerate()
+        n := out.len()
+        if n > 0 and screen_letters(out[n - 1]) + screen_letters(r) <= SCREEN_LETTERS
+            brief := i + 1 < runs.len() and runs[i + 1].start - r.start < MIN_SCREEN
+            # a brief line waits for the next one if they fit together
+            waits := brief and screen_letters(r) + screen_letters(runs[i + 1]) <= SCREEN_LETTERS
+            near := r.start - out[n - 1].end < MIN_SCREEN
+            if r.start - out[n - 1].start < MIN_SCREEN or brief and near and not waits
+                out[n - 1] = both(out[n - 1], r)
+                continue
+        out.push(r)
+    out
+
+## When each screen is up. A line is never taken off while it is still sung: the
+## next one comes on once its last word is over, or with the next one's own first word.
+fn timed_screens(ss List[Screen]) List[Screen]
+    mut out := ss
+    for i in 0..out.len()
+        early := out[i].start - EARLY
+        out[i].show = if i == 0 then early else early.max(out[i - 1].end.min(out[i].start))
+    for i in 0..out.len()
+        out[i].hide = out[i].end + HOLD
+        if i + 1 < out.len() and out[i + 1].show <= out[i].end + BRIDGE
+            out[i].hide = out[i + 1].show
+    out
+
+## What the captions show at `t`: the screen (its place in `Captions.screens`), the
+## word being sung (-1 for none yet) and the ad-lib group, if any (its line and words).
 pub struct CaptionState
-    pub line int?
+    pub screen int?
     pub current int
     pub adlib (int, List[str])?
 
 pub fn caption_state(c Captions, t0 float) CaptionState
     t := t0 + LEAD
-    li := line_at(c, t)
+    mut on := -1
+    for i, s in c.screens.enumerate()
+        if s.show <= t and t < s.hide
+            on = i
     mut cur := -1
-    if l := li
-        for k, w in c.main_lines[l].enumerate()
+    if on >= 0
+        for k, w in c.screens[on].words.enumerate()
             if w.start <= t
                 cur = k
+    si := if on < 0 then none else on
     mut ad := -1
     for i, w in c.adlibs.enumerate()
         if w.start - 0.05 <= t and t <= w.end.max(w.start + 0.5) + 0.3 and w.start <= c.until
             ad = i
             break
     # an ad-lib only shows with its own line (or just after it)
-    if ad >= 0
-        if l := li
-            if c.adlibs[ad].line != l and c.adlibs[ad].line != l - 1
-                ad = -1
+    if ad >= 0 and on >= 0
+        l := c.adlibs[ad].line
+        if not c.screens[on].words.any(|w| w.line == l or w.line == l + 1)
+            ad = -1
     if ad < 0
-        return CaptionState(line: li, current: cur, adlib: none)
+        return CaptionState(screen: si, current: cur, adlib: none)
     line := c.adlibs[ad].line
     s0 := c.adlibs[ad].start
     grp := [w.word for w in c.adlibs if w.line == line and (w.start - s0).abs() < 3.0]
-    CaptionState(line: li, current: cur, adlib: (line, grp))
+    CaptionState(screen: si, current: cur, adlib: (line, grp))
 
 # ---------------------------------------------------------------- making the videos
 

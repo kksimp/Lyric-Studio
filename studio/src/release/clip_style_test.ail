@@ -31,7 +31,7 @@ fn test_font() font.Font ! str
 fn test_show(style str, fw int) Show ! str
     f := test_font()?
     n := 300
-    show_of(style, captions(test_words()), still(n), f, f, f, 0xFF8A1EFF, fw, fw * 16 / 9, n)
+    show_of(style, captions(test_words(), 1e9), still(n), f, f, f, 0xFF8A1EFF, fw, fw * 16 / 9, n)
 
 @test fn an_unknown_style_is_classic()
     assert_eq(style_named(" Pop "), "pop")
@@ -43,7 +43,7 @@ fn test_show(style str, fw int) Show ! str
         assert(style_note(s) != "")
 
 @test fn a_line_is_never_replaced_while_it_is_sung()
-    ls := lines_of(captions(test_words()), false)
+    ls := lines_of(captions(test_words(), 1e9), false)
     assert_eq(ls.len(), 3)
     # line 1 starts 0.1 s after line 0 ends: it comes on only once line 0 is sung
     assert(ls[1].show >= ls[0].end)
@@ -60,14 +60,14 @@ fn test_show(style str, fw int) Show ! str
             assert_eq(line_on(ls, (w.start + w.end) / 2.0), li)
 
 @test fn words_are_shown_as_sung_swears_too()
-    ls := lines_of(captions(test_words()), true)
+    ls := lines_of(captions(test_words(), 1e9), true)
     assert_eq([w.s for w in ls[0].words], ["HOLD", "ME", "UP", "WHEN", "I", "FUCKING", "FALL"])
-    plain := lines_of(captions(test_words()), false)
+    plain := lines_of(captions(test_words(), 1e9), false)
     assert_eq(plain[0].words[2].s, "up,")
     assert_eq(plain[0].words[5].s, "fucking")
 
 @test fn pop_shows_a_few_words_at_a_time()
-    gs := pop_groups(lines_of(captions(test_words()), true))
+    gs := pop_groups(lines_of(captions(test_words(), 1e9), true))
     # the pause after "up" starts a new group; no group is over three words
     assert_eq([w.s for w in gs[0].words], ["HOLD", "ME", "UP"])
     assert_eq([w.s for w in gs[1].words], ["WHEN", "I", "FUCKING"])
