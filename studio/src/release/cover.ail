@@ -1,75 +1,139 @@
 # The cover description the app suggests for a song.
 #
-# The image model paints what it reads: "95 BPM" in the description came out as
-# "95 BBM" in the corner of the cover, and "no close-up faces" as a close-up face.
-# So only what can be seen goes in, and it says what to paint, never what not to.
+# The image model paints what it reads, as a thing: "95 BPM" in the style came out as
+# "95 BBM" in the corner, "male vocals" as a singer, "distorted guitar" with the lyric
+# word "hands" as fused fingers on a broken guitar. Leaving out the bad words one by
+# one never ended, so nothing from the song goes in as it is: its lyrics and style only
+# pick from the lists here, of things and light this model paints well.
 use std.regex
 
-## Lyric words that don't become part of the picture. Stores reject nudity, violence
-## and drugs on covers; words about writing come out as (misspelled) text, and parts
-## of a face as a close-up of one.
-NOT_PAINTED := "name names word words sign signs letter letters line lines page pages book books number numbers title song songs lyrics verse hook logo label face faces eyes lips mouth tongue teeth smile hair head skin chest"
-NOT_PAINTED_BEFORE := "beat rules news first same other store stripper glock gun guns blick pistol dope weed pills blood body naked strap chopper draco knife corpse"
+## Things that go into the picture when the lyrics name them. No people, parts of a
+## body, animals or instruments (it draws them badly), nothing that usually has writing
+## on it (cars, phones, books, shops, money), nothing the stores reject (weapons, drugs).
+PAINTED := "city town street road highway alley bridge tunnel skyline rooftop tower castle palace house cabin porch room hallway kitchen basement elevator stairs staircase ladder door doors gate wall walls window windows mirror mirrors sunroof candle candles lamp lantern chandelier curtain curtains chair couch throne bed table crown diamond diamonds pearl pearls jewel chain chains ring key keys anchor compass umbrella balloon balloons coffee glass statue pillar cage rope rain storm lightning thunder snow ice fog mist smoke cloud clouds sky sun sunrise sunset dawn moon moonlight star stars galaxy planet comet fire flame flames ember embers ash ashes spark sparks ocean sea wave waves shore beach river lake waterfall island mountain mountains hill hills valley canyon desert sand forest woods tree trees leaves rose roses flower flowers garden grass field petals thorns feather feathers wings shadow shadows"
+
+## The style's words about mood that go in.
+MOODS := "dark moody sad bright warm cold dreamy energetic heavy gritty soft chill calm romantic haunting epic triumphant nostalgic melancholic happy uplifting intense ethereal hazy atmospheric minimal"
+
+struct CoverLook
+    ## The style words that pick it.
+    words str
+    ## The picture when the lyrics name nothing from PAINTED.
+    scene str
+    light str
+
+COVER_LOOKS := [
+    CoverLook(
+        words: "drill grime",
+        scene: "Concrete towers standing in heavy fog",
+        light: "cold grey light, wet concrete and steel",
+    ),
+    CoverLook(
+        words: "trap",
+        scene: "A glass tower rising out of thick fog",
+        light: "deep violet and cold blue light, thick haze",
+    ),
+    CoverLook(
+        words: "rock metal punk grunge emo",
+        scene: "Lightning striking a cracked desert road",
+        light: "hard red light, flying sparks, scratched metal",
+    ),
+    CoverLook(
+        words: "hyperpop edm techno house electronic synthwave dance dubstep",
+        scene: "Glossy chrome shapes floating over still water",
+        light: "pink and cyan light, glossy reflections",
+    ),
+    CoverLook(
+        words: "lofi lo-fi jazz soul boom",
+        scene: "Rain running down a window, warm light behind it",
+        light: "warm amber light, dusty air",
+    ),
+    CoverLook(
+        words: "rnb r&b",
+        scene: "Silk curtains moving in a slow wind, a low moon behind them",
+        light: "low purple and gold light, soft haze",
+    ),
+    CoverLook(
+        words: "acoustic folk country indie",
+        scene: "A lone tree on a hill, tall grass in the wind",
+        light: "soft golden light, weathered wood",
+    ),
+    CoverLook(
+        words: "pop",
+        scene: "Giant glossy balloons floating over the sea",
+        light: "bright pink and blue light",
+    ),
+    CoverLook(
+        words: "rap hip-hop hiphop hip",
+        scene: "A marble staircase rising into smoke",
+        light: "deep shadows, gold and teal light",
+    ),
+]
+
+ANY_COVER_LOOK := CoverLook(
+    words: "",
+    scene: "Bold abstract shapes of light and smoke",
+    light: "deep blue and orange light",
+)
 
 fn pat(p str) regex.Regex
     regex.compile(p) else unreachable("pattern")
 
-## The lyrics' most common nouns that can be painted, up to five.
+fn words_of(text str) List[str]
+    regex.group_all(pat(r"([a-z][a-z&'-]*)"), text.to_lower(), 1)
+
+fn no_tags(lyrics str) str
+    pat(r"\[.*?\]|\(.*?\)").replace(lyrics, " ")
+
+## The things in the lyrics that go into the picture: the most sung first, up to four,
+## and not "wall" beside "walls".
+pub fn things_to_paint(lyrics str) List[str]
+    list := PAINTED.split(" ")
+    mut count := Map[str, int]()
+    for w in words_of(no_tags(lyrics))
+        if list.contains(w)
+            count[w] += 1
+    mut out := List[str]()
+    for w in count.keys().sorted(by: |k| -count[k])
+        if not out.any(|o| o == "{w}s" or w == "{o}s")
+            out.push(w)
+    out.take(4)
+
+## How the style looks: by the first kind of music it names.
+fn cover_look(style str) CoverLook
+    for w in words_of(style)
+        if l := COVER_LOOKS.find(|l| l.words.split(" ").contains(w))
+            return l
+    ANY_COVER_LOOK
+
+## A cover description from the song itself (the user can edit it in the app).
+pub fn art_prompt(style str, lyrics str) str
+    look := cover_look(style)
+    things := things_to_paint(lyrics)
+    # "seen from far away" was as clean, but the things came out tiny and the cover flat
+    scene := if things.is_empty() then look.scene else "A striking, surreal photograph of an empty, silent place: {things.join(", ")}, large and close together in the middle"
+    list := MOODS.split(" ")
+    mut moods := List[str]()
+    for w in words_of(style)
+        if list.contains(w) and not moods.contains(w)
+            moods.push(w)
+    feel := if moods.is_empty() then "" else ". The mood is {moods.take(3).join(", ")}"
+    "{scene}, at night, cinematic lighting, {look.light}, strong colors, gritty texture{feel}"
+
+## The lyrics' most common nouns, as the app used to paint them.
 fn things_in(lyrics str, skip fn(str) bool) List[str]
-    body := pat(r"\[.*?\]|\(.*?\)").replace(lyrics, " ").to_lower()
     noun := pat(r"\b(?:the|a|my|her|his|your|this|that)\s+([a-z]{4,})\b")
     mut count := Map[str, int]()
-    for w in regex.group_all(noun, body, 1)
+    for w in regex.group_all(noun, no_tags(lyrics).to_lower(), 1)
         if not skip(w) and not is_profane(w)
             count[w] += 1
     count.keys().sorted(by: |k| -count[k]).take(5)
-
-## The part of a song's style that says how a picture could feel: the tempo, key,
-## time signature, every other number (808, 90s) and the voice are left out.
-## "dark trap, 95 BPM, E minor, heavy 808 bass, male rap vocal" is "dark trap, heavy bass".
-pub fn look_of(style str) str
-    # "deep 808s" goes whole: "deep" alone says nothing
-    mut t := pat(r"(?i)(?:\w+\s+)?\b808s?\s*(?:[,;|.\n]|$)").replace(style, ", ")
-    for p in [
-        # "in the key of F# minor", "A# minor", "Bb major", "minor key", "key of C", "F#m"
-        r"(?i)\b(?:in\s+)?(?:the\s+)?(?:key\s*(?:of|:)?\s*)?\b[a-g](?:\s?[#♯♭]|b|[\s-]sharp|[\s-]flat)?[\s-]*(?:minor|major|min|maj)\b(?:\s+key)?",
-        r"(?i)\b(?:minor|major)\s+(?:key|scale|chords?)\b",
-        r"(?i)\b(?:in\s+)?(?:the\s+)?key\s*(?:of|:)\s*[a-g](?:[#♯♭]|b\b|\b)",
-        r"\b[A-G](?:[#♯♭]|b)?m\b",
-        # every word with a digit in it: 95, 90-100, 95BPM, 4/4, 808s, 90s
-        r"[^\s,;|]*\d[^\s,;|]*",
-        r"(?i)\b(?:bpm|beats\s+per\s+minute|tempo|time\s+signature|(?:half|double)[\s-]time)\b",
-        "[\"“”#♯♭:]",
-    ]
-        t = pat(p).replace(t, " ")
-    voice := pat(r"(?i)\b(?:vocals?|vocalists?|voices?|voiced|singers?|singing|sung|rappers?|auto-?tuned?|ad-?libs?|lyrics?|lyrical|choruse?s?|verses?|hooks?|instrumental)\b")
-    loose := pat(r"(?i)^(?:(?:at|in|with|and|of|around|about|the|a|an|to|for|by|or|near)\b|[\s\-–/&+()])+|(?:\b(?:at|in|with|and|of|around|about|the|a|an|to|for|by|or|near)|[\s\-–/&+()])+$")
-    mut kept := List[str]()
-    for part in pat(r"(?i)[,;|\n]|\.(?:\s|$)|\s(?:with|and)\s").split(t)
-        if voice.is_match(part)
-            continue
-        w := pat(r"\s+").replace(loose.replace(part, ""), " ")
-        if w != "" and not kept.contains(w)
-            kept.push(w)
-    kept.take(6).join(", ")
-
-## A cover description from the song itself (the user can edit it in the app). The
-## title is left out on purpose: named in the prompt, the model paints it as
-## (misspelled) text. So are the words "album cover".
-pub fn art_prompt(style str, lyrics str) str
-    skip := "{NOT_PAINTED_BEFORE} {NOT_PAINTED}".split(" ")
-    things := things_in(lyrics, |w| skip.contains(w))
-    # "seen from far away" kept faces out too, but the things came out tiny and the cover flat
-    scene := if things.is_empty() then "Bold abstract shapes of light and smoke" else "A striking, surreal scene in an empty, silent place: {things.join(", ")}, large and close together in the middle"
-    look := look_of(style)
-    feel := if look == "" then "" else ". The mood of {look}"
-    "{scene}, at night, cinematic lighting, strong colors, gritty texture{feel}"
 
 ## The description the app suggested for a song before December 2026, word for word:
 ## a saved one that is still exactly this was never touched by the user, so the
 ## export page swaps it for the new one.
 pub fn old_art_prompt(style str, lyrics str) str
-    skip := NOT_PAINTED_BEFORE.split(" ")
+    skip := "beat rules news first same other store stripper glock gun guns blick pistol dope weed pills blood body naked strap chopper draco knife corpse".split(" ")
     things := things_in(lyrics, |w| skip.contains(w))
     scene := if things.is_empty() then "a bold abstract scene" else "a moody scene with {things.join(", ")}"
     st := if style == "" then "modern" else style
