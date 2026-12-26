@@ -162,6 +162,9 @@ pub struct Word
     pub heard str = ""
     ## What is shown: `word`, or what was heard when "what was sung" was picked.
     pub text str = ""
+    ## its start is already right on the voice: fixed by hand, snapped onto the
+    ## syllable's onset, or found with a sure score by the exact word timing
+    pub pinned bool = false
 
 ## A take's word timing: the lyric lines and the words found in the audio.
 pub struct Timing
@@ -170,10 +173,13 @@ pub struct Timing
     pub vocals str?
 
 pub fn parse_timing(j Json) Timing
+    # without the exact pass the times are the listener's own: rough, and early after a pause
+    exact := j.get("aligned") != none
     mut words := List[Word]()
     for w in j.arr("words") else List[Json]()
         words.push(Word(
             word: w.str("word") else "",
+            pinned: w.flag("locked", false) or exact and (w.flag("snapped", false) or (w.num("conf") else 0.0) >= 0.6),
             start: w.num("start") else 0.0,
             end: w.num("end") else 0.0,
             line: w.int("line") else 0,
