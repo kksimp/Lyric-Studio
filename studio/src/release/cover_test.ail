@@ -1,42 +1,55 @@
-# What the cover painter is told: only things to see, and nothing that invites lettering.
+# What the cover painter is told: only things it paints well, and nothing that invites
+# lettering, people or instruments.
 use std.regex
 
 fn has(p str, s str) bool
     r := regex.compile(p) else unreachable("pattern")
     r.is_match(s)
 
-@test fn tempo_key_and_numbers_stay_out_of_the_look()
-    for c in [
-        ("dark trap, 95 BPM, E minor, heavy 808 bass, male rap vocal", "dark trap, heavy bass"),
-        ("95bpm, 4/4, F#m, moody", "moody"),
-        ("melodic rap, 90-100 BPM, key of C, A# minor key, Bb major, minor key", "melodic rap"),
-        ("90s boom bap, 808s, C♯ minor", "boom bap"),
-        ("Gritty southern trap at 142.5 BPM in the key of E minor with sung male vocals and distorted guitar.", "Gritty southern trap, distorted guitar"),
-        ("tempo: 95, key: E minor, time signature: 3/4, cold", "cold"),
-        ("dreamy \"R&B\", auto-tuned, ad-libs", "dreamy R&B"),
-        ("major label pop, A minor feel", "major label pop, feel"),
-        ("dark trap, deep 808s, male rap vocal", "dark trap"),
-        ("120 BPM", ""),
-        ("", ""),
-    ]
-        assert_eq(look_of(c.0), c.1)
+## Words that came out as lettering, faces, fused hands or broken guitars.
+BAD := r"(?i)\d|\b(bpm|minor|major|key of|tempo|text|letters?|words?|logos?|signs?|title|album|cover|no|not|without|music|songs?|guitars?|piano|drums?|bass|synths?|vocals?|rap|rock|singer|band|hands?|fingers?|arms?|face|faces|eyes?|head|heart|back|girl|man|people|dawgs)\b"
 
-@test fn a_suggested_description_has_no_musical_numbers()
+@test fn only_things_that_paint_well_are_taken_from_the_lyrics()
+    assert_eq(
+        things_to_paint("Woke up with a vision, nothing in my hands\nrising through the noise"),
+        [],
+    )
+    assert_eq(
+        things_to_paint("my city lights, the city, a mirror, my name, your face, her eyes, the 95 south [the crown] (the smoke)"),
+        ["city", "mirror"],
+    )
+    assert_eq(things_to_paint("walls, the wall, the walls, a flower"), ["walls", "flower"])
+    assert_eq(things_to_paint("rain rain fire city moon door"), ["rain", "fire", "city", "moon"])
+
+@test fn the_style_only_picks_a_look()
     p := art_prompt(
-        "dark trap, 95 BPM, E minor, 4/4, heavy 808 bass, male rap vocal",
-        "my city lights, the city, a mirror, my name, your face, her eyes, the 95 south [the hook]",
+        "bass-heavy rock pop rap blend, punchy 808s, distorted guitar, energetic, 95 bpm",
+        "nothing in my hands",
     )
     assert_eq(
         p,
-        "A striking, surreal scene in an empty, silent place: city, mirror, large and close together in the middle, at night, cinematic lighting, strong colors, gritty texture. The mood of dark trap, heavy bass",
+        "Lightning striking a cracked desert road, at night, cinematic lighting, hard red light, flying sparks, scratched metal, strong colors, gritty texture. The mood is energetic",
     )
-    for q in [p, art_prompt("", "hello"), art_prompt("95 BPM, E minor", "the glock")]
-        full := painted_prompt(q, 1024, 1024)
-        assert(not has(r"\d", full))
-        assert(not has(
-            r"(?i)\b(bpm|minor|major|key|tempo|text|letters?|words?|logos?|watermarks?|signs?|title|album|cover|faces?|no|not|without)\b",
-            full,
-        ))
+    assert(art_prompt("lofi rap, dusty drums", "").contains("warm amber light"))
+    assert(art_prompt("90s R&B, 4/4", "").contains("purple and gold light"))
+    assert(art_prompt("Hip-Hop", "").contains("marble staircase"))
+    assert(art_prompt("", "").starts_with("Bold abstract shapes"))
+
+@test fn no_suggestion_has_a_word_that_paints_badly()
+    lyrics := "my hands, the guitar, her face, my heart, a girl, the band, 95 south, the sign, the city, my crown"
+    for style in [
+        "dark trap, 95 BPM, E minor, 4/4, heavy 808 bass, male rap vocal",
+        "acoustic folk guitar, sung female vocals",
+        "like Some Artist, piano, key of C",
+        "",
+    ]
+        for l in [lyrics, "hello", "the glock"]
+            full := painted_prompt(art_prompt(style, l), 1024, 1024)
+            assert(not has(BAD, full))
+    for l in COVER_LOOKS
+        assert(not has(BAD, "{l.scene}, {l.light}"))
+    for w in "{PAINTED} {MOODS}".split(" ")
+        assert(not has(BAD, w))
 
 @test fn typed_words_are_painted_as_they_are()
     typed := "A close-up portrait of my dog, 95 BPM on a neon sign, E minor"
