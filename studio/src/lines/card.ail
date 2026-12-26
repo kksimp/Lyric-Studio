@@ -270,11 +270,13 @@ pub fn word_fill(p kit.Palette, w LineWord, color int, selected bool, current bo
         return (0xffffff, 1.0)
     if w.skipped
         return (color, 0.25)
+    # tints while the line rests, the full color only on the word being sung: a page of
+    # lines reads as lyrics, not as a checkerboard
     if not w.confirmed
-        return (yellow(p), if current then 1.0 else 0.8)
+        return (yellow(p), if current then 1.0 else 0.45)
     if w.extra
-        return (p.green, if current then 0.95 else 0.65)
-    (color, if current then 1.0 else 0.7)
+        return (p.green, if current then 0.95 else 0.45)
+    (color, if current then 1.0 else 0.42)
 
 fn Draw.words_row(
     mut self,
@@ -307,7 +309,14 @@ fn Draw.words_row(
         solid := kit.blend(fc, row_bg, fa)
         # black on the bright blocks; a crossed-out word's block is dim in the dark, so its text
         # is light there
-        ink := if word.skipped and p.dark then kit.blend(0xffffff, solid, 0.6) else kit.blend(0x000000, solid, if word.skipped then 0.5 else 0.82)
+        ink := if word.skipped and p.dark
+            kit.blend(0xffffff, solid, 0.6)
+        elif word.skipped
+            kit.blend(0x000000, solid, 0.5)
+        elif theme.luma(solid) > 135.0
+            kit.blend(0x000000, solid, 0.85)
+        else
+            kit.blend(0xffffff, solid, 0.95)
         pad := if b.width < 30.0 then 2.0 else 4.0
         room := (b.width - 2.0 * pad).max(1.0)
         weight := if current then 700 else 500
@@ -523,12 +532,12 @@ fn card_for_test(words List[LineWord], tracks bool) LineCardModel
         2.0 * PADDING + header_height(ui, m, 600.0) + STACK_SPACING + 26.0,
     )
 
-@test fn word_fills_follow_the_swift_rules()
+@test fn word_fills_tell_sure_unsure_and_added_words_apart()
     p := kit.Palette.light()
     mut x := lw(0, 0.0, 1.0)
     assert_eq(word_fill(p, x, p.blue, true, false), (0xffffff, 1.0))
     x.confirmed = false
-    assert_eq(word_fill(p, x, p.blue, false, false), (yellow(p), 0.8))
+    assert_eq(word_fill(p, x, p.blue, false, false), (yellow(p), 0.45))
     x.confirmed = true
     x.extra = true
     assert_eq(word_fill(p, x, p.blue, false, true), (p.green, 0.95))

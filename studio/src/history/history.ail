@@ -54,7 +54,7 @@ pub struct View
 pub fn open(backups library.Backups, dark bool) View
     mut v := View(
         backups: backups,
-        ui: theme.new_ui(dark),
+        ui: theme.sheet_ui(dark),
         rows: list.list_state(list.ListStyle.Inset),
         now_ms: time.now_ms(),
         zone: local_zone(),
@@ -159,7 +159,7 @@ pub fn View.draw(mut self, mut c kit.Canvas, x float, y float, w float, h float,
         self.unavailable(mut c, kit.Rect(x: ix, y: cy, w: iw, h: lh))
     else
         self.draw_list(mut c, ix, cy, iw, lh, now)
-    controls.button(
+    theme.button(
         mut c,
         u,
         kit.ControlSize.Regular,
@@ -171,7 +171,7 @@ pub fn View.draw(mut self, mut c kit.Canvas, x float, y float, w float, h float,
         enabled: not self.versions.is_empty(),
     )
     dw, _ := controls.button_size(u, mut c, kit.ControlSize.Regular, "Done", controls.Look.Prominent)
-    controls.button(mut c, u, kit.ControlSize.Regular, "done", ix + iw - dw, by, "Done", controls.Look.Prominent)
+    theme.button(mut c, u, kit.ControlSize.Regular, "done", ix + iw - dw, by, "Done", controls.Look.Prominent)
     if b := self.pending
         a := confirm(b, self.zone)
         aw := ksheet.ALERT_W
@@ -218,7 +218,7 @@ fn View.draw_list(mut self, mut c kit.Canvas, x float, y float, w float, h float
         # The Restore button and the badge, from the right.
         rb_w, rb_h := controls.button_size(u, mut c, kit.ControlSize.Regular, "Restore…", controls.Look.Bordered)
         rb_x := rx + rw - rb_w
-        controls.button(
+        theme.button(
             mut c,
             u,
             kit.ControlSize.Regular,
