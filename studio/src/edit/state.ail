@@ -8,6 +8,8 @@
 # change goes through `set_edits` and `commit`, which do the same work.
 
 use layers
+use marks
+use pauses
 use score
 use timing
 use words
@@ -183,6 +185,36 @@ pub fn apply_changes(mut e timing.WordEdits, changes List[layers.WordChange])
     for c in changes
         if c.i >= 0 and c.i < e.spans.len()
             e.set_span(c.i, c.start, c.end)
+
+# ---- Marks in the lyrics -------------------------------------------------------
+
+## Carries out the lyrics' pauses and cuts as layers, in place of the ones made from marks before
+## (one that was switched off stays off). One undo step. Returns how many there are now, and the
+## marks that have no place in this take.
+pub fn EditModel.place_marks(mut self, lyrics str, now_ms int) (int, List[str])
+    t := self.word_timing else return (0, [])
+    e := self.edits else return (0, [])
+    placed := marks.place(marks.marks_of(lyrics), lyrics, t, if self.stack.words_enabled then e.spans else e.original)
+    before := self.stack
+    mut off := [f.target else "" for f in self.stack.vocal_fx if marks.is_from_mark(f) and not f.enabled]
+    mut same := [f for f in self.stack.vocal_fx if marks.is_from_mark(f)]
+    self.stack.vocal_fx = self.stack.vocal_fx.filter(|f| not marks.is_from_mark(f))
+    for f0 in placed.layers
+        mut f := f0
+        if k := off.index_of(f.target else "")
+            f.enabled = false
+            off = [x for i, x in off.enumerate() if i != k]
+        if old := same.find(|x| x.target == f.target and x.kind == f.kind and (x.start - f.start).abs() < 0.001 and (x.end - f.end).abs() < 0.001)
+            f.id = old.id                      # nothing about it changed
+        self.stack.vocal_fx.push(f)
+    self.commit(before, now_ms)
+    (placed.layers.len(), placed.lost)
+
+pub fn marks_note(n int, lost List[str]) str
+    mut said := if n == 0 then "" elif n == 1 then "1 pause or cut from your lyrics is in." else "{n} pauses and cuts from your lyrics are in."
+    if not lost.is_empty()
+        said = "{said} No place in this take for {lost.join(", ")}.".trim()
+    said
 
 # ---- Words the AI added --------------------------------------------------------
 
@@ -694,6 +726,8 @@ pub fn layer_rows(
             mark := chat_made.contains(f.id)
             where := if f.word != none
                 "on {f.target else "one word"}"
+            elif marks.is_from_mark(f)
+                "{f.target else ""} in your lyrics, at {short_time(f.start)}"
             elif tg := f.target
                 n := if r := f.ranges then r.len() else 0
                 "on {tg} ({n}×)"
@@ -714,6 +748,7 @@ pub fn layer_rows(
 @allow("expr.match.3") fn amount_label(f layers.VocalFX) str
     match f.kind
         VocalGain => if f.amount <= ADDED_DB then "silent" else "{f.amount:+.0} dB"
+        Pause => "{f.amount:.1} s"
         Pitch => if f.amount.abs() == 1.0 then "{f.amount:+.0} semitone" else "{f.amount:+.0} semitones"
         _ => "{f.amount:.0} dB"
 
@@ -886,6 +921,7 @@ pub fn timing_for_new_take(
     words_on bool,
     take str,
     resung List[List[float]],
+    held List[pauses.Pause] = [],
 ) timing.WordTiming
     mut out := t
     if not resung.is_empty()
@@ -896,6 +932,16 @@ pub fn timing_for_new_take(
         for i in 0..out.words.len()
             out.words[i].start = e.spans[i].start
             out.words[i].end = e.spans[i].end
+    if not held.is_empty()
+        # `resung` comes from the finished file: it is in the new take's time already
+        if old := t.resung
+            mut r := [[pauses.heard(held, x[0]), pauses.heard(held, x[1], stop: true)] for x in old if x.len() == 2]
+            r.extend(resung)
+            out.resung = r
+        for i in 0..out.words.len()
+            out.words[i].start = pauses.heard(held, out.words[i].start)
+            out.words[i].end = pauses.heard(held, out.words[i].end, stop: true).max(out.words[i].start)
+        out.duration = pauses.heard(held, out.duration)
     out.take = take
     out.stems = none
     out

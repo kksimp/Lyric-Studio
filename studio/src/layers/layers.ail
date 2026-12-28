@@ -7,6 +7,7 @@
 
 
 use kept
+use pauses
 
 # ---- Sound layers -------------------------------------------------------------
 
@@ -148,6 +149,8 @@ pub enum FxKind
     FadeOut
     BeatPump
     Volume
+    ## The range becomes `amount` seconds of silence, everything stopped; the rest moves.
+    Pause
 
 ## Effects on the vocal, in the picker's order.
 pub VOCAL_KINDS := [
@@ -170,6 +173,7 @@ pub VOCAL_KINDS := [
 ## Effects on the beat or the whole song, in the picker's order.
 pub SONG_KINDS := [
     FxKind.BeatMute,
+    FxKind.Pause,
     FxKind.FilterSweep,
     FxKind.BeatPump,
     FxKind.Volume,
@@ -200,6 +204,7 @@ pub ALL_KINDS := [
     FxKind.FadeOut,
     FxKind.BeatPump,
     FxKind.Volume,
+    FxKind.Pause,
 ]
 
 ## The name in the layers file (Swift's raw value).
@@ -226,6 +231,7 @@ pub fn kind_raw(k FxKind) str
         FadeOut => "fadeOut"
         BeatPump => "beatPump"
         Volume => "volume"
+        Pause => "pause"
 
 pub fn kind_from_raw(s str) FxKind?
     for k in ALL_KINDS
@@ -259,6 +265,7 @@ pub fn kind_title(k FxKind) str
         FadeOut => "Fade out"
         BeatPump => "Beat pump"
         Volume => "Song volume"
+        Pause => "Pause"
 
 ## The engine's name for it.
 @allow("expr.match.3") pub fn kind_engine_name(k FxKind) str
@@ -295,6 +302,7 @@ pub fn kind_help(k FxKind) str
         Tone => "More or less bass and treble on the vocal (warmer or brighter)."
         BeatPump => "The beat ducks on every beat and swells back (sidechain pumping); the vocal stays steady."
         Volume => "Turns the whole song, or just the beat, up or down here."
+        Pause => "Everything stops for exactly this long, then the song goes on. The range is what the silence takes the place of."
 
 ## Words for the AI so it knows what was added ("" for most).
 @allow("expr.match.3") pub fn kind_describe(k FxKind) str
@@ -450,6 +458,7 @@ fn ranges_from(j Json, key str) List[List[float]]?
         VocalGain => o.set("gain_db", Json.Num(self.amount))
         Pitch => o.set("semitones", Json.Num(self.amount))
         BeatMute => o.set("depth", Json.Num(self.amount))
+        Pause => o.set("seconds", Json.Num(self.amount))
         FilterSweep =>
             o.set("from_hz", Json.Num(self.from_hz else 300.0))
             o.set("to_hz", Json.Num(self.to_hz else 18000.0))
@@ -559,7 +568,7 @@ PLACE := "place"
 
 fn swift_knows(kind str) bool
     k := kind_from_raw(kind) else return false
-    k != FxKind.Pitch and k != FxKind.Distort
+    k != FxKind.Pitch and k != FxKind.Distort and k != FxKind.Pause
 
 ## Puts a list of effects in `o`: the ones both apps know under `key`, the rest under `more`.
 pub fn set_effects(mut o Json, key str, more str, fx List[VocalFX], unknown List[Json])
@@ -643,6 +652,12 @@ pub fn LayerStack.has_active_changes(self) bool
 ## An effect that works on the finished mix is on: the beat no longer sounds as written.
 pub fn LayerStack.changes_the_beat(self) bool
     self.vocal_fx.any(|f| f.enabled and kind_is_song(f.kind))
+
+## The pauses that are on, in song order.
+pub fn LayerStack.pauses(self) List[pauses.Pause]
+    pauses.in_order([
+        pauses.Pause(start: f.start, end: f.end, seconds: f.amount) for f in self.vocal_fx if f.enabled and f.kind == FxKind.Pause
+    ])
 
 fn groups(list List[WordChange], visible bool) List[WordLayer]
     mut by := Map[int, List[WordChange]]()

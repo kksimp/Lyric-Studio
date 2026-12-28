@@ -1,0 +1,206 @@
+# Marks in the lyrics that the app carries out on the finished song: "[pause 2s]", "[music stops]",
+# "[music back]", on a line of their own or inside a line. The music model never sees them (it
+# can't follow them and might sing them); once the take's words are found, each becomes a layer at
+# the word it stands before.
+use layers
+use markname
+use song
+use std.regex
+use timing
+use words
+
+pub struct Mark
+    pub kind markname.MarkKind
+    ## As written, with its brackets.
+    pub text str
+    ## The sung line it stands in or before (counted as the word finder counts), and how many of
+    ## that line's words are before it. A mark after the last line has `line` = how many there are.
+    pub line int
+    pub word int
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+fn words_in(text str) int
+    ws, _ := words.lyric_words(text)
+    ws.len()
+
+## The marks of a lyric, in order, with repeats written out as they are sung.
+pub fn marks_of(lyrics str) List[Mark]
+    mut out := List[Mark]()
+    if not lyrics.contains("[")
+        return out
+    inline := rx(r"\[[^\]]*\]")
+    mut line := 0
+    for raw in song.expand_repeats(lyrics, true).split("\n")
+        t := raw.trim()
+        if t == ""
+            continue
+        if t.starts_with("[") and t.ends_with("]")
+            # one mark, or a few beside each other
+            for c in inline.find_all(t)
+                inner := c.text.slice(1, c.text.len() - 1)
+                if k := markname.read_mark(inner)
+                    out.push(Mark(kind: k, text: "[{inner.trim()}]", line: line, word: 0))
+            continue
+        if t.contains("[")
+            for c in inline.find_all(t)
+                inner := c.text.slice(1, c.text.len() - 1)
+                if k := markname.read_mark(inner)
+                    out.push(Mark(kind: k, text: "[{inner.trim()}]", line: line, word: words_in(t.slice(0, c.start))))
+        line += 1
+    out
+
+# ---- Where they go in a take -------------------------------------------------------
+
+# A line as the sheet and the take both have it: without what is in brackets.
+fn plain(line str) str
+    words.cut_spans(line, '[', ']').words().join(" ")
+
+## The take's line for each of the sheet's: the same one when nothing changed, else the one that
+## reads the same (the second time it is sung is the second time it is written); -1 for a line
+## the take hasn't got.
+fn take_lines(sheet List[str], sung List[str]) List[int]
+    a := [plain(l) for l in sheet]
+    b := [plain(l) for l in sung]
+    if a == b
+        return [i for i in 0..a.len()]
+    mut out := List[int]()
+    mut from := 0
+    for l in a
+        mut at := -1
+        for k in from..b.len()
+            if b[k] == l
+                at = k
+                break
+        out.push(at)
+        if at >= 0
+            from = at + 1
+    out
+
+## How long a line's last word is given to ring out, and how much is left before the next one.
+TAIL := 0.12
+LEAD := 0.05
+## A gap longer than this is music you want to hear: the pause goes after it, not over it.
+LONG_GAP := 1.5
+
+struct Spot
+    ## Where your last word before the mark stops (-1: none), and the next one starts (-1: none).
+    before float
+    after float
+
+fn spot_of(m Mark, line int, t timing.WordTiming, spans List[timing.Span]) Spot
+    mut before := -1.0
+    mut after := -1.0
+    for i in 0..t.words.len().min(spans.len())
+        w := t.words[i]
+        if w.is_skipped() or w.is_extra() or w.is_adlib()
+            continue
+        if w.line < line or (w.line == line and w.index < m.word)
+            before = before.max(spans[i].end)
+        elif after < 0.0 or spans[i].start < after
+            after = spans[i].start
+    Spot(before: before, after: after)
+
+pub struct Placed
+    pub layers List[layers.VocalFX]
+    ## Marks whose line isn't in the take.
+    pub lost List[str]
+
+## The layers that carry out `ms` on a take whose words are `t`, sung at `spans`.
+pub fn place(ms List[Mark], lyrics str, t timing.WordTiming, spans List[timing.Span]) Placed
+    _, sheet := words.lyric_words(song.expand_repeats(lyrics, true))
+    lines := take_lines(sheet, t.lines)
+    mut out := List[layers.VocalFX]()
+    mut lost := List[str]()
+    mut off_at := -1.0
+    mut off_text := ""
+    for m in ms
+        line := if m.line >= lines.len() then t.lines.len() else lines[m.line]
+        if line < 0
+            lost.push(m.text)
+            continue
+        s := spot_of(m, line, t, spans)
+        # the moment just before the next word, or where the last one has rung out
+        at := if s.after >= 0.0 then (s.after - LEAD).max(s.before).max(0.0) else s.before + TAIL
+        match m.kind
+            Pause(seconds) =>
+                if s.after < 0.0 or s.before < 0.0
+                    lost.push(m.text)         # nothing to hold back before the first word or after the last
+                    continue
+                quiet := (s.before + TAIL).min(at)
+                start := if at - quiet > LONG_GAP then at else quiet
+                out.push(layer(layers.FxKind.Pause, start, at, seconds, m.text))
+            MusicOff =>
+                if off_at < 0.0
+                    off_at = at
+                    off_text = m.text
+            MusicOn =>
+                if off_at >= 0.0
+                    out.push(layer(layers.FxKind.BeatMute, off_at, at, -60.0, off_text))
+                off_at = -1.0
+    if off_at >= 0.0
+        out.push(layer(layers.FxKind.BeatMute, off_at, t.duration.max(off_at + 1.0), -60.0, off_text))
+    Placed(layers: out.filter(|f| f.kind == layers.FxKind.Pause or f.end - f.start > 0.05), lost: lost)
+
+MARK := "mark"
+
+fn layer(kind layers.FxKind, start float, end float, amount float, mark str) layers.VocalFX
+    mut f := layers.new_fx(kind, start, end)
+    f.amount = amount
+    f.target = mark
+    f.rest = [JsonMember(MARK, Json.Bool(true))]
+    f
+
+## Was this layer made from a mark in the lyrics?
+pub fn is_from_mark(f layers.VocalFX) bool
+    f.rest.any(|m| m.key == MARK and m.value == Json.Bool(true))
+
+SHEET := "[Verse]\none two\n[pause 2s]\nthree four [pause 1s] five\n[music stops]\nsix\n\n[music back]\n[Chorus]\nseven"
+
+fn sung(lines List[str], at List[float]) timing.WordTiming
+    mut ws := List[timing.Word]()
+    for li, l in lines.enumerate()
+        for i, w in l.words().enumerate()
+            a := at[ws.len()]
+            ws.push(timing.Word(line: li, index: i, word: w, start: a, end: a + 0.4, matched: true))
+    timing.WordTiming(words: ws, lines: lines, match_rate: 1.0, duration: 20.0, take: "/r/a.wav")
+
+fn spans(t timing.WordTiming) List[timing.Span]
+    timing.edits(t).original
+
+fn round2(x float) float
+    (x * 100.0).round() / 100.0
+
+@test fn marks_go_to_the_words_they_stand_before()
+    ms := marks_of(SHEET)
+    assert_eq([(m.line, m.word) for m in ms], [(1, 0), (1, 2), (2, 0), (3, 0)])
+    # the engine's lines keep the mark inside a line
+    t := sung(["one two", "three four five", "six", "seven"], [1.0, 1.5, 3.0, 3.5, 4.5, 6.0, 9.0])
+    p := place(ms, SHEET, t, spans(t))
+    assert_eq(p.lost, [])
+    assert_eq([(f.kind, round2(f.start), round2(f.end), f.amount) for f in p.layers], [
+        (layers.FxKind.Pause, 2.02, 2.95, 2.0),
+        (layers.FxKind.Pause, 4.02, 4.45, 1.0),
+        (layers.FxKind.BeatMute, 5.95, 8.95, -60.0),
+    ])
+    assert(p.layers.all(|f| is_from_mark(f)))
+
+@test fn music_that_stops_for_good_stays_off_to_the_end()
+    s := "one\n[music stops]\ntwo"
+    t := sung(["one", "two"], [1.0, 3.0])
+    p := place(marks_of(s), s, t, spans(t))
+    assert_eq([(round2(f.start), f.end) for f in p.layers], [(2.95, 20.0)])
+
+@test fn a_long_gap_is_music_and_stays()
+    s := "one\n[pause 2]\ntwo"
+    t := sung(["one", "two"], [1.0, 9.0])
+    p := place(marks_of(s), s, t, spans(t))
+    assert_eq([(round2(f.start), round2(f.end)) for f in p.layers], [(8.95, 8.95)])
+
+@test fn a_mark_whose_line_was_changed_since_is_named()
+    s := "one\n[pause 2]\nnew words\n[pause 3]\nthree"
+    t := sung(["one", "two", "three"], [1.0, 2.0, 3.0])
+    p := place(marks_of(s), s, t, spans(t))
+    assert_eq(p.lost, ["[pause 2]"])
+    assert_eq([f.amount for f in p.layers], [3.0])

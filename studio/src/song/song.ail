@@ -17,6 +17,8 @@
 # Deliberate change from the Swift app (Kaleb, 2026-12-19): a new song has an
 # empty style and no preselected genre.
 
+use markname
+
 pub enum Status
     InProgress
     Released
@@ -247,7 +249,7 @@ pub fn is_tag(line str) bool
 
 ## The name inside a tag line (`[Verse 1]` gives "Verse 1"), none for any other line.
 pub fn tag_name(line str) str?
-    if not is_tag(line)
+    if not is_tag(line) or markname.is_mark_line(line)    # a pause isn't a section
         return none
     t := line.trim()
     t.slice(1, t.len() - 1).trim()
@@ -259,7 +261,7 @@ pub fn lyric_lines(s Song) List[str]
 
 ## Section names already tagged, in order.
 pub fn sections(s Song) List[str]
-    [tag_name(l) else "" for l in s.lyrics.split("\n") if l != "" and is_tag(l)]
+    [tag_name(l) else "" for l in s.lyrics.split("\n") if l != "" and is_tag(l) and not markname.is_mark_line(l)]
 
 ## For every row of the lyrics (blanks kept) the section it belongs to: the tag
 ## row itself and every row below it up to the next tag; none before the first tag.

@@ -1,0 +1,78 @@
+# What a pair of brackets in the lyrics asks the app to do ("[pause 2s]", "[music stops]",
+# "[music back]"), told apart from a section's name. src/marks puts them in a take.
+use std.regex
+
+pub enum MarkKind
+    Pause(seconds float)
+    MusicOff
+    MusicOn
+
+pub DEFAULT_PAUSE := 1.0
+pub MAX_PAUSE := 15.0
+
+NUMBERS := [("half", 0.5), ("one", 1.0), ("two", 2.0), ("three", 3.0), ("four", 4.0), ("five", 5.0), ("six", 6.0), ("eight", 8.0), ("ten", 10.0)]
+
+HINTS := ["pause", "silence", "music", "beat", "instrumental", "everything", "hard cut"]
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+## What the words inside a pair of brackets ask for; none for a section's name or anything else.
+pub fn read_mark(inner str) MarkKind?
+    t := inner.trim().to_lower()
+    # every tag of every song comes through here: the patterns are built only for the few that may match
+    if not HINTS.any(|h| t.contains(h))
+        return none
+    if rx(r"^(?:[\d.]+|[a-z]+)?[\s-]*(?:s|secs?|seconds?)?[\s-]*(?:long |full |dramatic |total |complete )?(?:pause|silence)\b").is_match(t)
+        if m := rx(r"\d+(?:\.\d+)?|\.\d+").find(t)
+            s := m.text.to_float() else (("0{m.text}").to_float() else DEFAULT_PAUSE)
+            return Pause(seconds: s.max(0.1).min(MAX_PAUSE))
+        for w in rx(r"[^a-z]+").split(t)
+            if n := NUMBERS.find(|n| n.0 == w)
+                return Pause(seconds: n.1)
+        return Pause(seconds: DEFAULT_PAUSE)
+    if rx(r"^(?:hard cut|cut to silence|no music|(?:all )?(?:the )?(?:music|beat|instrumental|everything)\s*(?:-|:)?\s*(?:hard )?(?:stops?|cuts?(?: out)?|drops? out|off|out|ends?|gone))$").is_match(t)
+        return MusicOff
+    if rx(r"^(?:(?:all )?(?:the )?(?:music|beat|instrumental|everything)\s*(?:-|:)?\s*(?:(?:comes? |kicks? |drops? )?(?:back(?: in)?|in)|returns?|on|enters?|starts?(?: again)?|resumes?|drops?))$").is_match(t)
+        return MusicOn
+    none
+
+## A line that is only marks: no section, and nothing sung.
+pub fn is_mark_line(line str) bool
+    t := line.trim()
+    if not t.starts_with("[") or not t.ends_with("]")
+        return false
+    if not HINTS.any(|h| t.to_lower().contains(h))
+        return false
+    inside := rx(r"\[[^\]]*\]").find_all(t)
+    not inside.is_empty() and inside.all(|m| read_mark(m.text.slice(1, m.text.len() - 1)) != none)
+
+## `line` as it is sung: without the marks in it.
+pub fn without_marks(line str) str
+    if not line.contains("[")
+        return line
+    mut out := ""
+    mut from := 0
+    for m in rx(r"\s*\[[^\]]*\]").find_all(line)
+        inner := m.text.trim()
+        if read_mark(inner.slice(1, inner.len() - 1)) != none
+            out = "{out}{line.slice(from, m.start)}"
+            from = m.end
+    if from == 0 then line else "{out}{line.slice(from, line.len())}".trim()
+
+@test fn marks_are_told_from_sections()
+    for s, secs in [("pause 2s", 2.0), ("Pause 1.5 seconds", 1.5), ("pause .5", 0.5), ("2 second pause", 2.0), ("2-second pause", 2.0), ("pause: half a second", 0.5), ("pause for three seconds", 3.0), ("silence 4", 4.0), ("pause", 1.0), ("long pause", 1.0), ("pause 90", 15.0)]
+        assert_eq(read_mark(s), MarkKind.Pause(seconds: secs))
+    for s in ["music stops", "Music off", "beat cuts out", "the beat drops out", "hard cut", "everything stops", "no music"]
+        assert_eq(read_mark(s), MarkKind.MusicOff)
+    for s in ["music back", "beat comes back in", "music on", "the music returns", "beat drops"]
+        assert_eq(read_mark(s), MarkKind.MusicOn)
+    for s in ["Verse 1", "Chorus x2", "Instrumental", "Verse - silent", "Beat switch", "Drop", "Intro", "Music", "Break"]
+        assert(read_mark(s) == none)
+
+@test fn lines_without_their_marks()
+    assert(is_mark_line(" [pause 2s] ") and is_mark_line("[music stops] [pause 2s]"))
+    assert(not is_mark_line("[Verse 1]") and not is_mark_line("one [pause]") and not is_mark_line("[Verse] [pause 2s]"))
+    assert_eq(without_marks("the door is open, [pause 1.5s] come in"), "the door is open, come in")
+    assert_eq(without_marks("[pause 1s] hey (yeah)"), "hey (yeah)")
+    assert_eq(without_marks("hey [x2]"), "hey [x2]")
