@@ -107,14 +107,29 @@ pub struct Placed
     ## Marks whose line isn't in the take.
     pub lost List[str]
 
+@allow("expr.match.3")
+
 ## The layers that carry out `ms` on a take whose words are `t`, sung at `spans`.
 pub fn place(ms List[Mark], lyrics str, t timing.WordTiming, spans List[timing.Span]) Placed
     _, sheet := words.lyric_words(song.expand_repeats(lyrics, true))
     lines := take_lines(sheet, t.lines)
     mut out := List[layers.VocalFX]()
     mut lost := List[str]()
-    mut off_at := -1.0
-    mut off_text := ""
+    mut now := Playing()
+    mut open := List[Stretch]()
+    # a track whose first mark says it comes in was silent until there
+    mut named := List[str]()
+    for m in ms
+        match m.kind
+            On(part, enters) =>
+                if enters and not named.contains(part)
+                    now.off.push(part)
+                    open.push(Stretch(part: part, db: GONE, start: 0.0, text: m.text))
+                named.push(part)
+            Off(part) => named.push(part)
+            Only(_) => named.extend(TRACKS)
+            Level(part, _) => named.push(part)
+            Pause | MusicOff | MusicOn => named = named
     for m in ms
         line := if m.line >= lines.len() then t.lines.len() else lines[m.line]
         if line < 0
@@ -131,17 +146,80 @@ pub fn place(ms List[Mark], lyrics str, t timing.WordTiming, spans List[timing.S
                 quiet := (s.before + TAIL).min(at)
                 start := if at - quiet > LONG_GAP then at else quiet
                 out.push(layer(layers.FxKind.Pause, start, at, seconds, m.text))
-            MusicOff =>
-                if off_at < 0.0
-                    off_at = at
-                    off_text = m.text
-            MusicOn =>
-                if off_at >= 0.0
-                    out.push(layer(layers.FxKind.BeatMute, off_at, at, -60.0, off_text))
-                off_at = -1.0
-    if off_at >= 0.0
-        out.push(layer(layers.FxKind.BeatMute, off_at, t.duration.max(off_at + 1.0), -60.0, off_text))
+            _ =>
+                now.follow(m.kind)
+                want := now.levels()
+                mut kept := List[Stretch]()
+                for o in open
+                    if want.contains((o.part, o.db))
+                        kept.push(o)
+                    else
+                        out.push(o.as_layer(at))
+                for part, db in want
+                    if not kept.any(|k| k.part == part)
+                        kept.push(Stretch(part: part, db: db, start: at, text: m.text))
+                open = kept
+    for o in open
+        out.push(o.as_layer(t.duration.max(o.start + 1.0)))
     Placed(layers: out.filter(|f| f.kind == layers.FxKind.Pause or f.end - f.start > 0.05), lost: lost)
+
+TRACKS := ["drums", "bass", "other"]
+GONE := -60.0
+
+# What plays at a moment, as the marks before it left it.
+struct Playing
+    all_off bool = false
+    all_db float = 0.0
+    off List[str] = []
+    db Map[str, float] = {}
+
+fn Playing.follow(mut self, k markname.MarkKind)
+    match k
+        MusicOff => self.all_off = true
+        MusicOn =>
+            self.all_off = false
+        Off(part) =>
+            if not self.off.contains(part)
+                self.off.push(part)
+        On(part, _) =>
+            self.all_off = false
+            self.off = self.off.filter(|p| p != part)
+        Only(part) =>
+            self.all_off = false
+            self.off = TRACKS.filter(|p| p != part)
+        Level(part, db) =>
+            if part == "beat"
+                self.all_db = db
+            else
+                self.db[part] = db
+        Pause => self.all_db = self.all_db
+
+# The changes that makes, as (part, dB). Effects add up on the song as it came, so no two of
+# them may touch the same track: all of the music, or its tracks one by one.
+fn Playing.levels(self) List[(str, float)]
+    if self.all_off
+        return [("all", GONE)]
+    if self.off.is_empty() and not TRACKS.any(|p| (self.db.get(p) else 0.0) != 0.0)
+        return if self.all_db == 0.0 then [] else [("beat", self.all_db)]
+    mut out := List[(str, float)]()
+    for p in TRACKS
+        db := if self.off.contains(p) then GONE else self.all_db + (self.db.get(p) else 0.0)
+        if db != 0.0
+            out.push((p, db))
+    out
+
+struct Stretch
+    part str
+    db float
+    start float
+    text str
+
+fn Stretch.as_layer(self, end float) layers.VocalFX
+    if self.part == "all"
+        return layer(layers.FxKind.BeatMute, self.start, end, GONE, self.text)
+    mut f := layer(layers.FxKind.Volume, self.start, end, self.db, self.text)
+    f.part = self.part
+    f
 
 MARK := "mark"
 
@@ -204,3 +282,26 @@ fn round2(x float) float
     p := place(marks_of(s), s, t, spans(t))
     assert_eq(p.lost, ["[pause 2]"])
     assert_eq([f.amount for f in p.layers], [3.0])
+
+fn levels_of(p Placed) List[(str, float, float, float)]
+    [(f.part else "all", round2(f.start), round2(f.end), f.amount) for f in p.layers]
+
+@test fn tracks_come_and_go_at_a_line()
+    s := "one\n[drums out]\ntwo\n[bass quieter]\nthree\n[drums back]\nfour\n[music stops]\nfive\n[music back]\nsix"
+    t := sung(["one", "two", "three", "four", "five", "six"], [1.05, 2.05, 3.05, 4.05, 5.05, 6.05])
+    assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [
+        ("drums", 2.0, 4.0, -60.0),
+        ("bass", 3.0, 5.0, -6.0),
+        ("all", 5.0, 6.0, -60.0),
+        ("bass", 6.0, 20.0, -6.0),
+    ])
+
+@test fn a_track_that_comes_in_is_silent_before()
+    s := "one\n[drums in]\ntwo\n[only piano]\nthree"
+    t := sung(["one", "two", "three"], [1.05, 2.05, 3.05])
+    assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [("drums", 0.0, 2.0, -60.0), ("drums", 3.0, 20.0, -60.0), ("bass", 3.0, 20.0, -60.0)])
+
+@test fn all_of_the_music_down_and_one_track_off_never_meet_on_a_track()
+    s := "one\n[music down 3 db]\ntwo\n[drums out]\nthree"
+    t := sung(["one", "two", "three"], [1.05, 2.05, 3.05])
+    assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [("beat", 2.0, 3.0, -3.0), ("drums", 3.0, 20.0, -60.0), ("bass", 3.0, 20.0, -3.0), ("other", 3.0, 20.0, -3.0)])

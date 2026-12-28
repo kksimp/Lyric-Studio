@@ -320,6 +320,9 @@ pub DISTORT_STRENGTH := 0.5
 ## Distortion's characters: (engine name, picker title). The engine's are in vocalfx/distort.ail.
 pub DISTORT_CHARACTERS := [("warm", "Warm"), ("gritty", "Gritty"), ("fuzz", "Fuzz")]
 
+## What a volume effect can turn up or down, in the picker's order.
+pub VOLUME_PARTS := ["all", "beat", "drums", "bass", "other"]
+
 ## Backup harmony intervals: (engine name, picker title).
 pub INTERVALS := [
     ("third-up", "3rd above"),
@@ -383,6 +386,13 @@ pub fn new_fx(kind FxKind, start float, end float) VocalFX
     VocalFX(id: new_id(), kind: kind, start: start, end: end)
 
 pub fn VocalFX.title(self) str
+    if self.kind == FxKind.Volume
+        match (self.part else "all")
+            "beat" => return "Beat volume"
+            "drums" => return "Drums volume"
+            "bass" => return "Bass volume"
+            "other" => return "Melody volume"
+            _ => return kind_title(self.kind)
     kind_title(self.kind)
 
 fn near(a float, b float) bool
