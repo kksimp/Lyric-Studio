@@ -471,3 +471,82 @@ fn kind_name(e Effect) str
     assert_eq(kinds(k.take_effects()), ["engine tracks"])
     k.job_done(JobKind.Tracks(take: "/r/a.wav", keep: true), Json.Null, "", "", "")
     assert_eq(kinds(k.take_effects()), ["engine score"])
+
+fn added(i int, line int, word str, a float, b float) timing.Word
+    timing.Word(line: line, index: i, word: word, start: a, end: b, matched: false, extra: true)
+
+fn timing_with_added(take str) timing.WordTiming
+    mut t := timing_of(take)
+    t.words.insert(2, added(0, 0, "oh", 2.2, 2.5))
+    t.words.insert(3, added(0, 0, "yeah", 2.5, 2.9))
+    t
+
+fn silent(st layers.LayerStack) List[List[float]]
+    for f in st.vocal_fx
+        if f.target == ADDED_WORDS
+            return f.ranges else []
+    []
+
+@test fn added_words_are_silenced_once_the_words_are_found()
+    mut sc := opened()
+    sc.find_words()
+    _ := sc.take_effects()
+    sc.job_done(JobKind.FindWords, Json.Null, "", "", "")
+    _ := sc.take_effects()
+    sc.now_ms = 5000
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), timing_with_added("/r/a.wav"), [], none, none)
+    es := sc.take_effects()
+    assert_eq(kinds(es), ["load", "save-stack", "engine compose"])
+    assert_eq(silent(sc.model.stack), [[2.2, 2.9, 4.0]])
+    assert((sc.model.note else "").contains("2 words the AI added are silenced"))
+    # the mix is only made ready: nothing starts to play
+    sc.job_done(JobKind.Mix(play_from: LOAD_ONLY), Json.Null, "/tmp/m.wav", "", "")
+    assert_eq(kinds(sc.take_effects()), ["load"])
+    assert_eq(sc.playing, "/tmp/m.wav")
+    # a take saved with them hasn't got those words
+    assert_eq(without_silenced(timing_with_added("/r/a.wav"), sc.model.stack), timing_of("/r/a.wav"))
+    # Undo brings them back, and Play plays the take as it was sung
+    assert(sc.can_undo())
+    sc.undo()
+    assert_eq(silent(sc.model.stack), [])
+    _ := sc.take_effects()
+    sc.toggle_play()
+    assert_eq(kinds(sc.take_effects()), ["play"])
+    assert_eq(sc.playing, "/r/a.wav")
+
+@test fn a_take_that_only_opens_keeps_its_layers()
+    mut sc := opened()
+    sc.pick("/r/a.wav")
+    _ := sc.take_effects()
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), timing_with_added("/r/a.wav"), [], none, none)
+    assert_eq(kinds(sc.take_effects()), ["load"])
+    assert_eq(silent(sc.model.stack), [])
+
+@test fn a_silencer_that_was_off_stays_off()
+    mut m := new_model()
+    m.open("/r/a.wav", layers.LayerStack(), timing_with_added("/r/a.wav"))
+    assert_eq(m.silence_added(0), 2)
+    _ := m.toggle_layer(m.stack.vocal_fx[0].id, 2000)
+    assert(not m.keeps_to_my_words())
+    assert_eq(m.silence_added(4000), 0)
+    assert_eq(m.stack.vocal_fx.len(), 1)
+    assert(not m.stack.vocal_fx[0].enabled)
+
+@test fn words_that_may_be_yours_are_never_silenced()
+    base := timing_of("/r/a.wav")
+    # one alone
+    mut t := base
+    t.words.insert(2, added(0, 0, "oh", 2.2, 2.5))
+    assert_eq(added_spots(t).1, 0)
+    # on top of a word of yours
+    mut u := timing_with_added("/r/a.wav")
+    u.words[1].end = 2.6
+    assert_eq(added_spots(u).1, 0)
+    # beside a word that was left out
+    mut v := timing_with_added("/r/a.wav")
+    v.words[4].skipped = true
+    assert_eq(added_spots(v).1, 0)
+    # a backing voice
+    mut b := timing_with_added("/r/a.wav")
+    b.words[2].rest = [JsonMember(key: "backing", value: Json.Bool(true))]
+    assert_eq(added_spots(b).1, 0)

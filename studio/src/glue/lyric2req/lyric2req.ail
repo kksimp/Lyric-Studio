@@ -451,6 +451,85 @@ fn yes(v str, auto bool) bool
     t := v.trim().to_lower()
     t == "on" or t == "yes" or t == "true" or t == "1" or (auto and t == "auto")
 
+# ---- Tags the model reads as tags -------------------------------------------
+# The music model takes "[Verse 2 - whispered]" as a direction, but sings long ones out
+# ("[Verse 1 - spoken slowly, no drums, then the bass comes in]"). The song's file keeps
+# what you wrote; only what the model gets is shortened.
+
+## The most words of a section's name, and of its direction, that go to the model.
+pub TAG_WORDS := 4
+
+## Ways to deliver a part, the most telling first: what is kept of a direction that is too long.
+DELIVERIES := [
+    ("double-time", "double-time"), ("double time", "double-time"), ("half-time", "half-time"), ("half time", "half-time"),
+    ("whisper", "whispered"), ("spoken", "spoken"), ("speaking", "spoken"), ("talking", "spoken"),
+    ("melodic rap", "melodic rap"), ("aggressive rap", "aggressive rap"), ("rap", "rap"), ("scream", "screamed"), ("shout", "shouted"),
+    ("a cappella", "a cappella"), ("acapella", "a cappella"), ("melodic", "melodic"), ("sung", "sung"), ("singing", "sung"),
+    ("instrumental", "instrumental"), ("aggressive", "aggressive"), ("soft", "soft"), ("quiet", "quiet"), ("loud", "loud"),
+]
+
+## A direction short enough to be read as one: itself, or the way of delivering the part it names,
+## or its first few words; "" when it is only a long description.
+pub fn short_direction(d str) str
+    own := d.trim()
+    if own.words().len() <= TAG_WORDS and not own.contains(",") and not own.contains(";")
+        return own
+    # "no rapping" and "not sung" ask for the opposite
+    low := rx(r"\b(?:no|not|without|never|less)\s+[\pL-]+").replace(own.to_lower(), " ")
+    word_start := r"(?:^|[^\pL])"
+    for find, say in DELIVERIES
+        if rx("{word_start}{find}").is_match(low)
+            return say
+    first := rx(r"[,;.:]").split(own)[0].trim()
+    if first.words().len() <= TAG_WORDS then first else ""
+
+## Is this tag a stage direction for the finished song ("[pause 2 seconds]", "[music stops]")?
+## The model can't follow it and might sing it.
+fn is_stage_mark(name str) bool
+    rx(r"(?i)\b(?:pause|silence|silent|(?:music|beat|drums?|bass|everything|instruments?)\s+(?:stops?|cuts?|drops?|out|in|enters?|returns?|comes?))\b").is_match(name)
+
+fn is_mark_line(ln str) bool
+    inner := tag_inner(ln) else return false
+    name := split_direction(inner).0.trim()
+    section_kind(name) == none and is_stage_mark(name)
+
+fn kind_name(kind str) str
+    match kind
+        "pre-chorus" => "Pre-Chorus"
+        _ => "{kind.slice(0, 1).to_upper()}{kind.slice(1, kind.len())}"
+
+## `lyrics` with only tags the model reads as tags: a name and one short direction. A long name
+## becomes the kind of part it is, and marks inside a line are left out.
+pub fn short_tags(lyrics str) str
+    inline := rx(r"\s*\[[^\]]*\]")
+    mut out := List[str]()
+    for ln in lyrics.split("\n")
+        inner := tag_inner(ln) else
+            # a mark inside a sung line
+            out.push(if ln.contains("[") and not blank(inline.replace(ln, "")) then inline.replace(ln, "").trim() else ln)
+            continue
+        n0, d0 := split_direction(inner)
+        mut name := n0.trim()
+        mut d := d0.trim()
+        kind := section_kind(name)
+        if name.words().len() > TAG_WORDS or name.contains(":") or name.contains(",")
+            # "Verse 1: spoken, no drums" or "Chapter 4: The home you left me in"
+            at := rx(r"[:,(–—]").find(name)
+            head := if m := at then name.slice(0, m.start).trim() else name
+            rest := if m := at then name.slice(m.end, name.len()).trim() else ""
+            if k := section_kind(head)
+                name = if head.words().len() <= TAG_WORDS then head else kind_name(k)
+                if d == ""
+                    d = short_direction(rest)
+                    # a title isn't a direction
+                    if not DELIVERIES.any(|x| d.to_lower().contains(x.1) or d.to_lower().contains(x.0))
+                        d = ""
+            else
+                name = "Verse"
+        d = short_direction(d)
+        out.push(if d == "" then "[{name}]" else "[{name} - {d}]")
+    out.join("\n")
+
 pub struct Options
     pub seed int = 42
     pub lm str = "acestep-5Hz-lm-0.6B-Q8_0.gguf"
@@ -474,7 +553,8 @@ fn to_float(key str, text str) float ! LyricError
 pub fn request(text str, opts Options) Request ! LyricError
     raw := [l.trim_end() for l in py.splitlines(text)]
     meta, body0 := parse_header(raw)
-    body := body0.filter(|l| not blank(l))
+    # a pause mark isn't a section: a song with nothing else in brackets still gets its sections found
+    body := body0.filter(|l| not blank(l) and not is_mark_line(l))
     seed := opts.seed
     bpm_text := meta_get(meta, "bpm")
     mut bpm := 0
@@ -490,6 +570,8 @@ pub fn request(text str, opts Options) Request ! LyricError
         plan := plan_double_time(tagged, bpm.to_float())   # before the profile's directions: those aren't the song's own
         lyrics = apply_double_time(lyrics, plan.verses)
         dt_note = if plan.verses.len() > 0 then "double time: {plan.verses.join(", ")} ({plan.why})" else "double time: none ({plan.why})"
+    note := double_time_note(lyrics)
+    lyrics = short_tags(lyrics)            # after double time, which reads a tag's whole direction
     dur_meta := to_float("duration", meta_get(meta, "duration"))?
     # no duration: rough rap pacing, ~3 s per line, plus intro/outro room
     dur_guess := py.round_even(body.len().to_float() * 3.0 + 10.0).max(30).min(600)
@@ -500,7 +582,7 @@ pub fn request(text str, opts Options) Request ! LyricError
         keyscale = key_from_choices(meta_get(meta, "key_choices"), seed)
     lang := if meta_has(meta, "language") then meta_get(meta, "language") else "en"
     mut members := [
-        py.kv("caption", py.str_(with_note(tidy_caption(style), double_time_note(lyrics)))),
+        py.kv("caption", py.str_(with_note(tidy_caption(style), note))),
         py.kv("lyrics", py.str_(lyrics)),
         py.kv("bpm", py.int_(bpm)),
         py.kv("duration", dur),
@@ -539,6 +621,31 @@ pub fn request(text str, opts Options) Request ! LyricError
     assert_eq(section_kind("Interlude"), none)
     assert_eq(tidy_caption("dark trap, 117 BPM, A# minor, heavy 808s"), "dark trap, heavy 808s")
     assert_eq(with_note("dark trap,", "Verse 2 switches."), "dark trap. Verse 2 switches.")
+
+@test fn only_short_tags_reach_the_model()
+    # these are read as tags already
+    for t in ["[Verse 2 - whispered]", "[Chorus]", "[Verse 2 - double-time aggressive rap]", "[Guitar Solo]", "[Final Chorus - half-time melodic sung]"]
+        assert_eq(short_tags(t), t)
+    assert_eq(short_tags("[Verse 1 - spoken slowly over soft piano, no drums, then the bass comes in]"), "[Verse 1 - spoken]")
+    assert_eq(short_tags("[Verse 1 - cold, controlled, no rapping, spoken]"), "[Verse 1 - spoken]")
+    assert_eq(short_tags("[Bridge - everything falls away until only a heartbeat is left]"), "[Bridge]")
+    assert_eq(short_tags("[Verse 3: whispered, close to the mic]"), "[Verse 3 - whispered]")
+    assert_eq(short_tags("[Chapter 4: The home you left me in]"), "[Verse]")
+    assert_eq(short_tags("[Verse]\nI waited [pause] here"), "[Verse]\nI waited here")
+    assert(is_mark_line("[pause 2 seconds]") and is_mark_line(" [Music stops] "))
+    assert(not is_mark_line("[Verse - silent]") and not is_mark_line("[Drop]"))
+
+@test fn a_pause_mark_alone_does_not_make_a_song_tagged()
+    r := request("#title: T\n\none\n[pause 2]\ntwo\n", Options()) else err
+        assert_eq("{err}", "")
+        return
+    assert_eq((py.get(r.json, "lyrics") else py.Val.Null), py.str_("[Verse]\none\ntwo"))
+
+@test fn a_songs_long_tag_is_shortened_in_the_request_only()
+    r := request("#title: T\n#bpm: 90\n\n[Verse 1 - spoken like a letter, no drums at all]\none line\n[pause 1.5]\ntwo\n", Options()) else err
+        assert_eq("{err}", "")
+        return
+    assert_eq((py.get(r.json, "lyrics") else py.Val.Null), py.str_("[Verse 1 - spoken]\none line\ntwo"))
 
 @test fn a_tempo_with_a_decimal_is_rounded()
     r := request("#title: T\n#bpm: 92.5\n\none line\n", Options()) else err

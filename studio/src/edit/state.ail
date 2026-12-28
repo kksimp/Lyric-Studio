@@ -155,9 +155,14 @@ pub fn load_note(t timing.WordTiming) str
         if added > 0 and left > 0
             creative = "{creative},"
         if left > 0
-            creative = "{creative} {left} left out (crossed out)"
+            creative = "{creative} {left} left out (crossed out){left_out_words(t)}"
         creative = "{creative}."
     "{t.words.len()} words, {rate}% heard clearly. Dimmed words are best guesses between their neighbours.{creative}"
+
+## Which words were left out, when they are few enough to name: ": “rain”, “stay”".
+fn left_out_words(t timing.WordTiming) str
+    ws := ["“{w.word}”" for w in t.words if w.is_skipped()]
+    if ws.len() > 5 then "" else ": {ws.join(", ")}"
 
 # ---- Word edits as layers -------------------------------------------------
 
@@ -178,6 +183,88 @@ pub fn apply_changes(mut e timing.WordEdits, changes List[layers.WordChange])
     for c in changes
         if c.i >= 0 and c.i < e.spans.len()
             e.set_span(c.i, c.start, c.end)
+
+# ---- Words the AI added --------------------------------------------------------
+
+## What the layer that silences them is on, in the layer list and in its file.
+pub ADDED_WORDS := "words the AI added"
+## How far down: gone, to the ear.
+pub ADDED_DB := -60.0
+
+fn is_silencer(f layers.VocalFX) bool
+    f.kind == layers.FxKind.VocalGain and f.target == ADDED_WORDS
+
+fn is_backing(w timing.Word) bool
+    w.rest.any(|m| m.key == "backing" and m.value == Json.Bool(true))
+
+## The stretches where the AI sang words of its own and nothing of yours, as (start, end, where
+## your next word starts), and how many words they are. Two added words in a row or more: a lone
+## one, one on top of your words or one beside a word that was left out is as often your own word
+## heard wrong, and stays (marked, as before).
+pub fn added_spots(t timing.WordTiming) (List[List[float]], int)
+    ws := t.words
+    mut spots := List[List[float]]()
+    mut count := 0
+    mut i := 0
+    while i < ws.len()
+        if not ws[i].is_extra() or is_backing(ws[i])
+            i += 1
+            continue
+        mut j := i
+        mut b := ws[i].end
+        while j < ws.len() and ws[j].is_extra() and not is_backing(ws[j])
+            b = b.max(ws[j].end)
+            j += 1
+        a := ws[i].start
+        left_out := (i > 0 and ws[i - 1].is_skipped()) or (j < ws.len() and ws[j].is_skipped())
+        yours := ws.filter(|w| not w.is_skipped() and (not w.is_extra() or is_backing(w)))
+        if j - i >= 2 and b - a >= 0.1 and not left_out and not yours.any(|w| w.start < b and w.end > a)
+            mut spot := [a, b]
+            if next := [w.start for w in yours if w.start >= b].min()
+                spot.push(next)
+            spots.push(spot)
+            count += j - i
+        i = j
+    (spots, count)
+
+## Silence the words the AI added, as one layer that Undo or its eye takes away again. Returns how
+## many words that is. A layer from before is made again for the words as they are now, and stays
+## off when it was off.
+pub fn EditModel.silence_added(mut self, now_ms int) int
+    t := self.word_timing else return 0
+    before := self.stack
+    was := self.stack.vocal_fx.find(|f| is_silencer(f))
+    self.stack.vocal_fx = self.stack.vocal_fx.filter(|f| not is_silencer(f))
+    spots, count := added_spots(t)
+    if count > 0
+        mut f := layers.new_fx(layers.FxKind.VocalGain, spots[0][0], spots[spots.len() - 1][1])
+        f.amount = ADDED_DB
+        f.ranges = spots
+        f.target = ADDED_WORDS
+        if w := was
+            f.id = w.id
+            f.enabled = w.enabled
+        self.stack.vocal_fx.push(f)
+    self.commit(before, now_ms)
+    if was != none and not (was?.enabled else true) then 0 else count
+
+## Does the take silence what the AI added, or has it nothing to silence?
+pub fn EditModel.keeps_to_my_words(self) bool
+    if self.stack.vocal_fx.any(|f| is_silencer(f) and f.enabled)
+        return true
+    t := self.word_timing else return true
+    added_spots(t).1 == 0
+
+pub fn silenced_note(n int) str
+    if n == 1 then "1 word the AI added is silenced (Undo brings it back)." else "{n} words the AI added are silenced (Undo brings them back)."
+
+## `t` without the added words the layers of `st` silence: a take saved with them hasn't got those words.
+pub fn without_silenced(t timing.WordTiming, st layers.LayerStack) timing.WordTiming
+    f := st.vocal_fx.find(|f| is_silencer(f) and f.enabled) else return t
+    spots := f.ranges else return t
+    mut out := t
+    out.words = t.words.filter(|w| not w.is_extra() or is_backing(w) or not spots.any(|s| w.start >= s[0] - 0.001 and w.end <= s[1] + 0.001))
+    out
 
 ## New word edits: the stack's word layer follows them (the Swift app's onChange(of: edits)).
 pub fn EditModel.set_edits(mut self, e timing.WordEdits, now_ms int)
@@ -626,7 +713,7 @@ pub fn layer_rows(
 
 @allow("expr.match.3") fn amount_label(f layers.VocalFX) str
     match f.kind
-        VocalGain => "{f.amount:+.0} dB"
+        VocalGain => if f.amount <= ADDED_DB then "silent" else "{f.amount:+.0} dB"
         Pitch => if f.amount.abs() == 1.0 then "{f.amount:+.0} semitone" else "{f.amount:+.0} semitones"
         _ => "{f.amount:.0} dB"
 

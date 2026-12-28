@@ -163,6 +163,8 @@ pub struct Screen
     beat_from str = ""
     ## The score before a running `score rewrite` (its result is one undo step).
     pub rewrite_before score.Score? = none
+    ## The take whose added words are silenced when it opens: its words were just listened to.
+    silence_on str = ""
     ## How many rewrites the score had when the last one was asked for (`fresh_seed`).
     pub rewrites_tried int = 0
 
@@ -270,8 +272,28 @@ pub fn Screen.take_loaded(
     self.bpm = if b := bpm then (if b > 0.0 then b else none) else none # 0 = "planner chose": never divide by it
     self.playing = take
     self.emit(Effect.Play(path: take, from: 0.0, play: false))
+    if self.silence_on == take
+        self.silence_on = ""
+        self.silence_added()
     if b := self.bpm
         self.run(JobKind.BeatGrid, ["beatgrid", take, "--bpm", "{b}"], "")
+
+## The AI sang words you didn't write: they are silenced at once, and the mix without them is
+## what plays next. Nothing starts playing by itself.
+fn Screen.silence_added(mut self)
+    before := self.model.stack
+    n := self.model.silence_added(self.now_ms)
+    if self.model.stack == before
+        return
+    self.saved()
+    if n > 0
+        self.model.note = "{self.model.note else ""} {silenced_note(n)}".trim()
+    if self.can_mix()
+        self.model.busy = "Updating the mix…"
+        self.run(JobKind.Mix(play_from: LOAD_ONLY), ["compose", "-", "--out", "-"], self.spec())
+
+## `JobKind.Mix`'s `play_from` for a mix that is only made ready to play.
+LOAD_ONLY := -2.0
 
 ## Splits `take` into its tracks, which the Lines page's rows and the Beat page need. In the
 ## background once a session when the take opens (its words are found, so the splitter's work is
@@ -354,6 +376,13 @@ pub fn Screen.player_at(mut self, t float, playing bool, duration float)
 
 ## Space: play or pause (from just before the selected word when nothing is loaded).
 pub fn Screen.toggle_play(mut self)
+    if self.model.preview == none and self.clip == none and not self.is_playing and self.playing != self.model.take and not self.can_mix()
+        # Undo took the last layer away: the take itself plays, not the mix from before
+        if take := self.model.take
+            if self.playing != none
+                self.playing = take
+                self.emit(Effect.Play(path: take, from: self.time, play: true))
+                return
     if self.playing == none
         src := self.source() else return
         mut from := 0.0
@@ -778,6 +807,8 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
                             "Words relearned."
                     _ => none
             if t := self.model.take
+                if err_ == ""
+                    self.silence_on = t
                 self.pick(t)
         Mix(from) =>
             self.model.busy = none
@@ -791,6 +822,9 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
             self.model.preview = file
             self.model.preview_start = starts.min() else 0.0
             self.playing = file
+            if from == LOAD_ONLY
+                self.emit(Effect.Play(path: file, from: self.time, play: self.is_playing))
+                return
             at := if from >= 0.0 then from else (self.model.preview_start - 1.5).max(0.0)
             self.emit(Effect.Play(path: file, from: at, play: true))
         Save(name, dest) =>
@@ -818,6 +852,9 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         Beat(step) => self.beat_done(step, result, err_, error_kind)
         Retime(_, take, summary) =>
             self.model.busy = none
+            # the line was listened to again; a take that keeps its added words goes on keeping them
+            if err_ == "" and self.model.keeps_to_my_words()
+                self.silence_on = take
             said := if err_
                 == "" then summary else "{summary} (Couldn't re-time the line: use Relearn words.)"
             # a line switched to another of its takes is this same take: its notes are here already
@@ -938,13 +975,10 @@ pub fn Screen.hear_line_take(mut self, file str, start float)
 fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[float]])
     if t := self.model.word_timing
         if e := self.model.edits
-            self.emit(Effect.SaveTiming(take: take, t: timing_for_new_take(
-                t,
-                e,
-                self.model.stack.words_enabled,
-                take,
-                regions,
-            )))
+            made := timing_for_new_take(t, e, self.model.stack.words_enabled, take, regions)
+            # a beat's notes count the take's words, so there the list stays as it is
+            clean := if bake or self.model.score != none then made else without_silenced(made, self.model.stack)
+            self.emit(Effect.SaveTiming(take: take, t: clean))
     if not bake
         if from := self.model.take
             self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json")))
