@@ -488,13 +488,18 @@ pub fn short_direction(d str) str
 fn is_stage_mark(name str) bool
     rx(r"(?i)\b(?:pause|silence|silent|(?:music|beat|drums?|bass|everything|instruments?)\s+(?:stops?|cuts?|drops?|out|in|enters?|returns?|comes?))\b").is_match(name)
 
+fn is_mark_line(ln str) bool
+    inner := tag_inner(ln) else return false
+    name := split_direction(inner).0.trim()
+    section_kind(name) == none and is_stage_mark(name)
+
 fn kind_name(kind str) str
     match kind
         "pre-chorus" => "Pre-Chorus"
         _ => "{kind.slice(0, 1).to_upper()}{kind.slice(1, kind.len())}"
 
 ## `lyrics` with only tags the model reads as tags: a name and one short direction. A long name
-## becomes the kind of part it is, and marks for pauses and the music are left out.
+## becomes the kind of part it is, and marks inside a line are left out.
 pub fn short_tags(lyrics str) str
     inline := rx(r"\s*\[[^\]]*\]")
     mut out := List[str]()
@@ -507,10 +512,6 @@ pub fn short_tags(lyrics str) str
         mut name := n0.trim()
         mut d := d0.trim()
         kind := section_kind(name)
-        if kind == none and is_stage_mark(name)
-            if out.len() > 0 and blank(out[out.len() - 1])
-                out.pop()                  # the gap `tag_sections` put before it
-            continue
         if name.words().len() > TAG_WORDS or name.contains(":") or name.contains(",")
             # "Verse 1: spoken, no drums" or "Chapter 4: The home you left me in"
             at := rx(r"[:,(–—]").find(name)
@@ -552,7 +553,8 @@ fn to_float(key str, text str) float ! LyricError
 pub fn request(text str, opts Options) Request ! LyricError
     raw := [l.trim_end() for l in py.splitlines(text)]
     meta, body0 := parse_header(raw)
-    body := body0.filter(|l| not blank(l))
+    # a pause mark isn't a section: a song with nothing else in brackets still gets its sections found
+    body := body0.filter(|l| not blank(l) and not is_mark_line(l))
     seed := opts.seed
     bpm_text := meta_get(meta, "bpm")
     mut bpm := 0
@@ -629,7 +631,15 @@ pub fn request(text str, opts Options) Request ! LyricError
     assert_eq(short_tags("[Bridge - everything falls away until only a heartbeat is left]"), "[Bridge]")
     assert_eq(short_tags("[Verse 3: whispered, close to the mic]"), "[Verse 3 - whispered]")
     assert_eq(short_tags("[Chapter 4: The home you left me in]"), "[Verse]")
-    assert_eq(short_tags("[Verse]\nI waited [pause] here\n[pause 2 seconds]\nand left\n[Music stops]\nalone"), "[Verse]\nI waited here\nand left\nalone")
+    assert_eq(short_tags("[Verse]\nI waited [pause] here"), "[Verse]\nI waited here")
+    assert(is_mark_line("[pause 2 seconds]") and is_mark_line(" [Music stops] "))
+    assert(not is_mark_line("[Verse - silent]") and not is_mark_line("[Drop]"))
+
+@test fn a_pause_mark_alone_does_not_make_a_song_tagged()
+    r := request("#title: T\n\none\n[pause 2]\ntwo\n", Options()) else err
+        assert_eq("{err}", "")
+        return
+    assert_eq((py.get(r.json, "lyrics") else py.Val.Null), py.str_("[Verse]\none\ntwo"))
 
 @test fn a_songs_long_tag_is_shortened_in_the_request_only()
     r := request("#title: T\n#bpm: 90\n\n[Verse 1 - spoken like a letter, no drums at all]\none line\n[pause 1.5]\ntwo\n", Options()) else err
