@@ -259,6 +259,20 @@ fn split_vocals(spec Json, take str) str ! Fail
         return Fail(msg: "{err}")
     stems["vocals"]
 
+# The tracks of the beat that `effects` work on one by one, at the mix's rate and length.
+fn tracks_for(spec Json, take str, effects List[Json], n int) Map[str, dsp.Audio] ! Fail
+    mut out := Map[str, dsp.Audio]()
+    for fx in effects
+        part := songfx.track_of(fx)
+        if part == "" or out.contains(part)
+            continue
+        f := path.join(path.dir(split_vocals(spec, take)?), "{part}.wav")
+        if not fs.exists(f)
+            return Fail(msg: "This take has no {if part == "other" then "melody" else part} track of its own. Change its level on the Beat page instead.")
+        x := fxcmd.read_at(f, MIX_SR)?.stereo()
+        out[part] = dsp.Audio(ch: [fitted(c, n) for c in x.ch])
+    out
+
 # `x` cut, or silence added, to `n` samples.
 fn fitted(x List[float], n int) List[float]
     if x.len() == n
@@ -443,7 +457,7 @@ pub fn compose(spec_path str, out_wav str, parts str = "", hold bool = true) Lis
                 voc = fxcmd.read_at(vocal_stem, msr)?
             voc = dsp.Audio(ch: [fitted(c, mix.frames()) for c in voc.ch])
         vocal = dsp.Audio(ch: [])
-        changes := songfx.parts_of(mix, voc, msr, song_list) else err
+        changes := songfx.parts_of(mix, voc, msr, song_list, tracks: tracks_for(spec, take, song_list, mix.frames())?) else err
             return Fail(msg: err)
         for p in changes
             mix.add_at(p.x, p.at)

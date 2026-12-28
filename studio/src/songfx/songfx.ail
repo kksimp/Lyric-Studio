@@ -191,18 +191,21 @@ pub fn beat_pump(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
         out.push(y)
     [dsp.Part(at: a, x: dsp.Audio(ch: out))]
 
-## gain_db over the range (30 ms ramps); part "beat" changes only the beat, "all" the whole mix.
-pub fn volume(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]
+## gain_db over the range (30 ms ramps); part "beat" changes only the beat, "all" the whole mix,
+## "drums", "bass" and "other" that one of `tracks`.
+pub fn volume(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json, tracks Map[str, dsp.Audio] = {}) List[dsp.Part]
     a, b := range(fx, mix.frames(), sr)
     if b - a < (0.05 * sr.to_float()).to_int()
         return []
     g := dsp.db_to_gain(fx.num("gain_db") else 0.0) - 1.0
     beat_only := (fx.str("part") else "") == "beat"
+    if one := tracks.get(fx.str("part") else "")
+        return [dsp.Part(at: a, x: one.cut(a, b).times(edges(b - a, sr, 0.03)).scale(g))]
     src := if beat_only then mix.cut(a, b).minus(vocal.cut(a, b)) else mix.cut(a, b)
     [dsp.Part(at: a, x: src.times(edges(b - a, sr, 0.03)).scale(g))]
 
 ## The effect `kind` names, or none for a kind this app doesn't know.
-pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]?
+pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json, tracks Map[str, dsp.Audio] = {}) List[dsp.Part]?
     kind := fx.str("kind") else ""
     match kind
         "beat_mute" => beat_mute(mix, vocal, sr, fx)
@@ -211,7 +214,7 @@ pub fn effect(mix dsp.Audio, vocal dsp.Audio, sr int, fx Json) List[dsp.Part]?
         "fade_in" => fade(mix, vocal, sr, fx, true)
         "fade_out" => fade(mix, vocal, sr, fx, false)
         "beat_pump" => beat_pump(mix, vocal, sr, fx)
-        "volume" => volume(mix, vocal, sr, fx)
+        "volume" => volume(mix, vocal, sr, fx, tracks: tracks)
         _ => none
 
 ## mix, vocal: stereo at the same rate. Returns the changed mix. An unknown kind fails, as the
@@ -224,7 +227,7 @@ pub fn apply(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) dsp.Aud
 
 ## What the effects add to the mix. Every effect works on the mix as it came, and their sum is
 ## added to it, so an effect's part goes in only once all are made.
-pub fn parts_of(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) List[dsp.Part] ! str
+pub fn parts_of(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json], tracks Map[str, dsp.Audio] = {}) List[dsp.Part] ! str
     mut parts := List[dsp.Part]()
     for fx in effects
         # "ranges": the same effect on several short spots (e.g. every time a word is sung)
@@ -238,8 +241,13 @@ pub fn parts_of(mix dsp.Audio, vocal dsp.Audio, sr int, effects List[Json]) List
             one.set("end", r.at(1) else Json.Num(0.0))
             ones.push(one)
         for one in ones
-            parts.extend(effect(mix, vocal, sr, one) else return "unknown song effect {fx.str("kind") else "?"}")
+            parts.extend(effect(mix, vocal, sr, one, tracks: tracks) else return "unknown song effect {fx.str("kind") else "?"}")
     dsp.joined(parts, 0)
+
+## The one track of the beat an effect works on ("drums", "bass" or "other"), "" for none.
+pub fn track_of(fx Json) str
+    part := fx.str("part") else ""
+    if fx.str("kind") == "volume" and ["drums", "bass", "other"].contains(part) then part else ""
 
 ## Whether an effect needs the vocal apart from the beat.
 pub fn needs_vocal(fx Json) bool
@@ -258,3 +266,15 @@ pub fn needs_vocal(fx Json) bool
     assert_eq(out.ch[1][950], 0.0)
     assert(needs_vocal(parse_json(r"""{"kind": "volume", "part": "beat"}""")?))
     assert(not needs_vocal(parse_json(r"""{"kind": "fade_in"}""")?))
+
+@test fn one_track_goes_and_the_rest_stays()
+    sr := 1000
+    drums := dsp.Audio(ch: [dsp.ones(1000)]).stereo()
+    mix := drums.scale(1.5)
+    fx := parse_json(r"""[{"kind": "volume", "part": "drums", "gain_db": -60, "start": 0.2, "end": 0.8}]""")?
+    ps := parts_of(mix, dsp.silence(2, 1000), sr, fx.as_arr() else [], tracks: {"drums": drums})?
+    mut out := mix
+    for p in ps
+        out.add_at(p.x, p.at)
+    assert_eq(out.ch[0][100], 1.5)
+    assert((out.ch[0][500] - 0.501).abs() < 0.001)

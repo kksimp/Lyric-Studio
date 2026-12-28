@@ -6,13 +6,20 @@ pub enum MarkKind
     Pause(seconds float)
     MusicOff
     MusicOn
+    ## One track of the take: "drums", "bass" or "other" (everything else that plays). `enters`:
+    ## it is heard for the first time here, so it is silent before.
+    Off(part str)
+    On(part str, enters bool)
+    Only(part str)
+    ## Louder or quieter from here on, in dB (0 = as it was); part "beat" is all of the music.
+    Level(part str, db float)
 
 pub DEFAULT_PAUSE := 1.0
 pub MAX_PAUSE := 15.0
 
 NUMBERS := [("half", 0.5), ("one", 1.0), ("two", 2.0), ("three", 3.0), ("four", 4.0), ("five", 5.0), ("six", 6.0), ("eight", 8.0), ("ten", 10.0)]
 
-HINTS := ["pause", "silence", "music", "beat", "instrumental", "everything", "hard cut"]
+HINTS := ["pause", "silence", "music", "beat", "instrumental", "everything", "hard cut", "drum", "percussion", "bass", "808", "melod", "piano", "guitar", "synth", "string", "keys", "voice", "vocals"]
 
 fn rx(p str) regex.Regex
     regex.compile(p) else unreachable("bad pattern {p}")
@@ -35,7 +42,45 @@ pub fn read_mark(inner str) MarkKind?
         return MusicOff
     if rx(r"^(?:(?:all )?(?:the )?(?:music|beat|instrumental|everything)\s*(?:-|:)?\s*(?:(?:comes? |kicks? |drops? )?(?:back(?: in)?|in)|returns?|on|enters?|starts?(?: again)?|resumes?|drops?))$").is_match(t)
         return MusicOn
+    if rx(r"^(?:only (?:the )?(?:voice|vocals?)|(?:the )?(?:voice|vocals?) (?:only|alone))$").is_match(t)
+        return MusicOff
+    read_part(t)
+
+PARTS := r"(?:all )?(?:the )?(music|beat|instrumental|drums?|percussion|bass|808s?|melody|melodies|piano|guitars?|synths?|strings|keys)"
+
+# "drums out", "bass comes in", "only piano", "drums quieter", "music up 3 db"
+fn read_part(t str) MarkKind?
+    said := part_named(rx(PARTS).captures(t) else return none)
+    if rx("^(?:only|just) {PARTS}$").is_match(t) or rx("^{PARTS} (?:only|alone)$").is_match(t)
+        return if said == "beat" then none else Only(part: said)
+    if said != "beat"
+        if rx("^(?:no|without) {PARTS}$").is_match(t) or rx("^{PARTS}{OFF}$").is_match(t)
+            return Off(part: said)
+        if rx("^{PARTS}{ON}$").is_match(t)
+            return On(part: said, enters: not rx(r"\b(?:back|again|returns?|resumes?)\b").is_match(t))
+    if rx("^{PARTS}{LEVEL}$").is_match(t)
+        db := if m := rx(r"\d+(?:\.\d+)?").find(t.replace("808", "")) then (m.text.to_float() else 0.0).min(12.0) else 0.0
+        if rx(r"\b(?:normal|as before)\b").is_match(t)
+            return Level(part: said, db: 0.0)
+        if rx(r"\b(?:louder|up)\b").is_match(t)
+            return Level(part: said, db: if db > 0.0 then db else 4.0)
+        return Level(part: said, db: if db > 0.0 then -db else -6.0)
     none
+
+OFF := r"\s*(?:-|:)?\s*(?:hard )?(?:stops?|cuts?(?: out)?|drops? out|falls? away|off|out|ends?|gone|leaves?)"
+ON := r"\s*(?:-|:)?\s*(?:(?:comes? |kicks? |drops? )?(?:back(?: in)?|in)|returns?|on|enters?|starts?(?: again)?|resumes?|drops?)"
+LEVEL := r"\s*(?:-|:)?\s*(?:a (?:bit|little) |much )?(?:louder|quieter|softer|lower|up|down|normal|as before)(?:\s*(?:by )?\d+(?:\.\d+)?\s*(?:db)?)?"
+
+fn part_named(c regex.Captures) str
+    w := c.groups[1] else ""
+    if w == "music" or w == "beat" or w == "instrumental"
+        "beat"
+    elif w.starts_with("drum") or w == "percussion"
+        "drums"
+    elif w == "bass" or w.starts_with("808")
+        "bass"
+    else
+        "other"
 
 ## A line that is only marks: no section, and nothing sung.
 pub fn is_mark_line(line str) bool
@@ -67,8 +112,20 @@ pub fn without_marks(line str) str
         assert_eq(read_mark(s), MarkKind.MusicOff)
     for s in ["music back", "beat comes back in", "music on", "the music returns", "beat drops"]
         assert_eq(read_mark(s), MarkKind.MusicOn)
-    for s in ["Verse 1", "Chorus x2", "Instrumental", "Verse - silent", "Beat switch", "Drop", "Intro", "Music", "Break"]
+    for s in ["Verse 1", "Chorus x2", "Instrumental", "Verse - silent", "Beat switch", "Drop", "Intro", "Music", "Break", "Drums", "Drum break", "Bass solo", "Guitar solo", "Piano intro", "Verse - no drums", "Strings"]
         assert(read_mark(s) == none)
+
+@test fn one_track_can_be_named()
+    for s, want in [
+        ("drums out", MarkKind.Off(part: "drums")), ("no drums", MarkKind.Off(part: "drums")), ("The bass drops out", MarkKind.Off(part: "bass")),
+        ("808s off", MarkKind.Off(part: "bass")), ("piano stops", MarkKind.Off(part: "other")),
+        ("drums in", MarkKind.On(part: "drums", enters: true)), ("bass enters", MarkKind.On(part: "bass", enters: true)),
+        ("drums come back in", MarkKind.On(part: "drums", enters: false)), ("only piano", MarkKind.Only(part: "other")), ("drums only", MarkKind.Only(part: "drums")),
+        ("drums quieter", MarkKind.Level(part: "drums", db: -6.0)), ("music down 3 db", MarkKind.Level(part: "beat", db: -3.0)),
+        ("808s up 2", MarkKind.Level(part: "bass", db: 2.0)), ("bass louder", MarkKind.Level(part: "bass", db: 4.0)), ("drums normal", MarkKind.Level(part: "drums", db: 0.0)),
+        ("only the voice", MarkKind.MusicOff),
+    ]
+        assert_eq("{s}: {read_mark(s) == want}", "{s}: true")
 
 @test fn lines_without_their_marks()
     assert(is_mark_line(" [pause 2s] ") and is_mark_line("[music stops] [pause 2s]"))
