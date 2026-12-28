@@ -10,6 +10,7 @@
 use std.regex
 use glue.py
 use glue.syllables
+use markname
 
 ## The engine's style for a song whose file has no `#style:` line at all, as in
 ## the Python engine. The app always sends a song's style, an empty one too
@@ -486,9 +487,13 @@ pub fn short_direction(d str) str
 ## Is this tag a stage direction for the finished song ("[pause 2 seconds]", "[music stops]")?
 ## The model can't follow it and might sing it.
 fn is_stage_mark(name str) bool
+    if markname.read_mark(name) != none
+        return true
     rx(r"(?i)\b(?:pause|silence|silent|(?:music|beat|drums?|bass|everything|instruments?)\s+(?:stops?|cuts?|drops?|out|in|enters?|returns?|comes?))\b").is_match(name)
 
-fn is_mark_line(ln str) bool
+pub fn is_mark_line(ln str) bool
+    if markname.is_mark_line(ln)
+        return true
     inner := tag_inner(ln) else return false
     name := split_direction(inner).0.trim()
     section_kind(name) == none and is_stage_mark(name)

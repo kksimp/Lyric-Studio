@@ -22,6 +22,7 @@ use glue.common
 use glue.render
 use dsp
 use mixing
+use pauses
 use vocalfx
 use songfx
 use blend
@@ -302,8 +303,10 @@ fn word_edits(timing str, take str, vocals str, asked List[words.WordEdit]) word
 ## `parts` (the new take's path, "" = none): for a take with a score, also what changed, apart:
 ## the mix with its words moved, and what was added on top; or, when effects work on the
 ## whole mix, a note that the new take is audio only.
+## Pauses come last, so every region is in the take's own time; with `hold` false they are left to
+## the caller (a bake blends the song first).
 ## spec: {"take", "timing"?, "words": [{i, start, end}], "vocal_fx", "song_fx", "sounds"}.
-pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
+pub fn compose(spec_path str, out_wav str, parts str = "", hold bool = true) List[Region] ! Fail
     mut spec := read_json_file(spec_path) else return Fail(msg: "can't read the layers file {spec_path}")
     take := spec.str("take") else return Fail(msg: "the layers file names no take")
     # everything stays in memory (the engine wrote a 16-bit file after every layer; the same
@@ -347,8 +350,10 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
     mut edited := vocal_sr != 0
 
     fx_defaults(mut spec)?
-    song_list := list_of(spec, "song_fx")
-    keep := parts != "" and from_score != none and song_list.is_empty()
+    all_song := list_of(spec, "song_fx")
+    song_list := all_song.filter(|f| f.str("kind") != "pause")
+    held := pauses.from_spec(all_song)
+    keep := parts != "" and from_score != none and all_song.is_empty()
     worded := if keep then mix else dsp.silence(2, 0)
 
     # 2. vocal effects and AI harmony stems
@@ -449,6 +454,11 @@ pub fn compose(spec_path str, out_wav str, parts str = "") List[Region] ! Fail
                 regions.push(Region(start: num_or(f, "start", 0.0), end: num_or(f, "end", total), fx: true))
             for r in spots
                 regions.push(Region(start: r.at(0)?.as_num() else 0.0, end: r.at(1)?.as_num() else 0.0, fx: true))
+    # 5. exact pauses: the song is taken apart and put back with silence between
+    for p in held
+        regions.push(Region(start: p.start, end: p.end, fx: true))
+    if hold and not held.is_empty()
+        mix = pauses.applied(mix, MIX_SR, held)
     write_take(out_wav, mix, MIX_SR)?
     regions
 
@@ -508,7 +518,7 @@ pub fn bake_cmd(a BakeArgs) int
     defer render.remove_tree(work)
     mut cur := path.join(work, "mix.wav")
     out_wav := path.join(a.out, "{a.name}.wav")
-    all := compose(a.spec, cur, parts: out_wav) else err
+    all := compose(a.spec, cur, parts: out_wav, hold: false) else err
         return error_event("Couldn't build the mix: {err.msg}")
     regions := merge_regions([(r.start, r.end) for r in all if not r.fx], 2.0 * blend.BLEND_PAD)
     plan_path := spec.str("plan") else ""
@@ -538,6 +548,13 @@ pub fn bake_cmd(a BakeArgs) int
                         return error_event("{err}")
             scorerender.mark_audio_only(out_wav, take, "bake") else err
                 return error_event(err.msg)
+    held := pauses.from_spec(list_of(spec, "song_fx"))
+    if not held.is_empty()
+        song := afile.stereo16(cur, MIX_SR) else err
+            return error_event("Couldn't put the pauses in: {err}")
+        cur = path.join(work, "paused.wav")
+        write_take(cur, pauses.applied(song, MIX_SR, held), MIX_SR) else err
+            return error_event(err.msg)
     # the plan first: a take is never in the list without its tempo and key
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
@@ -554,7 +571,7 @@ pub fn bake_cmd(a BakeArgs) int
     common.emit([py.kv("event", py.str_("done")), py.kv("wav", py.str_(out_wav)), py.kv("mp3", py.str_(mp3)),
         py.kv("seconds", py.num(render.round_to(now_s() - t_start, 1))),
         py.kv("peak_gb", py.num(render.round_to(peak.to_float() / 1073741824.0, 2))),
-        py.kv("regions", py.arr([py.arr([py.num(render.round_to(r.0, 2)), py.num(render.round_to(r.1, 2))]) for r in regions]))])
+        py.kv("regions", py.arr([py.arr([py.num(render.round_to(pauses.heard(held, r.0), 2)), py.num(render.round_to(pauses.heard(held, r.1, stop: true), 2))]) for r in regions]))])
     0
 
 fn pairs(j Json?) List[(float, float)]

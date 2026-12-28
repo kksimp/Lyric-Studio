@@ -7,6 +7,7 @@
 # `apply_step` in chat.ail carries out.
 
 use layers
+use markname
 use song
 use timing
 use scorechat
@@ -213,6 +214,8 @@ pub fn sections(m EditModel, lyrics str) List[SectionInfo]
     for raw in lyrics.split("\n")
         t := raw.trim()
         if t == ""
+            continue
+        if markname.is_mark_line(t)
             continue
         if song.is_tag(t)
             current = t.slice(1, t.len() - 1)
@@ -595,6 +598,7 @@ FX_NAMES := {
     "filter_build": "filterSweep",
     "filter_sweep": "filterSweep",
     "tape_stop": "tapeStop",
+    "pause": "pause",
     "fade_in": "fadeIn",
     "fade_out": "fadeOut",
     "autotune": "autotune",
@@ -828,6 +832,7 @@ fn resolve_effect(m EditModel, v SongView, a Json, bpm float) Step?
         Pitch => fx.amount = if x := a.num("semitones") then x.max(-12.0).min(12.0) else 2.0
         VocalGain => fx.amount = a.num("gain_db") else (a.num("amount_db") else 3.0)
         BeatMute => fx.amount = a.num("depth_db") else -60.0
+        Pause => fx.amount = if x := a.num("seconds") then x.max(0.1).min(15.0) else 1.0
         FilterSweep =>
             down := a.str("direction") == "down"
             fx.from_hz = if down then 18000.0 else 300.0

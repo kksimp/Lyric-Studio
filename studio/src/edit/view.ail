@@ -49,6 +49,8 @@ pub CHAT_H := 34.0
 ROW_H := 22.0
 ## Below this width the mix buttons take three rows, and below it the word row's buttons lose their words.
 NARROW := 520.0
+## The same with "Use my marks" beside Save.
+NARROW_MARKS := 700.0
 ## The Lines, Timeline, Beat switch in a narrow window.
 LAYOUT_W := 204.0
 SHEET_MIN := 140.0
@@ -925,8 +927,14 @@ fn diff_nav(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float)
     _ := theme.button(mut c, ui, s, "diff-next", xx, small_y(y), "", controls.Look.Bordered, icon: "chevron.right")
 
 fn mix_height(sc Screen, w float) float
-    rows := if w < NARROW then 3.0 * ROW_H + 2.0 * 8.0 else 2.0 * ROW_H + 8.0
+    rows := if w < stacks_below(sc) then 3.0 * ROW_H + 2.0 * 8.0 else 2.0 * ROW_H + 8.0
     if show_job(sc) then rows + 8.0 + 4.0 + 4.0 + 14.0 else rows
+
+fn shows_marks(sc Screen) bool
+    sc.has_marks and sc.model.word_timing != none
+
+fn stacks_below(sc Screen) float
+    if shows_marks(sc) then NARROW_MARKS else NARROW
 
 fn show_job(sc Screen) bool
     j := sc.job else return false
@@ -1045,7 +1053,10 @@ fn mix_controls(mut c kit.Canvas, sc Screen, ui kit.Ui, x float, y float, w floa
         icon: "square.and.arrow.down",
         enabled: mix and idle,
     )
-    if w < NARROW
+    if shows_marks(sc)
+        save_w, _ := controls.button_size(ui, mut c, s, "Save without AI", b, icon: "square.and.arrow.down")
+        _ := theme.button(mut c, ui, s, "use-marks", xx + save_w + 8.0, small_y(yy), "Use my marks", b, icon: "pause.fill", enabled: idle)
+    if w < stacks_below(sc)
         yy += ROW_H + 8.0
     # right side, from the right edge
     filled := controls.Look.Filled(color: ui.accent)
@@ -1695,6 +1706,7 @@ pub fn press(mut sc Screen, mut v ViewState, id str, files List[str], stems List
         "relearn" => sc.relearn(none, none)
         "cancel" => sc.cancel()
         "hear-mix" => sc.hear_mix()
+        "use-marks" => sc.use_marks()
         "save" => sc.save(false, "best", files, stems)
         "bake-fast" => sc.save(true, "fast", files, stems)
         "bake-best" => sc.save(true, "best", files, stems)

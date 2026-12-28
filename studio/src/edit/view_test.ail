@@ -171,3 +171,17 @@ fn layouts() List[Layout]
     assert(ui.text_w(mut scratch, shown, kit.BODY, 400) <= 175.0)
     assert(middle_cut(mut scratch, ui, long, kit.BODY, 90.0).starts_with("…"))
     assert_eq(middle_cut(mut scratch, ui, "Draft 1", kit.BODY, 160.0), "Draft 1")
+
+@test fn the_marks_button_never_sits_on_another()
+    mut sc := demo_screen("timeline")
+    sc.has_marks = true
+    mut seen := false
+    for w in [700.0, 900.0, 1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1600.0]
+        c := paint(sc, new_view(), theme.new_ui(true), kit.Rect(x: 0.0, y: 0.0, w: w, h: 860.0))
+        m := hit_of(c, "use-marks") else continue
+        seen = true
+        for id in ["save", "hear-mix", "strength", "bake-fast", "bake-best"]
+            o := hit_of(c, id) else continue
+            apart := o.x + o.w <= m.x or m.x + m.w <= o.x or o.y + o.h <= m.y or m.y + m.h <= o.y
+            assert_eq("{w} {id} {apart}", "{w} {id} true")
+    assert(seen)

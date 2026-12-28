@@ -2,6 +2,7 @@
 # shell's answers land.
 
 use layers
+use marks
 use song
 use timing
 
@@ -550,3 +551,62 @@ fn silent(st layers.LayerStack) List[List[float]]
     mut b := timing_with_added("/r/a.wav")
     b.words[2].rest = [JsonMember(key: "backing", value: Json.Bool(true))]
     assert_eq(added_spots(b).1, 0)
+
+fn opened_with(lyrics str) Screen
+    mut sc := opened()
+    sc.song.lyrics = lyrics
+    sc
+
+fn from_mark(st layers.LayerStack) List[(layers.FxKind, float)]
+    [(f.kind, f.amount) for f in st.vocal_fx if marks.is_from_mark(f)]
+
+@test fn a_pause_in_the_lyrics_is_carried_out_and_the_clock_stays_the_takes()
+    mut sc := opened_with("[Verse]\nhey you\n[pause 2s]\nhold on")
+    sc.job_done(JobKind.FindWords, Json.Null, "", "", "")
+    _ := sc.take_effects()
+    sc.now_ms = 5000
+    sc.take_loaded("/r/a.wav", layers.LayerStack(), timing_of("/r/a.wav"), [], none, none)
+    assert_eq(kinds(sc.take_effects()), ["load", "save-stack", "engine compose"])
+    assert_eq(from_mark(sc.model.stack), [(layers.FxKind.Pause, 2.0)])
+    assert(sc.has_marks)
+    assert((sc.model.note else "").contains("1 pause or cut from your lyrics is in"))
+    sc.job_done(JobKind.Mix(play_from: LOAD_ONLY), Json.Null, "/tmp/m.wav", "", "")
+    _ := sc.take_effects()
+    # "hold" is at 4.0 in the take and at 6.0 in the mix: 3.95 (just before it) is where 2 s went in
+    sc.player_at(6.0, true, 22.0)
+    assert((sc.time - 4.0).abs() < 1.0e-9 and (sc.duration - 20.0).abs() < 1.0e-9)
+    sc.player_at(5.0, true, 22.0)
+    assert((sc.time - 3.95).abs() < 1.0e-9)      # the silence
+    sc.seek(4.0)
+    match sc.take_effects()[0]
+        Seek(t) => assert((t - 6.0).abs() < 1.0e-9)
+        _ => assert(false)
+    # saved: the words after the pause are later
+    sc.new_take("/r/b.wav", "b", false, [])
+    for e in sc.take_effects()
+        match e
+            SaveTiming(_, t) =>
+                assert((t.words[1].start - 1.5).abs() < 1.0e-9)
+                assert((t.words[2].start - 6.0).abs() < 1.0e-9)
+                assert((t.duration - 22.0).abs() < 1.0e-9)
+            _ => sc.time = sc.time
+
+@test fn marks_added_later_are_used_on_a_press()
+    mut sc := opened_with("[Verse]\nhey you\nhold on")
+    sc.use_marks()
+    assert_eq(kinds(sc.take_effects()), [])
+    sc.song.lyrics = "[Verse]\nhey [pause 1s] you\n[music stops]\nhold on"
+    sc.now_ms = 5000
+    sc.use_marks()
+    assert_eq(kinds(sc.take_effects()), ["save-stack", "engine compose"])
+    assert_eq(from_mark(sc.model.stack), [(layers.FxKind.Pause, 1.0), (layers.FxKind.BeatMute, -60.0)])
+    # one that was switched off stays off, and nothing doubles
+    sc.model.busy = none
+    _ := sc.model.toggle_layer(sc.model.stack.vocal_fx[0].id, 9000)
+    sc.now_ms = 15000
+    sc.use_marks()
+    assert_eq([f.enabled for f in sc.model.stack.vocal_fx], [false, true])
+    # Undo takes them away
+    sc.model.undo()
+    sc.model.undo()
+    assert_eq(from_mark(sc.model.stack), [])

@@ -1,0 +1,113 @@
+# Exact pauses: a stretch of the finished song replaced by a set number of seconds of silence,
+# everything stopped. The rest of the song moves later (or earlier), so a time in the take and
+# the same moment in the mix with its pauses are different numbers: `heard` and `taken` go from
+# one to the other. Pauses are the last thing done to a mix, so every other layer, and everything
+# on the screen, keeps the take's own times.
+
+use dsp
+
+## `start` to `end` (seconds in the take; the same = nothing is taken out) becomes `seconds` of silence.
+pub struct Pause
+    pub start float
+    pub end float
+    pub seconds float
+
+## In song order, with the ones that reach into an earlier one left out.
+pub fn in_order(ps List[Pause]) List[Pause]
+    mut out := List[Pause]()
+    for p in ps.sorted(by: |p| p.start)
+        if p.seconds <= 0.0 or p.end < p.start
+            continue
+        if last := out.last()
+            if p.start < last.end or p.start == last.start
+                continue
+        out.push(p)
+    out
+
+## Where the take's moment `t` is in the mix (`ps` in order). A moment inside a pause's stretch is
+## where the silence starts. `stop` for the end of something: at a pause's very start it stays there.
+pub fn heard(ps List[Pause], t float, stop bool = false) float
+    mut shift := 0.0
+    for p in ps
+        if t < p.start or (stop and t <= p.start)
+            break
+        if t < p.end or (stop and t <= p.end)
+            return p.start + shift
+        shift += p.seconds - (p.end - p.start)
+    t + shift
+
+## The take's moment that sounds at `t` in the mix; the whole of a silence is where it starts.
+pub fn taken(ps List[Pause], t float) float
+    mut shift := 0.0
+    for p in ps
+        at := p.start + shift
+        if t < at
+            break
+        if t < at + p.seconds
+            return p.start
+        shift += p.seconds - (p.end - p.start)
+    t - shift
+
+## What `compose` gets.
+pub fn from_spec(fx List[Json]) List[Pause]
+    in_order([Pause(start: f.num("start") else 0.0, end: f.num("end") else 0.0, seconds: f.num("seconds") else 0.0) for f in fx if f.str("kind") == "pause"])
+
+# Short enough to be a hard cut to the ear, long enough not to click.
+FADE_OUT := 0.012
+FADE_IN := 0.004
+
+## `mix` with its pauses in it: exact to the sample.
+pub fn applied(mix dsp.Audio, sr int, ps List[Pause]) dsp.Audio
+    srf := sr.to_float()
+    n := mix.frames()
+    mut out := List[List[float]]()
+    for c in mix.ch
+        mut y := List[float]()
+        mut from := 0
+        mut fade_in := false
+        for p in ps
+            a := (p.start * srf).round().to_int().max(from).min(n)
+            b := (p.end * srf).round().to_int().max(a).min(n)
+            push_piece(mut y, c, from, a, if fade_in then (FADE_IN * srf).to_int() else 0, (FADE_OUT * srf).to_int())
+            for _ in 0..(p.seconds * srf).round().to_int()
+                y.push(0.0)
+            from = b
+            fade_in = true
+        push_piece(mut y, c, from, n, if fade_in then (FADE_IN * srf).to_int() else 0, 0)
+        out.push(y)
+    dsp.Audio(ch: out)
+
+fn push_piece(mut y List[float], c List[float], a int, b int, up int, down int)
+    base := y.len()
+    y.extend(c[a..b])
+    n := b - a
+    for i in 0..up.min(n)
+        y[base + i] = y[base + i] * i.to_float() / up.to_float()
+    for i in 0..down.min(n)
+        y[base + n - 1 - i] = y[base + n - 1 - i] * i.to_float() / down.to_float()
+
+@test fn times_go_to_the_mix_and_back()
+    ps := in_order([Pause(start: 10.0, end: 10.5, seconds: 2.0), Pause(start: 4.0, end: 4.0, seconds: 1.0), Pause(start: 10.2, end: 11.0, seconds: 9.0)])
+    assert_eq(ps.len(), 2)
+    assert_eq(heard(ps, 3.0), 3.0)
+    assert_eq(heard(ps, 4.0), 5.0)
+    assert_eq(heard(ps, 4.0, stop: true), 4.0)
+    assert_eq(heard(ps, 10.2), 11.0)
+    assert_eq(heard(ps, 10.5), 13.0)
+    assert_eq(heard(ps, 10.5, stop: true), 11.0)
+    assert_eq(taken(ps, 4.5), 4.0)
+    assert_eq(taken(ps, 12.0), 10.0)
+    for t in [0.0, 3.9, 4.0, 7.3, 10.5, 60.0]
+        assert((taken(ps, heard(ps, t)) - t).abs() < 1.0e-9)
+
+@test fn a_pause_is_exact_and_nothing_else_changes()
+    sr := 1000
+    mix := dsp.Audio(ch: [dsp.ones(3000)])
+    ps := [Pause(start: 1.0, end: 1.2, seconds: 1.5)]
+    y := applied(mix, sr, ps).ch[0]
+    assert_eq(y.len(), 3000 - 200 + 1500)
+    assert_eq(y[900], 1.0)
+    for i in 1000..2500
+        assert_eq(y[i], 0.0)
+    assert_eq(y[2510], 1.0)
+    assert_eq(y.len().to_float() / 1000.0, heard(ps, 3.0))
