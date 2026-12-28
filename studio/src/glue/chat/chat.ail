@@ -12,6 +12,7 @@ use std.regex
 use std.io
 use glue.py
 use glue.common
+use glue.markplan
 use glue.polish
 use glue.sounds
 use glue.syllables as syl
@@ -276,6 +277,9 @@ fn at_the_bars(message str, v py.Val) py.Val
 pub fn answered(req Json, text str) py.Val
     v := parse(text)
     message := req.str("message") else ""
+    if (req.str("mode") else "") == "marks"
+        d := object_in(text) else return v
+        return markplan.result(d, message, context(req).str("lyrics") else "")
     if (req.str("mode") else "") != "lyrics"
         return at_the_bars(message, v)
     if not (asks_clean(message) or asks_shorter(message))
@@ -359,12 +363,14 @@ pub fn again(req Json, text str) common.Ask?
 pub fn better(req Json, first str, second str) str
     if wrong_with(req, second) == none and py.items(py.get(parse(second), "actions")).len() > 0 then second else first
 
-## The question behind a chat request: the lyric chat's when its "mode" is "lyrics",
-## else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
+## The question behind a chat request: the lyric chat's when its "mode" is "lyrics", a
+## production plan's when it is "marks" (glue/markplan), else the edit chat's. Lyric ideas get a little variety; edits stay deterministic.
 ## 800 tokens for both: edits were cut off at 500.
 pub fn question(req Json) common.Ask
     if (req.str("mode") else "") == "lyrics"
         return common.Ask(messages: build_lyric_messages(req), max_tokens: 800, sampler: "lyrics")
+    if (req.str("mode") else "") == "marks"
+        return markplan.question(req.str("message") else "", context(req).str("lyrics") else "")
     common.Ask(messages: build_messages(req), max_tokens: 800, sampler: "greedy0")
 
 ## The reply so far in an answer still being written ("" before it starts):

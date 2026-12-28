@@ -5,9 +5,10 @@ use glue.chat
 use glue.polish
 use glue.suggest
 use lyricmap
+use lyrics
 use edit
 
-## One request: `kind` is mix, beat (a score take), lyrics, sections, fix, rhymes or brief.
+## One request: `kind` is mix, beat (a score take), lyrics, marks (a production plan), sections, fix, rhymes or brief.
 pub struct Case
     pub id str
     pub kind str
@@ -52,6 +53,10 @@ fn lyric_request(c Case, f Fixture) Json
         ])),
     ])
 
+fn marks_request(c Case, f Fixture) Json
+    text := lyrics.chat_payload(c.j.text("say", ""), f.song, [])
+    parse_json(text) else unreachable("{c.id}: the request isn't JSON")
+
 pub fn ask_of(c Case) common.Ask
     f := fixture(c.song)
     match c.kind
@@ -60,6 +65,7 @@ pub fn ask_of(c Case) common.Ask
             ctx := chat_.score_context(m, edit.song_context(m, v))
             chat.question(edit.chat_payload(chat_, c.j.text("say", ""), ctx, none))
         "lyrics" => chat.question(lyric_request(c, f))
+        "marks" => chat.question(marks_request(c, f))
         "sections" => suggest.question_for(untagged(f.text))
         "fix" => polish.fix_ask(polish.parse(f.text), c.j.int("line") else 0, c.j.text("goal", "fit"), f.song.style, book()).ask
         "rhymes" => polish.rhymes_ask(polish.parse(f.text), c.j.text("word", ""), c.j.int("line"), book()).ask

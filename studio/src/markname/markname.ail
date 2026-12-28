@@ -19,7 +19,7 @@ pub MAX_PAUSE := 15.0
 
 NUMBERS := [("half", 0.5), ("one", 1.0), ("two", 2.0), ("three", 3.0), ("four", 4.0), ("five", 5.0), ("six", 6.0), ("eight", 8.0), ("ten", 10.0)]
 
-HINTS := ["pause", "silence", "music", "beat", "instrumental", "everything", "hard cut", "drum", "percussion", "bass", "808", "melod", "piano", "guitar", "synth", "string", "keys", "voice", "vocals"]
+HINTS := ["pause", "silence", "music", "beat", "instrumental", "everything", "hard cut", "drum", "percussion", "bass", "808", "melod", "piano", "guitar", "synth", "string", "keys", "bell", "pads", "horns", "brass", "organ", "violin", "flute", "sax", "voice", "vocals"]
 
 fn rx(p str) regex.Regex
     regex.compile(p) else unreachable("bad pattern {p}")
@@ -46,7 +46,7 @@ pub fn read_mark(inner str) MarkKind?
         return MusicOff
     read_part(t)
 
-PARTS := r"(?:all )?(?:the )?(music|beat|instrumental|drums?|percussion|bass|808s?|melody|melodies|piano|guitars?|synths?|strings|keys)"
+PARTS := r"(?:all )?(?:the )?(music|beat|instrumental|drums?|percussion|bass|808s?|melody|melodies|piano|guitars?|synths?|strings|keys|bells?|pads|horns?|brass|organ|violins?|flute|sax)"
 
 # "drums out", "bass comes in", "only piano", "drums quieter", "music up 3 db"
 fn read_part(t str) MarkKind?
@@ -67,13 +67,35 @@ fn read_part(t str) MarkKind?
         return Level(part: said, db: if db > 0.0 then -db else -6.0)
     none
 
+## The parts a piece of a plan names, each once, as (its word, the part).
+pub fn parts_in(text str) List[(str, str)]
+    mut out := List[(str, str)]()
+    for c in all_parts(text.to_lower())
+        part := part_named(c)
+        if not out.any(|p| p.1 == part)
+            out.push((c.groups[1] else "", part))
+    out
+
+fn all_parts(t str) List[regex.Captures]
+    re := rx("\\b{PARTS.replace("(music", "(everything|music")}\\b")
+    mut out := List[regex.Captures]()
+    mut from := 0
+    while c := re.captures_at(t, from)
+        out.push(c)
+        from = c.end.max(from + 1)
+    out
+
+## Does it ask for the voice with no music?
+pub fn voice_alone(text str) bool
+    rx(r"\ba ?cappella\b|\b(?:only|just|nothing but|alone|no music)\b.*\b(?:voice|vocals?)\b|\b(?:voice|vocals?)\b.*\b(?:only|alone|no music)\b").is_match(text.to_lower())
+
 OFF := r"\s*(?:-|:)?\s*(?:hard )?(?:stops?|cuts?(?: out)?|drops? out|falls? away|off|out|ends?|gone|leaves?)"
 ON := r"\s*(?:-|:)?\s*(?:(?:comes? |kicks? |drops? )?(?:back(?: in)?|in)|returns?|on|enters?|starts?(?: again)?|resumes?|drops?)"
 LEVEL := r"\s*(?:-|:)?\s*(?:a (?:bit|little) |much )?(?:louder|quieter|softer|lower|up|down|normal|as before)(?:\s*(?:by )?\d+(?:\.\d+)?\s*(?:db)?)?"
 
 fn part_named(c regex.Captures) str
     w := c.groups[1] else ""
-    if w == "music" or w == "beat" or w == "instrumental"
+    if w == "music" or w == "everything" or w == "beat" or w == "instrumental"
         "beat"
     elif w.starts_with("drum") or w == "percussion"
         "drums"
@@ -104,6 +126,25 @@ pub fn without_marks(line str) str
             out = "{out}{line.slice(from, m.start)}"
             from = m.end
     if from == 0 then line else "{out}{line.slice(from, line.len())}".trim()
+
+## Does a request to the lyric chat ask for what marks do (a pasted production plan, "stop the
+## music after line 4"), not for new words?
+pub fn asks_for_marks(message str) bool
+    t := message.to_lower()
+    if rx(r"\bseconds? of (?:nothing|quiet)\b|\b(?:stop|hold|gap|break)\b[^.\n]{0,20}\bseconds?\b").is_match(t)
+        return true
+    if not HINTS.any(|h| t.contains(h))
+        return false
+    # "write a line about the drums in my head": words for the song, unless a whole plan is pasted
+    if t.len() < 200 and rx(r"\b(?:rhym\w*|rewrite|reword|lyrics? about|lines? about|options?|verse about|chorus about|syllables?)\b|\b(?:write|say|says)\b").is_match(t) and not t.contains("[")
+        return false
+    rx(r"\b(?:pauses?|silence|silent|hard cut|cut to silence|no music|(?:only|just) (?:the )?(?:voice|vocals?))\b").is_match(t) or rx(r"\b(?:music|beat|instrumental|everything|drums?|percussion|bass|808s?|melody|piano|guitars?|synths?|strings|keys|bells?|pads|horns?|brass|organ|violins?|flute|sax)\b[^.\n]{0,40}\b(?:in|out|off|on|only|alone|back|stops?|cuts?|drops?|enters?|leaves?|louder|quieter|softer|lower|up|down|returns?|starts?)\b").is_match(t) or rx(r"\b(?:no|without|only|just|stop|cut|drop|kill|mute|bring|lower|raise)\b[^.\n]{0,20}\b(?:music|beat|instrumental|everything|drums?|percussion|bass|808s?|melody|piano|guitars?|synths?|strings|keys|bells?|pads|horns?|brass|organ|violins?|flute|sax)\b").is_match(t)
+
+@test fn a_plan_is_told_from_a_request_for_words()
+    for s in ["pause 2 seconds after line 4", "drums come in on the chorus", "cut the beat before the hook", "just piano in verse 1", "Only the voice on the last line", "no drums in the bridge", "3 seconds of nothing after the hook", "hard stop for 2 seconds after line 2", "bells out in verse 2"]
+        assert_eq("{s}: {asks_for_marks(s)}", "{s}: true")
+    for s in ["make line 12 rhyme with 11", "write a line about the drums in my head", "add 2 more lines to the bridge", "make line 4 say the beat goes on", "is it any good?", "make the beat faster", "give me 3 options for line 9, with a guitar in it"]
+        assert_eq("{s}: {asks_for_marks(s)}", "{s}: false")
 
 @test fn marks_are_told_from_sections()
     for s, secs in [("pause 2s", 2.0), ("Pause 1.5 seconds", 1.5), ("pause .5", 0.5), ("2 second pause", 2.0), ("2-second pause", 2.0), ("pause: half a second", 0.5), ("pause for three seconds", 3.0), ("silence 4", 4.0), ("pause", 1.0), ("long pause", 1.0), ("pause 90", 15.0)]

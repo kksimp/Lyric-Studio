@@ -309,6 +309,37 @@ fn chatted(answer str) Screen
     assert_eq(s.chat.messages.last(), ChatMessage(from_user: false, text: "Here's what I'd do."))
     assert_eq(s.chat.history.len(), 1)
 
+PLANNED := """
+    \{"reply": "Three marks.", "actions": [
+    \{"type": "mark_before", "line": 2, "text": "[drums in]"},
+    \{"type": "mark_after", "line": 3, "text": "[pause 2s]"},
+    \{"type": "mark_after", "line": 3, "text": "[music stops]"},
+    \{"type": "mark_after", "line": 3, "text": "[Verse 9]"},
+    \{"type": "replace_line", "line": 5, "text": "five [pause 1s] more"}]}
+    """
+
+@test fn a_production_plan_becomes_marks()
+    mut s := with_lyrics("[Verse]\none\ntwo\n\n[Chorus]\nthree\nfour\nfive more")
+    _ := s.update(ChatInput("Drums come in on line 2.\nPause for two seconds after line 3, then only the voice."))
+    match s.update(ChatSend)[0]
+        Run(_, g, r) =>
+            assert_eq((parse_json(r.input) else Json.Null).text("mode", ""), "marks")
+            _ := s.update(Done(ChatAsk, g, ok(PLANNED)))
+        Wait | Next => unreachable("expected a run")
+    assert_eq([card_title(c) for c in s.chat.cards], [
+        "[drums in] before line 2: “two”",
+        "[pause 2s] after line 3: “three”",
+        "[music stops] after line 3: “three”",
+        "Line 5: “five more” → “five [pause 1s] more”",
+    ])
+    assert_eq(badge(s.chat.cards[0]).0, "Mark")
+    assert(s.chat.history.is_empty())               # its answer is no example for the next request
+    was := s.file.lyrics
+    _ := s.update(ChatUseAll)
+    assert_eq(s.file.lyrics, "[Verse]\none\n[drums in]\ntwo\n\n[Chorus]\nthree\n[pause 2s]\n[music stops]\nfour\nfive [pause 1s] more")
+    _ := s.update(ChatUndo)
+    assert_eq(s.file.lyrics, was)
+
 @test fn use_all_is_one_undo()
     mut s := chatted(ACTIONS)
     _ := s.update(ChatUseAll)
