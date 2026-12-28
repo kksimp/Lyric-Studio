@@ -17,6 +17,8 @@ use glue.suggest
 use glue.syllables as syl
 use lyricmap
 use lyrics
+use marks
+use timing
 use song
 use edit
 use scorechat
@@ -270,6 +272,53 @@ fn lyrics_verdict(c Case, answer str) Verdict
             wrong.push("not asked for: {lyrics.card_title(x)}")
     verdict(c, wrong, shown.join("\n"))
 
+## A plan's marks are right when the finished song would do the same as with the marks wanted,
+## however they are written: "drums back" or "drums in", at a section's end or the next one's start.
+fn marks_verdict(c Case, answer str) Verdict
+    f := fixture(c.song)
+    parsed := parse_json(py.dumps(chat.answered(marks_request(c, f), answer))) else Json.Null
+    acts := parsed.arr("actions") else []
+    mut shown := ["“{parsed.text("reply", "")}”"]
+    mut wrong := List[str]()
+    if parse_answer_failed(answer)
+        wrong.push("the answer isn't JSON")
+    mut s := lyrics.screen(f.song)
+    s.chat.cards = lyrics.cards_of(acts, f.lines, 1)
+    if s.chat.cards.len() != acts.len()
+        wrong.push("{acts.len() - s.chat.cards.len()} suggestion(s) dropped")
+    for x in s.chat.cards
+        shown.push("- {lyrics.card_title(x)}")
+    _ := s.update(lyrics.Msg.ChatUseAll)
+    mut want := lyrics.screen(f.song)
+    want.chat.cards = lyrics.cards_of([wanted_mark(t) for t in (c.j.strs("marks") else [])], f.lines, 1)
+    _ := want.update(lyrics.Msg.ChatUseAll)
+    got := heard(f, s.file.lyrics)
+    right := heard(f, want.file.lyrics)
+    for x in right
+        if not got.contains(x)
+            wrong.push("missing: {x}")
+    for x in got
+        if not right.contains(x)
+            wrong.push("not asked for: {x}")
+    verdict(c, wrong, shown.join("\n"))
+
+fn wanted_mark(t str) Json
+    ws := t.split(" ")
+    text := if ws.len() > 2 then ws[2..].join(" ") else ""
+    kind := match ws[0]
+        "before" => "mark_before"
+        "after" => "mark_after"
+        "inside" => "replace_line"
+        _ => unreachable("no such place: {t}")
+    Json.Obj([JsonMember(key: "type", value: Json.Str(kind)), JsonMember(key: "line", value: Json.Num(ws[1].to_float() else 0.0)), JsonMember(key: "text", value: Json.Str(text))])
+
+## What the marks in `lyrics` do to the test song's take.
+fn heard(f Fixture, lyrics_ str) List[str]
+    spans := timing.edits(f.timing).original
+    put := marks.place(marks.marks_of(lyrics_), lyrics_, f.timing, spans)
+    lost := ["{t} is lost" for t in put.lost]
+    [("{x.kind} {x.part else ""} {x.start:.1}-{x.end:.1} by {x.amount:.1}") for x in put.layers].concat(lost)
+
 fn card_meets(w Json, x lyrics.Card) bool
     if w.text("type", "") != x.kind
         return false
@@ -417,6 +466,7 @@ pub fn judge(c Case, answer str) Verdict
     match c.kind
         "mix" | "beat" => edits_verdict(c, answer)
         "lyrics" => lyrics_verdict(c, answer)
+        "marks" => marks_verdict(c, answer)
         "sections" => sections_verdict(c, answer)
         "fix" => fix_verdict(c, answer)
         "rhymes" => rhymes_verdict(c, answer)

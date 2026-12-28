@@ -30,7 +30,7 @@ EDITOR_ID := "lyrics-editor"
 
 ## The chat field's id: its hit on the canvas and its popup.
 CHAT_ID := "chat-input"
-PLACEHOLDER := "Ask for edits… e.g. “make line 12 rhyme with 11” or “3 harder options for the hook”"
+PLACEHOLDER := "“Make line 12 rhyme with 11”, “pause 2 seconds after line 8”, or a whole production plan"
 
 ## The editor's gutter (LineNumberRuler.ruleThickness).
 GUTTER := 42.0
@@ -370,9 +370,23 @@ pub fn demo(name str) Screen?
                     ))
                 Wait | Next => return none
             s
+        "plan" =>
+            mut s := demo("accepted") else return none
+            _ := s.update(ChatInput("Just piano in the first verse, full band on the chorus. Pause for two seconds after line 4. Whisper the end."))
+            fx := s.update(ChatSend)
+            match fx[0]
+                Run(_, g, _) =>
+                    _ := s.update(Done(
+                        ChatAsk,
+                        g,
+                        answer("""\{"reply": "Here are 3 marks from your plan. Marks can't do this, so I left it out: Whisper the end. For how a part is sung, name it in its section, like [Bridge - whispered].", "actions": [\{"type": "mark_before", "line": 1, "text": "[only piano]"}, \{"type": "mark_after", "line": 4, "text": "[pause 2s]"}, \{"type": "mark_before", "line": 5, "text": "[music back]"}]}"""),
+                    ))
+                Wait | Next => return none
+            _ := s.update(ChatUse(1))
+            s
         _ => none
 
-pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat"]
+pub DEMOS := ["empty", "suggestions", "thinking", "accepted", "flow", "fixes", "chat", "plan"]
 
 ## The text runs drawn.
 @allow("expr.match.3") fn texts(c kit.Canvas) List[str]

@@ -3,6 +3,7 @@
 # lyrics, nothing changes before. Ported from LyricChat.swift and ChatModel.ask in
 # Chat.swift (claude/project-thread-iqdd3z @ 8461078, 2026-12-19).
 
+use markname
 use song
 
 pub struct ChatMessage
@@ -12,7 +13,8 @@ pub struct ChatMessage
 ## One edit the AI proposes. Lines are lyric-line numbers from 1 (0 is the top).
 pub struct Card
     pub id int
-    ## replace_line, insert_after, delete_line or add_section.
+    ## replace_line, insert_after, delete_line or add_section; mark_before and mark_after for
+    ## what the app does there ("[pause 2s]", src/markname), on a row above or below the line.
     pub kind str
     pub line int
     ## The line's text when suggested, to find it again after other edits.
@@ -47,6 +49,7 @@ pub fn badge(c Card)(str, str)
         "replace_line" => ("Replace", "blue")
         "insert_after" => ("Insert", "green")
         "delete_line" => ("Delete", "red")
+        "mark_before" | "mark_after" => ("Mark", "purple")
         _ => ("Section", "purple")
 
 pub fn card_title(c Card) str
@@ -61,7 +64,12 @@ pub fn card_title(c Card) str
         "delete_line" =>
             was := if o := c.original then ": “{o}”" else ""
             "Delete line {c.line}{was}"
+        "mark_before" => "{first} before line {c.line}{of_line(c)}"
+        "mark_after" => "{first} after line {c.line}{of_line(c)}"
         _ => "[{first}] before line {c.line}"
+
+fn of_line(c Card) str
+    if o := c.original then ": “{o.trim()}”" else ""
 
 ## Several options for the same line: pick one, "Use all" makes no sense.
 pub fn has_alternatives(cards List[Card]) bool
@@ -111,6 +119,11 @@ pub fn cards_of(actions List[Json], lyric_lines List[str], first_id int) List[Ca
                         id += 1
                         continue
                 lines = [sec]
+            "mark_before" | "mark_after" =>
+                t := a.str("text") else continue
+                if orig == none or not markname.is_mark_line(t)
+                    continue
+                lines = [t.trim()]
             _ => continue
         out.push(Card(id: id, kind: kind, line: line, original: orig, lines: lines))
         id += 1
@@ -140,6 +153,7 @@ fn starts_section(c Card) bool
 
 ## The request `engine.py chat` reads on standard input.
 pub fn chat_payload(message str, s song.Song, history List[Turn]) str
+    marks := markname.asks_for_marks(message)
     context := Json.Obj([
         JsonMember(key: "title", value: Json.Str(s.title)),
         JsonMember(key: "style", value: Json.Str(s.style)),
@@ -150,14 +164,14 @@ pub fn chat_payload(message str, s song.Song, history List[Turn]) str
             JsonMember(key: "user", value: Json.Str(t.user)),
             JsonMember(key: "assistant", value: Json.Str(t.assistant)),
         ])
-        for t in history
+        for t in history if not marks
     ]
     Json
         .Obj([
             JsonMember(key: "message", value: Json.Str(message)),
             JsonMember(key: "context", value: context),
             JsonMember(key: "history", value: Json.Arr(turns)),
-            JsonMember(key: "mode", value: Json.Str("lyrics")),
+            JsonMember(key: "mode", value: Json.Str(if marks then "marks" else "lyrics")),
         ])
         .to_text()
 
@@ -200,7 +214,9 @@ fn Screen.chat_done(mut self, g int, o Outcome)
                 self.chat.next_id,
             )
             self.chat.next_id += self.chat.cards.len()
-            self.chat.history.push(Turn(user: asked.user, assistant: raw))
+            # a plan's answer is in another form than the lyric chat's: no example for its next turn
+            if not markname.asks_for_marks(asked.user)
+                self.chat.history.push(Turn(user: asked.user, assistant: raw))
             while self.chat.history.len() > 6
                 _ := self.chat.history.remove_at(0)
             if self.chat.cards.is_empty() and not asked_for.is_empty()
@@ -252,6 +268,16 @@ fn Screen.chat_use(mut self, c Card)
                     new.push("")
             for k in 0..new.len()
                 rows.insert(at + k, new[k])
+        "mark_before" | "mark_after" =>
+            r := row else
+                self.chat_skip(c)
+                return
+            mut at := r
+            if c.kind == "mark_after"
+                at = r + 1
+                while at < rows.len() and markname.is_mark_line(rows[at])      # under the marks that are there: they keep their order
+                    at += 1
+            rows.insert(at, c.lines[0])
         "delete_line" =>
             r := row else
                 self.chat_skip(c)

@@ -102,6 +102,24 @@ fn spot_of(m Mark, line int, t timing.WordTiming, spans List[timing.Span]) Spot
             after = spans[i].start
     Spot(before: before, after: after)
 
+## A part named above the first line is meant for the music before it too. (Not all of the music:
+## that would start the song with nothing at all.)
+fn from_the_top(m Mark, lyrics str) bool
+    if m.line > 0 or m.word > 0
+        return false
+    match m.kind
+        Pause(_) | MusicOff | MusicOn => return false
+        Off(_) | On(_, _) | Only(_) | Level(_, _) => m.line
+    # under a section with no words ("[Intro]"), the music before the first line has its own place
+    mut tags := 0
+    for row in lyrics.split("\n")
+        t := row.trim()
+        if song.tag_name(t) != none
+            tags += 1
+        elif t != ""
+            break
+    tags < 2
+
 pub struct Placed
     pub layers List[layers.VocalFX]
     ## Marks whose line isn't in the take.
@@ -137,7 +155,7 @@ pub fn place(ms List[Mark], lyrics str, t timing.WordTiming, spans List[timing.S
             continue
         s := spot_of(m, line, t, spans)
         # the moment just before the next word, or where the last one has rung out
-        at := if s.after >= 0.0 then (s.after - LEAD).max(s.before).max(0.0) else s.before + TAIL
+        at := if from_the_top(m, lyrics) then 0.0 elif s.after >= 0.0 then (s.after - LEAD).max(s.before).max(0.0) else s.before + TAIL
         match m.kind
             Pause(seconds) =>
                 if s.after < 0.0 or s.before < 0.0
@@ -170,6 +188,8 @@ GONE := -60.0
 struct Playing
     all_off bool = false
     all_db float = 0.0
+    ## "only piano" is why the others are off: "music back" ends that too.
+    only bool = false
     off List[str] = []
     db Map[str, float] = {}
 
@@ -178,6 +198,9 @@ fn Playing.follow(mut self, k markname.MarkKind)
         MusicOff => self.all_off = true
         MusicOn =>
             self.all_off = false
+            if self.only
+                self.only = false
+                self.off = []
         Off(part) =>
             if not self.off.contains(part)
                 self.off.push(part)
@@ -186,6 +209,7 @@ fn Playing.follow(mut self, k markname.MarkKind)
             self.off = self.off.filter(|p| p != part)
         Only(part) =>
             self.all_off = false
+            self.only = true
             self.off = TRACKS.filter(|p| p != part)
         Level(part, db) =>
             if part == "beat"
@@ -300,6 +324,20 @@ fn levels_of(p Placed) List[(str, float, float, float)]
     s := "one\n[drums in]\ntwo\n[only piano]\nthree"
     t := sung(["one", "two", "three"], [1.05, 2.05, 3.05])
     assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [("drums", 0.0, 2.0, -60.0), ("drums", 3.0, 20.0, -60.0), ("bass", 3.0, 20.0, -60.0)])
+
+@test fn music_back_ends_only_piano_but_not_drums_out()
+    t := sung(["one", "two", "three"], [1.05, 2.05, 3.05])
+    s := "one\n[only piano]\ntwo\n[music back]\nthree"
+    assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [("drums", 2.0, 3.0, -60.0), ("bass", 2.0, 3.0, -60.0)])
+    d := "[drums out]\none\n[music stops]\ntwo\n[music back]\nthree"
+    assert_eq(levels_of(place(marks_of(d), d, t, spans(t))).filter(|l| l.0 == "drums").last(), ("drums", 3.0, 20.0, -60.0))
+
+@test fn a_part_out_above_the_first_line_is_out_from_the_start()
+    t := sung(["one", "two"], [4.05, 6.05])
+    s := "[Verse]\n[drums out]\none\ntwo"
+    assert_eq(levels_of(place(marks_of(s), s, t, spans(t))), [("drums", 0.0, 20.0, -60.0)])
+    i := "[Intro]\n\n[Verse]\n[drums out]\none\ntwo"
+    assert_eq(levels_of(place(marks_of(i), i, t, spans(t))), [("drums", 4.0, 20.0, -60.0)])
 
 @test fn all_of_the_music_down_and_one_track_off_never_meet_on_a_track()
     s := "one\n[music down 3 db]\ntwo\n[drums out]\nthree"
