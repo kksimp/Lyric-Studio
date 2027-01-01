@@ -11,6 +11,7 @@
 use listen
 use audiomodels
 use synth
+use pauses
 use safefile
 
 ## The rate the tracks are kept at (the splitter's).
@@ -194,9 +195,10 @@ pub fn split_take(take str, stems_dir str, plan_in str?, separate fn(str, str) M
     mut bpm := if p := plan then plan_bpm(p) else none
     if bpm == none
         bpm = measure_bpm([(x.ch[0][i] + x.ch[1][i]) / 2.0 for i in 0..x.frames()], SPLIT_SR)
+    held := pauses.of_take(take)
     mut grid := [("beat", Json.Null), ("beat_phase", Json.Null), ("bar_phase", Json.Null)]
     if b := bpm
-        m := mono16(x)
+        m := pauses.without(mono16(x), SPLIT_SR, held)
         ph := synth.beat_phase(m, SPLIT_SR, b)
         grid = [("beat", Json.Num(r4(60.0 / b))), ("beat_phase", Json.Num(r4(ph))),
             ("bar_phase", Json.Num(r4(synth.bar_phase(m, SPLIT_SR, b, ph))))]
@@ -213,6 +215,8 @@ pub fn split_take(take str, stems_dir str, plan_in str?, separate fn(str, str) M
     for k, v in grid
         meta.set(k, v)
     meta.set("beats_per_bar", Json.Num(4.0))
+    if not held.is_empty()
+        meta.set("pauses", pauses.to_json(held))
     meta.set("residual_db", num_or_null(res))
     meta.set("resung", Json.Bool(resung))
     fs.write_atomic(tj, meta.to_text())?

@@ -12,6 +12,7 @@ use lyrics
 use beat
 use edit
 use layers
+use pauses
 use std.fs
 use std.path
 use std.time
@@ -1220,10 +1221,11 @@ fn entry(m Main, id str) app.MenuEntry
     assert_eq(m.ed.screen.bpm, 98.0)
     # the engine is told the file, not what is in it
     assert_eq(m.ed.screen.plan, plan)
-    m.ed.screen.effects.push(edit.Effect.CopyPlan(from: take, to: path.join(dir, "Two.plan.json")))
+    m.ed.screen.effects.push(edit.Effect.CopyPlan(from: take, to: path.join(dir, "Two.plan.json"), held: [pauses.Pause(start: 4.0, end: 4.0, seconds: 2.0)]))
     m.ed.screen.model.take = path.join(dir, "Two.wav")
     m.edit_effects()
     assert(fs.read_text(path.join(dir, "Two.plan.json"))?.contains("98"))
+    assert_eq(pauses.of_take(path.join(dir, "Two.wav")), [pauses.Pause(start: 4.0, end: 4.0, seconds: 2.0)])
 
 @needs(fs) @test fn ctrl_a_selects_all_where_there_is_no_command_key()
     mut m := demo_main("library")

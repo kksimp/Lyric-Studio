@@ -24,6 +24,7 @@ use shell
 use beat
 use playback
 use safefile
+use pauses
 use tracks
 use glue.common
 
@@ -284,10 +285,10 @@ fn Main.edit_effect(mut self, e edit.Effect)
                 self.ed.screen.timing_reloaded(take, t)
         Confirm(title, message, button, then) =>
             self.ask = Ask(title: title, message: message, button: button, then: then)
-        CopyPlan(from, to) =>
+        CopyPlan(from, to, held) =>
             text := fs.read_text(plan_of(from) else "") else ""
             if text != ""
-                safefile.write_text(to, text) else
+                safefile.write_text(to, pauses.plan_with(text, held)) else
                     self.sh.lib.last_error = "Couldn't copy the take's plan."
         SaveScore(file) =>
             if s := sc.model.score

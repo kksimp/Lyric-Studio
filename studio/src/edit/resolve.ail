@@ -8,6 +8,7 @@
 
 use layers
 use markname
+use pauses
 use song
 use timing
 use scorechat
@@ -454,7 +455,7 @@ pub fn phase_in_bar(m EditModel, v SongView, t float) float?
     if bpm <= 0.0
         return none
     bar := m.bar_phase else (m.grid_phase else return none)
-    beats := (t - bar) / (60.0 / bpm)
+    beats := (pauses.taken(m.grid_held, t) - bar) / (60.0 / bpm)
     r := beats - (beats / 4.0).floor() * 4.0
     v4 := r.round()
     if v4 >= 4.0 then 0.0 else v4
@@ -476,7 +477,7 @@ pub fn snap(m EditModel, v SongView, t float, grid Grid) float
         Beat => beat
         Sixteenth => beat / 4.0
     p := phase else return t
-    (p + ((t - p) / step).round() * step).max(0.0)
+    pauses.on_grid(m.grid_held, t, p, step).max(0.0)
 
 pub enum LayerRef
     SoundRef(id str)

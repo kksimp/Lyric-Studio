@@ -4,6 +4,7 @@
 # Ported from the Swift app's LineLayout.swift and its tests (claude/project-thread-iqdd3z at
 # 84610786, 2026-12-19).
 use tracks
+use pauses
 
 ## The stretch of song one line card shows (whole bars around the line when there is a tempo).
 pub struct CardSpan
@@ -71,7 +72,7 @@ pub fn card_span(line_start float, line_end float, grid tracks.BeatGrid?, durati
 ## Bar and beat of a time, as shown in the panel (both 1-based; the beat may be fractional).
 pub fn bar_beat(t float, g tracks.BeatGrid)(int, float)
     b := g.bar_index(t + 1e-9)
-    ((b + 1), (t - g.bar_start(b)) / g.beat + 1.0)
+    ((b + 1), (pauses.taken(g.held, t) - g.bar_phase - b.to_float() * g.bar()).max(0.0) / g.beat + 1.0)
 
 ## "bar 12 · 2.75", or "1.50 s" without a tempo.
 pub fn bar_beat_label(t float, grid tracks.BeatGrid?) str
@@ -90,7 +91,7 @@ pub fn snap(t float, grid tracks.BeatGrid?, division int) float
     if g.beat <= 0.0 or division <= 0
         return t
     step := g.beat / division.to_float()
-    g.beat_phase + ((t - g.beat_phase) / step).round() * step
+    pauses.on_grid(g.held, t, g.beat_phase, step)
 
 ## The nudge step: one sixteenth note with a tempo, else 10 ms.
 pub fn nudge_step(grid tracks.BeatGrid?) float
@@ -111,13 +112,14 @@ pub fn grid_lines(s CardSpan, grid tracks.BeatGrid?) List[GridLine]
     g := grid else return out
     if g.beat <= 0.0
         return out
-    mut k := ((s.start - g.beat_phase) / g.beat - 1e-6).ceil().to_int()
+    mut k := ((pauses.taken(g.held, s.start) - g.beat_phase) / g.beat - 1e-6).ceil().to_int()
     while out.len() < 400
-        t := g.beat_phase + k.to_float() * g.beat
+        at := g.beat_phase + k.to_float() * g.beat
+        t := pauses.heard(g.held, at)
         if t > s.end + 1e-6
             break
-        if t >= s.start - 1e-6
-            into_bar := (t - g.bar_phase) / g.bar()
+        if t >= s.start - 1e-6 and not pauses.gone(g.held, at)
+            into_bar := (at - g.bar_phase) / g.bar()
             out.push(GridLine(x: s.fraction(t), strong: (into_bar - into_bar.round()).abs() < 1e-3))
         k += 1
     out
@@ -513,3 +515,20 @@ fn some(x float) float?
 @test fn clock_text()
     assert_eq(clock(65.3), "1:05.3")
     assert_eq(clock(-2.0), "0:00.0")
+
+@test fn bars_and_beats_go_on_after_a_pause()
+    # 120 BPM, two seconds of silence put in at 5.0 (the third beat of bar 3)
+    g := tracks.beat_grid(0.5, 0.0, 0.0, 4, held: [pauses.Pause(start: 5.0, end: 5.0, seconds: 2.0)])
+    assert_eq(bar_beat(4.5, g), (3, 2.0))
+    assert_eq(bar_beat(7.5, g), (3, 4.0))
+    assert_eq(bar_beat(8.0, g), (4, 1.0))
+    assert_eq(snap(8.6, g, 2), 8.5)
+    c := card_span(8.2, 9.0, g, 0.0)
+    assert_eq(c.start, 8.0)
+    assert_eq(c.end, 10.0)
+    over := card_span(4.2, 7.9, g, 0.0)
+    assert_eq(over.start, 4.0)
+    assert_eq(over.end, 8.0)
+    xs := grid_lines(over, g)
+    assert_eq([x.x * 4.0 + 4.0 for x in xs], [4.0, 4.5, 7.0, 7.5, 8.0])
+    assert_eq([x.strong for x in xs], [true, false, false, false, true])

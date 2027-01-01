@@ -133,7 +133,8 @@ fn read_json_file(p str) Json?
 
 ## A sound layer as compose.py makes it: sounds.render with the layer's knobs (rhythm patterns
 ## at the layer's tempo), its optional total length and fades, as 16-bit stereo at synth.SR.
-pub fn make_sound(snd Json) dsp.Audio ! Fail
+## `held`: pauses already in the take under it, counted from the sound's start: its rhythm waits with the beat.
+pub fn make_sound(snd Json, held List[pauses.Pause] = []) dsp.Audio ! Fail
     kind := snd.str("kind") else return Fail(msg: "a sound layer has no kind")
     rhythm := snd.str("rhythm") else "one"
     k := synth.Knobs(pitch: snd.num("pitch"), length: snd.num("length"), punch: snd.num("punch"), drive: snd.num("drive"),
@@ -146,6 +147,8 @@ pub fn make_sound(snd Json) dsp.Audio ! Fail
     span := num_or(snd, "span", 0.0)
     if span != 0.0
         x = x[..x.len().min((span * srf).to_int())]
+    if not one and not held.is_empty()
+        x = pauses.applied(dsp.Audio(ch: [x]), synth.SR, held).ch[0][..x.len()]
     fade_in := num_or(snd, "fade_in", 0.0)
     if fade_in > 0.0
         n := x.len().min((fade_in * srf).to_int())
@@ -166,7 +169,7 @@ pub fn make_sound(snd Json) dsp.Audio ! Fail
 
 fn take_phase(take str, bpm float) float ! Fail
     x := afile.read_at(take, 24000, 1)?
-    synth.beat_phase([dsp.step16(v) / 32768.0 for v in x.samples], 24000, bpm)
+    synth.beat_phase(pauses.without([dsp.step16(v) / 32768.0 for v in x.samples], 24000, pauses.of_take(take)), 24000, bpm)
 
 # ---- compose ----------------------------------------------------------------------------
 
@@ -422,8 +425,10 @@ pub fn compose(spec_path str, out_wav str, parts str = "", hold bool = true) Lis
         mix_wet(mut mix, wet, vocal_sr, vocal.frames())
 
     # 3. sound layers
+    had := pauses.of_take(take)
     for snd in list_of(spec, "sounds")
-        sound := make_sound(snd)?
+        from := pauses.taken(had, num_or(snd, "at", 0.0))
+        sound := make_sound(snd, held: [pauses.Pause(start: p.start - from, end: p.end - from, seconds: p.seconds) for p in had if p.start > from])?
         length := sound.frames().to_float() / synth.SR.to_float()
         rhythm := snd.str("rhythm") else "one"
         start := blend.layer_start(num_or(snd, "at", 0.0), length, synth.ends_at_point(snd.str("kind") else "") and rhythm == "one")
@@ -573,7 +578,7 @@ pub fn bake_cmd(a BakeArgs) int
     if plan_path != "" and fs.exists(plan_path)
         text := fs.read_text(plan_path) else err
             return error_event("{err}")
-        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), text) else err
+        safefile.write_text(path.join(a.out, "{a.name}.plan.json"), pauses.plan_with(text, held)) else err
             return error_event("{err}")
     move_file(cur, out_wav) else err
         return error_event(err.msg)

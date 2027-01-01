@@ -1,6 +1,8 @@
 # Saving layers on a score take: what goes into the new take's notes, voice and layers. A
 # synthetic 3 s take at 48 kHz: test tones for the beat, a sine with two "words" as the voice.
 
+use synth
+use pauses
 use dsp
 use mixing
 use score
@@ -135,3 +137,16 @@ fn spec_file(dir str, more str) str ! fs.IoError
     assert_eq(a.why, "song-effects")
     assert_eq(a.from, path.join(dir, "T.wav"))
     assert(not fs.exists(path.join(dir, ".stems/N/{scorerender.LAYERS_PART}")))
+
+@test fn a_rhythm_over_a_pause_waits_with_the_beat()
+    snd := parse_json(r"""{"kind": "hihat", "rhythm": "8ths", "bpm": 120, "bars": 2, "phase_beats": 0}""")?
+    plain := make_sound(snd)?
+    over := make_sound(snd, held: [pauses.Pause(start: 1.0, end: 1.0, seconds: 0.63)])?
+    sr := synth.SR
+    assert_eq(over.frames(), plain.frames())
+    cut := (0.63 * sr.to_float()).round().to_int()
+    assert_eq(over.ch[0][sr / 2], plain.ch[0][sr / 2])
+    assert(over.ch[0][sr..sr + cut].all(|x| x == 0.0))
+    # the hit at 1.25 s is now at 1.88 s
+    for i in sr + sr / 4..sr + sr / 4 + 500
+        assert_eq(over.ch[0][i + cut], plain.ch[0][i])
