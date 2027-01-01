@@ -7,7 +7,6 @@
 #   ./run.sh FILE.lyric      the song's summary (for now)
 #   ./run.sh demo NAME       a window with one lane's widgets (editor, fields)
 #   ./run.sh app [--install]  macOS: build/Lyric Studio AIL.app (--install: into ~/Applications)
-#   ./run.sh goldens         rewrite src/glue/testdata/golden from the Python engine at .engine-version
 # Set AIL=/path/to/ail to use an AIL you already have.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -105,12 +104,6 @@ case "${1:-}" in
         # Downloads the models into the engine folder (Settings' choice is LYRIC_STUDIO_ENGINE here).
         mkdir -p build && "$(ail_bin)" build src -o build/studio >&2
         build/studio engine setup ;;
-    goldens)
-        # The Python engine the glue modules were ported from, checked out from git.
-        tmp="$(mktemp -d)"
-        git -C .. archive "$(cat .engine-version)" engine | tar -x -C "$tmp"
-        python3 tools/engine_goldens.py "$tmp/engine"
-        rm -rf "$tmp" ;;
     "") echo "usage: ./run.sh test | build | models | demo NAME | FILE.lyric" >&2; exit 2 ;;
     *)
         ail="$(ail_bin)"

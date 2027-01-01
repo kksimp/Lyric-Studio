@@ -1,0 +1,163 @@
+# Writes the rhyme list (studio/data/rhymes.txt): common English words grouped by
+# the sound they end on, for rhyme ideas and rhyme checks (src/glue/sounds).
+#
+# Sounds come from the CMU Pronouncing Dictionary (cmudict.dict), "common" from
+# SCOWL's word lists (levels 10, 20 and 35); both licences are in
+# data/rhymes.LICENSE. Get them with `pip download cmudict` (a wheel is a zip) and
+# `apt-get download scowl` (`dpkg -x`), then, in studio/:
+#
+#     ail run genrhymes -- PATH/cmudict.dict DIR/usr/share/dict/scowl > data/rhymes.txt
+#
+# A line is SOUND<tab>everyday words|less common|rare ones. SOUND is what follows
+# the last stressed vowel's start, unstressed vowels in lower case: "AY-T"
+# (night), "IY-K-er" (speaker).
+
+use std.env
+use std.fs
+use std.io
+
+# Everyday lyric words the lists leave out, each with a word that ends the same
+# way ("-": none, it is looked up itself).
+EXTRA := """
+    fuck:luck shit:hit bitch:rich dick:sick damn:jam ass:pass pussy:- goddamn:jam bullshit:hit
+    motherfucker:sucker fucker:sucker fucked:ducked fucking:lucking bitches:riches asshole:-
+    dumbass:pass badass:pass thot:hot thots:hots guap:top opp:top opps:tops bruh:- homie:-
+    homies:- vibe:- vibes:- shawty:naughty bling:ring chopper:copper glock:rock glocks:rocks
+    hoodie:goody sneaker:speaker sneakers:speakers codeine:lean henny:penny bougie:- turnt:burnt
+    clout:out hustler:- swag:bag drip:trip lit:hit flex:sex ain't:paint gonna:- wanna:- gotta:-
+    tryna:- finna:winner ya:- yeah:- skrrt:hurt whip:trip racks:tracks thicc:thick lowkey:key
+    highkey:key woke:smoke trap:map blunts:stunts blunt:stunt weed:need molly:folly percs:works
+    perc:work gat:hat finesse:stress legit:hit ho:go hoe:go hoes:goes playlist:- sunroof:roof
+    bulletproof:roof midnight:night tonight:night alright:night
+    """
+
+SKIP := """
+    spic spics chink chinks coon coons fag fags faggot faggots gook gooks kike kikes dyke dykes
+    nigger niggers retard retards tranny wop wops wetback raper rape rapes raped rapist
+    """
+
+struct Group
+    common List[str]
+    less List[str]
+    rare List[str]
+
+struct Words
+    skip Set[str]
+    seen Set[str]
+    groups Map[str, Group]
+
+fn words_of(text str) List[str]
+    [w for w in text.replace("\n", " ").split(" ") if w != ""]
+
+## A word's first pronunciation in cmudict.dict.
+fn pronunciations(text str) Map[str, List[str]]
+    mut out := Map[str, List[str]]()
+    for line in text.split("\n")
+        parts := words_of(line.split("#")[0])
+        if parts.len() < 2 or parts[0].ends_with(")")
+            continue
+        out[parts[0]] = parts[1..]
+    out
+
+fn stressed(phone str) bool
+    phone.ends_with("1") or phone.ends_with("2")
+
+fn vowel(phone str) bool
+    stressed(phone) or phone.ends_with("0")
+
+## The end sound of a word from its last stressed vowel; "" when it has none.
+fn sound(cmu Map[str, List[str]], word str) str
+    mut phones := cmu.get(word) else return ""
+    if phones[phones.len() - 1] == "IY2"              # "company": its last syllable is weak
+        phones[phones.len() - 1] = "IY0"
+    mut at := -1
+    for i, p in phones.enumerate()
+        if stressed(p)
+            at = i
+    if at < 0
+        for i, p in phones.enumerate()
+            if vowel(p)
+                at = i
+    if at < 0
+        return ""
+    tail := phones[at..]
+    mut out := List[str]()
+    for i, p in tail.enumerate()
+        mut v := if vowel(p) then p.chars()[..p.len() - 1].join("") else p
+        if vowel(p)
+            r_next := i + 1 < tail.len() and tail[i + 1] == "R"
+            if not r_next and v == "AO"               # dawn / gone: one sound, but not before an r
+                v = "AA"
+            if i > 0
+                v = if v == "IH" or v == "AH" then "ah" else v.to_lower()
+        elif v == "NG" and out.len() > 0 and out[out.len() - 1] == "ah"
+            v = "N"                                   # running = runnin'
+        out.push(v)
+    out.join("-")
+
+fn add(mut w Words, word str, level int, snd str)
+    if w.seen.contains(word) or w.skip.contains(word) or snd == ""
+        return
+    w.seen.add(word)
+    mut g := w.groups.get(snd) else Group(common: List[str](), less: List[str](), rare: List[str]())
+    if level == 0
+        g.common.push(word)
+    elif level == 1
+        g.less.push(word)
+    else
+        g.rare.push(word)
+    w.groups[snd] = g
+
+## The lines of a SCOWL list that are plain lower-case words (the lists are
+## Latin-1; a line with any other byte is left out). Empty when there is no file.
+fn list_words(file str) List[str]
+    data := fs.read_bytes(file) else return List[str]()
+    mut out := List[str]()
+    mut start := 0
+    for i in 0..=data.len()
+        if i < data.len() and data[i] != 10
+            continue
+        line := data[start..i]
+        start = i + 1
+        if w := line.to_str()
+            for part in words_of(w.replace("\r", ""))
+                if part == "i" or part == "a" or (part.len() > 1 and part.len() == part.to_bytes().len() and part == part.to_lower() and not part.ends_with("'s"))
+                    out.push(part)
+    out
+
+fn in_order(ws List[str]) str
+    mut keyed := [(w.len(), w) for w in ws]
+    keyed.sort()
+    [p.1 for p in keyed].join(" ")
+
+fn main()
+    args := env.args()
+    if args.len() != 2
+        io.eprint("usage: genrhymes CMUDICT.dict SCOWL_DIR")
+        io.exit(2)
+    text := fs.read_text(args[0]) else
+        io.eprint("can't read {args[0]}")
+        io.exit(1)
+    cmu := pronunciations(text)
+    mut w := Words(skip: Set[str](), seen: Set[str](), groups: Map[str, Group]())
+    for s in words_of(SKIP)
+        w.skip.add(s)
+    by_hand := {"bruh": "AH", "homie": "OW-M-iy", "homies": "OW-M-iy-Z", "tryna": "AY-N-ah"}
+    for pair in words_of(EXTRA)
+        parts := pair.split(":")
+        like := if parts[1] == "-" then parts[0] else parts[1]
+        mut snd := sound(cmu, like)
+        if snd == ""
+            snd = by_hand.get(parts[0]) else ""
+        add(mut w, parts[0], 0, snd)
+    for level, n in [10, 20, 35].enumerate()
+        for name in ["english-words", "american-words", "english-contractions"]
+            for word in list_words("{args[1]}/{name}.{n}")
+                add(mut w, word, level, sound(cmu, word))
+    print("# Generated by studio/genrhymes: do not edit by hand. Licences: rhymes.LICENSE.")
+    print("# SOUND<tab>everyday words|less common|rare, short ones first")
+    mut keys := w.groups.keys()
+    keys.sort()
+    for snd in keys
+        g := w.groups.get(snd) else continue
+        print("{snd}\t{in_order(g.common)}|{in_order(g.less)}|{in_order(g.rare)}")
