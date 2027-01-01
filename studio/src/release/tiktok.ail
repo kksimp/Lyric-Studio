@@ -17,6 +17,7 @@ use listen
 use safety
 use synth
 use safefile
+use pauses
 
 pub W := 1080
 pub H := 1920
@@ -128,7 +129,7 @@ pub fn strength(b Block) float
     b.loud + (0.5 * b.lift).max(0.0).min(3.0)
 
 ## The take's beat grid: (beat seconds, beat phase), from its plan's tempo; none
-## if it has no tempo.
+## if it has no tempo. With pauses in the take, in the song without them (`held` in `pick`).
 pub fn grid(take str, audio str) (float, float)?
     strip := regex.compile(r"\.(wav|mp3)$") else unreachable("pattern")
     base := strip.replace(take, "")
@@ -137,7 +138,7 @@ pub fn grid(take str, audio str) (float, float)?
     if bpm <= 0.0
         return none
     mono := afile.mono(audio, 24000, 0.0, 0.0) else return none
-    (60.0 / bpm, synth.beat_phase(mono, 24000, bpm))
+    (60.0 / bpm, synth.beat_phase(pauses.without(mono, 24000, pauses.of_take(take)), 24000, bpm))
 
 ## The beat a section starts on: the first word's own beat if it's sung on it,
 ## else the beat just before it (a pickup).
@@ -155,7 +156,7 @@ fn letters_key(s str) str
 ## strongest other parts (`strength`). With the beat grid, a clip starts on the beat its
 ## section starts on and ends one beat after a bar line, so it begins and ends
 ## with the music instead of mid-bar.
-pub fn pick(blocks List[Block], count int, min_len float, max_len float, total float, g (float, float)?) List[Clip]
+pub fn pick(blocks List[Block], count int, min_len float, max_len float, total float, g (float, float)?, held List[pauses.Pause] = []) List[Clip]
     mut seen := Set[str]()
     mut chosen := List[Block]()
     for b in blocks.sorted(by: |b| (if b.hook then 0 else 1, -strength(b)))
@@ -176,7 +177,8 @@ pub fn pick(blocks List[Block], count int, min_len float, max_len float, total f
         if gg := g
             beat := gg.0
             bar := 4.0 * beat
-            s = section_start(b.start, gg)
+            from := section_start(pauses.taken(held, b.start), gg)
+            s = pauses.heard(held, from)
             # end after a whole line: the last line that fits, then the bar line
             # its last word lands on; ring out a beat, never into the next words
             mut fits := b.breaks.filter(|br| br.0 - s <= max_len - beat)
@@ -186,7 +188,7 @@ pub fn pick(blocks List[Block], count int, min_len float, max_len float, total f
                 more := b.breaks.filter(|br| br.0 - s >= min_len and br.0 - s <= max_len)
                 fits.extend(more.take(1))
             last := if fits.len() > 0 then fits[fits.len() - 1] else (b.end, total)
-            e = s + bar * ((last.0 - beat - s) / bar).ceil()
+            e = pauses.heard(held, from + bar * ((pauses.taken(held, last.0) - beat - from) / bar).ceil(), stop: true)
             e = e.max(last.0)
             e = total.min(e + beat).min(e.max(last.1 - 0.05))
             # a breath of pre-roll so the attack isn't clipped
@@ -460,7 +462,7 @@ pub fn list_clips(take str, lyric_text str?, count int, min_len float, max_len f
     if starts.len() > 0
         return clips_at(starts, min_len, total)
     blocks := candidates(t, lyric_text, mono, 22050)
-    pick(blocks, count, min_len, max_len, total, grid(take, src.audio))
+    pick(blocks, count, min_len, max_len, total, grid(take, src.audio), held: pauses.of_take(take))
 
 ## A clip of `min_len` seconds from each start inside the song.
 fn clips_at(starts List[float], min_len float, total float) List[Clip]

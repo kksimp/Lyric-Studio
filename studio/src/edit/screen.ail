@@ -103,7 +103,7 @@ pub enum Effect
     EditSound(layer layers.SoundLayer?)
     EditEffect(fx layers.VocalFX?)
     ## Copy the take's plan next to a new take.
-    CopyPlan(from str, to str)
+    CopyPlan(from str, to str, held List[pauses.Pause])
     ## Write the score take's score (`model.score`) to `file` (`<Take>.score.json`). The
     ## score itself isn't carried: the shell writes what the model holds when it runs this.
     SaveScore(file str)
@@ -924,6 +924,7 @@ pub fn Screen.job_done(mut self, kind JobKind, result Json, file str, err_ str, 
         BeatGrid =>
             self.model.grid_phase = result.num("phase")
             self.model.bar_phase = result.num("bar_phase")
+            self.model.grid_held = pauses.from_json(result)
         BassNote(action) =>
             a := if hz := result.num("note_hz")
                 with_bass(action, hz, result.text("note", "the same note"))
@@ -1039,7 +1040,7 @@ fn Screen.new_take(mut self, take str, name str, bake bool, regions List[List[fl
             self.emit(Effect.SaveTiming(take: take, t: clean))
     if not bake
         if from := self.model.take
-            self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json")))
+            self.emit(Effect.CopyPlan(from: from, to: path.join(self.folder, "{name}.plan.json"), held: self.model.stack.pauses()))
     said := saved_note(name, bake)
     if self.model.score != none
         # blended by the AI, or effects on the whole mix: the notes aren't what sounds there

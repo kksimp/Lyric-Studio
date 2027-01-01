@@ -28,6 +28,7 @@ use glue.common
 use listen
 use pipeout
 use safety
+use pauses
 use song
 use synth
 use safefile
@@ -486,7 +487,10 @@ pub fn beatgrid_cli(args List[str]) int
     bpm := a.float_opt("--bpm") else return fail_line("--bpm is needed")
     got := take_mono(take) else err
         return fail_line(err)
-    mono, sr := got
+    sung, sr := got
+    # pauses put into the take move the beat after them: it is found in the song without them
+    held := pauses.of_take(take)
+    mono := pauses.without(sung, sr, held)
     phase := synth.beat_phase(mono, sr, bpm)
     bar := synth.bar_phase(mono, sr, bpm, phase)
     mut fields := [
@@ -497,6 +501,8 @@ pub fn beatgrid_cli(args List[str]) int
     ]
     if at := a.float_opt("--at")
         fields.push(("snapped", Json.Num(listen.round_to(synth.snap(at, bpm, phase, a.int("--division", 4)), 4))))
+    if not held.is_empty()
+        fields.push(("pauses", pauses.to_json(held)))
     mut j := Json.Obj([])
     for k, v in fields
         j.set(k, v)

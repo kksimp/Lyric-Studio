@@ -7,6 +7,7 @@
 
 use song
 use layers
+use pauses
 
 pub enum Kind
     Kick
@@ -297,6 +298,8 @@ pub struct Editor
     pub bpm float = 0.0
     pub grid_phase float? = none
     pub bar_phase float? = none
+    ## Pauses already in the take's audio: the phases count in the song without them.
+    pub held List[pauses.Pause] = []
     pub snap_to_beat bool = true
     ## The take's length, seconds.
     pub duration float = 0.0
@@ -368,7 +371,7 @@ pub fn Editor.phase_beats(self) float?
     if not self.is_pattern() or self.bpm <= 0.0
         return none
     bar := self.bar_phase else (self.grid_phase else return none)
-    b := (self.at - bar) / self.beat()
+    b := (pauses.taken(self.held, self.at) - bar) / self.beat()
     fmod(fmod(b, 4.0) + 4.0, 4.0).round()
 
 ## The layer these settings make (keeping the edited layer's id and fade-in).
@@ -406,7 +409,7 @@ pub fn Editor.snap(mut self)
         return
     phase := self.grid_phase else return
     step := self.beat() / (if self.is_pattern() then 1.0 else 4.0)
-    snapped := phase + ((self.at - phase) / step).round() * step
+    snapped := pauses.on_grid(self.held, self.at, phase, step)
     self.at = snapped.max(0.0).min(self.duration)
 
 ## Moves the sound by `d` seconds (beat nudges stay on the grid but may leave the bar start).
@@ -546,6 +549,7 @@ pub fn Editor.beatgrid_args(self, take str) List[str]
 pub fn Editor.set_grid(mut self, r Json)
     self.grid_phase = r.num("phase")
     self.bar_phase = r.num("bar_phase")
+    self.held = pauses.from_json(r)
 
 ## The take's plan file ("<take>.plan.json"); takes made from takes use their source's.
 pub fn plan_path(take str) str?
