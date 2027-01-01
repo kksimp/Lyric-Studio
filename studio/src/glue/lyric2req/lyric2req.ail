@@ -11,6 +11,7 @@ use std.regex
 use glue.py
 use glue.syllables
 use markname
+use song
 
 ## The engine's style for a song whose file has no `#style:` line at all, as in
 ## the Python engine. The app always sends a song's style, an empty one too
@@ -539,6 +540,10 @@ pub struct Options
     pub seed int = 42
     pub lm str = "acestep-5Hz-lm-0.6B-Q8_0.gguf"
     pub synth str = "acestep-v15-xl-turbo-Q6_K.gguf"
+    ## Make room for every line at the song's tempo when the file gives no length (`sung_seconds`).
+    pub roomy bool = false
+    ## The style the app sends apart from the file; rap takes less time a line.
+    pub style str? = none
 
 pub struct Request
     ## The request JSON, as `lyric2req.py` writes it (`json.dump(req, f, indent=1)`).
@@ -553,6 +558,32 @@ fn to_float(key str, text str) float ! LyricError
     if text == ""
         return 0.0
     text.trim().to_float() else return BadNumber(key: key, text: text)
+
+# A line is sung over whole bars, and this many syllables a second fit in them.
+SUNG_RATE := 3.8
+RAP_RATE := 5.6
+# Without a tempo of its own: about a bar at a slow tempo, two at a fast one.
+LINE_SECONDS := 3.0
+# Music before the first line and after the last.
+ROOM := 12.0
+# Songs are never longer than this unless the file says so.
+LONGEST := 360.0
+
+## The seconds `body` needs for every line to be sung: too short a song and the singer leaves out
+## lines near its end.
+pub fn sung_seconds(body List[str], bpm int, rap bool) float
+    rate := if rap then RAP_RATE else SUNG_RATE
+    mut s := ROOM
+    for l in body
+        if is_tag_line(l)
+            continue
+        need := syllables.line_syllables(l).to_float() / rate
+        if bpm == 0
+            s += need.max(LINE_SECONDS)
+            continue
+        bar := 240.0 / bpm.to_float()
+        s += (need / bar).ceil().max(1.0) * bar
+    s.min(LONGEST)
 
 ## A .lyric file's text as an acestep.cpp request (`lyric2req.main`).
 pub fn request(text str, opts Options) Request ! LyricError
@@ -579,7 +610,9 @@ pub fn request(text str, opts Options) Request ! LyricError
     lyrics = short_tags(lyrics)            # after double time, which reads a tag's whole direction
     dur_meta := to_float("duration", meta_get(meta, "duration"))?
     # no duration: rough rap pacing, ~3 s per line, plus intro/outro room
-    dur_guess := py.round_even(body.len().to_float() * 3.0 + 10.0).max(30).min(600)
+    mut dur_guess := py.round_even(body.len().to_float() * 3.0 + 10.0).max(30).min(600)
+    if opts.roomy
+        dur_guess = dur_guess.max(py.round_even(sung_seconds(body, bpm, song.is_rap_style(opts.style else meta_get(meta, "style")))))
     dur := if dur_meta != 0.0 then py.num(dur_meta) else py.int_(dur_guess)
     style := if meta_has(meta, "style") then meta_get(meta, "style") else DEFAULT_STYLE
     mut keyscale := meta_get(meta, "key")
@@ -692,3 +725,19 @@ pub fn request(text str, opts Options) Request ! LyricError
         dp := g.arr("double_plan") else []
         assert_eq(plan.verses, [(x.as_str() else "") for x in (dp[0].as_arr() else [])])
         assert_eq(plan.why, dp[1].as_str() else "")
+
+@test fn a_song_gets_room_for_all_its_lines()
+    body := ["[Verse]", "Feel it coming, feel it coming", "Heart is drumming, heart is drumming"]
+    # 8 syllables at 118 BPM: two bars of 2.03 s a line; at 72 BPM one bar of 3.33 s
+    assert((sung_seconds(body, 118, false) - (ROOM + 4.0 * 240.0 / 118.0)).abs() < 1.0e-9)
+    assert((sung_seconds(body, 72, false) - (ROOM + 2.0 * 240.0 / 72.0)).abs() < 1.0e-9)
+    assert_eq(sung_seconds(body, 0, false), ROOM + 6.0)
+    assert(sung_seconds([body[1] for _ in 0..400], 118, false) <= LONGEST)
+    line := "I found a box of letters in the attic underneath the winter coats"
+    song_ := "#bpm: 66\n#style: slow ballad\n\n[Verse]\n{line}\n{line}\n{line}\n{line}\n{line}\n{line}\n"
+    plain := request(song_, Options()) else unreachable("request")
+    roomy := request(song_, Options(roomy: true)) else unreachable("request")
+    assert(plain.summary.contains("duration 31s"))
+    assert(roomy.summary.contains("duration 56s"))
+    asked := request("#duration: 40\n{song_}", Options(roomy: true)) else unreachable("request")
+    assert(asked.summary.contains("duration 40"))

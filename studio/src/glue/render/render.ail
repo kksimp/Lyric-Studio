@@ -192,7 +192,7 @@ pub fn render(a Args) int
     req_path := path.join(work, "request.json")
     text := fs.read_text(a.song) else err
         return common.fail("Couldn't read the lyric file: {err}", none, "input")
-    r := l2r.request(text, l2r.Options(seed: a.seed, lm: m.lm, synth: m.synth)) else err
+    r := l2r.request(text, l2r.Options(seed: a.seed, lm: m.lm, synth: m.synth, roomy: true, style: a.style)) else err
         return common.fail("Couldn't read the lyric file: {err}", none, "input")
     mut req := r.json
     lyrics := py.py_str(py.get(req, "lyrics") else py.Val.Null)
@@ -207,6 +207,8 @@ pub fn render(a Args) int
         common.emit([py.kv("event", py.str_("progress")), py.kv("stage", py.str_("plan")), py.kv("fraction", py.int_(0)), py.kv("overall", py.int_(0)),
             py.kv("message", py.str_("Left out of the style (artist names aren't used): {removed.join(", ")}"))])
     style := caption
+    # the planner draws its own seed when it gets none: with this one, the same seed is the same song
+    py.set(mut req, "lm_seed", py.int_(a.seed))
     py.set(mut req, "inference_steps", py.int_(m.steps))
     py.set(mut req, "guidance_scale", py.num(m.guidance))
     py.set(mut req, "shift", py.num(m.shift))
