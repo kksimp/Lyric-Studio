@@ -94,6 +94,8 @@ pub fn sections_of(lyrics str) List[Section]
                 out[out.len() - 1] = Section(label: last.label, tag: last.tag, first: last.first, last: n)
         elif name := song.tag_name(row)
             out.push(Section(label: name, tag: name, first: n + 1, last: n))
+    if out.is_empty()
+        out = hooks(lines_of(lyrics))
     tags := [s.tag.to_lower() for s in out]
     mut nth := Map[str, int]()
     mut named := List[Section]()
@@ -103,6 +105,21 @@ pub fn sections_of(lyrics str) List[Section]
         many := tags.filter(|t| t == k).len() > 1
         named.push(Section(label: if many then "{s.tag} {nth[k]}" else s.tag, tag: s.tag, first: s.first, last: s.last))
     named
+
+## In a song without tags, the lines sung more than once are its hook, as the song model is told too.
+fn hooks(lines List[str]) List[Section]
+    ks := [keys(l) for l in lines]
+    mut out := List[Section]()
+    for i, k in ks.enumerate()
+        if ks.count(|x| x == k) < 2
+            continue
+        last := out.last()
+        if h := last
+            if h.last == i
+                out[out.len() - 1] = Section(label: "Hook", tag: "Hook", first: h.first, last: i + 1)
+                continue
+        out.push(Section(label: "Hook", tag: "Hook", first: i + 1, last: i + 1))
+    out
 
 fn lines_of(lyrics str) List[str]
     [row.trim() for row in lyrics.split("\n") if sung(row)]
@@ -211,14 +228,21 @@ fn named(name str, secs List[Section]) List[Section]
     mut t := name.trim().to_lower()
     if t.starts_with("[") and t.ends_with("]")
         t = t.slice(1, t.len() - 1)
+    t = t.strip_prefix("the ") else t
     for hook in ["hook", "refrain"]
         if t.contains(hook) and not secs.any(|s| s.tag.to_lower().contains(hook))
             t = t.replace(hook, "chorus")
+    if t.contains("chorus") and not secs.any(|s| s.tag.to_lower().contains("chorus"))
+        t = t.replace("chorus", "hook")
     exact := secs.filter(|s| s.label.to_lower() == t)
     if not exact.is_empty()
         return exact
     ws := t.words()
     first := ws.first() else ""
+    if first == "second" or first == "third"
+        those := secs.filter(|s| bare(s.tag) == ws[1..].join(" "))
+        nth := if first == "second" then 1 else 2
+        return if nth < those.len() then [those[nth]] else []
     rest := if ws.len() > 1 then ws[1..].join(" ") else t
     same := |n str| secs.filter(|s| bare(s.tag) == n or s.tag.to_lower() == n)
     match first
@@ -285,10 +309,18 @@ fn beside(ps List[Put], piece str) List[Put]
 ## Does the plan itself bring `p`'s part in at a later line, before anything else is taken out?
 fn comes_in_later(p Put, all List[Put]) bool
     for q in all.filter(|q| not q.ends and q.line > p.line).sorted(by: |q| q.line)
+        # "back to normal for the chorus after it"
+        if q.mark == p.mark and is_level(p.mark)
+            return true
         if end_of(q.mark) != ""
             return false
         if is_on(q.mark)
-            return p.mark == "music back" or part_of(q.mark) == part_of(p.mark)
+            # the strings coming in don't bring back the piano, though they share a track
+            out := all.filter(|o| not o.ends and o.line < p.line and takes_out(o.mark, part_of(p.mark))).sorted(by: |o| o.line).last()
+            went := if o := out then markname.parts_in(o.mark).first() else none
+            came := markname.parts_in(q.mark).first()
+            other := went != none and came != none and went != came
+            return p.mark == "music back" or (part_of(q.mark) == part_of(p.mark) and not other)
         if brings_all(q.mark)
             return p.mark == "music back"
     false
@@ -323,6 +355,12 @@ fn places(place str, secs List[Section], n int) List[(int, int)]
     found := named(t, secs)
     if not found.is_empty()
         return [(s.first, s.last) for s in found if s.last >= s.first]
+    # "Verse 1, Pre-Chorus 1"
+    if t.contains(",")
+        mut all := List[(int, int)]()
+        for part in t.split(",")
+            all.extend(places(part, secs, n))
+        return all
     if not t.to_lower().starts_with("line") and not t.chars().all(|c| c.is_digit() or c == '-' or c == ' ')
         return []
     a, b := numbers(t) else return []
@@ -344,13 +382,71 @@ fn has(text str, pattern str) bool
     re.is_match(text.to_lower())
 
 GONE := r"\b(?:out|off|no|not|without|stops?|kill|cut|drops?|gone|mute|doesn't|don't|away|strip)\b"
+UP := r"\b(?:loud\w*|up|big\w*|harder|hardest|more|boost\w*|raise\w*|stronger|heavier|huge)\b"
 DOWN := r"\b(?:down|quieter|softer|lower|quiet)\b"
+
+fn alone(piece str, word str) bool
+    said := "(?:\\b(?:only|just|nothing but)(?: the| an?)? {word}|\\b{word}(?: and| &)?(?: the| my)?(?: voice| vocals?)? (?:only|alone|by itself))\\b"
+    has(piece, said) and not has(piece, "{said} (?:is |are |goes |go )?(?:out|off|stops?|drops?|quieter|louder|softer)\\b")
+
+fn is_level(mark str) bool
+    k := markname.read_mark(mark) else return false
+    match k
+        Level(_, _) => true
+        Off(_) | MusicOff | Only(_) | On(_, _) | Pause(_) | MusicOn => false
+
+fn turned_up(k markname.MarkKind) bool
+    match k
+        Level(_, db) => db > 0.0
+        Off(_) | MusicOff | Only(_) | On(_, _) | Pause(_) | MusicOn => false
+
+fn takes_something_out(k markname.MarkKind) bool
+    match k
+        Off(_) | MusicOff => true
+        Only(_) | On(_, _) | Level(_, _) | Pause(_) | MusicOn => false
+
+## "[Chorus] full production": all of it plays, whatever part the model names.
+fn all_in(piece str) bool
+    has(piece, r"\b(?:full (?:band|beat|production|mix|arrangement|instrumentation)|everything|everyone|whole (?:band|beat|thing))\b")
+
+## The place a piece of the plan names itself right after `word` ("until verse 2", "after \"…\"",
+## "until line 8"), when it can only be one: its first and last line.
+fn spot(piece str, word str, secs List[Section], lines List[str]) (int, int)?
+    quote := regex.compile("(?i)\\b{word}\\b(?:\\s+\\w+)\{0,3}?\\s*[\"“]([^\"“”]+)[\"”]") else return none
+    if c := quote.captures(piece)
+        want := keys(c.groups[1] else "")
+        hits := [i + 1 for i in 0..lines.len() if at_words(keys(lines[i]), want) != none]
+        return if hits.len() == 1 then (hits[0], hits[0]) else none
+    re := regex.compile("(?i)\\b{word}\\s+(?:the\\s+)?(\\S+(?:\\s+\\S+)\{0,2})") else return none
+    c := re.captures(piece) else return none
+    ws := [w.strip_suffix(".") else (w.strip_suffix(",") else w) for w in (c.groups[1] else "").words()]
+    for n in [3, 2, 1]
+        if n > ws.len()
+            continue
+        place := ws[..n].join(" ")
+        if n == 2 and ws[0].to_lower() == "line"
+            return places(place, secs, lines.len()).first()
+        here := named(place, secs)
+        if here.len() == 1
+            return if here[0].last >= here[0].first then (here[0].first, here[0].last) else none
+    none
 
 ## The model at times writes "drums" for a piece of the plan that names another part, or "out"
 ## for one that is only turned down: the piece's own words decide.
 fn as_planned(mark str, piece str) str
     k := markname.read_mark(mark) else return mark
     said := markname.parts_in(piece)
+    if all_in(piece) and is_on(mark) and said.all(|s| s.1 == "beat")
+        return "music back"
+    # "the chorus slams back in", "everything full": back, not louder than it was
+    if turned_up(k) and piece != "" and not has(piece, UP) and (all_in(piece) or has(piece, r"\bback\b"))
+        return "music back"
+    if said.len() > 1 and takes_something_out(k)
+        # "guitar only, no percussion" is the guitar alone
+        if w := said.find(|s| s.1 != "beat" and alone(piece, s.0))
+            return "only {w.0}"
+    if takes_something_out(k) and said.all(|s| s.1 == "beat") and has(piece, r"\b(?:band|beat|music|everything|everyone)\b.*\b(?:returns?|comes? back|back in|drops? in)\b") and not has(piece, r"\b(?:out|off|no|not|without|stops?|kill|cut|gone|mute)\b")
+        return "music back"
     if said.len() != 1
         return mark
     word, part := said[0]
@@ -358,7 +454,7 @@ fn as_planned(mark str, piece str) str
     name := if part == "beat" then "music" else word
     match k
         Off(_) | MusicOff =>
-            if part != "beat" and has(piece, "\\b(?:only|just|nothing but) (?:the )?{word}\\b|\\b{word} (?:only|alone)\\b")
+            if part != "beat" and alone(piece, word)
                 return "only {word}"
             if has(piece, DOWN) and not has(piece, GONE)
                 return "{name} quieter"
@@ -367,19 +463,27 @@ fn as_planned(mark str, piece str) str
             if part == "beat" then "music stops" else "{word} out"
         On(_, enters) => if same then mark elif part == "beat" then "music back" elif enters then "{word} in" else "{word} back"
         Level(_, db) => if same then mark else "{name} {if db < 0.0 then "quieter" else "louder"}"
-        Only(_) => if same or part == "beat" then mark else "only {word}"
+        Only(_) =>
+            # "music down to almost nothing" names nothing that stays
+            if part == "beat" and has(piece, DOWN) and not has(piece, r"\b(?:only|just|nothing but|alone)\b")
+                return "music quieter"
+            if same or part == "beat" then mark else "only {word}"
         Pause(_) | MusicOn => mark
 
 ## Does the piece of the plan ask for anything a mark does? ("Last line: spoken" doesn't.)
 fn grounded(piece str) bool
-    piece == "" or not markname.parts_in(piece).is_empty() or markname.voice_alone(piece) or has(piece, r"\b(?:band|stop\w*|silen\w*|pauses?|cuts?|back|full beat|instrument\w*|strip\w*|seconds?)\b") or (has(piece, r"\b(?:louder|quieter)\b") and not sung_way(piece))
+    # "keep the 808s at full volume": nothing changes
+    if has(piece, r"^\W*(?:and )?(?:keep|leave)\b.*\b(?:at full|full volume|as (?:it|they) (?:is|are)|the same|playing|going)\b") and not has(piece, r"\b(?:out|off|until|till|stops?|quiet\w*|low\w*)\b")
+        return false
+    # "and the last two lines too": what the piece before it asks for
+    piece == "" or has(piece, r"^\W*and\b.*\b(?:too|as well|also)\W*$") or not markname.parts_in(piece).is_empty() or markname.voice_alone(piece) or all_in(piece) or has(piece, r"\b(?:band|stop\w*|silen\w*|pauses?|cuts?|back|returns?|mutes?|full beat|instrument\w*|strip\w*|seconds?|one (?:more )?(?:after|before))\b") or (has(piece, r"\b(?:louder|quieter)\b") and not sung_way(piece))
 
 ## "stop everything for one second": a pause, whatever the model called it.
 fn stop_for(piece str) str?
-    re := regex.compile(r"\bfor (?:about |exactly |a full |a )?((?:[\d.]+|half|one|two|three|four|five|six|eight|ten)?(?: a| full)?[ -]?(?:s|secs?|seconds?))\b") else return none
-    c := re.captures(piece.to_lower()) else return none
-    said := (c.groups[1] else "").trim()
-    written("pause {if said.starts_with("s") then "1" else said}")
+    t := piece.to_lower()
+    if not has(t, r"\bfor (?:\S+ ){0,5}?\S*(?:\d ?s|secs?|seconds?)\b")
+        return none
+    written("pause {seconds_in(t) else 1.0}")
 
 ## Every section that a piece names together: "every chorus", "both verses", "the choruses".
 fn all_named(piece str, secs List[Section]) List[Section]
@@ -392,10 +496,58 @@ fn all_named(piece str, secs List[Section]) List[Section]
             return secs.filter(|s| bare(s.tag) == k)
     []
 
+## Does the piece quote words that are nowhere in the song? Then its place isn't there.
+fn quotes_nothing(piece str, lines List[str]) bool
+    re := regex.compile("[\"“]([^\"“”]+)[\"”]") else return false
+    c := re.captures(piece) else return false
+    want := keys(c.groups[1] else "")
+    not want.is_empty() and not lines.any(|l| at_words(keys(l), want) != none)
+
 fn puts_of(a py.Val, before_it List[Put], secs List[Section], lines List[str]) List[Put]
-    piece := text_of(a, "plan")
-    mut mark := written(as_planned(text_of(a, "mark"), piece)) else return []
+    # "pull the music back" is softer, not back
+    pulled := regex.compile(r"(?i)\bpull(?:s|ed)? (?:the )?(\w+) back\b") else return []
+    piece := pulled.replace(text_of(a, "plan"), "$1 quieter")
     n := lines.len()
+    said := places_in(piece, secs, lines)
+    # what the piece's own words leave no doubt about, and the model's answer for the rest
+    mut sure_marks := if piece == "" then none else marks_in(said)
+    if ms := sure_marks
+        # one piece given twice, for what goes out and for when it is back
+        if m := written(text_of(a, "mark"))
+            if (is_on(m) or brings_all(m)) and ms.any(|x| end_of(x) != "") and has(piece, r"\bback\b|\breturns?\b")
+                sure_marks = none
+    mut sure_where := if piece == "" then none else where_in(said)
+    if w := sure_where
+        # a piece with only an "until" may have its section told before it: the model's start, if it is earlier
+        if w.until.len() > 0 and w.over.len() + w.from.len() + w.after.len() == 0
+            start := places(text_of(a, "over"), secs, n).concat(places(text_of(a, "from"), secs, n))
+            if start.len() == 1 and start[0].0 < w.until[0].0
+                sure_where = Where(from: [(start[0].0, start[0].0)], until: w.until)
+    if ms := sure_marks
+        if w := sure_where
+            mut out := List[Put]()
+            mut fits := true
+            for m in ms
+                if x := fitted(m, w, said.text, n)
+                    out.extend(laid(m, x, piece, n))
+                else
+                    fits = false
+            if fits
+                return out
+    # "then bring them back to normal": what changed last
+    if markname.parts_in(piece).is_empty() and has(piece, r"\b(?:to|as) (?:normal|before)\b")
+        if last := before_it.filter(|p| not p.ends and end_of(p.mark) != "").last()
+            starts := if w := sure_where then w.over.concat(w.from) else places(text_of(a, "over"), secs, n).concat(places(text_of(a, "from"), secs, n))
+            if starts.len() == 1 and starts[0].0 > last.line
+                return [Put(mark: end_of(last.mark), line: starts[0].0, word: 0, after: false, ends: false)]
+    model := written(as_planned(text_of(a, "mark"), piece)) else return []
+    mut mark := if ms := sure_marks then (ms.first() else model) else model
+    if ms := sure_marks
+        if ms.is_empty()
+            return []
+    if w := sure_where
+        if x := fitted(mark, w, said.text, n)
+            return laid(mark, x, piece, n)
     at := |k str| places(text_of(a, k), secs, n)
     mut over := at("over")
     mut from := at("from").concat(at("before"))
@@ -410,6 +562,12 @@ fn puts_of(a py.Val, before_it List[Put], secs List[Section], lines List[str]) L
     k := markname.read_mark(mark) else return []
     match k
         On(_, _) =>
+            # "back in at the pre-chorus", said after it went out: the first one after that, not one before
+            if from.len() == 1 and has(piece, r"\b(?:back|again|returns?)\b")
+                if gone_ := before_it.filter(|p| not p.ends and takes_out(p.mark, part_of(mark)) and p.line >= from[0].0).last()
+                    if s := secs.find(|s| s.first == from[0].0)
+                        if later := secs.find(|x| bare(x.tag) == bare(s.tag) and x.first > gone_.line and x.last >= x.first)
+                            from = [(later.first, later.last)]
             # "back on when ...": what the plan took out last
             if markname.parts_in(piece).is_empty() and has(piece, r"\bback\b")
                 if last := before_it.filter(|p| not p.ends and end_of(p.mark) != "").last()
@@ -420,25 +578,65 @@ fn puts_of(a py.Val, before_it List[Put], secs List[Section], lines List[str]) L
         over = [(s.first, s.last) for s in together]
         from = []
         until = []
+    # "drums only from the second chorus": out from the start until then
+    if takes_something_out(k) and has(piece, r"\b(?:only|not) (?:\w+ )?from\b")
+        if u := spot(piece, "from", secs, lines)
+            if u.0 > 1
+                over = []
+                from = [(1, 1)]
+                until = [u]
     # "over" with an end of its own is a "from"
     if over.len() == 1 and until.any(|u| u.0 > over[0].0)
         from = over
         over = []
     back := end_of(mark)
+    if back != "" and together.len() < 2
+        # the plan's own "until" and "after" say where, when the model leaves them out or is a line off
+        start := over.concat(from)
+        if start.len() == 1
+            if u := spot(piece, "(?:until|till?)", secs, lines)
+                # "just piano till the hook" that the model puts on the hook itself is from the start
+                if u.0 > 1
+                    from = if u.0 > start[0].0 then start else [(1, 1)]
+                    over = []
+                    until = [u]
+            if a_ := spot(piece, "after", secs, lines)
+                if over.is_empty() and a_.0 == start[0].0 and a_.1 < n and has(piece, r"\b(?:off|out|stop|stops|cut|cuts|kill|mute|drop|drops)\b[^.,;]{0,25}\bafter\b")
+                    from = [(a_.1 + 1, a_.1 + 1)]
+    # "cut everything after \"…\" so the next line is just my voice" is that next line alone
+    if over.len() == 1 and back != "" and over[0].0 == over[0].1 and has(piece, r"\bafter\b.*\bnext line\b")
+        if a_ := spot(piece, "after", secs, lines)
+            if a_.0 == over[0].0 and a_.1 < n
+                over = [(a_.1 + 1, a_.1 + 1)]
     # "music off after line 7" is from the next line on
-    if over.len() == 1 and back != "" and over[0].0 == over[0].1 and has(piece, r"\b(?:off|out|stops?|cuts?)\b.{0,6}\bafter\b")
+    elif over.len() == 1 and back != "" and over[0].0 == over[0].1 and has(piece, r"\b(?:off|out|stops?|cuts?)\b.{0,6}\bafter\b")
         after = over
         over = []
+    if mark.starts_with("pause") and quotes_nothing(piece, lines)
+        return []
+    part := keys(text_of(a, "words"))
+    mut word := 0
+    if mark.starts_with("pause") and after.len() > 0 and not part.is_empty()
+        whole := keys(lines[after[0].1 - 1])
+        i := at_words(whole, part) else whole.len()
+        word = if i + part.len() < whole.len() then i + part.len() else 0
+    at_ := Where(over: over, from: from, until: until, after: after, word: word)
+    mut out := laid(mark, at_, piece, n)
+    for m in (sure_marks else []).skip(1)
+        out.extend(laid(m, at_, piece, n))
+    out
+
+## A mark at its places, and what ends it.
+fn laid(mark str, w Where, piece str, n int) List[Put]
+    back := end_of(mark)
+    over, from, until, after, word := (w.over, w.from, w.until, w.after, w.word)
     mut out := List[Put]()
     if mark.starts_with("pause")
         for x, _ in from.concat(over)
             out.push(Put(mark: mark, line: x, word: 0, after: false, ends: false))
         for _, to in after
-            part := keys(text_of(a, "words"))
-            whole := keys(lines[to - 1])
-            i := at_words(whole, part) else whole.len()
-            if not part.is_empty() and i + part.len() < whole.len()
-                out.push(Put(mark: mark, line: to, word: i + part.len(), after: false, ends: false))
+            if word > 0
+                out.push(Put(mark: mark, line: to, word: word, after: false, ends: false))
             else
                 out.push(Put(mark: mark, line: to + 1, word: 0, after: true, ends: false))
         return out
@@ -496,13 +694,19 @@ pub fn result(d py.Val, plan str, lyrics str) py.Val
     mut lost := List[str]()
     mut cant := List[str]()
     mut used := List[str]()
-    for a in py.items(py.get(d, "marks"))
+    for given in one_each(py.items(py.get(d, "marks")))
+        a := named_again(given, puts)
         piece := piece_of(a)
         if written(text_of(a, "mark")) == none or not grounded(text_of(a, "plan"))
             if piece != "" and not cant.contains(piece)
                 cant.push(piece)
             continue
         ps := puts_of(a, puts, secs, lines)
+        # "on the line before every chorus": the model goes on past the last one
+        if has(piece, r"\blines? (?:right |just )?before\b")
+            heads := [x.first for x in all_named(plan, secs)]
+            if not heads.is_empty() and ps.any(|p| not p.ends and not heads.contains(p.line + 1))
+                continue
         if ps.is_empty()
             lost.push(piece)
         else
@@ -528,6 +732,10 @@ pub fn result(d py.Val, plan str, lyrics str) py.Val
             continue
         if c.words().len() > 1 and not c.ends_with(":") and not cant.contains(c) and not used.any(|u| u.contains(c))
             cant.push(c)
+    # "synths down in the verses and up in the choruses": one change follows the other, with no "normal" between
+    puts = puts.filter(|p| not (p.ends and is_level(p.mark) and puts.any(|q| not q.ends and q.line == p.line and q.word == p.word and is_level(q.mark) and part_of(q.mark) == part_of(p.mark))))
+    # "hard stop after …, one second": the stop is the pause
+    puts = puts.filter(|p| not (p.mark == "music stops" and p.after and puts.any(|q| q.mark.starts_with("pause") and q.line == p.line and q.word == 0) and not puts.any(|q| q.line > p.line and brings_all(q.mark))))
     # "only synths", then "bass in", then "the full band": the band isn't back where the bass comes in
     puts = puts.filter(|p| not (p.ends and p.mark == "music back" and puts.any(|q| not q.ends and q.line == p.line and is_on(q.mark)) and puts.any(|q| not q.ends and q.line > p.line and q.mark.starts_with("music") and markname.read_mark(q.mark) == markname.MarkKind.MusicOn)))
     # a cut after a line that is over where it starts was meant for that line
@@ -555,6 +763,41 @@ pub fn result(d py.Val, plan str, lyrics str) py.Val
                 l = inside(l, p.word, p.mark)
             acts.push(act("replace_line", line, "text", l))
     py.obj([py.kv("reply", py.str_(reply_for(acts.len(), not kept.is_empty(), lost, cant))), py.kv("actions", py.arr(acts))])
+
+## "They leave for the bridge": the part the plan spoke of last.
+fn named_again(a py.Val, puts List[Put]) py.Val
+    piece := text_of(a, "plan")
+    they := regex.compile(r"(?i)^\W*(?:(?:and|then|but) )*(?:they|it)\b") else return a
+    if not markname.parts_in(piece).is_empty() or not they.is_match(piece)
+        return a
+    last := puts.filter(|p| not p.ends).last() else return a
+    word := markname.parts_in(last.mark).first() else return a
+    with_plan(a, they.replace(piece, word.0))
+
+fn with_plan(a py.Val, piece str) py.Val
+    mut kvs := [py.kv("plan", py.str_(piece))]
+    for k in ["mark", "over", "from", "until", "before", "after", "words"]
+        if v := py.get(a, k)
+            kvs.push(py.kv(k, v))
+    py.obj(kvs)
+
+## "mark": ["808s in", "drums in"] as two marks of the same piece.
+fn one_each(marks List[py.Val]) List[py.Val]
+    mut out := List[py.Val]()
+    for a in marks
+        mark := py.get(a, "mark") else py.Val.Null
+        several := match mark
+            Arr(items) => items
+            _ => []
+        if several.is_empty()
+            out.push(a)
+        for m in several
+            mut kvs := [py.kv("mark", m)]
+            for k in ["plan", "over", "from", "until", "before", "after", "words"]
+                if v := py.get(a, k)
+                    kvs.push(py.kv(k, v))
+            out.push(py.obj(kvs))
+    out
 
 fn piece_of(a py.Val) str
     p := text_of(a, "plan")
@@ -676,3 +919,50 @@ fn acts_in(lyrics str, marks str) List[str]
     last := q.messages.last()?.content
     for part in ["Chorus 2 (lines 5-6)", "[Chorus 2]", "5: six seven", "PLAN\npause after", "\"four five\" is line 2."]
         assert(last.contains(part))
+
+@test fn the_plans_own_places_win()
+    until := "\{\"plan\": \"Keep the guitar out until verse 2\", \"mark\": \"guitar out\", \"over\": \"Verse 1\"}"
+    assert_eq(acts_of(until), ["mark_before 1 [guitar out]", "mark_before 4 [melody back]"])
+    after := "\{\"plan\": \"stop the music after \\\"four five\\\" and bring it back on \\\"eight\\\"\", \"mark\": \"music stops\", \"over\": \"line 2\", \"until\": \"line 4\"}"
+    assert_eq(acts_of(after), ["mark_before 3 [music stops]", "mark_before 4 [music back]"])
+    assert_eq(spot("no drums until the last chorus.", "until", sections_of(SHEET), lines_of(SHEET)), (5, 6))
+    assert_eq(spot("no drums until \"six seven\"", "until", sections_of(SHEET), lines_of(SHEET)), none)     # sung twice
+    assert_eq(spot("no drums until later", "until", sections_of(SHEET), lines_of(SHEET)), none)
+
+@test fn one_part_alone_and_all_of_them()
+    assert_eq(as_planned("drums out", "acoustic guitar only, no percussion"), "only guitar")
+    assert_eq(as_planned("drums out", "no drums, just the bass out"), "drums out")
+    assert_eq(as_planned("drums in", "[Chorus] full production"), "music back")
+    assert_eq(as_planned("drums in", "full band, drums first"), "drums in")
+
+@test fn a_song_without_tags_has_a_hook()
+    bare_ := "one\ntwo\n\nred\nblue\nred\nblue\nend\n"
+    assert_eq([(s.label, s.first, s.last) for s in sections_of(bare_)], [("Hook", 3, 6)])
+    assert_eq(acts_in(bare_, "\{\"mark\": \"drums louder\", \"over\": \"the chorus\"}").len(), 2)
+
+@test fn what_stays_as_it_is_gets_no_mark()
+    assert(not grounded("Keep 808s at full volume"))
+    assert(not grounded("keep the first chorus as it is"))
+    assert(grounded("keep the drums out until the same line comes again"))
+    assert(grounded("Intro: dead quiet, only me"))
+    assert_eq(as_planned("music louder", "Chorus slams back in"), "music back")
+    assert_eq(as_planned("music louder", "Final chorus: full band, louder than before"), "music louder")
+    assert_eq(as_planned("only piano", "Bridge: music down to almost nothing"), "music quieter")
+    assert_eq(as_planned("strings out", "The outro is drums and voice only"), "only drums")
+
+@test fn one_change_follows_another()
+    both := "\{\"plan\": \"bass down in verse 1\", \"mark\": \"bass quieter\", \"over\": \"Verse 1\"}, \{\"plan\": \"bass up in the first chorus\", \"mark\": \"bass louder\", \"over\": \"Chorus 1\"}"
+    assert_eq(acts_of(both), ["mark_before 1 [bass quieter]", "mark_before 3 [bass louder]", "mark_before 4 [bass normal]"])
+    again := "\{\"plan\": \"bass out in verse 2\", \"mark\": \"bass out\", \"over\": \"Verse 2\"}, \{\"plan\": \"bass in again at the chorus\", \"mark\": \"bass in\", \"from\": \"Chorus 1\"}"
+    assert_eq(acts_of(again), ["mark_before 4 [bass out]", "mark_before 5 [bass back]"])
+    assert_eq(acts_of("\{\"plan\": \"a 1 second gap after \\\"zzz\\\"\", \"mark\": \"pause 1\", \"after\": \"line 2\"}"), [])
+    next := "\{\"plan\": \"cut everything after \\\"four five\\\" so the next line is just my voice\", \"mark\": \"music stops\", \"over\": \"line 2\"}"
+    assert_eq(acts_of(next), ["mark_before 3 [music stops]", "mark_before 4 [music back]"])
+    assert_eq(as_planned("guitar out", "Pre-chorus 2: band returns"), "music back")
+
+@test fn a_place_can_be_a_list()
+    assert_eq(places("Verse 1, Chorus 1, line 6", sections_of(SHEET), 6), [(1, 2), (3, 3), (6, 6)])
+
+@test fn taken_from_a_section_is_only_there()
+    assert_eq(acts_of("\{\"plan\": \"Remove the synths from verse 2\", \"mark\": \"synths out\", \"over\": \"Verse 2\"}"), ["mark_before 4 [synths out]", "mark_before 5 [melody back]"])
+    assert_eq(acts_of("\{\"plan\": \"No synths from verse 2\", \"mark\": \"synths out\", \"from\": \"Verse 2\"}"), ["mark_before 4 [synths out]"])

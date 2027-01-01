@@ -1,0 +1,529 @@
+# One piece of a plan ("bring the drums in on the second verse"), read by rules: which marks it asks
+# for and where. The local model splits a plan into pieces well, but is often a section off, or calls
+# the wrong part out, in a single one. Each half is given only when the words leave no doubt; the
+# model's own answer stands for the rest.
+use markname
+use std.regex
+
+## A place the piece names: its stretches of lines, and for a quote that ends inside a line, after
+## how many of the line's words.
+struct Place
+    spans List[(int, int)]
+    word int = 0
+    ## Quoted words sung more than once: only a section named with them tells which.
+    loose bool = false
+
+## The piece with each place as "zz0", "zz1", ...; `sure` is false when a place could be another one.
+struct Said
+    text str
+    places List[Place]
+    sure bool
+
+## Where a mark goes: `over` ends with its lines, `from` lasts (to `until`), `after` is a line's end.
+pub struct Where
+    pub over List[(int, int)] = []
+    pub from List[(int, int)] = []
+    pub until List[(int, int)] = []
+    pub before List[(int, int)] = []
+    pub after List[(int, int)] = []
+    ## Words into the line of `after` (0 = its end).
+    pub word int = 0
+
+fn rx(p str) regex.Regex
+    regex.compile(p) else unreachable("bad pattern {p}")
+
+fn digit(w str) int
+    match w
+        "one" | "first" | "1st" | "opening" => 1
+        "two" | "second" | "2nd" | "other" => 2
+        "three" | "third" | "3rd" => 3
+        "four" | "fourth" => 4
+        "five" => 5
+        "six" => 6
+        "eight" => 8
+        _ => w.to_int() else 0
+
+fn with_lines(secs List[Section]) List[Section]
+    secs.filter(|s| s.last >= s.first)
+
+## The text with what `re` finds turned into places; `make` is none for a match that isn't one place.
+fn placed(said Said, re regex.Regex, make fn(regex.Captures, str) Place?) Said
+    mut out := ""
+    mut places := said.places
+    mut sure := said.sure
+    mut from := 0
+    while c := re.captures_at(said.text, from)
+        if c.end <= c.start
+            break
+        out = "{out}{said.text.slice(from, c.start)}"
+        if p := make(c, said.text)
+            out = "{out} zz{places.len()} "
+            places.push(p)
+        else
+            sure = false
+            out = "{out} zzz "
+        from = c.end
+    Said(text: "{out}{said.text.slice(from, said.text.len())}", places: places, sure: sure)
+
+## The places a piece names, quotes first, then sections, then lines.
+fn places_in(piece str, secs List[Section], lines List[str]) Said
+    n := lines.len()
+    mut t := piece.to_lower().replace("“", "\"").replace("”", "\"").replace("[", " ").replace("]", " ")
+    t = rx(r"\bpre[ -]?chorus").replace(t, "pre-chorus")
+    t = rx(r"\bv(\d)\b").replace(t, "verse $1")
+    t = rx(r"\b(?:whole|entire|complete) (?:of )?((?:first|second|third|last|final|opening) )?(verse|chorus|hook|bridge|intro|outro|pre-chorus)\b").replace(t, "$1$2")
+    for w, d in [("one", "1"), ("two", "2"), ("three", "3"), ("four", "4")]
+        t = rx("\\b(verse|chorus|hook|bridge) {w}\\b").replace(t, "$1 {d}")
+    mut said := Said(text: t, places: [], sure: true)
+    said = placed(said, rx("\"([^\"]+)\"(?:,? (?:the )?(first|second|third|last|final) time|,? (both|every|each|all) times?)?"), |c, _| quote_place(c, lines))
+    mut kinds := List[str]()
+    for s in with_lines(secs)
+        if not kinds.contains(bare(s.tag)) and bare(s.tag) != ""
+            kinds.push(bare(s.tag))
+    # "the next chorus", "the chorus after it": told by the place before it, once that is known
+    nexts := rx("\\b(?:the )?(?:next|following) ({kinds.map(|k| regex.escape(k)).join("|")})\\b|\\bthe ({kinds.map(|k| regex.escape(k)).join("|")}) (?:right )?(?:after|following) (?:it|that)\\b")
+    mut following := ""
+    if not kinds.is_empty()
+        if c := nexts.captures(said.text)
+            following = c.groups[1] else (c.groups[2] else "")
+            said.text = "{said.text.slice(0, c.start)}zzn{said.text.slice(c.end, said.text.len())}"
+    for k in kinds.sorted(by: |k| -k.len())
+        these := with_lines(secs).filter(|s| bare(s.tag) == k)
+        mut name := regex.escape(k)
+        if k.ends_with("chorus") and not k.starts_with("pre")
+            name = "(?:{name}|hook|refrain)"
+        elif k == "hook"
+            name = "(?:hook|chorus|refrain)"
+        re := rx("(?:\\bthe )?(?:\\b(every|each|all|both|first|second|third|fourth|last|final|1st|2nd|3rd|opening)(?: of)?(?: the)? )?\\b{name}(e?s\\b)?(?: (\\d)\\b)?")
+        said = placed(said, re, |c, whole| section_place(c, whole, these))
+    said = placed(said, rx(r"\b(?:in|for|through|throughout|during|on) (?:this|the)(?: whole| entire)? song\b"), |_, _| Place(spans: [(1, n)]))
+    if following != ""
+        mut found := (0, 0)
+        if c := rx(r"zz(\d)\b[^z]*zzn").captures(said.text)
+            i := (c.groups[1] else "").to_int() else 0
+            at := said.places[i].spans.last() else (n, n)
+            if s := with_lines(secs).find(|s| bare(s.tag) == following and s.first > at.1)
+                found = (s.first, s.last)
+        if found.0 > 0
+            said.text = said.text.replace("zzn", "zz{said.places.len()}")
+            said.places.push(Place(spans: [found]))
+        else
+            said.sure = false
+    said = quotes_within(said)
+    if said.places.any(|p| p.loose)
+        said.sure = false
+    # "Chorus 1: one second of nothing before it"
+    said.text = rx(r"^\s*(zz\d) *[:,-]+ *(.*\b(?:before|after)) (?:it|that)\b").replace(said.text, "$2 $1")
+    if rx(r"\b(?:verse|chorus|hook|refrain|bridge|intro|outro|pre-chorus|breakdown)(?:es|s)?\b").is_match(said.text)
+        said.sure = false            # a section this song doesn't have
+    said = placed(said, rx(r"\b(?:the )?lines? (\d+)(?: ?(?:-|–|to|and|through|&) ?(\d+)\b)?"), |c, whole| line_place(c, whole, n))
+    # "the first two lines of zz1", "the last line", "for two lines"
+    only := if said.places.len() == 1 then said.places[0].spans[0] else (0, 0)
+    some := said.places
+    count := said.places.len()
+    lot := rx(r"(?:\b(?:in|on|for|over|under|at|with|,) )?\b(?:the )?(?:very )?(first|last|final|opening) (?:(\d|one|two|three|four|five|six|eight) )?lines?\b(?: (?:of|in) +zz(\d))?|\bfor (?:just |only )?()(one|two|three|four|\d) lines?\b(?: (?:of|in) +zz(\d))?")
+    if m := lot.captures(said.text)
+        g := m.groups
+        found := said.text.slice(m.start, m.end)
+        size := digit(g[1] else "") .max(0)
+        mut want := digit(g[2] else (g[5] else "")) 
+        if want == 0
+            want = if (g[2] else "") == "" and (g[5] else "") == "" then 1 else size
+        last := (g[1] else "") == "last" or (g[1] else "") == "final"
+        given := (g[3] else (g[6] else ""))
+        mut home := (1, n)
+        mut many := List[(int, int)]()
+        mut alone_ := true
+        if given != ""
+            i := given.to_int() else 0
+            if i < some.len()
+                home = some[i].spans[0]
+                many = some[i].spans
+            else
+                said.sure = false
+        elif only.0 > 0
+            home = only
+            many = some[0].spans
+        elif count > 0
+            alone_ = false
+        part := |h (int, int)| if last then (h.1 - want + 1, h.1) else (h.0, h.0 + want - 1)
+        if not alone_ or want > home.1 - home.0 + 1 or many.any(|h| want > h.1 - h.0 + 1)
+            said.sure = false
+        span := part(home)
+        # it says which lines of the place named with it
+        if given != "" or only.0 > 0
+            i := given.to_int() else 0
+            if i < said.places.len()
+                said.places[i] = Place(spans: many.map(part))
+            said.text = "{said.text.slice(0, m.start)} {if given != "" then "{prep_of(found)} zz{i}" else ""} {said.text.slice(m.end, said.text.len())}"
+        else
+            said.text = "{said.text.slice(0, m.start)} {prep_of(found)} zz{count} {said.text.slice(m.end, said.text.len())}"
+            said.places.push(Place(spans: [span]))
+        if lot.is_match(said.text)
+            said.sure = false
+    said.text = said.text.words().join(" ")
+    # "the drums stop at the end of zz0" is after it
+    said.text = rx(r"\b(stops?|cuts?(?: out)?|drops? out|out|off|leaves?|ends?|paus\w*|silence|seconds?)((?: of silence)?) (?:right )?(?:at|by) the (?:very )?end of zz").replace(said.text, "$1$2 after zz")
+    # "no drums, they come in on zz0" is until zz0
+    said.text = rx(r"^(.*\b(?:no|without|out|off|mute|muted)\b.*?)[,;]? *\b(?:and |then )?(?:they|it|which) (?:only )?(?:comes?|kicks?|starts?|enters?|joins?|drops?|returns?)(?: back)?(?: in)? (?:on|at|in|with|from) (zz\d)").replace(said.text, "$1 until $2")
+    said
+
+fn prep_of(text str) str
+    w := text.trim().words().first() else ""
+    if ["in", "on", "for", "over", "under", "at", "with"].contains(w) then w else ""
+
+fn quote_place(c regex.Captures, lines List[str]) Place?
+    want := keys(c.groups[1] else "")
+    if want.is_empty()
+        return none
+    hits := [i for i in 0..lines.len() if at_words(keys(lines[i]), want) != none]
+    which := c.groups[2] else ""
+    mut those := hits
+    if which == "last" or which == "final"
+        those = [hits.last()?]
+    elif which != ""
+        k := digit(which) - 1
+        if k >= hits.len()
+            return none
+        those = [hits[k]]
+    loose := which == "" and (c.groups[3] else "") == "" and hits.len() > 1
+    if those.is_empty()
+        return none
+    mut word := 0
+    if those.len() == 1 or loose
+        whole := keys(lines[those[0]])
+        end := (at_words(whole, want)?) + want.len()
+        word = if end < whole.len() then end else 0
+    Place(spans: [(i + 1, i + 1) for i in those], word: word, loose: loose)
+
+## "on \"…\" in the first chorus": that section's line of those with the words.
+fn quotes_within(said Said) Said
+    re := rx(r"\bzz(\d) +(?:in|of|during|from) +zz(\d)\b")
+    c := re.captures(said.text) else return said
+    i := (c.groups[1] else "").to_int() else return said
+    j := (c.groups[2] else "").to_int() else return said
+    q := said.places[i]
+    if not q.loose
+        return said
+    home := said.places[j].spans
+    here := q.spans.filter(|s| home.any(|h| h.0 <= s.0 and s.1 <= h.1))
+    if here.len() != 1
+        return said
+    mut places := said.places
+    places[i] = Place(spans: here, word: q.word)
+    Said(text: "{said.text.slice(0, c.start)} zz{i} {said.text.slice(c.end, said.text.len())}", places: places, sure: said.sure)
+
+fn section_place(c regex.Captures, whole str, these List[Section]) Place?
+    if c.start > 0 and whole.slice(c.start - 1, c.start) == "-"
+        return none
+    which := c.groups[1] else ""
+    many := (c.groups[2] else "") != ""
+    num := c.groups[3] else ""
+    mut those := these
+    if num != ""
+        k := digit(num)
+        if k < 1 or k > these.len()
+            return none
+        those = [these[k - 1]]
+    elif which == "last" or which == "final"
+        those = [these.last()?]
+    elif ["every", "each", "all", "both"].contains(which)
+        those = these
+    elif which != ""
+        k := digit(which)
+        if k > these.len()
+            return none
+        those = [these[k - 1]]
+    elif not many and these.len() > 1
+        return none
+    Place(spans: [(s.first, s.last) for s in those])
+
+fn line_place(c regex.Captures, whole str, n int) Place?
+    a := (c.groups[1] else "").to_int() else 0
+    b := (c.groups[2] else "").to_int() else a
+    if a < 1 or b > n or b < a
+        return none
+    Place(spans: if whole.slice(c.start, c.end).contains("and") and b > a + 1 then [(a, a), (b, b)] else [(a, b)])
+
+ROLES := r"\b(until|till?|before|after|following|from|between|during|under|underneath|beneath|over|in|on|at|for|while|when|through|throughout|with|to|once)\b"
+
+## Which place is what: "over", "from", "until", "before" or "after"; none when that isn't clear.
+fn where_in(said Said) Where?
+    if not said.sure or said.places.is_empty()
+        return none
+    mut w := Where()
+    mut role := ""
+    mut seen := 0
+    mut from := 0
+    re := rx(r"zz(\d)\b")
+    while c := re.captures_at(said.text, from)
+        i := (c.groups[1] else "").to_int() else 0
+        gap := said.text.slice(from, c.start)
+        from = c.end
+        p := said.places[i]
+        joined := seen > 0 and rx(r"^\s*(?:,|and|&|, and|or)\s*(?:the |also )?$").is_match(gap)
+        if not joined
+            preps := rx(ROLES).find_all(gap)
+            prep := if m := preps.last() then m.text else ""
+            back := seen > 0 and rx(r"\b(?:back|returns?|again|resumes?|continues?|comes? in)\b").is_match(gap)
+            now := match prep
+                "until" | "till" | "til" => "until"
+                "before" => "before"
+                "after" | "following" | "between" => "after"
+                "from" => "from"
+                "to" => if role == "from" and rx(r"\bend of\s*$").is_match(gap) then "through" else ""
+                "once" => ""
+                _ => if back then "until" else "over"
+            if now == "" or (now != "until" and now != "through" and seen > 0 and (role != "over" or now == "over")) and not (role == "after" and prep == "between")
+                # "between zz0 and zz1" is after the first; anything else twice is two things at once
+                return none
+            role = now
+        elif role == "after" and said.text.contains("between")
+            seen += 1
+            continue
+        seen += 1
+        match role
+            "over" => w.over.extend(p.spans)
+            "from" => w.from.extend(p.spans)
+            "until" => w.until.extend(p.spans)
+            "through" => w.until.extend([(s.1 + 1, s.1 + 1) for s in p.spans])
+            "before" => w.before.extend(p.spans)
+            _ =>
+                w.after.extend(p.spans)
+                w.word = p.word
+    w
+
+# ---- What it asks for ----------------------------------------------------------------------
+
+OFF_WORDS := r"\b(?:no|without|out|off|mutes?|muted|gone|disappears?|vanish(?:es)?|silent|silence[sd]?|stops?|cuts?|kills?|loses?|removes?|leaves?|sits? out|stays? out|goes? away|go away|away|drops? out|falls? away|never|don't|doesn't|doesnt|dont)\b"
+ON_WORDS := r"\b(?:in|joins?|enters?|comes?|starts?|hits?|returns?|back|kicks?|slams?|begins?|add|arrives?|on)\b"
+UP_WORDS := r"\b(?:up|louder|loud|big\w*|huge|boost(?:ed)?|raised?|stronger|harder)\b"
+DOWN_WORDS := r"\b(?:down|quieter|softer|soft|softly|lower|lowered|quiet|dimmed)\b"
+
+## "1.5", "half a", "two and a half", "a second and a half" before "seconds"; none when no length is said.
+fn seconds_in(t str) float?
+    if rx(r"\ba second and a half\b").is_match(t)
+        return 1.5
+    if rx(r"\bhalf(?: of)?(?: a| an)?[ -]second\b").is_match(t)
+        return 0.5
+    c := rx(r"(?:(\d+(?:\.\d+)?|\.\d+)|\b(a|one|two|three|four|five|six|eight|ten))( and a half)?[ -](?:full |whole |entire |more )?(?:s|secs?|seconds?)\b").captures(t) else return none
+    d := c.groups[1] else "0"
+    mut v := (if d.starts_with(".") then "0{d}" else d).to_float() else 0.0
+    if v == 0.0
+        w := c.groups[2] else ""
+        v = if w == "a" then 1.0 elif w == "ten" then 10.0 else digit(w).to_float()
+    if c.groups[3] != none
+        v += 0.5
+    if v > 0.0 then v else none
+
+# Words that change nothing in what a piece asks for.
+FILLER := "a an the of for to and then but with in on at by from until till til during under over through behind while when just only all every both whole entire completely totally really please also now i i'd i'll we you want need would like make let should can could have has had is are was be been it it's them they my me this that there here song track sound sounds part parts play plays playing played again right straight little bit much some any time times line lines voice vocals give gets get take takes bring brings pull turn turns put keep hear heard whenever same way way's section sections until before after say sing rap verse chorus hook refrain bridge intro outro pre prechorus"
+
+## Is every word of `t` one of the plain ones, a part, a place, or what happens to a part? A word
+## the rules don't know may turn the meaning around.
+fn all_known(t str) bool
+    mut left := t
+    for w in [OFF_WORDS, ON_WORDS, UP_WORDS, DOWN_WORDS, PART_WORDS, r"\b(?:waits?|hold|holds)\b", r"\bzz[\dz]\b"]
+        left = rx(w).replace(left, " ")
+    filler := FILLER.words()
+    rx(r"[^a-z0-9']+").split(left).all(|w| w == "" or filler.contains(w))
+
+PART_NAME := r"(?:music|beat|instrumental|everything|drums?|percussion|bass|808s?|melody|melodies|piano|guitars?|synths?|strings|keys|bells?|pads|horns?|brass|organ|violins?|flute|sax|acoustic|electric)"
+PART_WORDS := "\\b{PART_NAME}\\b"
+
+## The marks a piece asks for, by its own words; none when they say more than one thing, and an
+## empty list when they ask for none.
+fn marks_in(said Said) List[str]?
+    mut t := said.text
+    # what is said to stay as it is changes nothing
+    if not rx(r"\bstays? (?:completely |totally )?(?:out|off|quiet|down|low|away|silent|soft)\b").is_match(t)
+        t = rx(r"[,;]? *\b(?:but |and |while )?(?:the )?[a-z0-9]+ (?:stays?|keeps?(?: on)? (?:playing|going)|remains?|carr(?:y|ies) on)\b(?: in)?").replace(t, "")
+    t = rx(r"[,;]? *\b(?:but |and )?(?:keep|leave) (?:the )?[a-z0-9]+(?: (?:in|going|playing|there|at full volume|as it is))?$").replace(t, "")
+    # "and bring it back right after": a stretch ends with its lines anyway
+    t = rx(r"[,;]? *(?:and |then |and then )?(?:bring|pick|put|slam) (?:it|them|everything|the \w+) (?:right )?back(?: up| in)?(?: right)?(?: after(?:wards?)?| after that| again)?$").replace(t, "")
+    parts := markname.parts_in(t)
+    if n := seconds_in(t)
+        if rx(r"\b(?:paus\w*|silen\w*|stop\w*|hold\w*|gaps?|breaks?|quiet|dead|air|nothing|rest|space|wait|leave|hang)\b").is_match(t)
+            return [written("pause {n}")?]
+        # "cut everything for one second"
+        if (rx(OFF_WORDS).is_match(t) or rx(r"\bdrops?\b").is_match(t)) and rx(r"\bfor\b[^,.]*\bsecond").is_match(t) and parts.all(|p| p.1 == "beat")
+            return [written("pause {n}")?]
+        return none
+    if rx(r"\b(?:paus\w*|gap|hold)\b").is_match(t)
+        return none
+    # "the guitar only plays in the verses": out everywhere else (`fitted` turns the places around)
+    if only_there(t)
+        return ["{p.0} out" for p in parts if p.1 != "beat"]
+    # "everything but the drums stops"
+    if c := rx("\\b(?:everything|all|the music|the beat) (?:but|except)(?: for)?(?: the)? ({PART_NAME})\\b").captures(t)
+        return if rx(OFF_WORDS).is_match(t) or rx(r"\bdrops?\b").is_match(t) then ["only {c.groups[1] else ""}"] else none
+    # "only drums and bass": the third track is out
+    if c := rx("\\b(?:only|just|nothing but)(?: the)? ({PART_NAME})(?:,| and| &|, and) (?:the )?({PART_NAME})\\b").captures(t)
+        both := markname.parts_in("{c.groups[1] else ""} {c.groups[2] else ""}")
+        left := ["drums", "bass", "other"].filter(|p| not both.any(|b| b.1 == p))
+        if both.any(|b| b.1 == "beat")
+            return none
+        if left.len() == 1
+            return ["{if left[0] == "other" then "melody" else left[0]} out"]
+        return ["only {both[0].0}"]
+    solo := [p for p in parts if p.1 != "beat" and (alone(t, p.0) or rx("\\bdown to (?:just )?(?:the )?{p.0}\\b").is_match(t) or rx("^(?:zz\\d *)?[:,-]? *(?:(?:is|has|gets) )?(?:just )?(?:the )?{p.0} (?:and|\\+|&) (?:the |my )?(?:voice|vocals?)$").is_match(t))]
+    if solo.len() == 1 and (parts.len() == 1 or rx(OFF_WORDS).is_match(t))
+        return ["only {solo[0].0}"]
+    if solo.len() > 0
+        return none
+    if markname.voice_alone(t) and parts.all(|p| p.1 == "beat")
+        return ["music stops"]
+    if parts.is_empty() and not markname.parts_in(said.text).is_empty()
+        return []                # all it says is that something stays
+    if parts.is_empty()
+        return if all_in(t) and not rx(UP_WORDS).is_match(t) and not rx(OFF_WORDS).is_match(t) then ["music back"] else none
+    # the second half of "out of zz0 and back in on zz1" is where the first ends
+    first := rx(r"^(.*?zz\d.*?)\b(?:and|then|,)\b.*\b(?:back|returns?|again)\b.*zz[\dz]").captures(t)
+    if c := first
+        t = c.groups[1] else t
+    # "drops out" goes, "drop the beat" goes, "the beat drops" comes
+    t = rx(r"\bdrops? (?:all )?(?:of )?(?:the )?(?:whole )?(music|beat|instrumental|drums?|bass|808s?|piano|guitars?|synths?|strings|everything)\b").replace(t, "$1 out")
+    t = rx(r"\b(music|beat|instrumental|drums?|bass|808s?|everything) drops?\b( out)?").replace(t, "$1 drop$2")
+    t = rx(r"\bdrop out\b").replace(t, "out")
+    t = rx(r"\bdrops?\b").replace(t, "in")
+    t = rx(r"\b(?:come|comes|coming|start|starts|stay|stays|goes|go|strip|stripped) (out|down|up|off|away)\b").replace(t, "$1")
+    waits := rx(r"\b(?:waits?|hold off)\b").is_match(t) or rx(r"\b(?:not|don't|doesn't|dont|doesnt|shouldn't|never) (?:\w+ )?(?:start|come|enter|play|join|begin)?\w*(?: in)? ?until\b").is_match(t)
+    if not all_known(t)
+        return none
+    off := waits or rx(OFF_WORDS).is_match(t)
+    up := rx(UP_WORDS).is_match(rx(r"\b(?:pick\w*|builds?|picks) (?:\w+ )?(?:back )?up\b").replace(t, "in"))
+    down := rx(DOWN_WORDS).is_match(t) and not rx(r"\b(?:in|back|enters?) (?:softly|soft|quiet)\b").is_match(t)
+    on := not off and not up and not down and (rx(ON_WORDS).is_match(rx(r"\b(?:in|on|back) (?:zz\d|the)").replace(t, "")) or starts_here(t))
+    if [off, up, down, on].filter(|b| b).len() != 1
+        return none
+    names := [if p.1 == "beat" then "music" else p.0 for p in parts]
+    if off
+        # "guitar, no drums" takes only the drums away
+        if c := rx(r"\b(?:no|without) (.*)$").captures(t)
+            named := markname.parts_in(c.groups[1] else "")
+            if not named.is_empty() and named.len() < parts.len()
+                return [if p.1 == "beat" then "music stops" else "{p.0} out" for p in named]
+        return [if w == "music" then "music stops" else "{w} out" for w in names]
+    if up or down
+        return ["{w} {if up then "louder" else "quieter"}" for w in names]
+    back := rx(r"\b(?:back|returns?|again)\b").is_match(t)
+    [if w == "music" then "music back" else "{w} {if back then "back" else "in"}" for w in names]
+
+## "drums in on zz0", "zz0: bass in", "drums join at zz0".
+fn starts_here(t str) bool
+    rx(r"\b(?:in|back|on|joins?|enters?|starts?|hits?|returns?|begins?|add|comes?)(?: in| on| at| from| with| for|,|:|\.)*(?: zz\d|$)").is_match(t)
+
+## Does it name one place where something "only comes in"? Then it stays from there on.
+fn comes_once(t str, w Where) bool
+    w.over.len() == 1 and rx(r"\bonly (?:come|start|enter|join|kick)\w*(?: in)? (?:on|at|in|with|for) zz\d").is_match(t)
+
+fn waits(t str) bool
+    rx(r"\b(?:waits?|hold off)\b|\bonly (?:(?:start|come|enter|play|join)\w* )?(?:in )?from\b|\bnot (?:\w+ )?from\b").is_match(t)
+
+fn only_there(t str) bool
+    rx(r"\b(?:only (?:plays?|come|comes|be|heard)|(?:plays?|is|are|heard) only)\b(?: (?:in|on|during|for|under|heard))* zz\d").is_match(t)
+
+## The lines of 1 to `n` that `spans` leave out.
+fn others(spans List[(int, int)], n int) List[(int, int)]
+    mut out := List[(int, int)]()
+    mut from := 1
+    for s in spans.sorted(by: |s| s.0)
+        if s.0 > from
+            out.push((from, s.0 - 1))
+        from = from.max(s.1 + 1)
+    if from <= n
+        out.push((from, n))
+    out
+
+## A mark and its place put together as `laid` takes them; none when they don't fit each other.
+fn fitted(mark str, w Where, text str, n int) Where?
+    if mark.starts_with("pause")
+        if w.after.len() > 0 and w.before.is_empty()
+            return Where(after: w.after, word: w.word)
+        if w.before.len() > 0 and w.after.is_empty()
+            return Where(from: w.before)
+        return none
+    if w.before.len() > 0
+        return none
+    if is_on(mark) or brings_all(mark)
+        if w.until.len() > 0
+            return none
+        if w.after.len() > 0
+            return if w.after[0].1 < n then Where(from: [(w.after[0].1 + 1, w.after[0].1 + 1)]) else none
+        return Where(from: w.over.concat(w.from))
+    # it is out, alone, quieter or louder for a while
+    if comes_once(text, w) and w.until.is_empty() and w.after.is_empty()
+        return Where(from: [(1, 1)], until: w.over)
+    if only_there(text)
+        return if w.until.len() + w.after.len() == 0 then Where(over: others(w.over.concat(w.from), n)) else none
+    if waits(text) and w.until.is_empty() and w.after.is_empty()
+        return Where(from: [(1, 1)], until: w.over.concat(w.from))
+    if w.after.len() > 0
+        next := (w.after[0].1 + 1, w.after[0].1 + 1)
+        if w.word > 0 or w.over.len() + w.from.len() > 0
+            return none
+        if w.until.len() > 0
+            return Where(from: [next], until: w.until)
+        if rx(r"\bnext line\b").is_match(text) and next.0 <= n
+            return Where(over: [next])
+        return Where(after: w.after)
+    if w.until.len() > 0
+        start := w.over.concat(w.from)
+        return Where(from: if start.is_empty() then [(1, 1)] else start, until: w.until)
+    # "remove the synths from verse 2" is that verse, "no synths from verse 2" goes on
+    taken := rx(r"\b(?:remove|take|pull|cut|strip|drop|keep)\b.* from zz").is_match(text) and not rx(r"\bfrom zz\d (?:on|onwards?)\b").is_match(text)
+    if w.from.len() > 0 and not taken then Where(from: w.from) else Where(over: w.over.concat(w.from))
+
+SONG := "[Verse 1]\none two three\nfour five\n[Chorus]\nsix seven\n[Verse 2]\neight nine\nten eleven\ntwelve\n[Chorus]\nsix seven\nlast words here\n"
+
+fn read(piece str) str
+    said := places_in(piece, sections_of(SONG), lines_of(SONG))
+    ms := if x := marks_in(said) then x.join(" + ") else "?"
+    w := where_in(said) else return "{ms} @ ?"
+    parts := [("over", w.over), ("from", w.from), ("until", w.until), ("before", w.before), ("after", w.after)]
+    named := ["{k} {[if a == b then "{a}" else "{a}-{b}" for a, b in xs].join(" ")}" for k, xs in parts.filter(|p| not p.1.is_empty())]
+    "{ms} @ {named.join(", ")}{if w.word > 0 then " word {w.word}" else ""}"
+
+@test fn a_clear_piece_is_read_by_its_own_words()
+    for piece, want in [
+        ("The drums should wait for chorus 1", "drums out @ over 3"),
+        ("808s and drums drop out in verse 2", "808s out + drums out @ over 4-6"),
+        ("Verse one: bass off", "bass out @ over 1-2"),
+        ("Mute the music while I say \"four five\"", "music stops @ over 2"),
+        ("guitar louder in verse 2", "guitar louder @ over 4-6"),
+        ("Everything but the 808s drops out on \"six seven\" in the last chorus", "only 808s @ over 7"),
+        ("Drop everything for a second and a half before verse 2", "pause 1.5s @ before 4-6"),
+        ("only drums and bass in verse 2", "melody out @ over 4-6"),
+        ("No bass at all in this song", "bass out @ over 1-8"),
+        ("Drums quieter in verse 1 and back to normal for the chorus after it", "drums quieter @ over 1-2, until 3"),
+        ("and the last two lines of the song too", "? @ over 7-8"),
+        ("Drums stop at the end of chorus 1 and return for chorus 2", "drums out @ until 7-8, after 3"),
+        ("Mute the guitar on \"six seven\" in the last chorus", "guitar out @ over 7"),
+        ("Chorus 1: cut everything for one second before it", "pause 1s @ before 3"),
+        ("one second pause after verse 1", "pause 1s @ after 1-2"),
+        ("Right after \"one two\" I need a 4 second pause", "pause 4s @ after 1 word 2"),
+        ("only the piano under verse 1 and the first chorus", "only piano @ over 1-2 3"),
+        ("In the last chorus no drums for the first line", "drums out @ over 7"),
+        ("no drums until the second chorus", "drums out @ until 7-8"),
+        ("stop the music after \"four five\" and bring it back on \"twelve\"", "music stops @ until 6, after 2"),
+        ("the beat drops on verse 2", "music back @ over 4-6"),
+        ("drop the beat on the last line", "music stops @ over 8"),
+        ("drums join at the last chorus", "drums in @ over 7-8"),
+        ("\"six seven\" both times without bass", "bass out @ over 3 7"),
+        ("turn the strings up in every verse", "strings louder @ over 1-2 4-6"),
+        ("No drums for the first line of every verse", "drums out @ over 1 4"),
+        ("Verse 1: piano and voice", "only piano @ over 1-2"),
+        ("start with no drums, they come in on line 4", "drums out @ until 4"),
+        ("Strip verse 2 down to drums", "only drums @ over 4-6"),
+        ("The guitar should only play in the verses", "guitar out @ over 1-2 4-6"),
+        ("1.5 seconds of silence between verse 1 and the first chorus", "pause 1.5s @ after 1-2"),
+    ]
+        assert_eq("{piece}: {read(piece)}", "{piece}: {want}")
+
+@test fn a_piece_that_could_mean_two_things_is_left_to_the_model()
+    assert_eq(read("drums in on the chorus"), "drums in @ ?")          # which one?
+    assert_eq(read("no bass on \"six seven\""), "bass out @ ?")        # sung twice
+    assert_eq(read("no bass in the bridge"), "bass out @ ?")           # there is none
+    assert_eq(read("piano louder, drums out in verse 2"), "? @ over 4-6")
+    assert_eq(read("whisper verse 2"), "? @ over 4-6")
+    assert_eq(read("the drums keep playing in verse 2"), " @ over 4-6")
